@@ -9,8 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import runner as runner_mod  # noqa: E402
-from app.runner import Runner  # noqa: E402
+from app.runner import Runner
 
 
 class FakeSink:

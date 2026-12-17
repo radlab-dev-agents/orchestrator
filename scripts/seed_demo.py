@@ -31,7 +31,8 @@ def api(base: str, method: str, path: str, body=None, token: str = ""):
             payload = res.read().decode()
             return json.loads(payload) if payload else None
     except urllib.error.HTTPError as exc:
-        raise SystemExit(f"HTTP {exc.code} {method} {path}: {exc.read().decode()[:400]}")
+        raise SystemExit(
+            f"HTTP {exc.code} {method} {path}: {exc.read().decode()[:400]}") from None
 
 
 def ensure_repo() -> Path:

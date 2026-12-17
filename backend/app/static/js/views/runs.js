@@ -1,5 +1,5 @@
 import { api, openSocket } from '../api.js';
-import { esc, h, modal, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
+import { esc, h, icon, modal, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          money, confirmAction } from '../ui.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 
@@ -77,9 +77,13 @@ async function detail(runId, ctx) {
           <b style="font-size:13px">Flow timeline</b>
           <span class="tiny faint">click a node to jump to its entry on the timeline</span>
           <div class="right row wrap" style="gap:10px">
-            ${Object.entries({succeeded: '✅', running: '🔄', waiting: '✋', failed: '❌', pending: '⏳', skipped: '⏭'})
+            ${Object.entries({
+              succeeded: icon('check', 12), running: icon('runs', 12),
+              waiting: icon('approval', 12), failed: icon('x', 12),
+              pending: icon('clock', 12), skipped: icon('skip', 12),
+            })
               .filter(([key]) => nodes.some((node) => node.status === key))
-              .map(([key, icon]) => `<span class="tiny faint">${icon} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
+              .map(([key, ico]) => `<span class="tiny faint row" style="gap:4px">${ico} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
               .join('')}
           </div>
         </div>
@@ -94,8 +98,8 @@ async function detail(runId, ctx) {
           const text = outputs.text || '';
           const structured = outputs.structured;
           return `<div class="tl-item" data-tl="${esc(node.node_key)}">
-            <div style="font-size:16px">${
-              node.kind === 'approval' ? '✋' : node.kind === 'script' ? '⚙️' : esc(agent?.emoji || '🤖')
+            <div class="tl-ico">${
+              node.kind === 'approval' ? icon('approval', 16) : node.kind === 'script' ? icon('script', 16) : (agent?.emoji ? esc(agent.emoji) : icon('agent', 16))
             }</div>
             <div class="flex1">
               <div class="row wrap">

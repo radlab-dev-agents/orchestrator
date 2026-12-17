@@ -12,8 +12,7 @@ Flag state: December 2026. The key facts this code relies on:
 from __future__ import annotations
 
 import json
-import os
-from typing import Any
+from typing import Any, ClassVar
 
 from .base import (
     NormalizedEvent,
@@ -38,7 +37,7 @@ DEFAULT_ALLOWED_TOOLS = [
 class ClaudeEngine:
     name = "claude"
     label = "Claude Code"
-    caps = {
+    caps: ClassVar[dict[str, bool]] = {
         "resume": True, "fork": True, "approvals": True,
         "partial_stream": True, "cost": True, "structured_output": True,
     }
@@ -117,18 +116,17 @@ class ClaudeEngine:
         kind = obj.get("type", "")
         sub = obj.get("subtype", "")
 
-        if sid := obj.get("session_id"):
-            if not state.session_id:
-                state.session_id = sid
-                if kind == "system" and sub == "init":
-                    return [NormalizedEvent("session.init", {
-                        "session_id": sid,
-                        "model": obj.get("model"),
-                        "tools": obj.get("tools", [])[:40],
-                        "cwd": obj.get("cwd"),
-                        "mcp_servers": obj.get("mcp_servers", []),
-                        "permissionMode": obj.get("permissionMode"),
-                    }, raw_type="system/init")]
+        if (sid := obj.get("session_id")) and not state.session_id:
+            state.session_id = sid
+            if kind == "system" and sub == "init":
+                return [NormalizedEvent("session.init", {
+                    "session_id": sid,
+                    "model": obj.get("model"),
+                    "tools": obj.get("tools", [])[:40],
+                    "cwd": obj.get("cwd"),
+                    "mcp_servers": obj.get("mcp_servers", []),
+                    "permissionMode": obj.get("permissionMode"),
+                }, raw_type="system/init")]
 
         # --- text deltas (partial) ---
         if kind == "stream_event":
@@ -202,9 +200,8 @@ class ClaudeEngine:
                 state.error = str(obj.get("result") or obj.get("error") or f"result/{sub}")
             if obj.get("structured_output") is not None:
                 state.structured_output = obj["structured_output"]
-            if result_text := obj.get("result"):
-                if not state.text_parts:
-                    state.text_parts.append(str(result_text))
+            if (result_text := obj.get("result")) and not state.text_parts:
+                state.text_parts.append(str(result_text))
             return [NormalizedEvent("turn.completed", {
                 "subtype": sub,
                 "is_error": bool(obj.get("is_error")),

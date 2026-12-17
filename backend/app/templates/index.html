@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Orchestrator</title>
   <link rel="stylesheet" href="/static/css/style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%236366f1'/><circle cx='16' cy='16' r='6' fill='white'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%230ea5e9'/><stop offset='1' stop-color='%2310b981'/></linearGradient></defs><rect width='32' height='32' rx='8' fill='%230b0f17'/><rect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='url(%23g)' stroke-width='2'/><circle cx='16' cy='16' r='4.5' fill='url(%23g)'/><circle cx='16' cy='16' r='9.5' fill='none' stroke='%2322d3ee' stroke-opacity='.45' stroke-width='1.5'/></svg>">
   <script>
     // Resolve the theme before the first paint: no flash of the wrong palette.
     (function () {
@@ -24,17 +24,26 @@
 <div class="app">
   <aside class="sidebar">
     <div class="logo">
-      <div class="logo-mark">◆</div>
-      <div><b>Orchestrator</b><small>local agents</small></div>
+      <div class="logo-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
+          <circle cx="12" cy="12" r="8.5" stroke-opacity=".65"/>
+          <circle cx="19" cy="7" r="1.8" fill="currentColor" stroke="none"/>
+        </svg>
+      </div>
+      <div><b>Orchestrator</b><small>Orbital Control</small></div>
     </div>
     <nav class="nav" id="nav">
-      <a href="#/agents" data-route="agents"><span class="ico">🤖</span> Agents</a>
-      <a href="#/chat" data-route="chat"><span class="ico">💬</span> Chats</a>
-      <a href="#/flows" data-route="flows"><span class="ico">🔀</span> Flows</a>
-      <a href="#/runs" data-route="runs"><span class="ico">📊</span> Runs</a>
-      <a href="#/machines" data-route="machines"><span class="ico">🖥️</span> Machines</a>
-      <a href="#/envs" data-route="envs"><span class="ico">🔐</span> Environments</a>
-      <a href="#/settings" data-route="settings"><span class="ico">⚙️</span> Settings</a>
+      <div class="nav-group">Workforce</div>
+      <a href="#/agents" data-route="agents"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="12" r="1" fill="currentColor" stroke="none"/><path d="M9.5 15h5"/></svg></span> Agents</a>
+      <a href="#/chat" data-route="chat"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span> Chats</a>
+      <div class="nav-group">Orchestrate</div>
+      <a href="#/flows" data-route="flows"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg></span> Flows</a>
+      <a href="#/runs" data-route="runs"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span> Runs</a>
+      <div class="nav-group">Runtime</div>
+      <a href="#/machines" data-route="machines"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span> Machines</a>
+      <a href="#/envs" data-route="envs"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span> Environments</a>
+      <a href="#/settings" data-route="settings"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span> Settings</a>
     </nav>
     <div class="sidebar-foot" id="sysfoot">loading…</div>
   </aside>

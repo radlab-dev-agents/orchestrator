@@ -31,11 +31,11 @@ from .config import settings
 from .db import session_scope
 from .engines.base import NormalizedEvent, ParserState, TurnRequest, compose_prompt, shell_preview
 from .engines.registry import engine_version, get_engine
-from .models import (Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent,
-                     Turn, utcnow)
+from .models import Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent, Turn, utcnow
 from .realtime import bus
 from .services import worktrees
-from .services.approvals import TOOL_NAME as APPROVAL_TOOL, bridge_payload, write_mcp_config
+from .services.approvals import TOOL_NAME as APPROVAL_TOOL
+from .services.approvals import bridge_payload, write_mcp_config
 from .services.envs import resolve_agent_env
 
 log = logging.getLogger("orchestrator.runner")
@@ -115,7 +115,7 @@ class Runner:
         self._stopping = True
         for task in self._loops:
             task.cancel()
-        for turn_id, proc in list(self._procs.items()):
+        for proc in list(self._procs.values()):
             with contextlib.suppress(Exception):
                 os.killpg(proc.pid, signal.SIGTERM)
         for task in list(self._tasks):
@@ -144,7 +144,9 @@ class Runner:
                 if proc.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(proc.pid, signal.SIGKILL)
-            asyncio.create_task(_hard_kill())
+            task = asyncio.create_task(_hard_kill())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
             return True
         # it never started — mark it in the database
         async with session_scope() as s:
@@ -463,7 +465,7 @@ class Runner:
             try:
                 await asyncio.wait_for(readers, timeout=timeout)
                 exit_code = await proc.wait()
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 timed_out = True
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGTERM)
@@ -591,7 +593,7 @@ class Runner:
         started = time.monotonic()
         try:
             result = await self._dispatch_with_retry(runner_id, payload, on_event, timeout, sink)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             await sink.flush()
             await self._finalize(turn_id, "timeout", "the remote machine did not answer in time")
             return "timeout", "timeout"

@@ -16,7 +16,7 @@ Flag state: December 2026. The facts this code relies on:
 """
 from __future__ import annotations
 
-import os
+from typing import ClassVar
 
 from .base import (
     NormalizedEvent,
@@ -31,7 +31,7 @@ from .base import (
 class CodexEngine:
     name = "codex"
     label = "Codex"
-    caps = {
+    caps: ClassVar[dict[str, bool]] = {
         "resume": True, "fork": True, "approvals": True,
         "partial_stream": False, "cost": False, "structured_output": True,
     }

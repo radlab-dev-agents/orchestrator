@@ -39,6 +39,7 @@ export async function flowsView(args, ctx) {
         <div class="row">
           <button class="btn small primary" data-open="${flow.id}">Edytor</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
+          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
           <button class="btn small danger right" data-del="${flow.id}">Delete</button>
         </div>
       </div>`;
@@ -56,6 +57,9 @@ export async function flowsView(args, ctx) {
   ctx.view.querySelectorAll('[data-open]').forEach((b) => {
     b.onclick = () => ctx.navigate(`#/flows/${b.dataset.open}`);
   });
+  ctx.view.querySelectorAll('[data-triggers]').forEach((b) => {
+    b.onclick = () => triggersModal(b.dataset.triggers, ctx);
+  });
   ctx.view.querySelectorAll('[data-run]').forEach((b) => {
     b.onclick = () => ctx.navigate(`#/runs/${b.dataset.run}`);
   });
@@ -66,6 +70,97 @@ export async function flowsView(args, ctx) {
       toast('Flow deleted', 'ok');
       flowsView([], ctx);
     };
+  });
+}
+
+async function triggersModal(flowId, ctx) {
+  const triggers = await api.get(`/api/flows/${flowId}/triggers`);
+  if (ctx.stale) return;
+  const listHtml = triggers.length ? triggers.map((t) => `
+    <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--line)">
+      <span class="badge">${t.kind}</span>
+      <b>${esc(t.name || t.id.slice(0, 8))}</b>
+      <span class="muted tiny">${t.kind === 'cron' ? esc(t.schedule) : `…/hooks/${t.id.slice(0, 8)}…`}</span>
+      ${t.enabled ? '<span class="chip">on</span>' : '<span class="chip muted">off</span>'}
+      <span class="muted tiny right">${t.last_fired_at ? 'fired ' + fmtTime(t.last_fired_at) : 'never fired'}</span>
+      <button class="btn small" data-fire="${t.id}">Fire</button>
+      <button class="btn small" data-toggle="${t.id}" data-on="${t.enabled}">${t.enabled ? 'Disable' : 'Enable'}</button>
+      <button class="btn small danger" data-del-t="${t.id}">×</button>
+    </div>`).join('') : '<p class="muted tiny">No triggers yet — add a cron schedule or a webhook.</p>';
+
+  modal({
+    title: 'Flow triggers',
+    body: `
+      <div id="trig-list">${listHtml}</div>
+      <h3 style="margin:16px 0 8px">Add trigger</h3>
+      <div class="row wrap" style="gap:8px">
+        <select id="trig-kind"><option value="cron">cron (schedule)</option><option value="webhook">webhook (HTTP)</option></select>
+        <input id="trig-name" placeholder="name" style="flex:1;min-width:120px">
+        <input id="trig-sched" placeholder="cron: */30 * * * *  (min hour dom mon dow)" style="flex:2;min-width:200px">
+      </div>
+      <p class="muted tiny" id="trig-hint" style="margin-top:6px"></p>`,
+    actions: [
+      { label: 'Add', kind: 'primary', onClick: async (overlay) => {
+        const kind = overlay.querySelector('#trig-kind').value;
+        const body = {
+          kind,
+          name: overlay.querySelector('#trig-name').value.trim(),
+          schedule: overlay.querySelector('#trig-sched').value.trim(),
+        };
+        try {
+          const created = await api.post(`/api/flows/${flowId}/triggers`, body);
+          if (created.secret) {
+            const url = `${location.origin}${created.hook_path}`;
+            modal({
+              title: 'Webhook created — secret shown ONCE',
+              body: `<p class="muted tiny">Point your git host at this URL and pass the secret
+                in <code>X-Trigger-Secret</code> (or <code>?secret=</code>):</p>
+                <input readonly value="${esc(url)}" style="width:100%" onclick="this.select()">
+                <input readonly value="${esc(created.secret)}" style="width:100%;margin-top:8px" onclick="this.select()">`,
+              actions: [{ label: 'OK', kind: 'primary' }],
+            });
+          } else {
+            toast('Trigger added');
+          }
+        } catch (err) { toast(err.message || 'Error', 'err'); }
+        setTimeout(() => triggersModal(flowId, ctx), 100);
+      } },
+      { label: 'Close' },
+    ],
+    onMount: (overlay) => {
+      const kindEl = overlay.querySelector('#trig-kind');
+      const schedEl = overlay.querySelector('#trig-sched');
+      const hint = overlay.querySelector('#trig-hint');
+      const sync = () => {
+        const cron = kindEl.value === 'cron';
+        schedEl.style.display = cron ? '' : 'none';
+        schedEl.placeholder = 'cron: */30 * * * *  (min hour dom mon dow)';
+        hint.textContent = cron
+          ? 'Five fields: minute hour day-of-month month day-of-week. 7 = Sunday.'
+          : 'After saving you get a URL + secret (shown once) for your git host.';
+      };
+      kindEl.onchange = sync; sync();
+      overlay.querySelectorAll('[data-fire]').forEach((b) => {
+        b.onclick = async () => {
+          try { const r = await api.post(`/api/triggers/${b.dataset.fire}/fire`);
+            toast(`Flow run started: ${r.flow.slice(0, 12)}…`);
+          } catch (err) { toast(err.message || 'Error', 'err'); }
+        };
+      });
+      overlay.querySelectorAll('[data-toggle]').forEach((b) => {
+        b.onclick = async () => {
+          await api.patch(`/api/triggers/${b.dataset.toggle}`, { enabled: b.dataset.on !== 'true' });
+          setTimeout(() => triggersModal(flowId, ctx), 100);
+        };
+      });
+      overlay.querySelectorAll('[data-del-t]').forEach((b) => {
+        b.onclick = async () => {
+          if (!await confirmAction('Delete this trigger?')) return;
+          await api.del(`/api/triggers/${b.dataset.delT}`);
+          setTimeout(() => triggersModal(flowId, ctx), 100);
+        };
+      });
+    },
   });
 }
 

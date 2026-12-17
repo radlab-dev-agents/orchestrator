@@ -1,3 +1,5 @@
+import { icon } from '../ui.js';
+
 // Read-only flow graph preview — the same visual language as the editor (`flow-canvas.js`),
 // but without editing: nodes show the status from one specific run.
 //
@@ -11,21 +13,21 @@ const GAP_X = 70;
 const GAP_Y = 34;
 
 const KINDS = {
-  agent: { icon: '🤖', color: 'var(--kind-agent)', label: 'Agent' },
-  approval: { icon: '✋', color: 'var(--kind-approval)', label: 'Approval' },
-  script: { icon: '⚙️', color: 'var(--kind-script)', label: 'Script' },
-  note: { icon: '📝', color: 'var(--kind-note)', label: 'Note' },
+  agent: { icon: icon('agent', 14), color: 'var(--kind-agent)', label: 'Agent' },
+  approval: { icon: icon('approval', 14), color: 'var(--kind-approval)', label: 'Approval' },
+  script: { icon: icon('script', 14), color: 'var(--kind-script)', label: 'Script' },
+  note: { icon: icon('note', 14), color: 'var(--kind-note)', label: 'Note' },
 };
 
 export const NODE_STATUS = {
-  pending: { icon: '⏳', color: 'var(--st-pending)', label: 'queued' },
-  queued: { icon: '⏳', color: 'var(--st-pending)', label: 'queued' },
-  running: { icon: '🔄', color: 'var(--st-running)', label: 'running' },
-  waiting: { icon: '✋', color: 'var(--st-waiting)', label: 'waiting for approval' },
-  succeeded: { icon: '✅', color: 'var(--st-succeeded)', label: 'succeeded' },
-  failed: { icon: '❌', color: 'var(--st-failed)', label: 'failed' },
-  cancelled: { icon: '⛔', color: 'var(--st-cancelled)', label: 'cancelled' },
-  skipped: { icon: '⏭', color: 'var(--st-skipped)', label: 'skipped' },
+  pending: { icon: icon('clock', 12), color: 'var(--st-pending)', label: 'queued' },
+  queued: { icon: icon('clock', 12), color: 'var(--st-pending)', label: 'queued' },
+  running: { icon: icon('runs', 12), color: 'var(--st-running)', label: 'running' },
+  waiting: { icon: icon('approval', 12), color: 'var(--st-waiting)', label: 'waiting for approval' },
+  succeeded: { icon: icon('check', 12), color: 'var(--st-succeeded)', label: 'succeeded' },
+  failed: { icon: icon('x', 12), color: 'var(--st-failed)', label: 'failed' },
+  cancelled: { icon: icon('stop', 12), color: 'var(--st-cancelled)', label: 'cancelled' },
+  skipped: { icon: icon('skip', 12), color: 'var(--st-skipped)', label: 'skipped' },
 };
 
 function esc(value) {
@@ -125,12 +127,16 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const b = inPort(to, dir);
     const d = pathBetween(a, b, dir);
     const fromRun = runsByKey[edge.from];
-    // A "traversed" edge is one whose source node already succeeded.
-    const traversed = ['succeeded', 'running'].includes(fromRun?.status);
+    const toRun = runsByKey[edge.to];
+    // "done" = source already succeeded; "active" = signal is currently flowing into a running target.
+    const active = toRun?.status === 'running' || fromRun?.status === 'running';
+    const traversed = !active && fromRun?.status === 'succeeded';
     const label = edge.condition && edge.condition !== 'always' ? edge.condition : '';
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    return `<g class="fd-edge ${traversed ? 'done' : ''}">
-      <path d="${d}" class="fd-edge-line" marker-end="url(#fd-arrow)"/>
+    const edgeClass = active ? 'active' : (traversed ? 'done' : '');
+    const arrowId = active ? 'fd-arrow-active' : (traversed ? 'fd-arrow-done' : 'fd-arrow');
+    return `<g class="fd-edge ${edgeClass}">
+      <path d="${d}" class="fd-edge-line" marker-end="url(#${arrowId})"/>
       ${label ? `<text x="${mid.x}" y="${mid.y - 6}" text-anchor="middle" class="fd-edge-label">${
         esc(label.length > 26 ? `${label.slice(0, 26)}…` : label)}</text>` : ''}
     </g>`;
@@ -175,6 +181,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
               <marker id="fd-arrow" viewBox="0 0 10 10" refX="9" refY="5"
                       markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                 <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge-arrow)"/>
+              </marker>
+              <marker id="fd-arrow-done" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge-done)"/>
+              </marker>
+              <marker id="fd-arrow-active" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)"/>
               </marker>
             </defs>
             ${edgeSvg}

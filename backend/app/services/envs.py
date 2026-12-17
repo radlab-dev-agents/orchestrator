@@ -7,8 +7,8 @@ Order (later overrides earlier):
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -86,9 +86,9 @@ async def agent_env_summary(db: AsyncSession, agent_id: str) -> list[dict]:
         env_set = await db.get(EnvSet, link.env_set_id)
         if env_set is None:
             continue
-        keys = [k for k in (await db.execute(
+        keys = list((await db.execute(
             sa.select(EnvVar.key).where(EnvVar.env_set_id == env_set.id)
-            .order_by(EnvVar.key))).scalars().all()]
+            .order_by(EnvVar.key))).scalars().all())
         out.append({"id": env_set.id, "name": env_set.name, "keys": keys,
                     "position": link.position})
     return out

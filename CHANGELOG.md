@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The version reported by `GET /api/system` (and shown in **Settings → Environment**) is
 `0.0.1`.
 
+## [Unreleased]
+
+### Added
+
+- **Triggers** — a flow can start itself: `cron` schedules (dependency-free five-field
+  parser, background scheduler with per-minute dedup, invalid expressions auto-disabled)
+  and `webhook`s (`POST /hooks/{id}` outside `/api`, secret shown once, `X-Trigger-Secret`
+  or `?secret=`, JSON body under `inputs.payload`). CRUD under
+  `/api/flows/{flow_id}/triggers`, manual **Fire** from the UI (Flows → Triggers).
+- **CI** — `.github/workflows/ci.yml`: ruff + pytest, plus an e2e smoke job on the demo
+  engine with no APP_TOKEN; exact-pinned `backend/requirements.txt` and
+  `requirements-dev.txt`; ruff/pytest configuration in `pyproject.toml`.
+- **`PLANNING.md`** — prioritized roadmap of the remaining gaps (migrations, worker file
+  transfer, approval-rule UI, Codex bridge, flow loops, FTS, trigger follow-ups).
+
+### Changed
+
+- **Security** — the app binds to `127.0.0.1` by default; exposing it (`APP_HOST` outside
+  loopback) now generates a missing `APP_TOKEN` at startup (written to `.env`) and refuses
+  to run without one; `init.sh` generates the token too; token checks use
+  `hmac.compare_digest` (main + WebSocket).
+- **Code layout** — `backend/app/api/routes.py` (1248 lines, 55 endpoints) split into the
+  router package `backend/app/api/routes/` (system, projects, agents, approvals, runners,
+  envs, sessions, flows, triggers); `from app.api.routes import AgentIn, browse_dirs` keeps
+  working.
+
 ## [0.0.1] — 2026-12-17
 
 First public snapshot: a complete, working local application for running and orchestrating

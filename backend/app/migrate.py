@@ -19,14 +19,14 @@ import argparse
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from . import models  # noqa: F401  (rejestracja tabel w metadanych)
 from .config import settings
 from .db import Base, engine
-from . import models  # noqa: F401  (rejestracja tabel w metadanych)
 
 log = logging.getLogger("orchestrator.migrate")
 
@@ -97,7 +97,7 @@ async def _log(conn: AsyncConnection, kind: str, target: str, statement: str) ->
     await conn.execute(sa.text(
         f"INSERT INTO {_LOG_TABLE} (applied_at, kind, target, statement, checksum) "
         "VALUES (:ts, :kind, :target, :stmt, :sum)"),
-        {"ts": datetime.now(timezone.utc), "kind": kind, "target": target,
+        {"ts": datetime.now(UTC), "kind": kind, "target": target,
          "stmt": statement, "sum": str(abs(hash(statement)))[:16]})
 
 

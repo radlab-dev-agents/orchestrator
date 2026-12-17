@@ -51,7 +51,7 @@ async def _probe(binary: str, version_args: list[str]) -> tuple[bool, str, str]:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
         text = (out or b"").decode("utf-8", "replace").strip().splitlines()
         return True, (text[0][:120] if text else ""), path
-    except (OSError, asyncio.TimeoutError):
+    except (TimeoutError, OSError):
         return True, "", path
 
 

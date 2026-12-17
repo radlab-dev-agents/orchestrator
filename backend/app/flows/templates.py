@@ -83,11 +83,11 @@ def evaluate_condition(expression: str, context: dict[str, Any]) -> bool:
     if expr in ("never", "false"):
         return False
     try:
-        return bool(eval(expr, {"__builtins__": {}}, {  # noqa: S307 - deliberate, closed context
+        return bool(eval(expr, {"__builtins__": {}}, {
             "nodes": _dot(context.get("nodes", {})),
             "inputs": _dot(context.get("inputs", {})),
             "flow_run": _dot(context.get("flow_run", {})),
             "any": any, "all": all, "len": len, "str": str, "int": int,
         }))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise ValueError(f"invalid condition '{expr}': {exc}") from exc

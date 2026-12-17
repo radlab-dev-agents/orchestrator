@@ -1,5 +1,5 @@
 import { api, openSocket } from '../api.js';
-import { esc, modal, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
 
 // The "Machines" view — remote computers on which the agents should run (workers).
 // The worker connects TO us (pull), so no ports need to be opened on the remote machine.
@@ -18,7 +18,7 @@ function card(runner) {
     ? `<span class="chip">${runner.busy}/${runner.max_concurrency} tur</span>` : '';
   return `<div class="card machine" data-runner="${runner.id}">
     <div class="row">
-      <div style="font-size:20px">🖥️</div>
+      <div class="agent-avatar">${icon('machine', 18)}</div>
       <div class="flex1">
         <b>${esc(runner.name)}</b>
         <div class="tiny faint">${esc(runner.host || 'no hostname')} ${runner.platform ? '· ' + esc(runner.platform) : ''}</div>

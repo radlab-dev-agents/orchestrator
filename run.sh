@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the application (foreground, Ctrl+C stops it).
 #
-#   ./run.sh                     # http://0.0.0.0:8080
+#   ./run.sh                     # http://127.0.0.1:8080
 #   ./run.sh --port 8090         # another port (overrides APP_PORT from .env)
 #   ./run.sh --no-migrate        # skip the automatic migration on startup
 #   ./run.sh --insert-demo       # if the database is empty: add the playground

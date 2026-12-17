@@ -1,0 +1,303 @@
+"""Flows (DAGs), flow runs and node runs."""
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+
+import sqlalchemy as sa
+from fastapi import APIRouter, HTTPException
+
+from ...db import session_scope
+from ...flows.engine import supervisor
+from ...flows.templates import build_context, referenced_nodes, render
+from ...models import Agent, Flow, FlowRun, NodeRun, Turn, utcnow
+from ...realtime import bus
+from ...runner import runner
+from ...services import worktrees
+from .common import _log, _rows
+from .schemas import DecisionIn, FlowIn, FlowRunIn, MergeIn
+
+router = APIRouter()
+
+
+# --------------------------------------------------------------------------- #
+#  Flow
+# --------------------------------------------------------------------------- #
+def _graph(nodes: list[dict], edges: list[dict]) -> dict:
+    clean_nodes = []
+    for node in nodes:
+        key = (node.get("key") or "").strip()
+        if not key:
+            continue
+        clean_nodes.append({
+            "key": key,
+            "kind": node.get("kind", "agent"),
+            "label": node.get("label") or key,
+            "agent_id": node.get("agent_id"),
+            "prompt": node.get("prompt", ""),
+            "command": node.get("command", ""),
+            "message": node.get("message", ""),
+            "output_schema": node.get("output_schema"),
+            "timeout_s": node.get("timeout_s"),
+            "position": node.get("position") or {"x": 0, "y": 0},
+        })
+    keys = {n["key"] for n in clean_nodes}
+    clean_edges = []
+    for edge in edges:
+        src = edge.get("from") or edge.get("source")
+        dst = edge.get("to") or edge.get("target")
+        if src in keys and dst in keys and src != dst:
+            clean_edges.append({"from": src, "to": dst,
+                                "condition": (edge.get("condition") or "always").strip()})
+    return {"nodes": clean_nodes, "edges": clean_edges}
+
+
+@router.get("/flows")
+async def list_flows():
+    async with session_scope() as db:
+        rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
+        return [_rows(f) for f in rows]
+
+
+@router.post("/flows")
+async def create_flow(body: FlowIn):
+    async with session_scope() as db:
+        flow = Flow(name=body.name, description=body.description, project_id=body.project_id,
+                    graph=_graph(body.nodes, body.edges))
+        db.add(flow)
+        _log(db, "flow.created", "flow", flow.id, {"name": body.name})
+        await db.flush()
+        return _rows(flow)
+
+
+@router.get("/flows/{flow_id}")
+async def get_flow(flow_id: str):
+    async with session_scope() as db:
+        flow = await db.get(Flow, flow_id)
+        if not flow:
+            raise HTTPException(404, "flow does not exist")
+        return _rows(flow)
+
+
+@router.patch("/flows/{flow_id}")
+async def update_flow(flow_id: str, body: FlowIn):
+    async with session_scope() as db:
+        flow = await db.get(Flow, flow_id)
+        if not flow:
+            raise HTTPException(404, "flow does not exist")
+        flow.name = body.name
+        flow.description = body.description
+        flow.project_id = body.project_id
+        flow.graph = _graph(body.nodes, body.edges)
+        _log(db, "flow.updated", "flow", flow.id)
+        await db.flush()
+        return _rows(flow)
+
+
+@router.delete("/flows/{flow_id}")
+async def delete_flow(flow_id: str):
+    async with session_scope() as db:
+        flow = await db.get(Flow, flow_id)
+        if not flow:
+            raise HTTPException(404, "flow does not exist")
+        await db.delete(flow)
+        return {"ok": True}
+
+
+@router.post("/flows/{flow_id}/validate")
+async def validate_flow(flow_id: str):
+    """Graph consistency: cycles, missing agent, empty prompts, template typos."""
+    async with session_scope() as db:
+        flow = await db.get(Flow, flow_id)
+        if not flow:
+            raise HTTPException(404, "flow does not exist")
+        graph = flow.graph or {}
+        nodes = {n["key"]: n for n in graph.get("nodes", [])}
+        edges = graph.get("edges", [])
+        problems: list[str] = []
+
+        adjacency: dict[str, list[str]] = {k: [] for k in nodes}
+        for edge in edges:
+            adjacency.setdefault(edge["from"], []).append(edge["to"])
+        state: dict[str, int] = {}
+
+        def dfs(node: str, path: list[str]) -> None:
+            state[node] = 1
+            for nxt in adjacency.get(node, []):
+                if state.get(nxt) == 1:
+                    problems.append(f"cykl: {' -> '.join([*path, node, nxt])}")
+                elif not state.get(nxt):
+                    dfs(nxt, [*path, node])
+            state[node] = 2
+
+        for key in nodes:
+            if not state.get(key):
+                dfs(key, [])
+
+        agent_ids = {a.id for a in (await db.execute(sa.select(Agent))).scalars().all()}
+        for key, node in nodes.items():
+            if node["kind"] == "agent":
+                if not node.get("agent_id"):
+                    problems.append(f"node '{key}': no agent assigned")
+                elif node["agent_id"] not in agent_ids:
+                    problems.append(f"node '{key}': the referenced agent does not exist")
+                if not (node.get("prompt") or "").strip():
+                    problems.append(f"node '{key}': empty prompt template")
+            if node["kind"] == "script" and not (node.get("command") or "").strip():
+                problems.append(f"node '{key}': no command")
+
+        ctx = build_context({}, {}, {"id": "test"})
+        for key, node in nodes.items():
+            prompt = node.get("prompt") or ""
+            if node["kind"] != "agent" or not prompt:
+                continue
+            try:
+                render(prompt, ctx, strict=False)      # syntax only
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"node '{key}': {exc}")
+                continue
+            for referenced in referenced_nodes(prompt):
+                if referenced not in nodes:
+                    problems.append(
+                        f"node '{key}': the template references a non-existent "
+                        f"node '{referenced}'")
+        return {"ok": not problems, "problems": problems}
+
+
+@router.post("/flows/{flow_id}/runs")
+async def run_flow(flow_id: str, body: FlowRunIn):
+    async with session_scope() as db:
+        flow = await db.get(Flow, flow_id)
+        if not flow:
+            raise HTTPException(404, "flow does not exist")
+        flow_run = FlowRun(flow_id=flow.id, project_id=flow.project_id, status="pending",
+                           inputs=body.inputs, context={"isolate": body.isolate},
+                           started_at=utcnow())
+        db.add(flow_run)
+        _log(db, "flow_run.started", "flow_run", flow_run.id, {"flow": flow.name})
+        await db.flush()
+        row = _rows(flow_run)
+    supervisor.launch(row["id"])
+    return row
+
+
+@router.get("/flow-runs")
+async def list_flow_runs(flow_id: str | None = None, limit: int = 50):
+    async with session_scope() as db:
+        stmt = sa.select(FlowRun).order_by(FlowRun.created_at.desc()).limit(limit)
+        if flow_id:
+            stmt = stmt.where(FlowRun.flow_id == flow_id)
+        rows = (await db.execute(stmt)).scalars().all()
+        return [_rows(r) for r in rows]
+
+
+@router.get("/flow-runs/{flow_run_id}")
+async def get_flow_run(flow_run_id: str):
+    async with session_scope() as db:
+        flow_run = await db.get(FlowRun, flow_run_id)
+        if not flow_run:
+            raise HTTPException(404, "run does not exist")
+        nodes = (await db.execute(sa.select(NodeRun).where(NodeRun.flow_run_id == flow_run_id)
+                                  .order_by(NodeRun.created_at))).scalars().all()
+        flow = await db.get(Flow, flow_run.flow_id)
+        return {"flow_run": _rows(flow_run), "node_runs": [_rows(n) for n in nodes],
+                "flow": _rows(flow) if flow else None}
+
+
+@router.get("/flow-runs/{flow_run_id}/diff")
+async def flow_run_diff(flow_run_id: str):
+    async with session_scope() as db:
+        flow_run = await db.get(FlowRun, flow_run_id)
+        if not flow_run:
+            raise HTTPException(404, "run does not exist")
+        context = flow_run.context or {}
+        patch_path = context.get("diff_patch_path")
+        patch = ""
+        if patch_path and Path(patch_path).exists():
+            patch = Path(patch_path).read_text(encoding="utf-8", errors="replace")
+        return {"stat": context.get("diff_stat", ""), "patch": patch,
+                "worktree": context.get("worktree_path")}
+
+
+@router.post("/node-runs/{node_run_id}/approve")
+async def approve_node(node_run_id: str, body: DecisionIn):
+    async with session_scope() as db:
+        node_run = await db.get(NodeRun, node_run_id)
+        if not node_run:
+            raise HTTPException(404, "node does not exist")
+        approved = body.decision == "approved"
+        node_run.status = "succeeded" if approved else "failed"
+        node_run.finished_at = utcnow()
+        node_run.outputs = {**(node_run.outputs or {}), "structured": {
+            "decision": "approved" if approved else "rejected", "note": body.note}}
+        node_run.error = "" if approved else (body.note or "rejected by a human")
+        _log(db, f"node.{node_run.status}", "node_run", node_run.id, {"note": body.note})
+        await db.flush()
+        row = _rows(node_run)
+    await bus.publish(f"flow:{node_run.flow_run_id}",
+                      {"kind": "node.approved", "node": node_run.node_key})
+    return row
+
+
+@router.post("/node-runs/{node_run_id}/retry")
+async def retry_node(node_run_id: str):
+    async with session_scope() as db:
+        node_run = await db.get(NodeRun, node_run_id)
+        if not node_run:
+            raise HTTPException(404, "node does not exist")
+        node_run.status = "pending"
+        node_run.error = ""
+        node_run.finished_at = None
+        await db.flush()
+        flow_run_id = node_run.flow_run_id
+    supervisor.launch(flow_run_id)
+    return {"ok": True, "flow_run_id": flow_run_id}
+
+
+@router.post("/flow-runs/{flow_run_id}/merge")
+async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
+    async with session_scope() as db:
+        run = await db.get(FlowRun, flow_run_id)
+        if run is None:
+            raise HTTPException(404, "run does not exist")
+        ctx = run.context or {}
+        branch = ctx.get("worktree_branch")
+        base_root = ctx.get("base_root")
+        if not branch or branch == "(detached)" or not base_root:
+            raise HTTPException(400, "this run has no worktree to merge")
+        payload = body or MergeIn()
+        worktree_path = ctx.get("worktree_path")
+    message = payload.message or f"Orchestrator: flow {flow_run_id[:8]}"
+    committed = None
+    if worktree_path and Path(worktree_path).is_dir():
+        committed = await worktrees.commit_all(worktree_path, message)
+    try:
+        output = await worktrees.merge_branch(base_root, branch, message,
+                                              squash=payload.squash)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        _log(db, "flow_run.merged", "flow_run", flow_run_id,
+             {"branch": branch, "commit": committed})
+    return {"ok": True, "branch": branch, "repo": base_root, "commit": committed,
+            "output": output[:2000]}
+
+
+@router.post("/flow-runs/{flow_run_id}/cancel")
+async def cancel_flow_run(flow_run_id: str):
+    async with session_scope() as db:
+        flow_run = await db.get(FlowRun, flow_run_id)
+        if not flow_run:
+            raise HTTPException(404, "run does not exist")
+        flow_run.status = "cancelled"
+        flow_run.finished_at = utcnow()
+        running = (await db.execute(sa.select(Turn).join(
+            NodeRun, NodeRun.turn_id == Turn.id).where(
+            NodeRun.flow_run_id == flow_run_id,
+            Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
+        turn_ids = [t.id for t in running]
+    for turn_id in turn_ids:
+        with contextlib.suppress(Exception):
+            await runner.request_cancel(turn_id)
+    await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.cancelled"})
+    return {"ok": True, "cancelled_turns": len(turn_ids)}

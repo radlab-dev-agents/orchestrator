@@ -63,6 +63,13 @@ async function route() {
     await view(args, viewCtx);
   } catch (err) {
     console.error(err);
+    // 401 = the server wants APP_TOKEN. Settings has the form for it (it
+    // renders even without authorization) — send the user there instead of a
+    // dead-end error on every view.
+    if (err && err.status === 401 && name !== 'settings') {
+      location.hash = '#/settings';
+      return;
+    }
     viewCtx.view.innerHTML =
       `<div class="notice err">Failed to load the view: ${esc(err.message)}</div>`;
   }
@@ -73,9 +80,12 @@ async function bootFooter() {
     const info = await api.get('/api/system');
     const engines = await api.get('/api/system/engines');
     const ready = (engines.engines || []).filter((e) => e.installed).map((e) => e.name);
+    const dbLabel = info.is_sqlite ? 'sqlite' : 'postgres';
     document.getElementById('sysfoot').innerHTML =
-      `${esc(info.database)}<br>engines: ${esc(ready.join(', ') || 'none')}<br>` +
-      `concurrency limit: ${info.max_concurrent_turns}`;
+      `<div class="sys-status"><span class="live-dot ${ready.length ? 'ok' : ''}"></span>` +
+      `<span>${esc(ready.join(', ') || 'no engines')}</span>` +
+      `<span class="sys-slots mono">${info.max_concurrent_turns} slots</span></div>` +
+      `<div class="sys-db mono" title="${esc(info.database)}">${dbLabel} · ${esc(info.version || 'dev')}</div>`;
     if (info.auth_required && !localStorage.getItem('orch_token')) {
       toast('The app requires an API token — set it in Settings.', 'err');
     }

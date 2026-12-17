@@ -9,10 +9,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.api.routes import AgentIn, browse_dirs  # noqa: E402
-from app.engines.base import ParserState, TurnRequest  # noqa: E402
-from app.engines.claude import ClaudeEngine  # noqa: E402
-from app.engines.demo import DemoEngine  # noqa: E402
+from app.api.routes import AgentIn, browse_dirs
+from app.engines.base import ParserState, TurnRequest
+from app.engines.claude import ClaudeEngine
+from app.engines.demo import DemoEngine
 
 
 # --- directory browser ------------------------------------------------------
@@ -67,13 +67,14 @@ def test_agent_accepts_zero_max_turns():
 
 
 def test_agent_rejects_negative_max_turns():
-    with pytest.raises(Exception):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
         AgentIn(name="Bad", max_turns=-1)
 
 
 def _req(**kwargs) -> TurnRequest:
-    base = dict(turn_id="t1", prompt="task", user_prompt="task", cwd="/tmp",
-                permission_preset="safe-edit")
+    base = {"turn_id": "t1", "prompt": "task", "user_prompt": "task", "cwd": "/tmp",
+            "permission_preset": "safe-edit"}
     base.update(kwargs)
     return TurnRequest(**base)
 

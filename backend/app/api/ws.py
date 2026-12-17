@@ -6,7 +6,7 @@ so a page refresh never loses a chunk of the transcript.
 """
 import asyncio
 import contextlib
-import json
+import hmac
 
 import sqlalchemy as sa
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -23,7 +23,7 @@ def _authorized(ws: WebSocket) -> bool:
     if not settings.auth_token:
         return True
     token = ws.query_params.get("token") or ws.headers.get("x-app-token", "")
-    return token == settings.auth_token
+    return hmac.compare_digest(token, settings.auth_token)
 
 
 async def _pump(ws: WebSocket, topic: str, initial: dict | None = None) -> None:
@@ -35,7 +35,7 @@ async def _pump(ws: WebSocket, topic: str, initial: dict | None = None) -> None:
             while True:
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=25)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     await ws.send_json({"kind": "ping"})   # keep-alive for proxies
                     continue
                 await ws.send_json(message)

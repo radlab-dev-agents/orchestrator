@@ -1,19 +1,33 @@
 import { api, setToken, token } from '../api.js';
-import { esc, toast, modal, fmtTime, confirmAction } from '../ui.js';
+import { esc, icon, toast, modal, fmtTime, confirmAction } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 
 const APPEARANCE = [
-  ['auto', '🖥️', 'Auto', 'Follow the system'],
-  ['light', '☀️', 'Light', 'Bright surfaces'],
-  ['dark', '🌙', 'Dark', 'Easy on the eyes'],
+  ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
+  ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
+  ['dark', icon('moon', 16), 'Dark', 'Easy on the eyes'],
 ];
 
 export async function settingsView(_args, ctx) {
   ctx.setChrome('Settings', '<button class="btn" id="refresh">Refresh</button>');
-  const [info, engines, projects, audit] = await Promise.all([
-    api.get('/api/system'), api.get('/api/system/engines'),
-    api.get('/api/projects'), api.get('/api/system/audit?limit=40'),
-  ]);
+  const refreshBtn = document.getElementById('refresh');
+  if (refreshBtn) refreshBtn.onclick = () => settingsView([], ctx);
+
+  let fetched;
+  try {
+    fetched = await Promise.all([
+      api.get('/api/system'), api.get('/api/system/engines'),
+      api.get('/api/projects'), api.get('/api/system/audit?limit=40'),
+    ]);
+  } catch (err) {
+    // The server demands APP_TOKEN and this browser has none (or a stale one).
+    // Show ONLY the token form — everything else needs the authorized calls
+    // that just failed. Without this the view used to die with
+    // "set the token in Settings" while Settings itself could not render.
+    if (err && err.status === 401) { tokenGate(ctx); return; }
+    throw err;
+  }
+  const [info, engines, projects, audit] = fetched;
   const mode = themeMode();
 
   ctx.view.innerHTML = `
@@ -127,10 +141,12 @@ export async function settingsView(_args, ctx) {
   document.getElementById('save-token').onclick = () => {
     setToken(document.getElementById('token').value.trim());
     toast('Token saved', 'ok');
+    settingsView([], ctx);        // reload — the data calls should pass now
   };
   document.getElementById('clear-token').onclick = () => {
     setToken('');
     toast('Token removed');
+    settingsView([], ctx);
   };
   document.getElementById('add-project').onclick = () => {
     modal({
@@ -162,4 +178,42 @@ export async function settingsView(_args, ctx) {
       settingsView([], ctx);
     };
   });
+}
+
+// Shown when the API answers 401: renders ONLY the token form (no /api calls),
+// so there is always somewhere to paste the APP_TOKEN — even on the very first
+// visit. The value lives in .env as APP_TOKEN=… (init.sh or the startup
+// enforcement writes it there when APP_HOST points outside loopback).
+function tokenGate(ctx) {
+  ctx.setChrome('Settings');
+  ctx.view.innerHTML = `
+    <div class="card" style="max-width:560px">
+      <b>API token required</b>
+      <p class="tiny faint" style="margin:8px 0">
+        The server was started with <span class="mono">APP_TOKEN</span> set, so every API
+        call needs it. The value is in <span class="mono">.env</span> in the project root
+        (the startup log also prints it when it had to generate one).
+        Paste it below — it is stored only in this browser (localStorage).
+      </p>
+      <div class="row">
+        <input type="password" id="token" placeholder="APP_TOKEN value" value="${esc(token())}">
+        <button class="btn primary" id="save-token">Save</button>
+        <button class="btn ghost" id="clear-token">Clear</button>
+      </div>
+      <p class="tiny faint" style="margin-top:10px">
+        Running only on localhost? Set <span class="mono">APP_HOST=127.0.0.1</span> and clear
+        <span class="mono">APP_TOKEN</span> in <span class="mono">.env</span>, then restart —
+        no token is needed on loopback.
+      </p>
+    </div>`;
+  document.getElementById('save-token').onclick = () => {
+    setToken(document.getElementById('token').value.trim());
+    toast('Token saved', 'ok');
+    settingsView([], ctx);        // retry with the new token
+  };
+  document.getElementById('clear-token').onclick = () => {
+    setToken('');
+    settingsView([], ctx);
+  };
+  document.getElementById('token').focus();
 }

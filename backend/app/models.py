@@ -318,6 +318,28 @@ class Runner(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
 
+class Trigger(Base, TimestampMixin):
+    """Starts a flow run on a schedule (cron) or from an outside event (webhook).
+
+    The webhook secret is shown once at creation time; the database keeps only
+    its hash (same pattern as the remote machines).
+    """
+    __tablename__ = "triggers"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    flow_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("flows.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(sa.String(16))                  # cron | webhook
+    name: Mapped[str] = mapped_column(sa.String(120), default="")
+    schedule: Mapped[str] = mapped_column(sa.String(120), default="")  # cron expression
+    secret_hash: Mapped[str] = mapped_column(sa.String(128), default="")
+    secret_hint: Mapped[str] = mapped_column(sa.String(12), default="")
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+    inputs: Mapped[dict] = mapped_column(JSONType, default=dict)      # merged into the run
+    last_fired_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True)
+    last_flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+
+
 class ApprovalRule(Base):
     """"Remember for this session" — automatic answers for calls to a given tool."""
     __tablename__ = "approval_rules"
