@@ -1,0 +1,389 @@
+import { api } from '../api.js';
+import { esc, modal, toast, confirmAction, emptyState } from '../ui.js';
+
+// Single characters only (no ZWJ sequences) — such emoji render everywhere,
+// including older systems and browsers without a profession-family emoji font.
+const EMOJIS = [
+  '🤖', '🛠️', '🧠', '💻', '👷', '🕵️', '🔬', '🏫', '📐', '🧩',
+  '📚', '📝', '🔍', '🔎', '🧪', '⚙️', '🔧', '🔨', '🪛', '🧰',
+  '🚀', '🛰️', '⚡', '🔥', '💡', '🎯', '🏗️', '🧱', '🗂️', '📦',
+  '🧭', '🗺️', '📊', '📈', '💰', '⏱️', '📅', '✅', '⚠️', '🛡️',
+  '🔐', '🔑', '🌐', '☁️', '🗄️', '🐳', '🐍', '🐙', '🦀', '🧬',
+  '🎨', '🖌️', '🎬', '🎧', '📷', '✍️', '📖', '🗣️', '👀', '🫡',
+  '⚖️', '🛰️', '🦉', '🐝', '🦊', '🐺', '🐧', '🦄', '🌈', '⭐',
+];
+
+const PRESets = {
+  readonly: { label: 'Read only', desc: 'The agent reads the repo, it does not change files.' },
+  'safe-edit': { label: 'Edit in directory', desc: 'Writes inside the workspace, commands from an allowlist.' },
+  network: { label: 'Edit + network', desc: 'As above, plus network access (npm install etc.).' },
+  autonomous: { label: 'No questions ⚠️', desc: 'No permission sandbox. Requires ALLOW_YOLO=1 in .env.' },
+};
+
+export async function agentsView(_args, ctx) {
+  ctx.setChrome('Agents', `<button class="btn primary" id="new-agent">+ New agent</button>`);
+  const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
+    api.get('/api/agents'), api.get('/api/projects'), api.get('/api/system/engines'),
+    api.get('/api/env-sets'), api.get('/api/runners'),
+  ]);
+  if (ctx.stale) return;
+  const engines = {};
+  (engineInfo.engines || []).forEach((e) => { engines[e.name] = e; });
+
+  const cards = agents.filter((a) => !a.is_archived).map((agent) => {
+    const engine = engines[agent.engine] || {};
+    const ready = engine.installed;
+    const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
+    return `<div class="card" data-agent="${agent.id}">
+      <div class="row">
+        <div style="font-size:22px">${esc(agent.emoji || '🤖')}</div>
+        <div class="flex1">
+          <b>${esc(agent.name)}</b>
+          <div class="tiny faint">${esc(agent.slug)}</div>
+        </div>
+        ${ready ? '' : '<span class="badge err dot">no CLI</span>'}
+      </div>
+      <p class="muted" style="font-size:12.5px;min-height:34px;margin:8px 0">
+        ${esc(agent.description || 'no description')}
+      </p>
+      <div class="row wrap" style="margin-bottom:10px">
+        <span class="badge accent">${esc(engine.label || agent.engine)}</span>
+        ${agent.model ? `<span class="badge">${esc(agent.model)}</span>` : ''}
+        <span class="badge">${esc(preset.label)}</span>
+        ${agent.runner_id
+          ? `<span class="badge ${(runners.find((r) => r.id === agent.runner_id) || {}).online ? 'ok' : 'warn'} dot">🖥️ ${esc((runners.find((r) => r.id === agent.runner_id) || {}).name || 'remote')}</span>`
+          : ''}
+        ${(agent.env_sets || []).length
+          ? `<span class="badge ok" title="${esc((agent.env_sets || []).map((e) => e.name).join(', '))}">🔐 ${(agent.env_sets || []).length} env</span>`
+          : ''}
+        <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'chat' : 'chats'}</span>
+      </div>
+      <div class="row wrap">
+        <button class="btn small primary" data-act="chat">Open chat</button>
+        <button class="btn small" data-act="edit">Edit</button>
+        <button class="btn small" data-act="test">Test</button>
+        <button class="btn small danger right" data-act="archive">Archive</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  ctx.view.innerHTML = `
+    <div class="notice" style="margin-bottom:14px">
+      An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
+      Every chat and every flow run creates its own session inside that agent.
+    </div>
+    ${agents.filter((a) => !a.is_archived).length
+      ? `<div class="grid">${cards}</div>`
+      : emptyState('No agents yet', 'Create your first agent — e.g. "Implementer" on the demo engine, to try the app without tokens.')}
+    ${agents.some((a) => a.is_archived)
+      ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Archived (${agents.filter((a) => a.is_archived).length})</h3>
+         <div class="row wrap">${agents.filter((a) => a.is_archived)
+            .map((a) => `<span class="chip">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
+      : ''}
+  `;
+
+  document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
+
+  ctx.view.querySelectorAll('[data-agent]').forEach((card) => {
+    const agent = agents.find((a) => a.id === card.dataset.agent);
+    card.querySelector('[data-act="edit"]').onclick = () => openAgentForm(agent, projects, engines, ctx, envSets, runners);
+    card.querySelector('[data-act="archive"]').onclick = async () => {
+      if (!await confirmAction(`Archive agent "${agent.name}"?`, 'Archive')) return;
+      await api.del(`/api/agents/${agent.id}`);
+      toast('Agent archived', 'ok');
+      agentsView(_args, ctx);
+    };
+    card.querySelector('[data-act="chat"]').onclick = async () => {
+      const session = await api.post('/api/sessions', { agent_id: agent.id, title: 'New chat' });
+      ctx.navigate(`#/chat/${session.id}`);
+    };
+    card.querySelector('[data-act="test"]').onclick = async () => {
+      const res = await api.post(`/api/agents/${agent.id}/smoke`);
+      toast('Test started — opening the chat', 'ok');
+      ctx.navigate(`#/chat/${res.session_id}`);
+    };
+  });
+}
+
+export function openAgentForm(agent, projects, engines, ctx, envSets = [], runners = []) {
+  const isNew = !agent;
+  const a = agent || {
+    name: '', description: '', emoji: '🤖', engine: 'claude', model: '', system_prompt: '',
+    skill_prompt: '', project_id: projects[0]?.id || null, working_dir: '',
+    permission_preset: 'safe-edit', isolate_worktree: true, max_turns: 40,
+    max_budget_usd: null, turn_timeout_s: 1800, concurrency_limit: 1, engine_opts: {},
+    env_sets: [], runner_id: null,
+  };
+  const attached = new Set((a.env_sets || []).map((e) => e.id));
+  const engineOptions = Object.entries(engines).map(([name, info]) =>
+    `<option value="${name}" ${a.engine === name ? 'selected' : ''}>${esc(info.label)}${info.installed ? '' : ' (not installed)'}</option>`
+  ).join('');
+
+  const body = `<div class="two">
+      <label class="field"><span class="lbl">Name</span>
+        <input type="text" id="f-name" value="${esc(a.name)}" placeholder="np. Implementer">
+      </label>
+      <label class="field"><span class="lbl">Emoji</span>
+        <div class="row" style="gap:6px">
+          <input type="text" id="f-emoji" value="${esc(a.emoji)}" maxlength="4" style="flex:1">
+          <button type="button" class="btn small ghost" id="emoji-open" title="Pick from the list">📋</button>
+        </div>
+        <div class="emoji-panel" id="emoji-panel" hidden>
+          ${EMOJIS.map((e) => `<button type="button" class="emoji" data-emoji="${e}">${e}</button>`).join('')}
+        </div>
+      </label>
+    </div>
+    <label class="field"><span class="lbl">Description</span>
+      <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
+    </label>
+    <div class="three">
+      <label class="field"><span class="lbl">Silnik</span>
+        <select id="f-engine">${engineOptions}</select>
+      </label>
+      <label class="field"><span class="lbl">Model (optional)</span>
+        <input type="text" id="f-model" value="${esc(a.model)}" placeholder="CLI default">
+      </label>
+      <label class="field"><span class="lbl">Project</span>
+        <select id="f-project">
+          <option value="">— none (directory only) —</option>
+          ${projects.map((p) => `<option value="${p.id}" ${a.project_id === p.id ? 'selected' : ''}>${esc(p.name)}${p.is_git ? '' : ' (not a git repo)'}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    <label class="field"><span class="lbl">Working directory</span>
+      <div class="row" style="gap:6px">
+        <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" style="flex:1">
+        <button type="button" class="btn small ghost" id="cwd-open" title="Browse directories">📁 Choose…</button>
+      </div>
+      <span class="hint">Absolute path. When a project is selected it may stay empty.</span>
+      <div class="dir-picker" id="dir-picker" hidden>
+        <div class="row" style="gap:6px;align-items:center">
+          <button type="button" class="btn small ghost" id="dir-up" title="Parent directory">↑</button>
+          <input type="text" id="dir-path" class="mono" style="flex:1;font-size:12px" placeholder="/">
+          <button type="button" class="btn small ghost" id="dir-go">Go</button>
+          <button type="button" class="btn small ghost" id="dir-hidden" title="Show hidden directories">👁</button>
+        </div>
+        <div class="dir-shortcuts" id="dir-shortcuts"></div>
+        <div class="dir-list" id="dir-list"></div>
+        <div class="row" style="gap:6px;margin-top:6px">
+          <button type="button" class="btn small primary" id="dir-pick">Use this directory</button>
+          <span class="tiny faint flex1" id="dir-status"></span>
+        </div>
+      </div>
+    </label>
+    <label class="field"><span class="lbl">Permissions</span>
+      <div class="presets" id="f-presets">
+        ${Object.entries(PRESets).map(([key, p]) => `
+          <label class="preset ${a.permission_preset === key ? 'sel' : ''}" data-preset="${key}">
+            <input type="radio" name="preset" value="${key}" ${a.permission_preset === key ? 'checked' : ''}>
+            <div><b>${esc(p.label)}</b><small>${esc(p.desc)}</small></div>
+          </label>`).join('')}
+      </div>
+    </label>
+    <label class="field"><span class="lbl">System prompt (rola)</span>
+      <textarea id="f-system" style="min-height:110px">${esc(a.system_prompt)}</textarea>
+      <span class="hint">Prepended to every call, before the task itself.</span>
+    </label>
+    <label class="field"><span class="lbl">Extra context (optional)</span>
+      <textarea id="f-skill" style="min-height:70px">${esc(a.skill_prompt)}</textarea>
+    </label>
+    <div class="three">
+      <label class="field"><span class="lbl">Max tur</span>
+        <input type="number" id="f-maxturns" value="${a.max_turns || 40}" min="1" max="10000"
+               ${a.max_turns === 0 ? 'disabled' : ''}>
+        <label class="tiny" style="display:flex;gap:6px;align-items:center;margin-top:6px">
+          <input type="checkbox" id="f-unlimited" ${a.max_turns === 0 ? 'checked' : ''} style="width:auto">
+          <span>unlimited</span>
+        </label>
+      </label>
+      <label class="field"><span class="lbl">USD budget (0 = none)</span>
+        <input type="number" id="f-budget" value="${a.max_budget_usd ?? ''}" step="0.5" min="0">
+      </label>
+      <label class="field"><span class="lbl">Turn timeout (s)</span>
+        <input type="number" id="f-timeout" value="${a.turn_timeout_s}" min="30">
+      </label>
+    </div>
+    <label class="field" style="display:flex;gap:9px;align-items:flex-start">
+      <input type="checkbox" id="f-bridge" ${a.approval_bridge ? 'checked' : ''} style="width:auto;margin-top:3px">
+      <span>Ask me before every new command <span class="tiny faint">(MCP bridge, Claude Code only)</span>
+        <span class="hint" style="display:block">When the agent wants a tool outside the allowlist, an
+          "Allow / Deny" card appears in the chat. Without this the CLI follows the permission preset.</span></span>
+    </label>
+    <label class="field" style="display:flex;gap:9px;align-items:center">
+      <input type="checkbox" id="f-isolate" ${a.isolate_worktree ? 'checked' : ''} style="width:auto">
+      <span>Isolate the work in a git worktree (recommended)</span>
+    </label>
+    <label class="field"><span class="lbl">Where this agent should run</span>
+      <select id="f-runner">
+        <option value="" ${a.runner_id ? '' : 'selected'}>This machine (local)</option>
+        ${runners.filter((r) => r.status !== 'revoked').map((r) =>
+          `<option value="${r.id}" ${a.runner_id === r.id ? 'selected' : ''}>🖥️ ${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+      </select>
+      <span class="hint">A remote machine requires <span class="mono">run-worker.sh</span> to be running
+        (Machines tab). A flow works regardless of where each agent lives — you can
+        mix agents from different computers in one graph.</span>
+    </label>
+    <div class="field">
+      <span class="lbl">Environment variables (library)</span>
+      ${envSets.length ? `<div class="env-pick">
+        ${envSets.map((set) => `<label class="env-opt ${attached.has(set.id) ? 'sel' : ''}">
+          <input type="checkbox" value="${set.id}" ${attached.has(set.id) ? 'checked' : ''} style="width:auto">
+          <span><b>${esc(set.name)}</b>
+            <small class="dim">${set.vars.length} vars · ${esc((set.vars || []).map((v) => v.key).join(', ') || 'empty')}</small></span>
+        </label>`).join('')}
+      </div>` : '<p class="hint">You have no sets yet. Create them in the <a href="#/envs">Environments</a> tab.</p>'}
+      <span class="hint">The selected sets are exported into the process on every run.</span>
+    </div>`;
+
+  modal({
+    title: isNew ? 'New agent' : `Edit: ${a.name}`,
+    body,
+    wide: true,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: isNew ? 'Create agent' : 'Save',
+        kind: 'primary',
+        onClick: async (overlay) => {
+          const payload = {
+            name: overlay.querySelector('#f-name').value.trim(),
+            emoji: overlay.querySelector('#f-emoji').value.trim() || '🤖',
+            description: overlay.querySelector('#f-desc').value.trim(),
+            engine: overlay.querySelector('#f-engine').value,
+            model: overlay.querySelector('#f-model').value.trim(),
+            project_id: overlay.querySelector('#f-project').value || null,
+            working_dir: overlay.querySelector('#f-cwd').value.trim(),
+            permission_preset: overlay.querySelector('input[name="preset"]:checked').value,
+            system_prompt: overlay.querySelector('#f-system').value,
+            skill_prompt: overlay.querySelector('#f-skill').value,
+            max_turns: overlay.querySelector('#f-unlimited').checked
+              ? 0 : (Number(overlay.querySelector('#f-maxturns').value) || 40),
+            max_budget_usd: Number(overlay.querySelector('#f-budget').value) || null,
+            turn_timeout_s: Number(overlay.querySelector('#f-timeout').value) || 1800,
+            isolate_worktree: overlay.querySelector('#f-isolate').checked,
+            approval_bridge: overlay.querySelector('#f-bridge').checked,
+            concurrency_limit: a.concurrency_limit || 1,
+            engine_opts: a.engine_opts || {},
+            env_set_ids: [...overlay.querySelectorAll('.env-opt input:checked')]
+              .map((input) => input.value),
+            runner_id: overlay.querySelector('#f-runner').value || null,
+          };
+          if (!payload.name) throw new Error('Name is required');
+          if (isNew) await api.post('/api/agents', payload);
+          else await api.patch(`/api/agents/${a.id}`, payload);
+          toast(isNew ? 'Agent utworzony' : 'Zapisano', 'ok');
+          agentsView([], ctx);
+        },
+      },
+    ],
+    onMount: (overlay) => {
+      // --- emoji: the picker panel ---
+      const emojiPanel = overlay.querySelector('#emoji-panel');
+      const emojiInput = overlay.querySelector('#f-emoji');
+      overlay.querySelector('#emoji-open').onclick = () => {
+        emojiPanel.hidden = !emojiPanel.hidden;
+        if (!emojiPanel.hidden) emojiPanel.scrollIntoView({ block: 'nearest' });
+      };
+      emojiPanel.querySelectorAll('[data-emoji]').forEach((btn) => {
+        btn.onclick = () => {
+          emojiInput.value = btn.dataset.emoji;
+          emojiPanel.hidden = true;
+          emojiPanel.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
+          btn.classList.add('sel');
+        };
+      });
+      emojiPanel.querySelectorAll('[data-emoji]').forEach((btn) => {
+        if (btn.dataset.emoji === emojiInput.value.trim()) btn.classList.add('sel');
+      });
+
+      // --- working directory: the browser ---
+      const picker = overlay.querySelector('#dir-picker');
+      const cwdInput = overlay.querySelector('#f-cwd');
+      const listEl = overlay.querySelector('#dir-list');
+      const pathEl = overlay.querySelector('#dir-path');
+      const statusEl = overlay.querySelector('#dir-status');
+      const shortcutsEl = overlay.querySelector('#dir-shortcuts');
+      let current = '';
+      let showHidden = false;
+
+      const load = async (path) => {
+        listEl.innerHTML = '<p class="hint" style="padding:8px">loading…</p>';
+        try {
+          const data = await api.get(`/api/fs/browse?path=${encodeURIComponent(path || '')}`
+            + `&show_hidden=${showHidden ? 'true' : 'false'}`);
+          current = data.path;
+          pathEl.value = data.path;
+          shortcutsEl.innerHTML = data.shortcuts.map((sc) =>
+            `<button type="button" class="chip" data-goto="${esc(sc.path)}">${esc(sc.label)}</button>`).join('');
+          shortcutsEl.querySelectorAll('[data-goto]').forEach((chip) => {
+            chip.onclick = () => load(chip.dataset.goto);
+          });
+          listEl.innerHTML = data.entries.length
+            ? data.entries.map((entry) => `<div class="dir-row" data-dir="${esc(entry.path)}">
+                <span>${entry.is_git ? '📦' : '📁'}</span>
+                <span class="flex1 mono">${esc(entry.name)}</span>
+                ${entry.is_git ? '<span class="badge ok dot tiny">git</span>' : ''}
+              </div>`).join('')
+            : '<p class="hint" style="padding:8px">no subdirectories</p>';
+          listEl.querySelectorAll('[data-dir]').forEach((row) => {
+            row.onclick = () => load(row.dataset.dir);
+            row.ondblclick = () => { cwdInput.value = row.dataset.dir; picker.hidden = true; };
+          });
+          overlay.querySelector('#dir-up').disabled = !data.parent;
+          overlay.querySelector('#dir-up').onclick = () => data.parent && load(data.parent);
+          statusEl.textContent = [data.is_git ? 'git repository' : 'no git (worktree isolation will not work)',
+            data.writable ? 'writable' : 'not writable'].join(' · ');
+          statusEl.className = `tiny flex1 ${data.is_git && data.writable ? 'faint' : 'warn'}`;
+        } catch (err) {
+          listEl.innerHTML = `<p class="notice err" style="margin:8px">${esc(err.message || 'failed to load')}</p>`;
+        }
+      };
+
+      overlay.querySelector('#cwd-open').onclick = () => {
+        picker.hidden = !picker.hidden;
+        if (!picker.hidden) load(cwdInput.value.trim() || a.working_dir || '');
+      };
+      overlay.querySelector('#dir-pick').onclick = () => {
+        cwdInput.value = current;
+        picker.hidden = true;
+        toast('Working directory set', 'ok');
+      };
+      overlay.querySelector('#dir-go').onclick = () => load(pathEl.value.trim());
+      pathEl.onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); load(pathEl.value.trim()); } };
+      overlay.querySelector('#dir-hidden').onclick = (event) => {
+        showHidden = !showHidden;
+        event.target.classList.toggle('on', showHidden);
+        load(current);
+      };
+
+      // --- max turns: unlimited ---
+      const unlimited = overlay.querySelector('#f-unlimited');
+      const maxTurns = overlay.querySelector('#f-maxturns');
+      unlimited.onchange = () => {
+        maxTurns.disabled = unlimited.checked;
+        if (unlimited.checked) {
+          maxTurns.dataset.prev = maxTurns.value;
+          maxTurns.value = '';
+          maxTurns.placeholder = '∞';
+        } else {
+          maxTurns.value = maxTurns.dataset.prev || 40;
+          maxTurns.placeholder = '';
+        }
+      };
+
+      overlay.querySelectorAll('.env-opt').forEach((opt) => {
+        opt.addEventListener('click', () => {
+          const box = opt.querySelector('input');
+          setTimeout(() => opt.classList.toggle('sel', box.checked), 0);
+        });
+      });
+      overlay.querySelectorAll('.preset').forEach((preset) => {
+        preset.addEventListener('click', () => {
+          overlay.querySelectorAll('.preset').forEach((p) => p.classList.remove('sel'));
+          preset.classList.add('sel');
+          preset.querySelector('input').checked = true;
+        });
+      });
+    },
+  });
+}

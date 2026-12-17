@@ -1,0 +1,540 @@
+import { api, openSocket as connectSocket } from '../api.js';
+import { esc, h, md, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
+         emptyState, confirmAction } from '../ui.js';
+
+const ACTIVE = ['queued', 'running', 'waiting_approval'];
+
+export async function chatView(args, ctx) {
+  const sessionId = args[0] || null;
+  ctx.setChrome('Chats', `<button class="btn primary" id="new-session">+ New chat</button>`);
+  ctx.flush(true);
+
+  const origin = localStorage.getItem('orch_chat_origin') || 'chat';
+  const [agents, sessions] = await Promise.all([
+    api.get('/api/agents'), api.get(`/api/sessions?origin=${origin}`)]);
+  if (ctx.stale) return;
+  const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
+
+  ctx.view.innerHTML = `<div class="chat">
+    <div class="chat-list" id="chat-list"></div>
+    <div class="chat-pane" id="chat-pane"></div>
+  </div>`;
+
+  const listEl = ctx.view.querySelector('#chat-list');
+  const paneEl = ctx.view.querySelector('#chat-pane');
+
+  const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
+  listEl.innerHTML = `<div class="tabs">${tab('chat', 'Chats')}${tab('flow', 'Flow sessions')}${tab('all', 'All')}</div>` +
+    (sessions.length ? sessions.map((s) => {
+    const agent = agentsById[s.agent_id] || {};
+    return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}">
+      <b>${esc(agent.emoji || '💬')} ${esc(s.title || 'Chat')}</b>
+      <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
+    </div>`;
+  }).join('') : `<div class="empty tiny" style="padding:20px">no chats</div>`);
+
+  listEl.querySelectorAll('[data-origin]').forEach((btn) => {
+    btn.onclick = () => {
+      localStorage.setItem('orch_chat_origin', btn.dataset.origin);
+      chatView(args, ctx);
+    };
+  });
+  listEl.querySelectorAll('[data-session]').forEach((item) => {
+    item.onclick = () => ctx.navigate(`#/chat/${item.dataset.session}`);
+  });
+
+  document.getElementById('new-session').onclick = () => newSessionModal(agents, ctx);
+
+  if (!sessionId) {
+    paneEl.innerHTML = emptyState('Pick a chat', 'Or create a new one with the button in the top right corner.');
+    return;
+  }
+
+  const approvals = new Map();      // turn_id -> [wnioski]
+  const state = {
+    sessionId, session: null, agent: null, turns: [], events: new Map(),
+    sockets: new Map(), pendingRender: new Set(), approvals: new Map(),
+  };
+
+  async function load({ keepScroll = false } = {}) {
+    const data = await api.get(`/api/sessions/${sessionId}`);
+    if (ctx.stale) return;
+    await loadApprovals();
+    if (ctx.stale) return;
+    state.session = data.session;
+    state.agent = data.agent || {};
+    state.turns = data.turns || [];
+    renderPane({ keepScroll });
+  }
+
+  function renderPane({ keepScroll = false } = {}) {
+    const scrollTop = paneEl.querySelector('.transcript')?.scrollTop || 0;
+    const nearBottom = isNearBottom();
+    const agent = state.agent;
+    const session = state.session;
+
+    paneEl.innerHTML = `
+      <div class="chat-head">
+        <div style="font-size:18px">${esc(agent.emoji || '🤖')}</div>
+        <div class="flex1">
+          <b style="font-size:13px">${esc(session.title || 'Chat')}</b>
+          <div class="tiny faint">
+            ${esc(agent.name || '')} · ${esc(agent.engine || '')}${agent.model ? ` / ${esc(agent.model)}` : ''}
+            · ${esc(agent.permission_preset || '')}
+            ${session.isolate_worktree ? ' · worktree' : ' · shared directory'}
+            ${session.engine_session_id ? ` · session: <span class="mono">${esc(session.engine_session_id.slice(0, 8))}</span>` : ''}
+          </div>
+        </div>
+        <div class="right row">
+          <span class="badge">${money(session.total_cost_usd)}</span>
+          <button class="btn small danger" id="del-session">Delete</button>
+        </div>
+      </div>
+      <div class="transcript" id="transcript"></div>
+      <div class="composer">
+        <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
+        <div class="row">
+          <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
+          <div class="right row">
+            <button class="btn small ghost" id="btn-queue-test">Sample task</button>
+            <button class="btn primary small" id="btn-send">Send ↵</button>
+          </div>
+        </div>
+      </div>`;
+
+    const transcript = paneEl.querySelector('#transcript');
+    if (!state.turns.length) {
+      transcript.innerHTML = emptyState('Empty chat', 'Write the first task. The agent works in the project directory (an isolated worktree when enabled).');
+    } else {
+      transcript.innerHTML = state.turns.map((turn) => turnShell(turn)).join('');
+      state.turns.forEach((turn) => {
+        const el = transcript.querySelector(`[data-turn="${turn.id}"]`);
+        const cached = state.events.get(turn.id);
+        if (cached) renderTurnBody(el, turn);
+        else loadTurnEvents(turn, el);
+      });
+      if (nearBottom || !keepScroll) transcript.scrollTop = transcript.scrollHeight;
+      else transcript.scrollTop = scrollTop;
+    }
+
+    bind();
+    state.turns.filter((t) => ACTIVE.includes(t.status)).forEach((t) => openSocket(t));
+  }
+
+  function isNearBottom() {
+    const transcript = paneEl.querySelector('#transcript');
+    if (!transcript) return true;
+    return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 120;
+  }
+
+  function turnShell(turn) {
+    return `<div data-turn="${turn.id}"></div>`;
+  }
+
+  async function loadTurnEvents(turn, el) {
+    try {
+      const events = await api.get(`/api/turns/${turn.id}/events`);
+      if (ctx.stale) return;
+      state.events.set(turn.id, events.map((e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
+      renderTurnBody(el, turn);
+    } catch (err) {
+      el.innerHTML = `<div class="notice err">Failed to load the events: ${esc(err.message)}</div>`;
+    }
+  }
+
+  async function loadApprovals() {
+    try {
+      const rows = await api.get('/api/approvals?limit=60');
+      state.approvals.clear();
+      rows.filter((row) => row.status === 'pending' ||
+        (row.decided_at && Date.now() - new Date(row.decided_at).getTime() < 120000))
+        .forEach((row) => {
+          const list = state.approvals.get(row.turn_id) || [];
+          list.push(row);
+          state.approvals.set(row.turn_id, list);
+        });
+    } catch (err) {
+      console.error('[chat] failed to load approvals', err);
+    }
+  }
+
+  function approvalsHtml(turn) {
+    const rows = (state.approvals.get(turn.id) || []).filter((r) => r.turn_id === turn.id);
+    if (!rows.length) return '';
+    return rows.map((row) => {
+      const input = row.tool_input ? JSON.stringify(row.tool_input, null, 2) : '';
+      const pending = row.status === 'pending';
+      const badge = row.status === 'approved'
+        ? '<span class="badge ok dot">zatwierdzone</span>'
+        : row.status === 'denied' ? '<span class="badge err dot">denied</span>'
+          : '<span class="badge warn dot">waiting for approval</span>';
+      return `<div class="approval-card ${pending ? 'pending' : ''}">
+        <div class="row wrap" style="gap:8px">
+          <b>✋ The agent asks for approval</b>
+          <span class="chip mono">${esc(row.tool_name)}</span>
+          ${badge}
+        </div>
+        ${row.note ? `<p class="tiny faint" style="margin:6px 0 0">${esc(row.note)}</p>` : ''}
+        <details style="margin-top:6px"><summary class="tiny faint">argumenty</summary>
+          <pre class="tools-body" style="margin-top:6px">${esc(input)}</pre></details>
+        ${pending ? `<div class="row wrap" style="gap:8px;margin-top:9px">
+          <button class="btn small primary" data-approve="${row.id}">Allow</button>
+          <button class="btn small danger" data-deny="${row.id}">Deny</button>
+          <label class="tiny faint row" style="gap:6px;align-items:center">
+            <input type="checkbox" data-remember="${row.id}" style="width:auto">
+            remember for this session
+          </label>
+        </div>` : ''}
+      </div>`;
+    }).join('');
+  }
+
+  function renderTurnBody(el, turn) {
+    if (!el) return;
+    const events = state.events.get(turn.id) || [];
+    const transcript = paneEl.querySelector('#transcript');
+    const stick = isNearBottom();
+    el.innerHTML = turnHtml(turn, events);
+    if (stick && transcript) transcript.scrollTop = transcript.scrollHeight;
+  }
+
+  function turnHtml(turn, events) {
+    const deltas = events.filter((e) => e.type === 'message.delta');
+    const messages = events.filter((e) => e.type === 'message');
+    const text = deltas.length
+      ? deltas.map((e) => e.payload?.text || '').join('')
+      : messages.map((e) => e.payload?.text || '').join('\n\n');
+    const thoughts = events.filter((e) => e.type === 'reasoning')
+      .map((e) => (e.payload?.text || '').trim()).filter(Boolean);
+    const tools = [];
+    const byCall = {};
+    const changes = [];
+    const notices = [];
+    for (const event of events) {
+      const payload = event.payload || {};
+      if (event.type === 'tool.call') {
+        const card = { tool: payload.tool || 'tool', input: payload.input, result: null, isError: false };
+        tools.push(card);
+        if (payload.call_id) byCall[payload.call_id] = card;
+      } else if (event.type === 'tool.result') {
+        const card = byCall[payload.call_id];
+        if (card) { card.result = payload.text; card.isError = payload.is_error; }
+        else tools.push({ tool: 'wynik', input: null, result: payload.text, isError: payload.is_error });
+      } else if (event.type === 'file.change') {
+        changes.push(payload);
+      } else if (event.type === 'error') {
+        notices.push({ kind: 'err', message: payload.message || payload.subtype || 'error' });
+      } else if (event.type === 'info' && payload.level === 'warning') {
+        notices.push({ kind: 'warn', message: payload.message });
+      } else if (event.type === 'turn.failed') {
+        notices.push({ kind: 'err', message: payload.message || 'the turn failed' });
+      }
+    }
+
+    const isActive = ACTIVE.includes(turn.status);
+    const isStreaming = isActive && !deltas.length && !text;
+    const lastEvent = events[events.length - 1];
+    const thinkingNow = isActive && !!lastEvent && lastEvent.type === 'reasoning';
+    // Reasoning is shown live: the last block stays open while the agent is thinking.
+    const thinkHtml = thoughts.length ? thoughts.map((thought, index) => {
+      // The last block keeps pulsing while the turn runs — proof that the agent is thinking.
+      const live = isActive && index === thoughts.length - 1;
+      const open = index === thoughts.length - 1;   // the last block is always visible
+      return `<details class="think ${live ? 'live' : ''}" ${open ? 'open' : ''}>
+        <summary>🧠 ${live ? 'thinking' : 'reasoning'}
+          <span class="meta">${thought.length} ch.${index ? ` · step ${index + 1}` : ''}</span>
+          ${live ? '<span class="dots"><span>.</span><span>.</span><span>.</span></span>' : ''}
+        </summary>
+        <div class="think-body">${esc(thought)}</div>
+      </details>`;
+    }).join('') : '';
+    const waitingHtml = (thinkingNow && !text)
+      ? '<div class="thinking">the agent is thinking…</div>' : '';
+    const toolHtml = tools.map((card) => `
+      <details class="tool">
+        <summary>🔧 <b>${esc(card.tool)}</b>
+          <span class="faint mono" style="font-size:11px">${esc(summarizeInput(card.input))}</span>
+        </summary>
+        <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── wynik ──\n${esc(card.result)}` : ''}</div>
+      </details>`).join('');
+
+    return `
+      <div class="msg user">
+        <div class="who">👤</div>
+        <div class="bubble"><div class="body-text">${md(turn.prompt)}</div></div>
+      </div>
+      <div class="msg">
+        <div class="who" style="background:${esc(state.agent.color || '#6366f1')}22">${esc(state.agent.emoji || '🤖')}</div>
+        <div class="bubble">
+          ${approvalsHtml(turn)}
+          ${thinkHtml}
+          ${notices.map((n) => `<div class="notice ${n.kind}" style="margin-bottom:8px">${esc(n.message)}</div>`).join('')}
+          ${text
+            ? (isActive
+              ? `<div class="body-text cursor">${esc(text)}</div>`
+              : `<div class="body-text">${md(text)}</div>`)
+            : (isStreaming ? `${waitingHtml || '<div class="thinking">agent pracuje…</div>'}` : '')}
+          ${toolHtml ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${toolHtml}</div>` : ''}
+          ${changes.length ? `<div class="tiny faint" style="margin-top:8px">file changes: ${changes.length}</div>` : ''}
+          <div class="row wrap" style="margin-top:10px;gap:8px">
+            ${statusBadge(turn.status)}
+            ${turn.cost_usd ? `<span class="chip">${money(turn.cost_usd)}</span>` : ''}
+            ${turn.tokens_in || turn.tokens_out ? `<span class="chip">${turn.tokens_in}→${turn.tokens_out} tok.</span>` : ''}
+            ${turn.started_at ? `<span class="chip">${fmtDuration(turn.started_at, turn.finished_at)}</span>` : ''}
+            ${turn.engine_version ? `<span class="chip mono">${esc(turn.engine_version)}</span>` : ''}
+            <div class="right row" style="gap:6px">
+              ${turn.diff_stat ? `<button class="btn small ghost" data-act="diff" data-turn="${turn.id}">diff</button>` : ''}
+              <button class="btn small ghost" data-act="log" data-turn="${turn.id}">log</button>
+              ${!isActive && turn.worktree_branch && turn.worktree_branch !== '(detached)'
+                ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">merge into repo</button>` : ''}
+              ${!isActive && (turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'timeout')
+                ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">retry</button>` : ''}
+              ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
+            </div>
+          </div>
+          ${turn.error ? `<div class="notice err" style="margin-top:8px">${esc(turn.error)}</div>` : ''}
+        </div>
+      </div>`;
+  }
+
+  // Events may arrive twice (HTTP + WebSocket replay) — we merge them by `seq`,
+  // otherwise the same text shows up twice.
+  function mergeEvents(turnId, incoming) {
+    const current = state.events.get(turnId) || [];
+    const seen = new Set(current.map((e) => e.seq));
+    incoming.forEach((event) => {
+      if (event.seq !== undefined && seen.has(event.seq)) return;
+      current.push(event);
+      if (event.seq !== undefined) seen.add(event.seq);
+    });
+    current.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+    state.events.set(turnId, current);
+  }
+
+  function openSocket(turn) {
+    if (state.sockets.has(turn.id)) return;
+    const events = state.events.get(turn.id) || [];
+    const since = events.length ? Math.max(...events.map((e) => e.seq || 0)) : 0;
+    const socket = connectSocket(`/ws/turns/${turn.id}?since=${since}`);
+    state.sockets.set(turn.id, socket);
+
+    socket.onmessage = (message) => {
+      const data = JSON.parse(message.data);
+      if (data.kind === 'replay') {
+        mergeEvents(turn.id, (data.events || []).map(
+          (e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
+        if (data.status) turn.status = data.status;
+        scheduleRender(turn);
+      } else if (data.kind === 'event') {
+        mergeEvents(turn.id, [{ type: data.type, payload: data.payload, seq: data.seq }]);
+        if (turn.status === 'queued') turn.status = 'running';
+        scheduleRender(turn);
+      } else if (data.kind === 'approval.requested' || data.kind === 'approval.decided') {
+        const row = data.approval;
+        const list = (state.approvals.get(row.turn_id) || []).filter((r) => r.id !== row.id);
+        list.push(row);
+        state.approvals.set(row.turn_id, list);
+        scheduleRender(turn);
+      } else if (data.kind === 'started') {
+        turn.status = 'running';
+        scheduleRender(turn);
+      } else if (data.kind === 'status') {
+        turn.status = data.status;
+        if (data.error) turn.error = data.error;
+        scheduleRender(turn);
+        if (!ACTIVE.includes(data.status)) {
+          socket.close();
+          state.sockets.delete(turn.id);
+          setTimeout(() => load({ keepScroll: true }), 350);
+        }
+      }
+    };
+    socket.onclose = () => {
+      state.sockets.delete(turn.id);
+      if (ACTIVE.includes(turn.status)) setTimeout(() => load({ keepScroll: true }), 1500);
+    };
+    socket.onerror = () => socket.close();
+  }
+
+  function scheduleRender(turn) {
+    if (state.pendingRender.has(turn.id)) return;
+    state.pendingRender.add(turn.id);
+    requestAnimationFrame(() => {
+      state.pendingRender.delete(turn.id);
+      renderTurnBody(paneEl.querySelector(`[data-turn="${turn.id}"]`), turn);
+    });
+  }
+
+  function bind() {
+    const input = paneEl.querySelector('#prompt');
+    const send = paneEl.querySelector('#btn-send');
+    const hint = paneEl.querySelector('#composer-hint');
+    const busy = state.turns.some((t) => ACTIVE.includes(t.status));
+    if (busy) {
+      send.disabled = true;
+      hint.textContent = 'A turn is running — wait or press Stop.';
+    }
+    if (input) {
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          sendTurn();
+        }
+      });
+      input.focus();
+    }
+    if (send) send.onclick = sendTurn;
+    const test = paneEl.querySelector('#btn-queue-test');
+    if (test) {
+      test.onclick = () => {
+        input.value = 'Look through the working directory and describe in one paragraph what is in it.';
+        input.focus();
+      };
+    }
+    paneEl.querySelector('#del-session').onclick = async () => {
+      if (!confirm('Delete this chat together with its transcript?')) return;
+      await api.del(`/api/sessions/${sessionId}`);
+      toast('Chat deleted', 'ok');
+      ctx.navigate('#/chat');
+    };
+    paneEl.querySelectorAll('[data-approve], [data-deny]').forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.approve || btn.dataset.deny;
+        const decision = btn.dataset.approve ? 'allow' : 'deny';
+        const remember = paneEl.querySelector(`[data-remember="${id}"]`)?.checked || false;
+        btn.disabled = true;
+        try {
+          const row = await api.post(`/api/approvals/${id}/decide`, { decision, remember });
+          const list = (state.approvals.get(row.turn_id) || []).filter((r) => r.id !== row.id);
+          list.push(row);
+          state.approvals.set(row.turn_id, list);
+          toast(decision === 'allow' ? 'Allowed' : 'Denied', 'ok');
+          const turn = state.turns.find((t) => t.id === row.turn_id);
+          if (turn) renderTurnBody(paneEl.querySelector(`[data-turn="${turn.id}"]`), turn);
+        } catch (err) {
+          toast(err.message, 'err');
+          btn.disabled = false;
+        }
+      };
+    });
+
+    paneEl.querySelectorAll('[data-act]').forEach((btn) => {
+      btn.onclick = async () => {
+        const turnId = btn.dataset.turn;
+        if (btn.dataset.act === 'cancel') {
+          await api.post(`/api/turns/${turnId}/cancel`);
+          toast('Stopping the agent…');
+        } else if (btn.dataset.act === 'diff') {
+          const diff = await api.get(`/api/turns/${turnId}/diff`);
+          modal({
+            title: 'Changes in this turn', wide: true,
+            body: `<pre style="white-space:pre-wrap;font-family:var(--mono);font-size:12px">${esc(diff.patch || diff.stat || 'no changes')}</pre>`,
+            actions: [{ label: 'Close', kind: 'ghost' }],
+          });
+        } else if (btn.dataset.act === 'retry') {
+          await api.post(`/api/turns/${turnId}/retry`);
+          toast('The turn was queued again');
+          setTimeout(() => load({ keepScroll: true }), 400);
+        } else if (btn.dataset.act === 'merge') {
+          if (!await confirmAction('Merge the branch of this worktree into the project repository?',
+                                   'Merge')) return;
+          try {
+            const result = await api.post(`/api/turns/${turnId}/merge`, {});
+            modal({
+              title: 'Merged into the repository',
+              wide: true,
+              body: `<p class="tiny faint mono">${esc(result.repo)} ← ${esc(result.branch)}</p>
+                <pre style="white-space:pre-wrap;font-size:12px">${esc(result.output || 'done')}</pre>`,
+              actions: [{ label: 'Close', kind: 'ghost' }],
+            });
+          } catch (err) {
+            toast(err.message || 'Merge failed', 'err');
+          }
+        } else if (btn.dataset.act === 'log') {
+          const log = await api.get(`/api/turns/${turnId}/log`);
+          modal({
+            title: 'Raw process log', wide: true,
+            body: `<div class="tiny faint mono">${esc(log.path)}</div><pre style="white-space:pre-wrap;font-size:11.5px">${esc(log.content)}</pre>`,
+            actions: [{ label: 'Close', kind: 'ghost' }],
+          });
+        }
+      };
+    });
+  }
+
+  async function sendTurn() {
+    const input = paneEl.querySelector('#prompt');
+    const text = input.value.trim();
+    if (!text) return;
+    const send = paneEl.querySelector('#btn-send');
+    send.disabled = true;
+    try {
+      const turn = await api.post(`/api/sessions/${sessionId}/turns`, { prompt: text });
+      input.value = '';
+      state.turns.push(turn);
+      state.events.set(turn.id, []);
+      const transcript = paneEl.querySelector('#transcript');
+      if (transcript.querySelector('.empty')) transcript.innerHTML = '';
+      transcript.insertAdjacentHTML('beforeend', turnShell(turn));
+      const el = transcript.querySelector(`[data-turn="${turn.id}"]`);
+      renderTurnBody(el, turn);
+      transcript.scrollTop = transcript.scrollHeight;
+      bind();
+      openSocket(turn);
+    } catch (err) {
+      console.error('[chat] sending failed', err);
+      toast(err.message, 'err');
+      send.disabled = false;
+    }
+  }
+
+  await load();
+}
+
+function summarizeInput(input) {
+  if (!input) return '';
+  const text = typeof input === 'string' ? input : JSON.stringify(input);
+  return text.length > 90 ? `${text.slice(0, 90)}…` : text;
+}
+
+function prettyInput(input) {
+  if (!input) return '';
+  if (typeof input === 'string') return input;
+  return JSON.stringify(input, null, 2);
+}
+
+function newSessionModal(agents, ctx) {
+  const active = agents.filter((a) => !a.is_archived);
+  if (!active.length) {
+    toast('Create an agent first.', 'err');
+    return;
+  }
+  const body = `
+    <label class="field"><span class="lbl">Agent</span>
+      <select id="s-agent">${active.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} · ${esc(a.engine)}</option>`).join('')}</select>
+    </label>
+    <label class="field"><span class="lbl">Chat title</span>
+      <input type="text" id="s-title" value="New chat">
+    </label>
+    <label class="field" style="display:flex;gap:9px;align-items:center">
+      <input type="checkbox" id="s-isolate" checked style="width:auto">
+      <span>Isolate the agent's work in a git worktree</span>
+    </label>`;
+  modal({
+    title: 'New chat', body,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Create', kind: 'primary',
+        onClick: async (overlay) => {
+          const session = await api.post('/api/sessions', {
+            agent_id: overlay.querySelector('#s-agent').value,
+            title: overlay.querySelector('#s-title').value.trim() || 'New chat',
+            isolate_worktree: overlay.querySelector('#s-isolate').checked,
+          });
+          ctx.navigate(`#/chat/${session.id}`);
+        },
+      },
+    ],
+  });
+}

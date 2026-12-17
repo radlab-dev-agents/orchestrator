@@ -1,0 +1,93 @@
+import { api, closeAllSockets } from './api.js';
+import { esc, toast } from './ui.js';
+import { initTheme, toggleTheme } from './theme.js';
+import { agentsView } from './views/agents.js';
+import { chatView } from './views/chat.js';
+import { flowsView } from './views/flows.js';
+import { runsView } from './views/runs.js';
+import { settingsView } from './views/settings.js';
+import { envsView } from './views/envs.js';
+import { machinesView } from './views/machines.js';
+
+const viewEl = document.getElementById('view');
+
+// Every route gets its OWN context. Late async responses from the previous
+// view (e.g. a fetched run state) land in a detached element and never
+// overwrite the top bar or the content of the new view.
+let epoch = 0;
+
+function createViewContext() {
+  const myEpoch = ++epoch;
+  const element = document.createElement('div');
+  viewEl.replaceChildren(element);
+  return {
+    view: element,
+    get stale() { return myEpoch !== epoch; },
+    setChrome(title, actionsHtml = '') {
+      if (this.stale) return;
+      document.getElementById('view-title').textContent = title;
+      document.getElementById('topbar-actions').innerHTML = actionsHtml;
+    },
+    flush(fullscreen) {
+      if (this.stale) return;
+      viewEl.className = fullscreen ? 'content flush' : 'content';
+    },
+    navigate(hash) { location.hash = hash; },
+  };
+}
+
+export const ctx = { navigate: (hash) => { location.hash = hash; } };
+
+const routes = {
+  agents: agentsView,
+  chat: chatView,
+  flows: flowsView,
+  runs: runsView,
+  machines: machinesView,
+  envs: envsView,
+  settings: settingsView,
+};
+
+async function route() {
+  const raw = (location.hash || '#/agents').replace(/^#\/?/, '');
+  const [name, ...args] = raw.split('/').filter(Boolean);
+  const view = routes[name] || agentsView;
+  document.querySelectorAll('#nav a').forEach((a) => {
+    a.classList.toggle('active', a.dataset.route === name || (!name && a.dataset.route === 'agents'));
+  });
+  closeAllSockets();
+  const viewCtx = createViewContext();
+  viewEl.className = 'content';
+  viewCtx.view.innerHTML = '<div class="empty">loading…</div>';
+  try {
+    await view(args, viewCtx);
+  } catch (err) {
+    console.error(err);
+    viewCtx.view.innerHTML =
+      `<div class="notice err">Failed to load the view: ${esc(err.message)}</div>`;
+  }
+}
+
+async function bootFooter() {
+  try {
+    const info = await api.get('/api/system');
+    const engines = await api.get('/api/system/engines');
+    const ready = (engines.engines || []).filter((e) => e.installed).map((e) => e.name);
+    document.getElementById('sysfoot').innerHTML =
+      `${esc(info.database)}<br>engines: ${esc(ready.join(', ') || 'none')}<br>` +
+      `concurrency limit: ${info.max_concurrent_turns}`;
+    if (info.auth_required && !localStorage.getItem('orch_token')) {
+      toast('The app requires an API token — set it in Settings.', 'err');
+    }
+  } catch (err) {
+    document.getElementById('sysfoot').textContent = err.message;
+  }
+}
+
+initTheme();
+document.getElementById('theme-toggle').addEventListener('click', () => toggleTheme());
+
+window.addEventListener('hashchange', route);
+route();
+bootFooter();
+setInterval(bootFooter, 60000);

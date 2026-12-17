@@ -1,0 +1,151 @@
+import { api } from '../api.js';
+import { esc, modal, toast } from '../ui.js';
+
+// The "Environments" view — the library of environment variable sets.
+// Secret values never come back from the API: we only show a "••••abc" preview.
+
+function varRow(v) {
+  const badges = [
+    v.is_secret ? '<span class="chip">secret</span>' : '<span class="chip">plain</span>',
+    v.reserved ? '<span class="chip warn" title="Key used by the orchestrator itself — the agent does not need it">⚠ reserved</span>' : '',
+  ].join(' ');
+  const value = v.is_secret
+    ? `<span class="mono dim">${esc(v.preview)}</span>`
+    : `<span class="mono">${esc(v.value ?? '')}</span>`;
+  return `<tr>
+    <td class="mono">${esc(v.key)}</td>
+    <td>${value}</td>
+    <td>${badges}</td>
+    <td class="right"><button class="btn ghost sm" data-del-var="${v.id}" title="Delete variable">✕</button></td>
+  </tr>`;
+}
+
+function setCard(set) {
+  const vars = set.vars || [];
+  return `<section class="card env-set" data-set="${set.id}">
+    <header class="card-head">
+      <div>
+        <h3>🔐 ${esc(set.name)}</h3>
+        <p class="dim">${esc(set.description || 'no description')} · ${vars.length} var.
+          · used by ${set.agents} agent(s)</p>
+      </div>
+      <div class="row">
+        <button class="btn ghost sm" data-add-var="${set.id}">+ variable</button>
+        <button class="btn ghost sm danger" data-del-set="${set.id}">Delete set</button>
+      </div>
+    </header>
+    ${vars.length ? `<table class="table">
+      <thead><tr><th>Key</th><th>Value</th><th>Kind</th><th></th></tr></thead>
+      <tbody>${vars.map(varRow).join('')}</tbody>
+    </table>` : '<p class="empty">This set is empty — add the first variable.</p>'}
+  </section>`;
+}
+
+export async function envsView(args, ctx) {
+  ctx.setChrome('Environments', '<button class="btn primary" id="new-env-set">+ New set</button>');
+  const sets = await api.get('/api/env-sets');
+  if (ctx.stale) return;
+
+  ctx.view.innerHTML = `
+    <div class="notice">
+      Environment variable library. You attach a set to an agent in the agent form —
+      on every run its process receives these variables. Values are encrypted
+      (key: <span class="mono">ORCH_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)
+      and never travel back to the browser in plain text.
+    </div>
+    ${sets.length ? sets.map(setCard).join('') : '<p class="empty">No sets yet. Start with "+ New set".</p>'}
+  `;
+
+  ctx.view.querySelectorAll('[data-del-var]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm('Delete this variable?')) return;
+      await api.del(`/api/env-vars/${btn.dataset.delVar}`);
+      toast('Variable deleted', 'ok');
+      envsView([], ctx);
+    };
+  });
+
+  ctx.view.querySelectorAll('[data-del-set]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm('Delete the whole set? It will be detached from the agents.')) return;
+      await api.del(`/api/env-sets/${btn.dataset.delSet}`);
+      toast('Set deleted', 'ok');
+      envsView([], ctx);
+    };
+  });
+
+  ctx.view.querySelectorAll('[data-add-var]').forEach((btn) => {
+    btn.onclick = () => openVarForm(btn.dataset.addVar, ctx);
+  });
+
+  const newBtn = document.getElementById('new-env-set');
+  if (newBtn) newBtn.onclick = () => openSetForm(ctx);
+}
+
+export function openSetForm(ctx) {
+  modal({
+    title: 'New variable set',
+    body: `<label class="field"><span class="lbl">Name</span>
+        <input type="text" id="s-name" placeholder="e.g. ACME client (staging)">
+        <span class="hint">The name is visible next to the agent — keep it tidy.</span>
+      </label>
+      <label class="field"><span class="lbl">Description</span>
+        <input type="text" id="s-desc" placeholder="What these variables are for">
+      </label>`,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Create',
+        kind: 'primary',
+        onClick: async (overlay) => {
+          const name = overlay.querySelector('#s-name').value.trim();
+          if (!name) throw new Error('Name is required');
+          await api.post('/api/env-sets', {
+            name, description: overlay.querySelector('#s-desc').value.trim(),
+          });
+          toast('Set created', 'ok');
+          envsView([], ctx);
+        },
+      },
+    ],
+  });
+}
+
+export function openVarForm(setId, ctx) {
+  modal({
+    title: 'Environment variable',
+    body: `<div class="two">
+        <label class="field"><span class="lbl">Key</span>
+          <input type="text" id="v-key" placeholder="OPENAI_API_KEY" class="mono">
+        </label>
+        <label class="field"><span class="lbl">Value</span>
+          <input type="password" id="v-value" placeholder="••••••" class="mono" autocomplete="new-password">
+        </label>
+      </div>
+      <label class="field" style="display:flex;gap:9px;align-items:center">
+        <input type="checkbox" id="v-secret" checked style="width:auto">
+        <span>Secret (value hidden, never returned by the API)</span>
+      </label>
+      <p class="hint">Saving the same key again overwrites it.
+        An empty value next to an existing key = keep the current value.</p>`,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: async (overlay) => {
+          const key = overlay.querySelector('#v-key').value.trim();
+          if (!key) throw new Error('Key is required');
+          await api.post(`/api/env-sets/${setId}/vars`, {
+            key,
+            value: overlay.querySelector('#v-value').value,
+            is_secret: overlay.querySelector('#v-secret').checked,
+          });
+          toast('Variable saved', 'ok');
+          envsView([], ctx);
+        },
+      },
+    ],
+    onMount: (overlay) => overlay.querySelector('#v-key').focus(),
+  });
+}

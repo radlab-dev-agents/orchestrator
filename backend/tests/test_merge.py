@@ -1,0 +1,80 @@
+"""Tests for merging a worktree into the repository (one-click merge)."""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.services import worktrees  # noqa: E402
+
+
+def git(*args: str, cwd: Path) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+@pytest.fixture()
+def repo(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    git("init", "-q", cwd=root)
+    git("-c", "user.name=t", "-c", "user.email=t@local", "commit",
+        "--allow-empty", "-m", "init", cwd=root)
+    (root / "app.py").write_text("print('v1')\n", encoding="utf-8")
+    git("add", "-A", cwd=root)
+    git("-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "base", cwd=root)
+    # Settings is frozen — we swap the whole object for a copy with a test directory.
+    # worktrees_dir is a property (data_dir / "worktrees"), so data_dir is enough
+    monkeypatch.setattr(worktrees, "settings",
+                        dataclasses.replace(worktrees.settings, data_dir=tmp_path))
+    return root
+
+
+def test_merge_brings_agent_changes_into_repo(repo, tmp_path, monkeypatch):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-1")
+        (Path(wt.path) / "new.txt").write_text("agent work result\n", encoding="utf-8")
+        commit = await worktrees.commit_all(wt.path, "agent work")
+        assert commit, "the changes must be committed on the worktree branch"
+        output = await worktrees.merge_branch(str(repo), wt.branch, "merge test")
+        return wt, output
+
+    wt, output = asyncio.run(scenario())
+    assert (repo / "new.txt").read_text(encoding="utf-8").startswith("agent work")
+    log = subprocess.run(["git", "log", "--oneline"], cwd=repo,
+                         capture_output=True, text=True).stdout
+    assert "merge test" in log
+    assert output  # git said something about the merge (fast-forward/merge)
+
+
+def test_merge_refuses_dirty_repo(repo, tmp_path, monkeypatch):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-2")
+        (Path(wt.path) / "a.txt").write_text("x", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "change")
+        (repo / "dirty.txt").write_text("uncommitted", encoding="utf-8")
+        with pytest.raises(worktrees.GitError) as exc:
+            await worktrees.merge_branch(str(repo), wt.branch, "merge")
+        return str(exc.value)
+
+    message = asyncio.run(scenario())
+    assert "uncommitted" in message.lower()
+
+
+def test_merge_unknown_branch(repo):
+    with pytest.raises(worktrees.GitError):
+        asyncio.run(worktrees.merge_branch(str(repo), "agent/no-such-branch", "merge"))
+
+
+def test_commit_all_is_noop_without_changes(repo, tmp_path, monkeypatch):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-3")
+        return await worktrees.commit_all(wt.path, "empty")
+
+    assert asyncio.run(scenario()) is None

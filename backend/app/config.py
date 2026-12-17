@@ -1,0 +1,111 @@
+"""Application configuration — no external dependencies (os.environ + a tiny .env parser)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent      # .../orchestrator
+REPO_DIR = BASE_DIR.parent
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader (no python-dotenv). Never overwrites existing variables."""
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv(REPO_DIR / ".env")
+
+
+def _flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    # --- baza danych -------------------------------------------------------
+    database_url: str = field(default_factory=lambda: os.environ.get(
+        "DATABASE_URL", "sqlite+aiosqlite:///./data/orchestrator.db"))
+    # --- serwer ------------------------------------------------------------
+    host: str = field(default_factory=lambda: os.environ.get("APP_HOST", "0.0.0.0"))
+    port: int = field(default_factory=lambda: _int("APP_PORT", 8080))
+    # --- paths -------------------------------------------------------------
+    data_dir: Path = field(default_factory=lambda: Path(
+        os.environ.get("DATA_DIR", str(BASE_DIR / "data"))).resolve())
+    # --- security ----------------------------------------------------------
+    auth_token: str = field(default_factory=lambda: os.environ.get("APP_TOKEN", "").strip())
+    # Key used to encrypt secrets at rest. Empty = use the key from DATA_DIR/secret.key
+    secret_key: str = field(default_factory=lambda: os.environ.get("ORCH_SECRET_KEY", "").strip())
+    allow_yolo: bool = field(default_factory=lambda: _flag("ALLOW_YOLO", False))
+    # --- wykonanie ---------------------------------------------------------
+    max_concurrent_turns: int = field(default_factory=lambda: _int("MAX_CONCURRENT_TURNS", 3))
+    default_turn_timeout_s: float = field(default_factory=lambda: _float("TURN_TIMEOUT_S", 1800))
+    max_turns_default: int = field(default_factory=lambda: _int("MAX_TURNS_DEFAULT", 40))
+    # --- zachowanie --------------------------------------------------------
+    expose_demo_engine: bool = field(default_factory=lambda: _flag("DEMO_ENGINE", True))
+    # Address at which workers and the MCP bridge reach this server (when it is not localhost)
+    public_url: str = field(default_factory=lambda: os.environ.get("ORCH_PUBLIC_URL", "").strip())
+    # How long to wait for a human decision before the MCP bridge denies (seconds)
+    approval_timeout_s: float = field(default_factory=lambda: _float("APPROVAL_TIMEOUT_S", 600))
+    # Retention of turn events (days); 0 = no cleanup
+    event_retention_days: int = field(default_factory=lambda: _int("EVENT_RETENTION_DAYS", 30))
+    event_flush_ms: int = field(default_factory=lambda: _int("EVENT_FLUSH_MS", 120))
+
+    @property
+    def base_url(self) -> str:
+        """Address as seen by external processes (worker, MCP bridge)."""
+        if self.public_url:
+            return self.public_url.rstrip("/")
+        host = "127.0.0.1" if self.host in ("0.0.0.0", "", "::") else self.host
+        return f"http://{host}:{self.port}"
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
+    def worktrees_dir(self) -> Path:
+        return self.data_dir / "worktrees"
+
+    @property
+    def artifacts_dir(self) -> Path:
+        return self.data_dir / "artifacts"
+
+    def ensure_dirs(self) -> None:
+        for d in (self.data_dir, self.logs_dir, self.worktrees_dir, self.artifacts_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()
+settings.ensure_dirs()

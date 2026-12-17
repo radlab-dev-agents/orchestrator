@@ -1,0 +1,139 @@
+"""Shared contract for engine adapters.
+
+The application does not know that `claude` or `codex` exist — it only knows this interface.
+An adapter is a *pure* function: it builds argv and parses JSONL lines. That way it is
+tested against fixtures, without launching the real CLI.
+"""
+from __future__ import annotations
+
+import json
+import shlex
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+
+PERMISSION_PRESETS: dict[str, dict[str, str]] = {
+    "readonly": {"label": "Read only", "desc": "The agent reads the repo, it cannot change anything."},
+    "safe-edit": {"label": "Edit in directory", "desc": "Writes inside the workspace, commands from an allowlist."},
+    "network": {"label": "Edit + network", "desc": "As above, plus network access for commands."},
+    "autonomous": {"label": "No questions (risky)", "desc": "No permission sandbox — requires ALLOW_YOLO=1."},
+}
+
+
+@dataclass
+class TurnRequest:
+    """Everything the adapter needs to build the command."""
+    turn_id: str
+    prompt: str                      # full prompt (system + task)
+    user_prompt: str
+    cwd: str
+    model: str | None = None
+    permission_preset: str = "safe-edit"
+    session_ref: str | None = None   # engine session id to resume (--resume / resume)
+    new_session_id: str | None = None  # id that we assign on the first turn
+    max_turns: int = 40
+    max_budget_usd: float | None = None
+    output_schema: dict | None = None
+    engine_opts: dict[str, Any] = field(default_factory=dict)
+    allow_dangerous: bool = False
+    extra_env: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class NormalizedEvent:
+    """A single event in a format the UI and the database understand."""
+    type: str
+    payload: dict[str, Any] = field(default_factory=dict)
+    raw_type: str = ""
+
+
+@dataclass
+class ParserState:
+    """State accumulated while parsing the stream of a single turn."""
+    session_id: str | None = None
+    text_parts: list[str] = field(default_factory=list)
+    cost_usd: float = 0.0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    error: str = ""
+    structured_output: Any = None
+    saw_result: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def text(self) -> str:
+        return "".join(self.text_parts).strip()
+
+
+class Engine(Protocol):
+    name: str
+    label: str
+    caps: dict[str, bool]
+
+    def build_command(self, req: TurnRequest) -> list[str]: ...
+
+    def build_env(self, req: TurnRequest) -> dict[str, str]: ...
+
+    def parse_line(self, line: str, state: ParserState) -> list[NormalizedEvent]: ...
+
+
+# --------------------------------------------------------------------------- #
+#  Helpers
+# --------------------------------------------------------------------------- #
+def as_obj(line: str) -> dict | None:
+    line = line.strip()
+    if not line or not line.startswith("{"):
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def truncate(value: Any, limit: int = 4000) -> Any:
+    """Trims long payloads in events (the full data lands in the .jsonl file anyway)."""
+    if isinstance(value, str) and len(value) > limit:
+        return value[:limit] + f"\n… [truncated {len(value) - limit} characters]"
+    if isinstance(value, list):
+        return [truncate(v, limit) for v in value[:50]]
+    if isinstance(value, dict):
+        return {k: truncate(v, limit) for k, v in list(value.items())[:50]}
+    return value
+
+
+def shell_preview(argv: list[str]) -> str:
+    """Readable command preview for logs/UI (no secrets)."""
+    return " ".join(shlex.quote(a if len(a) < 300 else a[:300] + "…") for a in argv)
+
+
+def compose_env(req: "TurnRequest", defaults: dict[str, str] | None = None) -> dict[str, str]:
+    """Process environment: scrubbed base env + variables from the env library.
+
+    We deliberately do not hand the orchestrator configuration (APP_TOKEN,
+    DATABASE_URL and friends) to the agent — see `services.envs.scrub_base_env`.
+    """
+    import os
+
+    from ..services.envs import scrub_base_env
+
+    env = scrub_base_env(dict(os.environ))
+    if defaults:
+        env.update(defaults)
+    env.update({str(k): str(v) for k, v in (req.extra_env or {}).items()})
+    return env
+
+
+def compose_prompt(system_prompt: str, skill_prompt: str, user_prompt: str) -> str:
+    """A single text prompt — behaves identically in both engines.
+
+    We deliberately avoid flags such as --append-system-prompt: those bind us to one CLI,
+    and version differences are the most common source of breakage.
+    """
+    parts: list[str] = []
+    if system_prompt.strip():
+        parts.append(f"# Rola i zasady\n{system_prompt.strip()}")
+    if skill_prompt.strip():
+        parts.append(f"# Kontekst dodatkowy\n{skill_prompt.strip()}")
+    parts.append(f"# Task\n{user_prompt.strip()}")
+    return "\n\n".join(parts)

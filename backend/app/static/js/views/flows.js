@@ -1,0 +1,256 @@
+import { api } from '../api.js';
+import { esc, h, md, modal, statusBadge, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { createFlowCanvas } from './flow-canvas.js';
+
+const KINDS = {
+  agent: 'Agent',
+  approval: 'Human approval',
+  script: 'Script (command)',
+  note: 'Note (skipped)',
+};
+
+export async function flowsView(args, ctx) {
+  const flowId = args[0];
+  if (flowId) return editor(flowId, ctx);
+
+  ctx.setChrome('Flows', `<button class="btn primary" id="new-flow">+ New flow</button>`);
+  const [flows, runs] = await Promise.all([api.get('/api/flows'), api.get('/api/flow-runs')]);
+  if (ctx.stale) return;
+  const lastRun = {};
+  runs.forEach((r) => { if (!lastRun[r.flow_id]) lastRun[r.flow_id] = r; });
+
+  ctx.view.innerHTML = `
+    <div class="notice" style="margin-bottom:14px">
+      A flow is a graph: when one agent node finishes, the next one starts. All nodes of a
+      single run share the same working tree (git worktree), so the reviewer sees the author's
+      changes. Node state lives in the database — restarting the app resumes the flow.
+    </div>
+    ${flows.length ? `<div class="grid">${flows.map((flow) => {
+      const run = lastRun[flow.id];
+      const nodes = (flow.graph?.nodes || []).length;
+      const edges = (flow.graph?.edges || []).length;
+      return `<div class="card">
+        <div class="row"><b>${esc(flow.name)}</b>
+          <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
+        <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
+        <div class="row wrap" style="margin-bottom:10px">
+          ${run ? `${statusBadge(run.status)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
+        </div>
+        <div class="row">
+          <button class="btn small primary" data-open="${flow.id}">Edytor</button>
+          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
+          <button class="btn small danger right" data-del="${flow.id}">Delete</button>
+        </div>
+      </div>`;
+    }).join('')}</div>` : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
+  `;
+
+  document.getElementById('new-flow').onclick = async () => {
+    const projects = await api.get('/api/projects');
+    const flow = await api.post('/api/flows', {
+      name: 'New flow', description: '', nodes: [], edges: [],
+      project_id: projects[0]?.id || null,
+    });
+    ctx.navigate(`#/flows/${flow.id}`);
+  };
+  ctx.view.querySelectorAll('[data-open]').forEach((b) => {
+    b.onclick = () => ctx.navigate(`#/flows/${b.dataset.open}`);
+  });
+  ctx.view.querySelectorAll('[data-run]').forEach((b) => {
+    b.onclick = () => ctx.navigate(`#/runs/${b.dataset.run}`);
+  });
+  ctx.view.querySelectorAll('[data-del]').forEach((b) => {
+    b.onclick = async () => {
+      if (!await confirmAction('Delete this flow together with its run history?', 'Delete')) return;
+      await api.del(`/api/flows/${b.dataset.del}`);
+      toast('Flow deleted', 'ok');
+      flowsView([], ctx);
+    };
+  });
+}
+
+async function editor(flowId, ctx) {
+  const [flow, agents, projects, runs] = await Promise.all([
+    api.get(`/api/flows/${flowId}`), api.get('/api/agents'),
+    api.get('/api/projects'), api.get(`/api/flow-runs?flow_id=${flowId}`),
+  ]);
+  if (ctx.stale) return;
+  const activeAgents = agents.filter((a) => !a.is_archived);
+  let graph = JSON.parse(JSON.stringify(flow.graph || { nodes: [], edges: [] }));
+  graph.nodes = graph.nodes || [];
+  graph.edges = graph.edges || [];
+
+  ctx.setChrome(`Flow: ${flow.name}`, `
+    <button class="btn small ghost" id="btn-example">Insert example</button>
+    <button class="btn small" id="btn-autolayout">Auto layout</button>
+    <button class="btn small" id="btn-validate">Validate</button>
+    <button class="btn small" id="btn-save">Save</button>
+    <button class="btn small primary" id="btn-run">Run ▶</button>`);
+
+  ctx.view.innerHTML = `
+    <div class="fc-meta">
+      <label class="field"><span class="lbl">Name</span>
+        <input type="text" id="f-name" value="${esc(flow.name)}"></label>
+      <label class="field"><span class="lbl">Description</span>
+        <input type="text" id="f-desc" value="${esc(flow.description || '')}"></label>
+      <label class="field"><span class="lbl">Project (shared worktree)</span>
+        <select id="f-project"><option value="">— none —</option>
+          ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+        </select></label>
+      <span class="fc-dirty" id="fc-dirty"></span>
+    </div>
+    <div class="fc-shell" id="fc-host"></div>
+    <div id="problems"></div>
+    <div class="card" style="margin-top:14px">
+      <div class="row" style="margin-bottom:8px"><b>Runs of this flow</b>
+        <button class="btn small ghost right" id="refresh-runs">refresh</button></div>
+      <div id="runs"></div>
+    </div>
+  `;
+
+  let dirty = false;
+  const markDirty = () => {
+    dirty = true;
+    const badge = ctx.view.querySelector('#fc-dirty');
+    if (badge) badge.textContent = '● unsaved changes';
+  };
+
+  const canvas = createFlowCanvas({
+    host: ctx.view.querySelector('#fc-host'),
+    graph, agents: activeAgents, onChange: markDirty,
+  });
+  const autosave = () => { if (dirty) return save({ silent: true }); return null; };
+
+  function payload() {
+    const data = canvas.getGraph();
+    return {
+      name: ctx.view.querySelector('#f-name').value.trim() || 'Flow',
+      description: ctx.view.querySelector('#f-desc').value.trim(),
+      project_id: ctx.view.querySelector('#f-project').value || null,
+      nodes: data.nodes,
+      edges: data.edges,
+    };
+  }
+
+  async function save({ silent = false } = {}) {
+    const body = payload();
+    await api.patch(`/api/flows/${flowId}`, body);
+    dirty = false;
+    ctx.view.querySelector('#fc-dirty').textContent = '';
+    if (!silent) toast('Flow saved', 'ok');
+    return body;
+  }
+
+  function renderRuns() {
+    const box = ctx.view.querySelector('#runs');
+    box.innerHTML = runs.length ? runs.slice(0, 12).map((r) => `
+      <div class="row" style="padding:6px 0;border-bottom:1px solid var(--border-soft);cursor:pointer" data-goto="${r.id}">
+        ${statusBadge(r.status)}
+        <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
+        <span class="tiny mono faint right">${esc((r.inputs?.task || '').slice(0, 34))}</span>
+      </div>`).join('') : '<div class="tiny faint">no runs</div>';
+    box.querySelectorAll('[data-goto]').forEach((row) => {
+      row.onclick = () => ctx.navigate(`#/runs/${row.dataset.goto}`);
+    });
+  }
+  renderRuns();
+
+  ctx.view.querySelector('#refresh-runs').onclick = async () => {
+    const fresh = await api.get(`/api/flow-runs?flow_id=${flowId}`);
+    runs.length = 0;
+    runs.push(...fresh);
+    renderRuns();
+  };
+
+  document.getElementById('btn-autolayout').onclick = () => {
+    canvas.layout();
+    toast('Graph laid out', 'ok');
+  };
+  document.getElementById('btn-save').onclick = () => save();
+
+  document.getElementById('btn-example').onclick = () => {
+    if (activeAgents.length < 2) {
+      toast('The example needs two agents', 'err');
+      return;
+    }
+    const pick = (i) => activeAgents[i % activeAgents.length].id;
+    const example = {
+      nodes: [
+        { key: 'plan', kind: 'agent', label: 'Plan', agent_id: pick(0), position: { x: 60, y: 40 },
+          prompt: 'Plan the work for this task:\n\n{{ inputs.task }}\n\nReturn a concise plan in the plan field.',
+          output_schema: { type: 'object', properties: { plan: { type: 'string' } }, required: ['plan'] } },
+        { key: 'gate', kind: 'approval', label: 'Plan approval', position: { x: 60, y: 190 },
+          message: 'Approve the plan before implementation' },
+        { key: 'code', kind: 'agent', label: 'Implementation', agent_id: pick(1), position: { x: 60, y: 340 },
+          prompt: 'Implement this plan in the repository:\n\n{{ nodes.plan.output.plan }}\n\nBriefly describe what you changed.' },
+        { key: 'test', kind: 'script', label: 'Tests', command: 'git status --short', position: { x: 340, y: 340 } },
+        { key: 'review', kind: 'agent', label: 'Review', agent_id: pick(0), position: { x: 620, y: 340 },
+          prompt: 'Review the changes. Put the result in the verdict field: "ok" or "changes".',
+          output_schema: { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'] } },
+      ],
+      edges: [
+        { from: 'plan', to: 'gate', condition: 'always' },
+        { from: 'gate', to: 'code', condition: 'always' },
+        { from: 'code', to: 'test', condition: 'always' },
+        { from: 'test', to: 'review', condition: 'on_success' },
+        { from: 'code', to: 'review', condition: 'on_failure' },
+      ],
+    };
+    graph = example;
+    canvas.reload(graph);
+    markDirty();
+    toast('Example inserted — check the agents and save', 'ok');
+  };
+
+  document.getElementById('btn-validate').onclick = async () => {
+    await save({ silent: true });
+    const result = await api.post(`/api/flows/${flowId}/validate`);
+    const box = ctx.view.querySelector('#problems');
+    if (result.ok) {
+      box.innerHTML = '<div class="notice" style="margin:12px 0 0">The graph is valid.</div>';
+      toast('Flow is valid', 'ok');
+    } else {
+      box.innerHTML = `<div class="notice err" style="margin:12px 0 0"><b>Problems:</b>
+        <ul style="margin:6px 0 0">${result.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
+    }
+  };
+
+  document.getElementById('btn-run').onclick = async () => {
+    await autosave();
+    modal({
+      title: 'Run flow',
+      body: `<label class="field"><span class="lbl">Inputs (JSON) — available in templates as {{ inputs.… }}</span>
+          <textarea id="r-inputs" style="min-height:110px">{"task": "Briefly describe how this repository works"}</textarea></label>
+        <label class="field" style="display:flex;gap:9px;align-items:center">
+          <input type="checkbox" id="r-isolate" checked style="width:auto">
+          <span>Isolate the whole run in a git worktree</span></label>`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost' },
+        {
+          label: 'START', kind: 'primary',
+          onClick: async (overlay) => {
+            let inputs = {};
+            try {
+              inputs = JSON.parse(overlay.querySelector('#r-inputs').value || '{}');
+            } catch {
+              throw new Error('Inputs must be valid JSON');
+            }
+            const run = await api.post(`/api/flows/${flowId}/runs`, {
+              inputs, isolate: overlay.querySelector('#r-isolate').checked,
+            });
+            ctx.navigate(`#/runs/${run.id}`);
+          },
+        },
+      ],
+    });
+  };
+
+  document.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      save();
+    }
+  });
+
+  window.addEventListener('hashchange', () => canvas.destroy(), { once: true });
+}
