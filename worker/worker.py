@@ -3,9 +3,10 @@
 
 You start it on the computer that is supposed to host the "agents". The worker connects to
 the orchestrator over WebSocket itself (no ports need to be opened on that machine),
-authenticates with a client secret and waits for turn jobs. Each job runs locally: it starts
-`claude`/`codex` (or the demo engine) inside an isolated git worktree and streams back the
-same normalized events the server shows in the UI.
+authenticates with a client secret and waits for jobs — agent turns and
+predefined script commands. Each turn runs locally: it starts `claude`/`codex` (or the demo
+engine) inside an isolated git worktree and streams back the same normalized events the
+server shows in the UI; a script job runs one shell command and sends its output back.
 
     ./run-worker.sh --url http://192.168.0.10:8080 --id <id> --secret <secret>
 
@@ -34,7 +35,7 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.0"
+WORKER_VERSION = "1.1"   # 1.1 added the `script` job kind (predefined commands)
 
 # The engine adapters are shared with the server — the same code, the same parsers.
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -186,7 +187,63 @@ class Worker:
             else:
                 await self.ws.send(json.dumps(message))
 
+    async def run_script_job(self, payload: dict) -> None:
+        """A predefined command from the flow library — a plain shell command.
+
+        No engine, no parser, no worktree: the command runs in the mapped working
+        directory and the output comes back as the `result` of the job.
+        """
+        turn_id = payload["turn_id"]
+        started = time.monotonic()
+        command = (payload.get("command") or "").strip()
+        timeout = float(payload.get("timeout_s") or 900)
+        result = {"turn_id": turn_id, "kind": "script", "runner_name": self.name,
+                  "status": "failed", "exit_code": None, "error": "", "text": "",
+                  "duration_s": 0.0}
+        try:
+            cwd = self.mapper.map(payload.get("cwd") or "")
+            if not Path(cwd).is_dir():
+                # The path map may not cover the worktree — fall back to the
+                # project root, then to whatever directory the worker lives in.
+                alternative = self.mapper.map(payload.get("project_root") or "")
+                cwd = alternative if Path(alternative).is_dir() else os.getcwd()
+            if not command:
+                result["error"] = "empty command"
+            elif turn_id in self.cancelled:
+                result["status"], result["error"] = "cancelled", "cancelled by the user"
+            else:
+                log(f"komenda {turn_id[:8]}: {command[:80]}")
+                proc = await asyncio.create_subprocess_shell(
+                    command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+                try:
+                    out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    await asyncio.sleep(1)
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    result["status"] = "timeout"
+                    result["error"] = f"timeout exceeded ({int(timeout)} s)"
+                else:
+                    text = (out or b"").decode("utf-8", "replace")[-20000:]
+                    exit_code = proc.returncode
+                    ok = (exit_code or 0) == 0
+                    result.update({
+                        "status": "succeeded" if ok else "failed",
+                        "exit_code": exit_code, "text": text,
+                        "error": "" if ok else f"exit code {exit_code}",
+                    })
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            result["duration_s"] = round(time.monotonic() - started, 2)
+            await self.send("result", result)
+
     async def run_job(self, payload: dict) -> None:
+        if payload.get("kind") == "script":
+            return await self.run_script_job(payload)
         turn_id = payload["turn_id"]
         started = time.monotonic()
         result = {
@@ -397,8 +454,11 @@ async def session(args) -> None:
                 kind = message.get("type")
                 if kind == "job":
                     payload = message.get("payload") or {}
-                    log(f"zlecenie {payload.get('turn_id', '')[:8]} "
-                        f"(silnik {payload.get('engine')})")
+                    if payload.get("kind") == "script":
+                        log(f"komenda {payload.get('turn_id', '')[:8]}")
+                    else:
+                        log(f"zlecenie {payload.get('turn_id', '')[:8]} "
+                            f"(silnik {payload.get('engine')})")
                     task = asyncio.create_task(handle(payload))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
