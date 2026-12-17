@@ -1,0 +1,43 @@
+# Tooling configuration for the whole repository (lint + tests).
+# The application itself has no build step — see backend/requirements.txt.
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".venv", "backend/data", "data", "backend/app/static"]
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "F",      # pyflakes
+    "I",      # import sorting
+    "UP",     # pyupgrade
+    "B",      # bugbear
+    "SIM",    # simplify
+    "ASYNC",  # async correctness
+    "C4",     # comprehensions
+    "RUF",    # ruff-specific
+    "BLE",    # blind except (keeps the existing `# noqa: BLE001` comments meaningful)
+]
+ignore = [
+    "E501",     # lines are wrapped by hand where it matters; no hard limit
+    "SIM105",   # contextlib.suppress is the house style
+    "B008",     # FastAPI Depends() in argument defaults is idiomatic
+    "SIM108",   # ternaries are not always clearer
+    # Synchronous I/O on small local files (exists/is_dir/read_text of logs and
+    # diffs) inside async handlers — deliberate for this local, single-user app;
+    # wrapping every path probe in asyncio.to_thread would be churn, not safety.
+    "ASYNC240",
+    "ASYNC230",
+    # `timeout` query/parameter names are part of the HTTP contract
+    # (the MCP bridge calls /approvals/{id}/wait?timeout=25) — not ours to rename.
+    "ASYNC109",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["E402"]   # tests insert sys.path before importing app.*
+"tests/*" = ["E402"]
+"scripts/*" = ["E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend"]

@@ -1,0 +1,4 @@
+# Development/CI tools — exact pins, matches pyproject.toml ([tool.ruff] etc.).
+-r backend/requirements.txt
+pytest==9.2.0
+ruff==0.17.7
