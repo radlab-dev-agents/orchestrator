@@ -1,0 +1,175 @@
+"""Isolation of agent work via git worktree.
+
+Why: two agents writing into the same directory is the most common way to destroy
+each other's work. Every run gets its own working tree, and afterwards you can see
+exactly its diff — to review, merge or discard.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..config import settings
+
+log = logging.getLogger("orchestrator.worktrees")
+
+_SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
+
+
+class GitError(RuntimeError):
+    pass
+
+
+async def _git(*args: str, cwd: str | Path, check: bool = True) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args, cwd=str(cwd),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate()
+    code = proc.returncode or 0
+    if check and code != 0:
+        raise GitError(f"git {' '.join(args)} -> {code}: {err.decode('utf-8', 'replace')[:400]}")
+    return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+async def is_git_repo(path: str | Path) -> bool:
+    p = Path(path)
+    if not (p / ".git").exists():
+        return False
+    code, _, _ = await _git("rev-parse", "--is-inside-work-tree", cwd=p, check=False)
+    return code == 0
+
+
+async def repo_root(path: str | Path) -> str | None:
+    code, out, _ = await _git("rev-parse", "--show-toplevel", cwd=path, check=False)
+    return out.strip() if code == 0 else None
+
+
+def _slug(text: str) -> str:
+    return _SAFE.sub("-", text)[:48].strip("-") or "run"
+
+
+@dataclass
+class Worktree:
+    path: str
+    branch: str
+    base_ref: str
+    repo_root: str
+
+
+async def create_worktree(repo: str, run_id: str, base_ref: str = "HEAD",
+                          prefix: str = "agent") -> Worktree:
+    """Creates a working tree outside the repo (in DATA_DIR/worktrees), on a separate branch."""
+    root = await repo_root(repo)
+    if not root:
+        raise GitError(f"{repo} is not a git repository")
+    branch = f"{prefix}/{_slug(run_id)}"
+    dest = settings.worktrees_dir / _slug(run_id)
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    code, _, err = await _git("worktree", "add", "-b", branch, str(dest), base_ref,
+                              cwd=root, check=False)
+    if code != 0:
+        # the branch may be left over from a previous attempt — retry without -b
+        code2, _, err2 = await _git("worktree", "add", str(dest), base_ref, cwd=root, check=False)
+        if code2 != 0:
+            raise GitError(f"git worktree add: {err.strip() or err2.strip()}")
+        branch = "(detached)"
+    log.info("worktree %s -> %s (%s)", run_id, dest, branch)
+    return Worktree(path=str(dest), branch=branch, base_ref=base_ref, repo_root=root)
+
+
+async def diff_stat(worktree: str, base_ref: str = "HEAD") -> str:
+    _, out, _ = await _git("diff", "--stat", base_ref, cwd=worktree, check=False)
+    _, untracked, _ = await _git("status", "--porcelain", cwd=worktree, check=False)
+    lines = [out.strip()]
+    if untracked.strip():
+        lines.append("\nNew/untracked files:\n" + untracked.strip()[:4000])
+    return "\n".join(l for l in lines if l).strip()
+
+
+async def diff_patch(worktree: str, base_ref: str = "HEAD", limit_bytes: int = 2_000_000) -> str:
+    """Full patch: tracked changes + the contents of new files."""
+    _, tracked, _ = await _git("diff", base_ref, cwd=worktree, check=False)
+    _, names, _ = await _git("ls-files", "--others", "--exclude-standard", cwd=worktree,
+                             check=False)
+    chunks = [tracked]
+    for name in [n for n in names.splitlines() if n.strip()][:40]:
+        path = Path(worktree) / name
+        try:
+            if path.stat().st_size > 200_000:
+                chunks.append(f"--- new file (large, skipped): {name}")
+                continue
+            body = path.read_text(encoding="utf-8", errors="replace")
+            chunks.append(f"--- /dev/null\n+++ b/{name}\n" +
+                          "\n".join("+" + line for line in body.splitlines()))
+        except OSError:
+            continue
+    return "".join(chunks)[:limit_bytes]
+
+
+async def commit_all(worktree: str, message: str) -> str | None:
+    """Commits the agent's work in the worktree; returns the SHA, or None when nothing changed."""
+    _, status, _ = await _git("status", "--porcelain", cwd=worktree, check=False)
+    if not status.strip():
+        return None
+    await _git("add", "-A", cwd=worktree, check=False)
+    await _git("-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local",
+               "commit", "-m", message, cwd=worktree, check=False)
+    _, sha, _ = await _git("rev-parse", "HEAD", cwd=worktree, check=False)
+    return sha.strip() or None
+
+
+async def remove_worktree(repo: str, path: str) -> None:
+    root = await repo_root(repo)
+    if root:
+        await _git("worktree", "remove", "--force", path, cwd=root, check=False)
+        await _git("worktree", "prune", cwd=root, check=False)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+async def is_clean(path: str) -> tuple[bool, str]:
+    """Is the working tree clean (no uncommitted changes)?"""
+    code, out, _ = await _git("status", "--porcelain", cwd=path, check=False)
+    return code == 0 and not out.strip(), out.strip()
+
+
+async def current_branch(path: str) -> str:
+    _, out, _ = await _git("rev-parse", "--abbrev-ref", "HEAD", cwd=path, check=False)
+    return out.strip()
+
+
+async def merge_branch(repo: str, branch: str, message: str,
+                       squash: bool = False) -> str:
+    """Merges the worktree branch into the base repository (fast, with safeguards)."""
+    root = await repo_root(repo)
+    if not root:
+        raise GitError(f"{repo} is not a git repository")
+    clean, dirty = await is_clean(root)
+    if not clean:
+        raise GitError("The repository has uncommitted changes — save them first "
+                       f"or stash them (`git stash`).\n{dirty[:400]}")
+    code, out, err = await _git("rev-parse", "--verify", branch, cwd=root, check=False)
+    if code != 0:
+        raise GitError(f"no branch {branch} in the repository: {err.strip()}")
+    identity = ["-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local"]
+    if squash:
+        code, out, err = await _git(*identity, "merge", "--squash", branch,
+                                    cwd=root, check=False)
+        if code == 0:
+            # --squash creates no commit — we make one ourselves so the change is visible in history
+            await _git(*identity, "commit", "-m", message, cwd=root, check=False)
+    else:
+        code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
+                                    cwd=root, check=False)
+    if code != 0:
+        with contextlib.suppress(Exception):
+            await _git("merge", "--abort", cwd=root, check=False)
+        raise GitError(f"git merge failed (conflicts?): {err.strip()[:600]}")
+    return out.strip()

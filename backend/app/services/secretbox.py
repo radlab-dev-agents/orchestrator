@@ -1,0 +1,79 @@
+"""Encryption of secrets at rest (the env library).
+
+The key comes from `ORCH_SECRET_KEY` (any string — we derive 32 bytes from it with
+scrypt); when it is missing, from the `DATA_DIR/secret.key` file created automatically
+with 0600 permissions. That way values in the database are **never** stored in plain
+text, and the user does not have to configure anything for it to work.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import logging
+import os
+from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from ..config import settings
+
+log = logging.getLogger("orchestrator.secrets")
+
+_PREFIX = "enc:v1:"
+_SALT = b"agent-orchestrator:env-vault:v1"
+
+
+def _derive(user_key: str) -> bytes:
+    raw = hashlib.scrypt(user_key.encode("utf-8"), salt=_SALT, n=2 ** 14, r=8, p=1, dklen=32)
+    return base64.urlsafe_b64encode(raw)
+
+
+def _load_key() -> bytes:
+    if settings.secret_key:
+        return _derive(settings.secret_key)
+    key_file = Path(settings.data_dir) / "secret.key"
+    if key_file.exists():
+        return key_file.read_bytes().strip()
+    key = Fernet.generate_key()
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.write_bytes(key)
+    os.chmod(key_file, 0o600)
+    log.warning("created %s — keep this file together with the database (without it "
+                "the secrets are unreadable)", key_file)
+    return key
+
+
+_fernet: Fernet | None = None
+
+
+def fernet() -> Fernet:
+    global _fernet
+    if _fernet is None:
+        _fernet = Fernet(_load_key())
+    return _fernet
+
+
+def encrypt(value: str) -> str:
+    return _PREFIX + fernet().encrypt(value.encode("utf-8")).decode("ascii")
+
+
+def decrypt(stored: str) -> str:
+    if not stored:
+        return ""
+    if not stored.startswith(_PREFIX):
+        return stored           # value written before encryption was enabled
+    try:
+        return fernet().decrypt(stored[len(_PREFIX):].encode("ascii")).decode("utf-8")
+    except InvalidToken:
+        log.error("cannot decrypt the secret — the key changed (ORCH_SECRET_KEY/"
+                  "secret.key)?")
+        raise ValueError("cannot decrypt the secret (encryption key changed)") from None
+
+
+def preview(value: str) -> str:
+    """Safe hint for the UI — never reveals the whole value."""
+    if not value:
+        return "(empty)"
+    if len(value) <= 4:
+        return "•" * len(value)
+    return f"••••{value[-3:]}"

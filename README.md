@@ -1,0 +1,503 @@
+# Agent Orchestrator
+
+A local web application for running, chatting with and **orchestrating CLI agents** —
+starting with **Claude Code** and **Codex**. One process, SQLite (with a ready switch to
+PostgreSQL), zero frontend dependencies (no Node, no CDN), and a full audit trail of what
+the agents do.
+
+![Chat with an agent](docs/screens/02-chat.png)
+
+## What it does
+
+- **Agents as definitions** — name, description, **emoji from a picker**, engine (claude / codex / demo),
+  model, system prompt, **working directory chosen in a directory browser**, **permission
+  preset**, limits (turns — including **unlimited**, budget, timeout).
+- **Chats** — every message is one turn of the CLI process; transcript, **a "thinking" /
+  reasoning block visible live**, tool calls, cost and tokens, the raw process log, the diff
+  of changes. Events stream over WebSocket.
+- **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
+  (the same nodes, edges and conditions), only in status colours: running / waiting for
+  approval / done / failed / skipped. Clicking a node scrolls to its entry on the timeline.
+- **Flows (DAG)** — "agent A finishes → agent B starts", human approval gates, edge
+  conditions (`on_success`, `on_failure`, expressions), passing the **structured output**
+  of one node into the prompt of the next, node retry, durable state (restarting the app
+  resumes the flow).
+- **Work isolation** — every run happens in its own `git worktree`, so agents do not
+  destroy each other's work; at the end you see a diff to review and **merge the branch into
+  the repository** with one button (`git merge --no-ff`).
+- **Per-tool approvals** — Claude Code asks you to approve a specific call
+  (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
+  goes back to the CLI through the MCP bridge. You can also "remember for this session".
+- **Durable queue** — job state lives in the database: restarting the process does not lose
+  turns, orphaned processes are killed, there is a heartbeat and recovery.
+- **Cost and permission control** — presets (read only → no questions), budget limits,
+  an event log.
+- **The `demo` engine** — lets you click through the whole app without API keys and without
+  a CLI. It also serves as an installation smoke test.
+
+## Requirements
+
+- Python 3.11+ (tested on 3.13)
+- git (for worktree isolation)
+- optionally: `claude` and/or `codex` in `PATH`, logged in (`claude login`, `codex login`)
+
+## Start in 3 steps
+
+```bash
+./init.sh          # venv + dependencies + .env + database schema — NO demo data
+./run.sh           # server on http://127.0.0.1:8080 (Ctrl+C stops it)
+```
+
+Want a ready playground (demo repo, three agents, a flow)? `./init.sh --insert-demo`
+(the old name `--seed` still works). By default the database starts **empty**.
+
+The third step is your first agent in the UI → **+ New agent** (engine `demo`, so you do not
+burn tokens) → **Open chat**.
+
+### Scripts
+
+| File | What it is for |
+|---|---|
+| `./init.sh` | Bootstrap: venv, `pip install`, `.env` from `.env.example`, the `data/` directory, the database schema. **Inserts no data.** Idempotent. Options: `--insert-demo` (playground; `--seed` = old name), `--reset` (wipes the database and data), `--no-venv`. |
+| `./run.sh` | Start the server. Pulls in the environment if it is missing and checks the schema. Options: `--port 8090`, `--no-migrate`, `--insert-demo`. |
+| `./migrate.sh` | Schema migrations: adds the missing tables and columns (`CREATE TABLE`, `ALTER TABLE … ADD COLUMN`) and logs every change in `schema_migrations`. `--dry-run` prints the plan, `--json` gives a machine-readable report. |
+| `./run-worker.sh` | Worker on a **remote** machine (see "Remote machines"). |
+| `./scripts/seed_demo.py` | Playground: the `demo-repo/` repo, 3 agents, a ready flow. |
+| `./scripts/reset-db.sh` | Deletes `backend/data` (database, logs, worktrees, artifacts) after confirmation. |
+| `./scripts/dev.sh` | Shorthand for `init.sh` + `run.sh` in one go. |
+
+Migrations are **non-destructive by design**: they delete nothing and never change types —
+they only add what is missing. That makes `./migrate.sh` safe on a database with data, and
+the app runs them automatically on startup anyway (the log shows
+`migration: ALTER TABLE …`).
+
+All scripts resolve **a single Python interpreter for the whole script** (`$PYTHON` first,
+then `.venv/bin/python`, then `python3`) and use it explicitly — no `source activate`, so
+there is never a mix of "venv here, system python there". To point at your own interpreter:
+`PYTHON=/usr/local/bin/python3.12 ./init.sh`.
+
+### Or: a ready playground with one command
+
+```bash
+./init.sh --insert-demo
+./run.sh
+```
+
+### First 5 minutes
+
+1. **Settings → Projects → add** a directory with a git repo (e.g. `/home/you/repos/mine`).
+2. **Agents → + New agent**:
+   - name `Implementer`, emoji 🛠️,
+   - engine: pick **Demo (no model)** first — to check that everything works,
+   - project: the one from step 1, permissions: "Edit in directory",
+   - system prompt: `You are a concise engineer. Answer in short sentences.`
+3. **Open chat** → type a task → watch the events stream in (text deltas, tool calls, file
+   changes) and, at the end, the diff and the cost.
+4. **Flows → + New flow → Insert example → Validate → Run** — you get
+   plan → approval → implementation → tests → review. Approve the gate in the UI.
+5. Once the path works on demo, switch the agent's engine to `claude` or `codex`.
+
+## Connecting the real engines
+
+### Claude Code
+
+The app calls the headless mode (`claude -p`) and parses `--output-format stream-json`.
+The behaviours the adapter accounts for:
+
+| Setting | What the app does |
+|---|---|
+| session | first turn: `--session-id <uuid>`, later turns: `--resume <id>` (the state is kept in the database) |
+| permissions | always explicit: either `--permission-prompt-tool` or `--permission-prompts none` |
+| no interaction | `--permission-prompts none` — the process never hangs waiting for approval |
+| cost | `total_cost_usd` from the `result` message (with `--resume` it is the conversation total — we count increments) |
+| limits | `--max-turns`, `--max-budget-usd` |
+| structured output | `--json-schema` (flow nodes with `output_schema`) |
+
+The presets in practice:
+
+- **Read only** → `--permission-mode default --disallowedTools Bash,Write,Edit,MultiEdit,NotebookEdit`
+- **Edit in directory** → `--permission-mode acceptEdits --allowedTools <allowlist>` (the default
+  list: `Read/Glob/Grep/Edit/Write`, `git status|diff|add|commit`, `pytest`, `npm test`…)
+- **No questions ⚠️** → `--permission-mode bypassPermissions --dangerously-skip-permissions`,
+  requires `ALLOW_YOLO=1`; otherwise the app silently degrades the preset to a safe one.
+
+> Note: since v2.1.302 `claude -p` starts in Manual mode — a call that needs approval
+> **is rejected** if nobody answers. That is why the policy is always set explicitly
+> instead of relying on "default".
+
+### Codex
+
+The call is `codex exec` with `--json`; later turns are
+`codex exec <flags> resume <THREAD_ID> "<prompt>"` (the thread id comes from the
+`thread.started` event). The known limitations:
+
+| Limitation | How we handle it |
+|---|---|
+| `--full-auto` is deprecated | we use `-s read-only` / `-s workspace-write` explicitly |
+| `codex exec` cannot show an approval prompt | `-c approval_policy="never"` (or `--approve-for-me`) — the process never hangs |
+| sandbox without network (`npm install` fails) | the "Edit + network" preset → `-c sandbox_workspace_write.network_access=true` |
+| it requires a git repo | `--skip-git-repo-check`; with isolation we create a worktree anyway |
+| overriding flags | `-C`, `-s`, `-c` go **before** the word `resume` |
+| no cost in the stream | we count tokens from `turn.completed.usage`; the cost depends on your plan |
+
+### Demo engine
+
+`python tools/demo_engine.py` pretends to be a CLI: it emits deltas, a tool call, a file
+change (`orch-demo-report.md` in the working directory), a structured result and
+`turn.completed`. It calls no model — it exists for UI tests and for learning the interface.
+
+## Graphical flow editor
+
+Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
+
+* **Adding** — drag a node type from the left column, or a **specific agent**
+  (a double click inserts it into a free spot so it does not cover existing nodes).
+* **Connecting** — grab the dot on the bottom/right edge of a node and drag it onto another
+  node. A cycle is rejected immediately (a flow must be a DAG), and so is a duplicate.
+* **Dragging** — nodes keep their position (stored in the graph), 10 px grid.
+* **Inspector** (right column) — label, key, agent, prompt with one-click variable insertion
+  (`{{ nodes.plan.output.plan }}`), output schema, gate message, script command, edge
+  condition.
+* **Parallelism** — nothing to switch on: nodes that do not depend on each other start at
+  the same time (the engine launches everything that is ready). The **⟂** badge shows that a
+  branch may run in parallel.
+* **Waiting for a result** — a node with several inputs has a choice:
+  **wait for every branch** (`Σ all`, the default) or **start on the first finished branch**
+  (`Σ any`, e.g. a race between two attempts).
+* **Edge conditions** — `always`, `when the previous one succeeded`, `when the previous one failed`,
+  or your own expression (e.g. `nodes.review.output.verdict == 'changes'`).
+* **Auto layout**, zoom (`Ctrl`+wheel, buttons, "fit"), a direction switch
+  (↕ vertical in a narrow panel, ↔ horizontal), **Ctrl/Cmd+S** saves, **Delete** removes the
+  selection.
+* **Insert example** — a ready chain: plan → gate → implementation → tests → review.
+
+## Runs: a run graph instead of a bare list of nodes
+
+After opening a specific run (Runs → click a row) you see:
+
+* the **flow graph** drawn from the stored graph coordinates — exactly the same layout as in
+  the editor (the palette/inspector stay in the editor), with status colours:
+  🔄 running (pulses), ✋ waiting for approval, ✅ done, ❌ failed, ⏭ skipped;
+* "traversed" edges (the source node succeeded) are solid, the rest are dashed, and the
+  conditions (`on_failure`, expressions) are visible on the labels;
+* clicking a node highlights and scrolls to the matching timeline entry below;
+* a graph without stored positions gets a computed layout (layers by dependency);
+* the drawing scales to the card width; large graphs get zoom buttons.
+
+Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
+Screenshot: `docs/screens/15-run-graph.png`.
+
+## Remote machines: the secret is shown right away
+
+After adding a machine (Machines → **+ New machine**) a window opens immediately with a
+ready command `./run-worker.sh --url … --id … --secret orch_…`. The window used to be closed
+instantly by the form-hiding logic, so the secret was lost and the machine only appeared
+after a refresh. Now:
+
+* the window with the secret stays open (also after clicking **Copy command**);
+* the machine list below refreshes right away — after closing the window (even with **Esc**)
+  the new machine is already there;
+* the warning says plainly that closing the window means losing the secret for good;
+* deleting a machine is not blocked by **archived** agents (they are detached automatically);
+  only active agents block it.
+
+## Approving individual tool calls (MCP bridge)
+
+The permission preset answers "allowed / not allowed" roughly. If you want to decide
+**per call**, enable **Approval bridge** for the agent (a checkbox in the agent form,
+`claude` engine):
+
+```
+claude -p … --permission-prompt-tool mcp__orchestrator__request_approval --mcp-config <tmp>.json
+```
+
+What happens:
+
+1. The CLI reaches a call that is not on the allowlist → it calls the MCP tool
+   `request_approval` with the tool name, arguments and a reason.
+2. `tools/mcp_approval.py` (a separate process, stdio, JSON-RPC 2.0) sends the request to the
+   orchestrator: `POST /api/turns/{id}/approvals`.
+3. A card shows up in the chat with the call and the buttons **Allow / Deny**
+   (+ *remember for this session* — then the next identical calls go through without asking).
+4. The bridge waits for the decision with a long poll (`/api/approvals/{id}/wait`) and answers
+   the CLI: `{"behavior":"allow","updatedInput":{…}}` or
+   `{"behavior":"deny","message":"…"}`.
+5. No decision within `APPROVAL_TIMEOUT_S` (900 s by default) = **denial** — we never let a
+   call through silently when the link is broken.
+
+"Remember" rules land in the `approval_rules` table and apply to the *agent + session* pair.
+
+Screenshots: `docs/screens/12-agent-emoji.png`, `13-agent-cwd.png` (directory browser),
+`14-agent-limits.png`, `15-run-graph.png` (run graph), `16-machine-secret.png` (the machine
+secret), `17-theme-light.png` and `18-theme-dark.png` (the two themes).
+
+## Resuming turns and housekeeping
+
+* **Losing the link to a remote machine** — if the worker disappeared *before* it sent the
+  first event, the orchestrator waits up to 25 s for it to come back and dispatches the turn
+  **once more** (the transcript shows a warning "the machine came back — retrying the
+  dispatch"). If events were already flowing, the turn ends as `failed` — we do not duplicate
+  work that cannot be undone. You can also retry any turn by hand:
+  `POST /api/turns/{id}/retry` or the **retry** button next to the turn.
+* **Merging a worktree** — a finished turn with isolation shows **merge into repo**.
+  The orchestrator first commits the agent's work on its branch, checks that the repository
+  is clean and runs `git merge --no-ff`. Conflicts are not resolved automatically — you get
+  the `git` message and the merge is aborted (`git merge --abort`).
+* **Event retention** — `EVENT_RETENTION_DAYS` (30 by default, `0` = never delete) clears
+  `run_events` older than N days and finished jobs older than 7 days. The cleanup runs once
+  an hour in the background (the first one a minute after startup).
+
+## Agent form: emoji, working directory, turn limit
+
+* **Emoji from a picker** — the 📋 button next to the field opens a grid of ~70 emoji
+  (categories: roles, tools, data, animals). You can still type your own characters.
+* **Working directory from the browser** — the **📁 Choose…** button opens a panel with a list
+  of directories (`GET /api/fs/browse`): shortcuts (home, application repository, data
+  directory), going deeper, going back up, hidden directories on demand. Each directory shows
+  whether it is a **git repository** (so worktree isolation will work) and whether writing is
+  allowed. A double click on a directory selects it immediately.
+* **Max turns: "unlimited"** — the checkbox zeroes the limit (`max_turns = 0`); the adapters
+  then add no `--max-turns` to the CLI command and the queue forces no interruption after N
+  turns.
+
+## The agent's "thinking" visible live
+
+A reasoning model (Claude with extended thinking, Codex with reasoning, and the demo engine
+too) sends `reasoning` events. The chat shows them as a **🧠 block above the answer**:
+
+* while the agent works the block is **open and pulsing** ("🧠 thinking · 115 chars · step 2"),
+  so you can see the agent is not stuck;
+* after the turn the last block stays open and the earlier ones can be expanded with a click;
+* the blocks are independent of the answer text and the tool calls, so nothing gets mixed up.
+
+In `tools/demo_engine.py` the "thinking" is simulated, so you can see the effect without a
+CLI.
+
+## Remote machines (an agent on another computer)
+
+Do you want an agent to run on a second computer (a different OS, a stronger GPU, other
+logged-in CLIs)? You run a **worker** there — it connects to this application itself, so you
+**open no ports** on the remote machine and it also works through NAT.
+
+### How to hook it up
+
+1. **Machines → + New machine** → a name.
+2. Copy the command shown (the secret is visible **only once**) and run it on the remote
+   machine:
+
+   ```bash
+   ./run-worker.sh --url http://192.168.0.10:8080 --id <id> --secret <secret>
+   ```
+
+3. The machine card turns **online** and shows the detected engines (`claude`, `codex`,
+   `demo`) and the concurrency setting.
+4. In the agent form pick **Where this agent runs → 🖥️ machine name**.
+5. A flow needs nothing more — inside one graph you can combine local and remote agents;
+   the flow state lives in the server's database.
+
+The worker creates its own `.worker-venv` and installs `websockets`. It needs Python 3.11+
+and the CLI of the engine you want to use.
+
+### What the worker does with a job
+
+* maps server paths onto local ones (`--path-map /srv/repo=/home/you/repo`, may be repeated),
+* creates a **local git worktree** (the same isolation as for local turns) and works in it,
+* starts the CLI process and streams the same normalized events as it does locally
+  (`session.init`, `message.delta`, `tool.call`, `file.change`, …), so the UI and the
+  WebSocket do not know where the turn runs,
+* sends the result back: status, text, structured output, cost/tokens, the diff (`status` +
+  patch), the stderr tail and the log; the worktree is removed after the turn
+  (`--keep-worktrees` keeps it).
+
+### Security
+
+* The client secret is shown **once**; the database only keeps its SHA-256, compared in
+  constant time.
+* **Revoke** drops the connection immediately and invalidates the secret (the worker cannot
+  come back without a new one).
+* The worker has no access to the database or to the orchestrator API — it only receives the
+  job payload.
+* The agent sends to the machine **only** the variables from its env sets (secrets are
+  decrypted on the server side); the orchestrator's own configuration never leaves the server.
+* The process permissions on the remote machine follow from the agent's preset — use an
+  account with minimal rights there if the machine is not yours.
+
+### Deliberate limitations
+
+* Work on the remote machine is **not** visible in the server's diffs beyond the patch that is
+  sent — you merge where the repository lives.
+* Losing the link during a turn: if the worker sent no event yet, the job is retried once it
+  comes back (up to 25 s); once the work has started the turn ends as `failed` and you can
+  retry it manually (`retry`).
+
+## Environment variable library (secrets)
+
+Instead of typing API keys into every agent, you keep them in named **sets** and attach them
+to an agent. Tab **🔐 Environments**.
+
+1. **+ New set** → e.g. "ACME client (staging)".
+2. **+ variable** → `ANTHROPIC_API_KEY`, the value, kind *secret*.
+3. In the agent form tick the sets in the **Environment variables (library)** section.
+
+What happens underneath:
+
+* the values are **encrypted** (Fernet; the key comes from `ORCH_SECRET_KEY` or a generated
+  `data/secret.key` with `0600` permissions) — the database holds no plaintext secrets;
+* the API **never** returns a secret value — only a preview `••••abc`;
+* on every run the agent process receives the variables as environment variables (it works
+  through the remote runner too — the values are decrypted on the server side);
+* the order of the sets matters: a later one overrides an earlier one;
+* `turn.output` records **only the names** of the injected keys and sets (an audit without
+  leaking values);
+* the base environment is scrubbed: the agent receives no `APP_TOKEN`, `DATABASE_URL`,
+  `ORCH_*`, `DATA_DIR` or other orchestrator configuration variables — unless you add them to
+  a set yourself (the UI then shows ⚠ *reserved*).
+
+A set can be attached to many agents and detached at any time. Deleting a set detaches it from
+the agents but does not delete the turn history (the key names stay in the audit).
+
+## Security — read this before the first "no questions" run
+
+- The application runs **real commands** in your system with your permissions.
+- The default presets are restricted (read only / editing in a directory + a command
+  allowlist).
+- The "no questions" preset (`autonomous` / `--yolo`) is **blocked** until you set
+  `ALLOW_YOLO=1`. Enable it only inside a container/VM.
+- `APP_TOKEN`: when set, `/api` and the WS endpoints require the `X-App-Token` header
+  (the UI asks for it in Settings). Without a token the application is open to the whole
+  network — if you expose it beyond localhost, **always** set a token or an authenticating
+  reverse proxy.
+- Every run happens in an isolated worktree; you see the diff before the merge. A directory
+  outside the configured paths is never run.
+- All decisions (creating an agent, starting a flow, approving a gate) land in `audit_log`.
+
+## Switching to PostgreSQL
+
+No code changes — just `DATABASE_URL`:
+
+```bash
+pip install asyncpg
+export DATABASE_URL=postgresql+asyncpg://orchestrator:password@localhost:5432/orchestrator
+cd backend && python run.py
+```
+
+Or use the ready compose file:
+
+```bash
+docker compose up -d db
+```
+
+The models use portable types: UUID as `String(36)`, JSON with a `JSONB` variant, times as
+`TIMESTAMPTZ` in UTC. Queries go through the ORM — there is no dialect-specific SQL. The job
+queue works on both databases (`UPDATE … WHERE state='queued'`), and with many workers on
+PostgreSQL it can be swapped for `FOR UPDATE SKIP LOCKED`.
+
+## Architecture
+
+```
+browser (Jinja2 + hand-written JS, no build step)
+   │  REST /api         │  WS /ws/turns, /ws/flows, /ws/global
+FastAPI ─ dispatcher (queue in the DB, heartbeat, recovery, limits)
+   │              └── flow supervisor (DAG, state in the DB)
+engine adapters: claude | codex | demo  → argv + JSONL parser
+   │
+CLI subprocesses  →  git worktree per run
+   │
+SQLite (WAL) or PostgreSQL
+```
+
+Files worth knowing:
+
+| Path | Role |
+|---|---|
+| `backend/app/runner.py` | the queue, job claiming, process launching, result classification, recovery |
+| `backend/app/engines/claude.py`, `codex.py` | command building and stream parsers (pure functions, testable) |
+| `backend/app/flows/engine.py` | DAG execution, node readiness, gates, flow diff |
+| `backend/app/flows/templates.py` | Jinja2 in a sandbox + edge conditions |
+| `backend/app/services/worktrees.py` | git worktree, diff, commit |
+| `backend/app/api/routes.py` | the whole REST API |
+| `backend/app/static/js/views/*.js` | views: agents, chat, flows, runs, settings |
+| `backend/app/static/js/theme.js` | the light/dark/auto theme switch |
+
+### How to add a new engine (e.g. Gemini CLI, aider, your own script)
+
+1. Create `backend/app/engines/yours.py` with a class exposing `name`, `label`, `caps`,
+   `build_command(req)`, `build_env(req)`, `parse_line(line, state)`.
+2. Register it in `engines/registry.py` (one line in `_ENGINES`).
+3. Write a parser test on two or three lines of real output (`backend/tests/test_engines.py`).
+
+The rest of the application — the queue, the UI, the flows, the worktrees — needs no changes.
+
+### API (overview)
+
+```
+GET  /api/system, /api/system/engines          environment and engine state
+GET  /api/fs/browse?path=&show_hidden=         directory browser (working directory picker)
+CRUD /api/projects, /api/agents, /api/flows
+POST /api/agents/{id}/smoke                    "does the CLI answer" test
+GET  /api/sessions?origin=chat|flow|all        the chat list
+POST /api/sessions/{id}/turns                  a new turn (409 while the previous one runs)
+GET  /api/turns/{id}/events?since=N            turn events (replay)
+POST /api/turns/{id}/cancel                    SIGINT → SIGKILL after 8 s
+POST /api/turns/{id}/retry                     retry a turn (e.g. after a dropped link)
+POST /api/turns/{id}/merge                     merge the worktree into the repo (git merge --no-ff)
+POST /api/turns/{id}/approvals                 a request to approve a tool call
+GET  /api/approvals?turn_id=&status=           the request list; /{id} and /{id}/wait (long poll)
+POST /api/approvals/{id}/decide                allow|deny + note + remember
+GET  /api/turns/{id}/diff|log                  the diff and the raw process log
+POST /api/flows/{id}/validate|runs             graph validation and start
+GET|POST /api/env-sets                         the env library (values always masked)
+POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
+GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret shown once)
+WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
+POST /api/node-runs/{id}/approve|retry         gates and node retry
+POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
+WS   /ws/turns/{id}?since=N, /ws/flows/{id}, /ws/global
+```
+
+## Tests
+
+```bash
+cd backend && python -m pytest tests -q         # 54 tests: parsers, templates, conditions, DAG,
+                                                # secrets, the MCP bridge, worktree merge, turn
+                                                # resume, the directory browser, "unlimited",
+                                                # thinking blocks
+python scripts/e2e_smoke.py                     # the whole flow over HTTP (demo engine)
+python tests/ui_smoke.py                        # Playwright: agent → chat → flow → gate → canvas
+                                                # → environments → machines → themes
+python tests/worker_smoke.py                    # remote machine E2E: hello → job → events → offline
+python tests/approval_smoke.py                  # bridge E2E: request → API decision → allow/deny → rule
+```
+
+`tests/ui_smoke.py` also checks **emoji from the picker**, the **directory browser**, the
+**"unlimited"** checkbox, the thinking block, the **run graph in the run details**
+(nodes + click → timeline), the **machine secret shown right away** after creation, and both
+**themes** (dark and light render, the choice is persisted). It saves screenshots into
+`docs/screens/` and **stops on any JS console error** — the fastest way to catch UI
+regressions.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| "Executable not found: claude" | the CLI is not in the `PATH` of the server process; pass the full path in the agent's `engine_opts.binary` or run the server as the same user that has the CLI |
+| The agent finishes a turn immediately with an error | the CLI is not logged in (`claude login` / `codex login`) or a permission was rejected — check the "log" next to the turn |
+| Codex cannot download packages | the "Edit + network" preset (`sandbox_workspace_write.network_access=true`) |
+| No worktree isolation | the directory is not a git repository — `git init`, or disable isolation for the agent |
+| `database is locked` | SQLite with many parallel turns; lower `MAX_CONCURRENT_TURNS` or move to PostgreSQL |
+| A turn "hangs" after a restart | the dispatcher resumes it automatically (45 s heartbeat); if not, cancel it and send it again |
+
+## Known gaps (next steps)
+
+- **Remote machines**: no tunneling (the worker connects over `ws://`/`wss://` — on a public
+  network use HTTPS behind a reverse proxy), no file transfer other than the diff, no
+  server-side merge of a remote worktree (you merge where the repository lives).
+- **The approval bridge** currently covers Claude Code (`--permission-prompt-tool`). Codex has
+  no counterpart in `exec` mode — there the permission preset and the sandbox remain.
+  The "remember" rule is per session; there is no rule management in the UI (rules are only
+  removed together with the session/agent).
+- **Migrations**: `./migrate.sh` adds tables and columns but does not change types or drop
+  columns — those changes are done by hand after a review (Alembic is not needed as long as
+  the schema only grows).
+- No full-text search in transcripts, no triggers (cron, git webhook), no loops in flows, no
+  approval-rule management in the UI.

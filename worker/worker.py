@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Worker: the remote machine client of Agent Orchestrator.
+
+You start it on the computer that is supposed to host the "agents". The worker connects to
+the orchestrator over WebSocket itself (no ports need to be opened on that machine),
+authenticates with a client secret and waits for turn jobs. Each job runs locally: it starts
+`claude`/`codex` (or the demo engine) inside an isolated git worktree and streams back the
+same normalized events the server shows in the UI.
+
+    ./run-worker.sh --url http://192.168.0.10:8080 --id <id> --secret <secret>
+
+Requirements: Python 3.11+, `pip install websockets`, and the CLI of the engine you want to use.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import platform
+import shutil
+import signal
+import socket
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+try:
+    import websockets
+except ImportError:  # pragma: no cover
+    print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
+    raise SystemExit(2)
+
+WORKER_VERSION = "1.0"
+
+# The engine adapters are shared with the server — the same code, the same parsers.
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from app.engines.base import ParserState, TurnRequest, compose_env  # noqa: E402
+from app.engines.registry import discover, get_engine  # noqa: E402
+
+
+# --------------------------------------------------------------------------- #
+#  Helpers
+# --------------------------------------------------------------------------- #
+def log(message: str) -> None:
+    stamp = datetime.now().strftime("%H:%M:%S")
+    print(f"[{stamp}] {message}", flush=True)
+
+
+class PathMapper:
+    """Maps server paths onto local paths (`--path-map /srv/repo=/home/you/repo`)."""
+
+    def __init__(self, pairs: list[str]) -> None:
+        self.pairs: list[tuple[str, str]] = []
+        for pair in pairs:
+            if "=" not in pair:
+                log(f"! skipping --path-map without '=': {pair}")
+                continue
+            src, dst = pair.split("=", 1)
+            self.pairs.append((src.rstrip("/"), dst.rstrip("/")))
+        self.pairs.sort(key=lambda p: len(p[0]), reverse=True)   # the longest prefix wins
+
+    def map(self, path: str) -> str:
+        if not path:
+            return path
+        normalized = path.rstrip("/")
+        for src, dst in self.pairs:
+            if normalized == src or normalized.startswith(src + "/"):
+                return dst + normalized[len(src):]
+        return path
+
+
+async def engine_capabilities() -> list[dict]:
+    statuses = await discover()
+    return [{"name": e.name, "label": e.label, "installed": bool(e.installed),
+             "version": getattr(e, "version", "") or ""} for e in statuses]
+
+
+def write_bridge_config(bridge: dict) -> Path:
+    """MCP configuration for the CLI started ON THIS machine (bridge -> server)."""
+    target = Path(tempfile.gettempdir()) / f"orch-mcp-{bridge['turn_id'][:8]}.json"
+    config = {
+        "mcpServers": {
+            "orchestrator": {
+                "command": sys.executable,
+                "args": [bridge["script"]],
+                "env": {
+                    "ORCH_BASE_URL": bridge["base_url"],
+                    "ORCH_TOKEN": bridge.get("token", ""),
+                    "ORCH_TURN_ID": bridge["turn_id"],
+                    "ORCH_APPROVAL_TIMEOUT": str(bridge.get("timeout_s", 600)),
+                },
+            },
+        },
+    }
+    target.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    return target
+
+
+async def git(*args: str, cwd: str) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args, cwd=cwd, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT)
+    out, _ = await proc.communicate()
+    return proc.returncode or 0, out.decode("utf-8", "replace")
+
+
+async def is_git_repo(path: str) -> bool:
+    if not path or not Path(path).is_dir():
+        return False
+    if shutil.which("git") is None:
+        return False
+    code, _ = await git("rev-parse", "--is-inside-work-tree", cwd=path)
+    return code == 0
+
+
+async def prepare_workspace(payload: dict, mapper: PathMapper, keep: bool) -> tuple[str, str]:
+    """Returns (working directory, worktree directory). Creates the worktree locally."""
+    project_root = mapper.map(payload.get("project_root") or "")
+    cwd = mapper.map(payload.get("cwd") or "") or project_root or os.getcwd()
+    if not (payload.get("isolate") and await is_git_repo(project_root or cwd)):
+        return cwd, ""
+    root = project_root or cwd
+    target = Path(tempfile.gettempdir()) / "orch-worktrees" / f"turn-{payload['turn_id'][:8]}"
+    if target.exists():
+        await git("worktree", "remove", "--force", str(target), cwd=root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    code, out = await git("worktree", "add", "--detach", str(target), "HEAD", cwd=root)
+    if code != 0:
+        log(f"! could not create the worktree ({out.strip()[:200]}) — working in {cwd}")
+        return cwd, ""
+    return str(target), str(target)
+
+
+async def diff_of(worktree: str) -> tuple[str, str]:
+    """(stat, patch) — exactly like the server does for local turns."""
+    if not worktree:
+        return "", ""
+    _, stat = await git("status", "--short", cwd=worktree)
+    _, unstaged = await git("diff", cwd=worktree)
+    _, staged = await git("diff", "--cached", cwd=worktree)
+    return stat.strip(), (staged + unstaged)[:400_000]
+
+
+# --------------------------------------------------------------------------- #
+#  Wykonanie jednego zlecenia
+# --------------------------------------------------------------------------- #
+class Worker:
+    def __init__(self, ws, args) -> None:
+        self.ws = ws
+        self.args = args
+        self.mapper = PathMapper(args.path_map)
+        self.cancelled: set[str] = set()
+        self._outbox: asyncio.Queue = asyncio.Queue()
+        self.name = args.name or socket.gethostname()
+
+    async def send(self, kind: str, payload: dict) -> None:
+        await self._outbox.put({"type": kind, "payload": payload})
+
+    async def flusher(self) -> None:
+        """Batches events — fewer WS frames, the same smoothness in the UI."""
+        while True:
+            message = await self._outbox.get()
+            if message["type"] == "event":
+                events = message["payload"]["events"]
+                turn_id = message["payload"]["turn_id"]
+                deadline = time.monotonic() + 0.08
+                while len(events) < 50 and time.monotonic() < deadline:
+                    try:
+                        nxt = self._outbox.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    if nxt["type"] == "event" and nxt["payload"]["turn_id"] == turn_id:
+                        events.extend(nxt["payload"]["events"])
+                    else:
+                        await self.ws.send(json.dumps(message))
+                        message, events = nxt, (nxt["payload"].get("events") or [])
+                await self.ws.send(json.dumps({"type": "event",
+                                               "payload": {"turn_id": turn_id, "events": events}}))
+            else:
+                await self.ws.send(json.dumps(message))
+
+    async def run_job(self, payload: dict) -> None:
+        turn_id = payload["turn_id"]
+        started = time.monotonic()
+        result = {
+            "turn_id": turn_id, "runner_name": self.name, "status": "failed",
+            "exit_code": None, "error": "", "text": "", "structured": None,
+            "cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0,
+            "engine_session_id": None, "worktree": "", "diff_stat": "", "diff_patch": "",
+            "warnings": [], "stderr_tail": [], "duration_s": 0.0, "log": "",
+        }
+        log_path = Path(tempfile.gettempdir()) / f"orch-{turn_id[:8]}.log"
+        worktree = ""
+        try:
+            engine = get_engine(payload["engine"])
+            cwd, worktree = await prepare_workspace(payload, self.mapper, self.args.keep_worktrees)
+            result["worktree"] = worktree or cwd
+
+            opts = dict(payload.get("engine_opts") or {})
+            bridge = payload.get("approval_bridge")
+            if bridge:
+                config = write_bridge_config(bridge)
+                opts["approval_tool"] = "mcp__orchestrator__request_approval"
+                opts["mcp_config"] = str(config)
+            schema = payload.get("output_schema")
+            last_message = None
+            if isinstance(schema, dict):
+                if engine.name == "codex":
+                    schema_file = Path(tempfile.mkdtemp(prefix="orch-schema-")) / "schema.json"
+                    schema_file.write_text(json.dumps(schema), encoding="utf-8")
+                    opts["schema_path"] = str(schema_file)
+                last_message = str(Path(tempfile.mkdtemp(prefix="orch-last-")) / "last.json")
+                opts["last_message_path"] = last_message
+
+            request = TurnRequest(
+                turn_id=turn_id,
+                prompt=payload["prompt"],
+                user_prompt=payload.get("user_prompt") or payload["prompt"],
+                cwd=cwd,
+                model=payload.get("model") or None,
+                permission_preset=payload.get("permission_preset") or "safe-edit",
+                session_ref=payload.get("session_ref"),
+                new_session_id=None,
+                max_turns=payload.get("max_turns") or 40,
+                max_budget_usd=payload.get("max_budget_usd"),
+                output_schema=schema if isinstance(schema, dict) else None,
+                engine_opts=opts,
+                allow_dangerous=os.environ.get("ALLOW_YOLO") == "1",
+                extra_env={str(k): str(v) for k, v in (payload.get("env") or {}).items()},
+            )
+            argv = engine.build_command(request)
+            env = compose_env(request)
+
+            state = ParserState()
+            batch: list[dict] = []
+
+            async def emit(event) -> None:
+                batch.append({"type": event.type, "payload": event.payload,
+                              "raw_type": event.raw_type})
+                if len(batch) >= 20:
+                    await self.send("event", {"turn_id": turn_id, "events": batch[:]})
+                    batch.clear()
+
+            log_lines = [json.dumps({"cmd": argv})]
+            stderr_tail: list[str] = []
+            timeout = float(payload.get("timeout_s") or 1800)
+            exit_code = None
+            timed_out = False
+
+            proc = await asyncio.create_subprocess_exec(
+                *argv, cwd=cwd, env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True)
+
+            async def read_stdout() -> None:
+                assert proc.stdout is not None
+                while True:
+                    line = await proc.stdout.readline()
+                    if not line:
+                        break
+                    text = line.decode("utf-8", "replace").rstrip("\n")
+                    if not text.strip():
+                        continue
+                    log_lines.append(text[:20000])
+                    for event in engine.parse_line(text, state):
+                        await emit(event)
+
+            async def read_stderr() -> None:
+                assert proc.stderr is not None
+                while True:
+                    line = await proc.stderr.readline()
+                    if not line:
+                        break
+                    text = line.decode("utf-8", "replace").rstrip("\n")
+                    if text.strip():
+                        stderr_tail.append(text[:500])
+                        del stderr_tail[:-40]
+                        log_lines.append(json.dumps({"stderr": text[:2000]}))
+
+            readers = asyncio.gather(read_stdout(), read_stderr())
+            try:
+                await asyncio.wait_for(readers, timeout=timeout)
+                exit_code = await proc.wait()
+            except asyncio.TimeoutError:
+                timed_out = True
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                await asyncio.sleep(2)
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                readers.cancel()
+                with contextlib.suppress(Exception):
+                    await readers
+            finally:
+                if batch:
+                    await self.send("event", {"turn_id": turn_id, "events": batch[:]})
+                    batch.clear()
+
+            if last_message and Path(last_message).exists():
+                with contextlib.suppress(Exception):
+                    state.structured_output = json.loads(
+                        Path(last_message).read_text(encoding="utf-8").strip())
+
+            status = "succeeded"
+            error = ""
+            if turn_id in self.cancelled:
+                status, error = "cancelled", "cancelled by the user"
+            elif timed_out:
+                status, error = "timeout", f"timeout exceeded ({int(timeout)} s)"
+            elif exit_code not in (0, None):
+                status = "failed"
+                error = state.error or (stderr_tail[-1] if stderr_tail else f"exit code {exit_code}")
+
+            stat, patch = await diff_of(worktree)
+            result.update({
+                "status": status, "error": error, "exit_code": exit_code,
+                "text": state.text, "structured": state.structured_output,
+                "cost_usd": state.cost_usd, "tokens_in": state.tokens_in,
+                "tokens_out": state.tokens_out,
+                "engine_session_id": state.session_id,
+                "diff_stat": stat, "diff_patch": patch,
+                "warnings": state.warnings, "stderr_tail": stderr_tail,
+            })
+            log_path.write_text("\n".join(log_lines)[-500_000:], encoding="utf-8")
+            result["log"] = log_path.read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            result["error"] = (f"Executable not found ({exc}). "
+                               f"Install the CLI on this machine or provide the full path.")
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            result["duration_s"] = round(time.monotonic() - started, 2)
+            result.setdefault("runner_name", self.name)
+            if worktree and not self.args.keep_worktrees:
+                with contextlib.suppress(Exception):
+                    await git("worktree", "remove", "--force", worktree,
+                              cwd=str(Path(worktree).parent))
+            await self.send("result", result)
+
+
+# --------------------------------------------------------------------------- #
+#  Connection loop
+# --------------------------------------------------------------------------- #
+async def heartbeat(worker: Worker) -> None:
+    while True:
+        await asyncio.sleep(15)
+        with contextlib.suppress(Exception):
+            await worker.send("heartbeat", {"ts": datetime.now(timezone.utc).isoformat()})
+
+
+async def session(args) -> None:
+    url = args.url.rstrip("/")
+    scheme = "wss" if url.startswith("https") else "ws"
+    host = url.split("://", 1)[-1]
+    endpoint = f"{scheme}://{host}/ws/runner?id={args.id}&secret={args.secret}"
+
+    log(f"connecting to {host} …")
+    async with websockets.connect(endpoint, ping_interval=20, ping_timeout=20,
+                                  max_size=32 * 1024 * 1024,
+                                  ssl=None if not args.insecure else False) as ws:
+        worker = Worker(ws, args)
+        semaphore = asyncio.Semaphore(max(1, args.max_concurrency))
+        tasks: set[asyncio.Task] = set()
+        flusher = asyncio.create_task(worker.flusher())
+        pinger = asyncio.create_task(heartbeat(worker))
+
+        await worker.send("hello", {
+            "name": worker.name,
+            "host": socket.gethostname(),
+            "platform": f"{platform.system()} {platform.release()}",
+            "python": platform.python_version(),
+            "version": WORKER_VERSION,
+            "max_concurrency": args.max_concurrency,
+            "engines": await engine_capabilities(),
+            "scope": [str(Path(p).expanduser()) for p in (args.scope or [os.getcwd()])],
+        })
+        engines = await engine_capabilities()
+        log(f"connected. Engines: "
+            f"{', '.join(e['name'] + ('' if e['installed'] else ' (missing)') for e in engines)}")
+
+        async def handle(payload: dict) -> None:
+            async with semaphore:
+                await worker.run_job(payload)
+
+        try:
+            async for raw in ws:
+                message = json.loads(raw)
+                kind = message.get("type")
+                if kind == "job":
+                    payload = message.get("payload") or {}
+                    log(f"zlecenie {payload.get('turn_id', '')[:8]} "
+                        f"(silnik {payload.get('engine')})")
+                    task = asyncio.create_task(handle(payload))
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
+                elif kind == "cancel":
+                    worker.cancelled.add((message.get("payload") or {}).get("turn_id", ""))
+                elif kind == "ping":
+                    await worker.send("pong", {})
+        finally:
+            for task in tasks:
+                task.cancel()
+            flusher.cancel()
+            pinger.cancel()
+            await asyncio.gather(flusher, pinger, *tasks, return_exceptions=True)
+
+
+async def main_async(args) -> int:
+    delay = 2
+    while True:
+        try:
+            await session(args)
+            delay = 2
+        except (OSError, websockets.exceptions.WebSocketException) as exc:
+            log(f"disconnected: {type(exc).__name__}: {exc}")
+        except asyncio.CancelledError:
+            return 0
+        if args.once:
+            return 0
+        log(f"retrying in {delay} s (Ctrl+C stops)")
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 30)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Remote machine worker for Agent Orchestrator")
+    parser.add_argument("--url", required=True, help="orchestrator address, e.g. http://192.168.0.10:8080")
+    parser.add_argument("--id", required=True, help="machine id from the UI (Machines tab)")
+    parser.add_argument("--secret", required=True, help="client secret from the UI (shown once)")
+    parser.add_argument("--name", default="", help="name shown in the UI (hostname by default)")
+    parser.add_argument("--path-map", action="append", default=[], metavar="SERVER=LOCAL",
+                        help="path mapping; may be given several times")
+    parser.add_argument("--scope", action="append", default=[],
+                        help="directories the worker may work in (a safety control)")
+    parser.add_argument("--max-concurrency", type=int, default=1,
+                        help="how many turns run in parallel on this machine")
+    parser.add_argument("--keep-worktrees", action="store_true",
+                        help="keep the worktree after a turn (for debugging)")
+    parser.add_argument("--insecure", action="store_true", help="do not verify the TLS certificate")
+    parser.add_argument("--once", action="store_true", help="exit after the first disconnect")
+    args = parser.parse_args()
+
+    try:
+        asyncio.run(main_async(args))
+    except KeyboardInterrupt:
+        log("done")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

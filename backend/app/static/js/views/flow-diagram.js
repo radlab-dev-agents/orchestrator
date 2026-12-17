@@ -1,0 +1,238 @@
+// Read-only flow graph preview — the same visual language as the editor (`flow-canvas.js`),
+// but without editing: nodes show the status from one specific run.
+//
+// Why a separate file instead of a `readonly` mode in the editor: the editor drags along the
+// palette, the inspector, dragging and saving. Here we need a small, predictable picture (plus
+// a click that highlights the matching entry on the run timeline).
+
+const NODE_W = 210;
+const NODE_H = 66;
+const GAP_X = 70;
+const GAP_Y = 34;
+
+const KINDS = {
+  agent: { icon: '🤖', color: 'var(--kind-agent)', label: 'Agent' },
+  approval: { icon: '✋', color: 'var(--kind-approval)', label: 'Approval' },
+  script: { icon: '⚙️', color: 'var(--kind-script)', label: 'Script' },
+  note: { icon: '📝', color: 'var(--kind-note)', label: 'Note' },
+};
+
+export const NODE_STATUS = {
+  pending: { icon: '⏳', color: 'var(--st-pending)', label: 'queued' },
+  queued: { icon: '⏳', color: 'var(--st-pending)', label: 'queued' },
+  running: { icon: '🔄', color: 'var(--st-running)', label: 'running' },
+  waiting: { icon: '✋', color: 'var(--st-waiting)', label: 'waiting for approval' },
+  succeeded: { icon: '✅', color: 'var(--st-succeeded)', label: 'succeeded' },
+  failed: { icon: '❌', color: 'var(--st-failed)', label: 'failed' },
+  cancelled: { icon: '⛔', color: 'var(--st-cancelled)', label: 'cancelled' },
+  skipped: { icon: '⏭', color: 'var(--st-skipped)', label: 'skipped' },
+};
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[char]));
+}
+
+function hasPositions(nodes) {
+  return nodes.some((node) => Number(node.x) || Number(node.y));
+}
+
+// Simple layered layout — used when the graph carries no coordinates.
+function layeredLayout(nodes, edges, direction) {
+  const keys = nodes.map((n) => n.key);
+  const depth = {};
+  const visiting = new Set();
+  const preds = (key) => edges.filter((e) => e.to === key).map((e) => e.from);
+  const walk = (key) => {
+    if (depth[key] !== undefined) return depth[key];
+    if (visiting.has(key)) return 0;              // cykl — przerywamy
+    visiting.add(key);
+    const ps = preds(key).filter((p) => keys.includes(p));
+    depth[key] = ps.length ? Math.max(...ps.map(walk)) + 1 : 0;
+    visiting.delete(key);
+    return depth[key];
+  };
+  keys.forEach(walk);
+
+  const columns = {};
+  nodes.forEach((node) => {
+    const level = depth[node.key] || 0;
+    (columns[level] = columns[level] || []).push(node);
+  });
+  const positions = {};
+  Object.entries(columns).forEach(([level, group]) => {
+    group.forEach((node, index) => {
+      const lvl = Number(level);
+      positions[node.key] = direction === 'tb'
+        ? { x: index * (NODE_W + GAP_X), y: lvl * (NODE_H + GAP_Y) }
+        : { x: lvl * (NODE_W + GAP_X), y: index * (NODE_H + GAP_Y) };
+    });
+  });
+  return positions;
+}
+
+function outPort(point, direction) {
+  return direction === 'tb'
+    ? { x: point.x + NODE_W / 2, y: point.y + NODE_H }
+    : { x: point.x + NODE_W, y: point.y + NODE_H / 2 };
+}
+
+function inPort(point, direction) {
+  return direction === 'tb'
+    ? { x: point.x + NODE_W / 2, y: point.y }
+    : { x: point.x, y: point.y + NODE_H / 2 };
+}
+
+function pathBetween(a, b, direction) {
+  if (direction === 'tb') {
+    const dy = Math.max(36, Math.abs(b.y - a.y) * 0.45);
+    return `M ${a.x} ${a.y} C ${a.x} ${a.y + dy}, ${b.x} ${b.y - dy}, ${b.x} ${b.y}`;
+  }
+  const dx = Math.max(44, Math.abs(b.x - a.x) * 0.45);
+  return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
+}
+
+export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick }) {
+  const nodes = (graph?.nodes || []).filter(Boolean);
+  const edges = (graph?.edges || []).filter(Boolean);
+  if (!nodes.length) {
+    host.innerHTML = '<p class="hint" style="padding:10px">This flow has no stored nodes.</p>';
+    return null;
+  }
+  const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
+  const runsByKey = Object.fromEntries(nodeRuns.map((run) => [run.node_key, run]));
+  const dir = direction || ((host.clientWidth || 700) < 780 ? 'tb' : 'lr');
+
+  const positions = hasPositions(nodes)
+    ? Object.fromEntries(nodes.map((n) => [n.key, { x: Number(n.x) || 0, y: Number(n.y) || 0 }]))
+    : layeredLayout(nodes, edges, dir);
+
+  let maxX = 0;
+  let maxY = 0;
+  Object.values(positions).forEach((p) => {
+    maxX = Math.max(maxX, p.x + NODE_W);
+    maxY = Math.max(maxY, p.y + NODE_H);
+  });
+  const width = maxX + 20;
+  const height = maxY + 20;
+
+  const edgeSvg = edges.map((edge) => {
+    const from = positions[edge.from];
+    const to = positions[edge.to];
+    if (!from || !to) return '';
+    const a = outPort(from, dir);
+    const b = inPort(to, dir);
+    const d = pathBetween(a, b, dir);
+    const fromRun = runsByKey[edge.from];
+    // A "traversed" edge is one whose source node already succeeded.
+    const traversed = ['succeeded', 'running'].includes(fromRun?.status);
+    const label = edge.condition && edge.condition !== 'always' ? edge.condition : '';
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    return `<g class="fd-edge ${traversed ? 'done' : ''}">
+      <path d="${d}" class="fd-edge-line" marker-end="url(#fd-arrow)"/>
+      ${label ? `<text x="${mid.x}" y="${mid.y - 6}" text-anchor="middle" class="fd-edge-label">${
+        esc(label.length > 26 ? `${label.slice(0, 26)}…` : label)}</text>` : ''}
+    </g>`;
+  }).join('');
+
+  const nodeHtml = nodes.map((node) => {
+    const meta = KINDS[node.kind] || KINDS.agent;
+    const run = runsByKey[node.key];
+    const status = NODE_STATUS[run?.status] || NODE_STATUS.pending;
+    const agent = node.agent_id ? agentsById[node.agent_id] : null;
+    const subtitle = node.kind === 'agent'
+      ? (agent ? `${agent.emoji || '🤖'} ${agent.name}` : 'agent')
+      : node.kind === 'script' ? (node.command || 'command')
+        : node.kind === 'approval' ? (node.message || 'a human approves')
+          : (node.note || 'note');
+    const duration = run?.started_at && run?.finished_at
+      ? `${Math.max(1, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000))} s`
+      : '';
+    const p = positions[node.key];
+    return `<div class="fd-node st-${esc(run?.status || 'pending')}" data-node="${esc(node.key)}"
+        style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"
+        title="${esc(status.label)}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
+      <div class="fd-node-head">
+        <span class="fd-node-icon">${meta.icon}</span>
+        <span class="fd-node-title">${esc(node.label || node.key)}</span>
+        <span class="fd-node-st">${status.icon}</span>
+      </div>
+      <div class="fd-node-sub">${esc(subtitle.length > 32 ? `${subtitle.slice(0, 32)}…` : subtitle)}</div>
+      <div class="fd-node-foot">
+        <span class="fd-node-key mono">${esc(node.key)}</span>
+        <span class="fd-node-status">${esc(status.label)}${duration ? ` · ${duration}` : ''}</span>
+      </div>
+    </div>`;
+  }).join('');
+
+  host.innerHTML = `
+    <div class="fd-stage" id="fd-stage">
+      <div class="fd-scaler" id="fd-scaler">
+        <div class="fd-canvas" id="fd-canvas" style="width:${width}px;height:${height}px">
+          <svg class="fd-edges" width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="fd-arrow" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge-arrow)"/>
+              </marker>
+            </defs>
+            ${edgeSvg}
+          </svg>
+          ${nodeHtml}
+        </div>
+      </div>
+      <div class="fd-zoom">
+        <button type="button" class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
+        <button type="button" class="btn small ghost" data-zoom="fit">fit</button>
+        <button type="button" class="btn small ghost" data-zoom="in" title="Zoom in">+</button>
+      </div>
+    </div>`;
+
+  const stage = host.querySelector('#fd-stage');
+  const scaler = host.querySelector('#fd-scaler');
+  const canvas = host.querySelector('#fd-canvas');
+  let zoom = 1;
+
+  function applyZoom(next) {
+    zoom = Math.min(1.6, Math.max(0.3, Number(next.toFixed(2))));
+    canvas.style.transform = `scale(${zoom})`;
+    canvas.style.transformOrigin = '0 0';
+    scaler.style.width = `${width * zoom}px`;
+    scaler.style.height = `${height * zoom}px`;
+  }
+
+  function fit() {
+    const available = (stage.clientWidth || 800) - 12;
+    const maxHeight = 520;
+    const scale = Math.min(1, available / width, maxHeight / height);
+    applyZoom(scale);
+    // The stage height follows the graph — a single row of nodes does not need 380 px of
+    // emptiness, and a large graph scrolls anyway.
+    stage.style.height = `${Math.min(maxHeight + 36, Math.round(height * scale) + 38)}px`;
+  }
+
+  host.querySelectorAll('[data-zoom]').forEach((btn) => {
+    btn.onclick = () => {
+      const kind = btn.dataset.zoom;
+      if (kind === 'in') applyZoom(zoom + 0.15);
+      else if (kind === 'out') applyZoom(zoom - 0.15);
+      else fit();
+    };
+  });
+
+  const nodeEls = [...host.querySelectorAll('.fd-node')];
+  nodeEls.forEach((el) => {
+    el.onclick = () => {
+      nodeEls.forEach((other) => other.classList.remove('picked'));
+      el.classList.add('picked');
+      onPick?.(el.dataset.node);
+    };
+  });
+
+  fit();
+  return { fit, applyZoom, pick: (key) => {
+    const el = host.querySelector(`.fd-node[data-node="${key}"]`);
+    if (el) { nodeEls.forEach((o) => o.classList.remove('picked')); el.classList.add('picked'); }
+  } };
+}

@@ -1,0 +1,243 @@
+import { api, openSocket } from '../api.js';
+import { esc, h, modal, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
+         money, confirmAction } from '../ui.js';
+import { mountFlowDiagram } from './flow-diagram.js';
+
+export async function runsView(args, ctx) {
+  const runId = args[0];
+  if (runId) return detail(runId, ctx);
+
+  ctx.setChrome('Runs', '<button class="btn" id="refresh">Refresh</button>');
+  const [runs, flows] = await Promise.all([api.get('/api/flow-runs?limit=80'), api.get('/api/flows')]);
+  if (ctx.stale) return;
+  const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
+
+  ctx.view.innerHTML = runs.length ? `
+    <table class="table">
+      <thead><tr><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
+      <tbody>${runs.map((run) => `
+        <tr data-run="${run.id}" style="cursor:pointer">
+          <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b></td>
+          <td>${statusBadge(run.status)}</td>
+          <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
+          <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
+          <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
+          <td class="tiny">${run.error ? '<span class="badge err">error</span>' : ''}</td>
+        </tr>`).join('')}</tbody>
+    </table>` : emptyState('No runs yet', 'Run a flow from the editor to see the history node by node.');
+
+  ctx.view.querySelectorAll('[data-run]').forEach((row) => {
+    row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);
+  });
+  const refreshBtn = document.getElementById('refresh');
+  if (refreshBtn) refreshBtn.onclick = () => runsView([], ctx);
+}
+
+async function detail(runId, ctx) {
+  let socket = null;
+
+  async function load() {
+    const data = await api.get(`/api/flow-runs/${runId}`);
+    if (ctx.stale) return;            // the view changed in the meantime — leave the DOM alone
+    const { flow_run: run, node_runs: nodes, flow } = data;
+    const graphNodes = (flow?.graph?.nodes || []);
+    const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
+    const agentCache = await api.get('/api/agents');
+    if (ctx.stale) return;
+    const agentsById = Object.fromEntries(agentCache.map((a) => [a.id, a]));
+    const ctxInfo = run.context || {};
+
+    ctx.setChrome(`Run · ${flow?.name || ''}`,
+      `<button class="btn" id="back">← list</button>
+       ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}`);
+
+    ctx.view.innerHTML = `
+      <div class="card" style="margin-bottom:14px">
+        <div class="row wrap">
+          ${statusBadge(run.status)}
+          <span class="chip">start ${fmtTime(run.started_at)}</span>
+          <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
+          <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
+          ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
+          <div class="right row">
+            ${ctxInfo.diff_stat ? `<button class="btn small" id="diff-btn">diff</button>` : ''}
+            ${ctxInfo.worktree && run.status === 'succeeded'
+              ? `<button class="btn small" id="merge-run" title="Merge the worktree of this run into the repository">merge into repo</button>` : ''}
+            <button class="btn small ghost" id="reload-btn">refresh</button>
+          </div>
+        </div>
+        ${run.error ? `<div class="notice err" style="margin-top:10px">${esc(run.error)}</div>` : ''}
+        ${Object.keys(run.inputs || {}).length ? `<details class="tool" style="margin-top:10px">
+            <summary>flow inputs</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
+        ${ctxInfo.worktree_error ? `<div class="notice warn" style="margin-top:10px">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
+      </div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div class="row wrap" style="margin-bottom:8px">
+          <b style="font-size:13px">Flow timeline</b>
+          <span class="tiny faint">click a node to jump to its entry on the timeline</span>
+          <div class="right row wrap" style="gap:10px">
+            ${Object.entries({succeeded: '✅', running: '🔄', waiting: '✋', failed: '❌', pending: '⏳', skipped: '⏭'})
+              .filter(([key]) => nodes.some((node) => node.status === key))
+              .map(([key, icon]) => `<span class="tiny faint">${icon} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
+              .join('')}
+          </div>
+        </div>
+        <div id="fd-host"></div>
+      </div>
+
+      <div class="timeline">
+        ${nodes.map((node) => {
+          const definition = byKey[node.node_key] || {};
+          const agent = definition.agent_id ? agentsById[definition.agent_id] : null;
+          const outputs = node.outputs || {};
+          const text = outputs.text || '';
+          const structured = outputs.structured;
+          return `<div class="tl-item" data-tl="${esc(node.node_key)}">
+            <div style="font-size:16px">${
+              node.kind === 'approval' ? '✋' : node.kind === 'script' ? '⚙️' : esc(agent?.emoji || '🤖')
+            }</div>
+            <div class="flex1">
+              <div class="row wrap">
+                <span class="key">${esc(definition.label || node.node_key)}</span>
+                <span class="tiny faint mono">${esc(node.node_key)}</span>
+                ${statusBadge(node.status)}
+                <span class="tiny faint">${node.attempt > 1 ? `attempt ${node.attempt}` : ''}</span>
+                <div class="right row">
+                  ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
+                  ${node.status === 'waiting' ? `
+                    <button class="btn small primary" data-approve="${node.id}">Approve</button>
+                    <button class="btn small danger" data-reject="${node.id}">Reject</button>` : ''}
+                  ${['failed', 'cancelled', 'skipped'].includes(node.status)
+                    ? `<button class="btn small" data-retry="${node.id}">Retry</button>` : ''}
+                </div>
+              </div>
+              <div class="meta">
+                ${agent ? `${esc(agent.name)} · ${esc(agent.engine)}` : esc(node.kind)}
+                ${node.started_at ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
+                ${node.session_id ? ` · session <span class="mono">${esc(node.session_id.slice(0, 8))}</span>` : ''}
+              </div>
+              ${definition.message && node.kind === 'approval' ? `<div class="notice warn" style="margin-top:8px">${esc(definition.message)}</div>` : ''}
+              ${structured ? `<details class="tool" style="margin-top:8px"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
+              ${text ? `<details class="tool" style="margin-top:8px"><summary>answer (${text.length} characters)</summary><div class="tools-body">${esc(text.slice(0, 6000))}</div></details>` : ''}
+              ${node.error ? `<div class="notice err" style="margin-top:8px">${esc(node.error)}</div>` : ''}
+            </div>
+          </div>`;
+        }).join('') || '<div class="tiny faint">no nodes</div>'}
+      </div>`;
+
+    mountFlowDiagram(document.getElementById('fd-host'), {
+      graph: flow?.graph || {},
+      nodeRuns: nodes,
+      agents: agentCache,
+      onPick: (key) => {
+        const row = ctx.view.querySelector(`.tl-item[data-tl="${key}"]`);
+        if (!row) return;
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        row.classList.add('hl');
+        setTimeout(() => row.classList.remove('hl'), 1600);
+      },
+    });
+
+    document.getElementById('back').onclick = () => ctx.navigate('#/runs');
+    document.getElementById('reload-btn').onclick = () => load();
+
+    const mergeBtn = document.getElementById('merge-run');
+    if (mergeBtn) {
+      mergeBtn.onclick = async () => {
+        if (!await confirmAction('Merge the branch of this run into the project repository?', 'Merge')) return;
+        try {
+          const result = await api.post(`/api/flow-runs/${runId}/merge`, {});
+          toast('Changes from the flow merged', 'ok');
+          modal({
+            title: 'Merged into the repository',
+            wide: true,
+            body: `<p class="tiny faint mono">${esc(result.repo)} ← ${esc(result.branch)}</p>
+              <pre style="white-space:pre-wrap;font-size:12px">${esc(result.output || 'done')}</pre>`,
+            actions: [{ label: 'Close', kind: 'ghost' }],
+          });
+        } catch (err) {
+          toast(err.message || 'Merge failed', 'err');
+        }
+      };
+    }
+    const cancelBtn = document.getElementById('cancel-run');
+    if (cancelBtn) cancelBtn.onclick = async () => {
+      await api.post(`/api/flow-runs/${runId}/cancel`);
+      toast('Flow stopped');
+      load();
+    };
+    const diffBtn = document.getElementById('diff-btn');
+    if (diffBtn) diffBtn.onclick = async () => {
+      const diff = await api.get(`/api/flow-runs/${runId}/diff`);
+      modal({
+        title: 'Run diff', wide: true,
+        body: `<pre style="white-space:pre-wrap;font-size:11.5px">${esc(diff.stat || '')}</pre>
+          <pre style="white-space:pre-wrap;font-size:11.5px">${esc(diff.patch || 'no changes')}</pre>`,
+        actions: [{ label: 'Close', kind: 'ghost' }],
+      });
+    };
+    ctx.view.querySelectorAll('[data-turn]').forEach((btn) => {
+      btn.onclick = () => showTurn(btn.dataset.turn);
+    });
+    ctx.view.querySelectorAll('[data-approve]').forEach((btn) => {
+      btn.onclick = async () => {
+        await api.post(`/api/node-runs/${btn.dataset.approve}/approve`, { decision: 'approved' });
+        toast('Approved', 'ok');
+        setTimeout(load, 400);
+      };
+    });
+    ctx.view.querySelectorAll('[data-reject]').forEach((btn) => {
+      btn.onclick = async () => {
+        await api.post(`/api/node-runs/${btn.dataset.reject}/approve`, {
+          decision: 'rejected', note: 'rejected in the UI',
+        });
+        toast('Rejected');
+        setTimeout(load, 400);
+      };
+    });
+    ctx.view.querySelectorAll('[data-retry]').forEach((btn) => {
+      btn.onclick = async () => {
+        await api.post(`/api/node-runs/${btn.dataset.retry}/retry`);
+        toast('The node went back to the queue');
+        setTimeout(load, 400);
+      };
+    });
+
+    if (['running', 'pending'].includes(run.status)) {
+      if (!socket) {
+        socket = openSocket(`/ws/flows/${runId}`);
+        socket.onmessage = (message) => {
+          const data = JSON.parse(message.data);
+          if (data.kind && data.kind !== 'ping') setTimeout(load, 500);
+        };
+        socket.onclose = () => { socket = null; };
+      }
+    } else {
+      socket?.close();
+      socket = null;
+    }
+  }
+
+  async function showTurn(turnId) {
+    const [turn, events] = await Promise.all([
+      api.get(`/api/turns/${turnId}`), api.get(`/api/turns/${turnId}/events`),
+    ]);
+    const lines = events.map((e) => {
+      const payload = e.payload || {};
+      const body = payload.text ? payload.text
+        : payload.message ? payload.message
+          : payload.input ? JSON.stringify(payload.input)
+            : JSON.stringify(payload).slice(0, 500);
+      return `[${e.seq}] ${e.type}\n${body}\n`;
+    }).join('\n');
+    modal({
+      title: `Turn ${turnId.slice(0, 8)} — ${turn.status}`,
+      wide: true,
+      body: `<pre style="white-space:pre-wrap;font-size:11.5px">${esc(lines || 'no events')}</pre>`,
+      actions: [{ label: 'Close', kind: 'ghost' }],
+    });
+  }
+
+  await load();
+}

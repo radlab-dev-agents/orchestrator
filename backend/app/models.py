@@ -1,0 +1,329 @@
+"""Data models. Types portable between SQLite and PostgreSQL."""
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
+
+# JSON: TEXT/JSON in SQLite, JSONB in PostgreSQL — the same application code
+JSONType = sa.JSON().with_variant(JSONB, "postgresql")
+ID = sa.String(36)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+# --------------------------------------------------------------------------- #
+#  Projects and workspaces
+# --------------------------------------------------------------------------- #
+class Project(Base, TimestampMixin):
+    __tablename__ = "projects"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120))
+    root_path: Mapped[str] = mapped_column(sa.String(1024))
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+
+
+class Workspace(Base, TimestampMixin):
+    """Directory in which the agents work.
+
+    kind: 'shared'   -> the directory of a project you point at,
+          'worktree' -> a temporary directory created per run (isolation).
+    """
+    __tablename__ = "workspaces"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("projects.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(sa.String(120))
+    path: Mapped[str] = mapped_column(sa.String(1024))
+    kind: Mapped[str] = mapped_column(sa.String(20), default="shared")
+    base_ref: Mapped[str] = mapped_column(sa.String(120), default="HEAD")
+
+
+# --------------------------------------------------------------------------- #
+#  Agents
+# --------------------------------------------------------------------------- #
+class Agent(Base, TimestampMixin):
+    __tablename__ = "agents"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120))
+    slug: Mapped[str] = mapped_column(sa.String(60), unique=True)
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+    emoji: Mapped[str] = mapped_column(sa.String(8), default="🤖")
+    color: Mapped[str] = mapped_column(sa.String(16), default="#6366f1")
+
+    engine: Mapped[str] = mapped_column(sa.String(20), default="claude")     # claude|codex|demo
+    model: Mapped[str] = mapped_column(sa.String(120), default="")
+    system_prompt: Mapped[str] = mapped_column(sa.Text, default="")
+    skill_prompt: Mapped[str] = mapped_column(sa.Text, default="")           # dodatkowy kontekst/zasady
+
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+    workspace_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True)
+    working_dir: Mapped[str] = mapped_column(sa.String(1024), default="")
+
+    permission_preset: Mapped[str] = mapped_column(sa.String(24), default="safe-edit")
+    engine_opts: Mapped[dict] = mapped_column(JSONType, default=dict)   # swobodne nadpisania CLI
+
+    runner_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine
+    # MCP bridge: ask a human to approve individual tool calls
+    approval_bridge: Mapped[bool] = mapped_column(sa.Boolean, default=False)
+    isolate_worktree: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+    max_turns: Mapped[int] = mapped_column(sa.Integer, default=40)
+    max_budget_usd: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    turn_timeout_s: Mapped[int] = mapped_column(sa.Integer, default=1800)
+    concurrency_limit: Mapped[int] = mapped_column(sa.Integer, default=1)
+    is_archived: Mapped[bool] = mapped_column(sa.Boolean, default=False)
+
+
+# --------------------------------------------------------------------------- #
+#  Chats
+# --------------------------------------------------------------------------- #
+class ChatSession(Base, TimestampMixin):
+    __tablename__ = "sessions"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    agent_id: Mapped[str] = mapped_column(sa.ForeignKey("agents.id", ondelete="CASCADE"))
+    project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    workspace_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    title: Mapped[str] = mapped_column(sa.String(200), default="New chat")
+    origin: Mapped[str] = mapped_column(sa.String(16), default="chat")   # chat|flow
+    # Engine-side session id: `--resume <id>` (Claude) / `resume <thread_id>` (Codex)
+    engine_session_id: Mapped[str | None] = mapped_column(sa.String(120), nullable=True)
+    status: Mapped[str] = mapped_column(sa.String(20), default="active")
+    isolate_worktree: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+    working_dir: Mapped[str] = mapped_column(sa.String(1024), default="")
+    total_cost_usd: Mapped[float] = mapped_column(sa.Float, default=0.0)
+    last_activity_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    parent_session_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+
+
+class Turn(Base, TimestampMixin):
+    """A single engine invocation (one turn of a conversation)."""
+    __tablename__ = "turns"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    session_id: Mapped[str] = mapped_column(sa.ForeignKey("sessions.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(sa.Integer, default=1)
+    prompt: Mapped[str] = mapped_column(sa.Text, default="")
+    status: Mapped[str] = mapped_column(sa.String(24), default="queued", index=True)
+    # queued|running|waiting_approval|succeeded|failed|cancelled|timeout
+    exit_code: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    cost_usd: Mapped[float] = mapped_column(sa.Float, default=0.0)
+    tokens_in: Mapped[int] = mapped_column(sa.Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(sa.Integer, default=0)
+    engine_version: Mapped[str] = mapped_column(sa.String(80), default="")
+    engine_session_id: Mapped[str | None] = mapped_column(sa.String(120), nullable=True)
+    error: Mapped[str] = mapped_column(sa.Text, default="")
+    working_dir: Mapped[str] = mapped_column(sa.String(1024), default="")
+    worktree_path: Mapped[str | None] = mapped_column(sa.String(1024), nullable=True)
+    diff_stat: Mapped[str] = mapped_column(sa.Text, default="")
+    diff_patch_path: Mapped[str | None] = mapped_column(sa.String(1024), nullable=True)
+    node_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    log_path: Mapped[str | None] = mapped_column(sa.String(1024), nullable=True)
+    worktree_branch: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
+    result_text: Mapped[str] = mapped_column(sa.Text, default="")
+    output_schema: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    output: Mapped[dict] = mapped_column(JSONType, default=dict)   # structured_output / metadane
+
+
+class RunEvent(Base):
+    """A normalized event from an engine stream."""
+    __tablename__ = "run_events"
+    id: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=True)
+    turn_id: Mapped[str] = mapped_column(sa.ForeignKey("turns.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(sa.Integer, default=0)
+    ts: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    type: Mapped[str] = mapped_column(sa.String(40))
+    payload: Mapped[dict] = mapped_column(JSONType, default=dict)
+    raw_type: Mapped[str] = mapped_column(sa.String(60), default="")
+
+
+class Approval(Base, TimestampMixin):
+    __tablename__ = "approvals"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    turn_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    node_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    tool_name: Mapped[str] = mapped_column(sa.String(120), default="")
+    tool_input: Mapped[dict] = mapped_column(JSONType, default=dict)
+    status: Mapped[str] = mapped_column(sa.String(20), default="pending")  # pending|approved|denied|expired
+    note: Mapped[str] = mapped_column(sa.Text, default="")
+    decided_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class Artifact(Base):
+    __tablename__ = "artifacts"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    turn_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(sa.String(24), default="file")
+    path: Mapped[str] = mapped_column(sa.String(1024), default="")
+    meta: Mapped[dict] = mapped_column(JSONType, default=dict)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+
+
+# --------------------------------------------------------------------------- #
+#  Job queue
+# --------------------------------------------------------------------------- #
+class Job(Base):
+    """Durable queue. State in the database = survives a process restart."""
+    __tablename__ = "jobs"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(sa.String(24), index=True)      # turn
+    ref_id: Mapped[str] = mapped_column(sa.String(36), index=True)    # turn id
+    state: Mapped[str] = mapped_column(sa.String(20), default="queued", index=True)
+    priority: Mapped[int] = mapped_column(sa.Integer, default=100)
+    attempt: Mapped[int] = mapped_column(sa.Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(sa.Integer, default=1)
+    run_after: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(sa.String(80), nullable=True)
+    pid: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(sa.Integer, default=0)
+    error: Mapped[str] = mapped_column(sa.Text, default="")
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+# --------------------------------------------------------------------------- #
+#  Flow (DAG)
+# --------------------------------------------------------------------------- #
+class Flow(Base, TimestampMixin):
+    __tablename__ = "flows"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    name: Mapped[str] = mapped_column(sa.String(160))
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+    graph: Mapped[dict] = mapped_column(JSONType, default=dict)   # {nodes:[...], edges:[...]}
+
+
+class FlowRun(Base, TimestampMixin):
+    __tablename__ = "flow_runs"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    flow_id: Mapped[str] = mapped_column(sa.ForeignKey("flows.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    status: Mapped[str] = mapped_column(sa.String(24), default="running", index=True)
+    inputs: Mapped[dict] = mapped_column(JSONType, default=dict)
+    context: Mapped[dict] = mapped_column(JSONType, default=dict)
+    error: Mapped[str] = mapped_column(sa.Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class NodeRun(Base, TimestampMixin):
+    __tablename__ = "node_runs"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    flow_run_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("flow_runs.id", ondelete="CASCADE"), index=True)
+    node_key: Mapped[str] = mapped_column(sa.String(80))
+    kind: Mapped[str] = mapped_column(sa.String(24), default="agent")
+    status: Mapped[str] = mapped_column(sa.String(24), default="pending", index=True)
+    # pending|running|waiting|succeeded|failed|skipped|cancelled
+    attempt: Mapped[int] = mapped_column(sa.Integer, default=0)
+    session_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    turn_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    outputs: Mapped[dict] = mapped_column(JSONType, default=dict)
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    error: Mapped[str] = mapped_column(sa.Text, default="")
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow, index=True)
+    actor: Mapped[str] = mapped_column(sa.String(80), default="local")
+    action: Mapped[str] = mapped_column(sa.String(80))
+    entity: Mapped[str] = mapped_column(sa.String(40), default="")
+    entity_id: Mapped[str] = mapped_column(sa.String(36), default="")
+    meta: Mapped[dict] = mapped_column(JSONType, default=dict)
+
+
+# --------------------------------------------------------------------------- #
+#  Environment variable library
+# --------------------------------------------------------------------------- #
+class EnvSet(Base, TimestampMixin):
+    """A named set of environment variables that we attach to agents.
+
+    Values are encrypted (key from ORCH_SECRET_KEY or from a file in DATA_DIR)
+    and never travel back to the browser in plain text.
+    """
+    __tablename__ = "env_sets"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(80), unique=True)
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+
+
+class EnvVar(Base):
+    __tablename__ = "env_vars"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    env_set_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("env_sets.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(sa.String(120))
+    value_enc: Mapped[str] = mapped_column(sa.Text, default="")   # encrypted value
+    preview: Mapped[str] = mapped_column(sa.String(40), default="")  # safe hint for the UI
+    is_secret: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AgentEnvSet(Base):
+    """Order matters: later sets override earlier ones."""
+    __tablename__ = "agent_env_sets"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    agent_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    env_set_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("env_sets.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(sa.Integer, default=0)
+
+
+# --------------------------------------------------------------------------- #
+#  Remote machines (runners)
+# --------------------------------------------------------------------------- #
+class Runner(Base):
+    """A machine on which agent turns are supposed to run.
+
+    The secret is shown once at creation time; the database keeps only its hash.
+    """
+    __tablename__ = "runners"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(80))
+    secret_hash: Mapped[str] = mapped_column(sa.String(128))
+    secret_hint: Mapped[str] = mapped_column(sa.String(12), default="")
+    host: Mapped[str] = mapped_column(sa.String(200), default="")
+    capabilities: Mapped[dict] = mapped_column(JSONType, default=dict)
+    max_concurrency: Mapped[int] = mapped_column(sa.Integer, default=1)
+    status: Mapped[str] = mapped_column(sa.String(16), default="offline")  # offline|online|revoked
+    last_seen: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class ApprovalRule(Base):
+    """"Remember for this session" — automatic answers for calls to a given tool."""
+    __tablename__ = "approval_rules"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    session_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("sessions.id", ondelete="CASCADE"), index=True)
+    tool_name: Mapped[str] = mapped_column(sa.String(120))
+    decision: Mapped[str] = mapped_column(sa.String(16), default="allow")  # allow|deny
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
