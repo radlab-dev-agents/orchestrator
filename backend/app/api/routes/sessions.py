@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
+from ...config import settings
 from ...db import session_scope
 from ...models import Agent, ChatSession, Project, RunEvent, Turn
 from ...realtime import bus
@@ -195,7 +196,18 @@ async def turn_diff(turn_id: str):
 async def turn_log(turn_id: str):
     async with session_scope() as db:
         turn = await db.get(Turn, turn_id)
-        if not turn or not turn.log_path or not Path(turn.log_path).exists():
-            raise HTTPException(404, "no log found")
-        text = Path(turn.log_path).read_text(encoding="utf-8", errors="replace")
-        return {"path": turn.log_path, "content": text[-200_000:]}
+        if not turn:
+            raise HTTPException(404, "turn does not exist")
+
+        # The runner only stores log_path on finalization. While a turn is running,
+        # its local JSONL log already exists at this deterministic path.
+        candidates = ([Path(turn.log_path)] if turn.log_path else [])
+        candidates.append(settings.logs_dir / f"{turn_id}.jsonl")
+        log_path = next((path for path in candidates if path.is_file()), None)
+        if log_path is None:
+            raise HTTPException(404, "log is not available yet")
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise HTTPException(500, f"could not read log: {exc}") from exc
+        return {"path": str(log_path), "content": text[-200_000:]}

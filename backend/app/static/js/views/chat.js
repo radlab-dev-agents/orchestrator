@@ -197,6 +197,7 @@ export async function chatView(args, ctx) {
     const transcript = paneEl.querySelector('#transcript');
     const stick = isNearBottom();
     el.innerHTML = turnHtml(turn, events);
+    bindTurnActions(el);
     if (stick && transcript) transcript.scrollTop = transcript.scrollHeight;
   }
 
@@ -420,7 +421,12 @@ export async function chatView(args, ctx) {
       };
     });
 
-    paneEl.querySelectorAll('[data-act]').forEach((btn) => {
+    bindTurnActions();
+  }
+
+
+  function bindTurnActions(root = paneEl) {
+    root.querySelectorAll('[data-act]').forEach((btn) => {
       btn.onclick = async () => {
         const turnId = btn.dataset.turn;
         if (btn.dataset.act === 'cancel') {
@@ -453,12 +459,19 @@ export async function chatView(args, ctx) {
             toast(err.message || 'Merge failed', 'err');
           }
         } else if (btn.dataset.act === 'log') {
-          const log = await api.get(`/api/turns/${turnId}/log`);
-          modal({
-            title: 'Raw process log', wide: true,
-            body: `<div class="tiny faint mono">${esc(log.path)}</div><pre style="white-space:pre-wrap;font-size:11.5px">${esc(log.content)}</pre>`,
-            actions: [{ label: 'Close', kind: 'ghost' }],
-          });
+          btn.disabled = true;
+          try {
+            const log = await api.get(`/api/turns/${turnId}/log`);
+            modal({
+              title: 'Raw process log', wide: true,
+              body: `<div class="tiny faint mono">${esc(log.path)}</div><pre style="white-space:pre-wrap;font-size:11.5px">${esc(log.content)}</pre>`,
+              actions: [{ label: 'Close', kind: 'ghost' }],
+            });
+          } catch (err) {
+            toast(err.message || 'Could not load the process log', 'err');
+          } finally {
+            btn.disabled = false;
+          }
         }
       };
     });
