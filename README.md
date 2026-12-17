@@ -22,6 +22,9 @@ the agents do.
   conditions (`on_success`, `on_failure`, expressions), passing the **structured output**
   of one node into the prompt of the next, node retry, durable state (restarting the app
   resumes the flow).
+- **Predefined commands** — a library of named shell commands (text, timeout and the
+  machine it runs on: local or a remote one), reusable by flow script nodes — like agents,
+  but for plain commands; edit the definition once and every flow picks it up.
 - **Work isolation** — every run happens in its own `git worktree`, so agents do not
   destroy each other's work; at the end you see a diff to review and **merge the branch into
   the repository** with one button (`git merge --no-ff`).
@@ -170,6 +173,33 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   (↕ vertical in a narrow panel, ↔ horizontal), **Ctrl/Cmd+S** saves, **Delete** removes the
   selection.
 * **Insert example** — a ready chain: plan → gate → implementation → tests → review.
+
+## Predefined commands: a library for script nodes
+
+A script node can type its command inline — or point at a definition from the library
+(**Commands → + New command**), exactly like an agent node points at an agent:
+
+* **the definition carries everything**: name, description, shell text, timeout and
+  **the machine it runs on** — *This machine (local)* or a remote one from **Machines**
+  (the same "Where this agent runs" idea as in the agent form);
+* **in the flow editor**: pick it in the inspector (*Predefined command*), or drag it from
+  the new **Commands** section of the left column (a double click inserts a node);
+* **the definition is the source of truth**: changing the text, the timeout or the machine
+  in the Commands tab updates every flow that uses it — the node keeps only a display
+  snapshot for the diagram;
+* **templates work** in library commands (`pytest -k {{ inputs.task }}`): they are rendered
+  with the flow's context, just like prompts (an inline command still runs exactly as
+  written);
+* **remote execution**: a command assigned to a machine is dispatched to the worker as a
+  new `script` job kind (worker ≥ 1.1) — the worker runs the shell command on its own
+  computer (paths mapped with `--path-map`) and sends stdout + the exit code back over the
+  same pull-over-WebSocket channel as turns, so nothing is opened on the remote machine;
+* **safety**: **Validate** flags a node whose definition was deleted; deleting a command
+  that a flow node still uses is refused (409); a machine with assigned commands cannot be
+  deleted until they are reassigned.
+
+`CRUD /api/commands` — the list also reports `runner_name`, `runner_online` and how many
+flow nodes use each command.
 
 ## Runs: a run graph instead of a bare list of nodes
 
@@ -450,7 +480,7 @@ Files worth knowing:
 | `backend/app/flows/templates.py` | Jinja2 in a sandbox + edge conditions |
 | `backend/app/services/worktrees.py` | git worktree, diff, commit |
 | `backend/app/api/routes.py` | the whole REST API |
-| `backend/app/static/js/views/*.js` | views: agents, chat, flows, runs, settings |
+| `backend/app/static/js/views/*.js` | views: agents, chat, flows, runs, settings, environments, machines, commands |
 | `backend/app/static/js/theme.js` | the light/dark/auto theme switch |
 
 ### How to add a new engine (e.g. Gemini CLI, aider, your own script)
@@ -482,6 +512,7 @@ GET  /api/turns/{id}/diff|log                  the diff and the raw process log
 POST /api/flows/{id}/validate|runs             graph validation and start
 GET|POST /api/env-sets                         the env library (values always masked)
 POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
+CRUD /api/commands                             the predefined-command library (machine per command)
 GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret shown once)
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
 POST /api/node-runs/{id}/approve|retry         gates and node retry
@@ -495,14 +526,15 @@ WS   /ws/turns/{id}?since=N, /ws/flows/{id}, /ws/global
 ## Tests
 
 ```bash
-cd backend && python -m pytest tests -q         # 54 tests: parsers, templates, conditions, DAG,
+cd backend && python -m pytest tests -q         # 83 tests: parsers, templates, conditions, DAG,
                                                 # secrets, the MCP bridge, worktree merge, turn
                                                 # resume, the directory browser, "unlimited",
-                                                # thinking blocks
+                                                # thinking blocks, predefined commands
 python scripts/e2e_smoke.py                     # the whole flow over HTTP (demo engine)
 python tests/ui_smoke.py                        # Playwright: agent → chat → flow → gate → canvas
                                                 # → environments → machines → themes
 python tests/worker_smoke.py                    # remote machine E2E: hello → job → events → offline
+python tests/commands_smoke.py                  # predefined commands E2E: library → machine → flow → guards
 python tests/approval_smoke.py                  # bridge E2E: request → API decision → allow/deny → rule
 ```
 
