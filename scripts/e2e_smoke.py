@@ -14,9 +14,25 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
-TOKEN = None
+
+
+def _token_from_env() -> str:
+    """Reads APP_TOKEN from the repo .env (the app may enforce it)."""
+    import os
+    if os.environ.get("APP_TOKEN"):
+        return os.environ["APP_TOKEN"]
+    env_file = Path(__file__).resolve().parent.parent / ".env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("APP_TOKEN="):
+                return line.partition("=")[2].strip().strip('"').strip("'")
+    return ""
+
+
+TOKEN = _token_from_env()
 
 
 def call(method: str, path: str, body=None):
@@ -30,7 +46,8 @@ def call(method: str, path: str, body=None):
             payload = res.read().decode()
             return json.loads(payload) if payload else None
     except urllib.error.HTTPError as exc:
-        raise SystemExit(f"HTTP {exc.code} {method} {path}: {exc.read().decode()[:500]}")
+        raise SystemExit(
+            f"HTTP {exc.code} {method} {path}: {exc.read().decode()[:500]}") from None
 
 
 def wait_for(fn, timeout=90, interval=0.5, label=""):
