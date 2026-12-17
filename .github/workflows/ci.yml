@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: ruff + pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies (exact pins)
+        run: pip install -r requirements-dev.txt
+
+      - name: ruff check
+        run: ruff check .
+
+      - name: pytest (unit tests, no server needed)
+        run: pytest
+
+  e2e-smoke:
+    # The demo engine needs no API keys and no CLI; APP_TOKEN stays unset —
+    # the app must come up open on loopback and the whole path must pass:
+    # project -> agents -> chat turn -> flow plan -> gate -> code -> validate
+    # -> run -> approve gate -> succeeded.
+    name: e2e smoke (demo engine)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies (exact pins)
+        run: pip install -r requirements-dev.txt
+
+      - name: Prepare the demo repository (/tmp/projtest)
+        run: |
+          mkdir -p /tmp/projtest
+          git -C /tmp/projtest init -q
+          git -C /tmp/projtest config user.email "ci@orchestrator.local"
+          git -C /tmp/projtest config user.name "CI"
+          echo "# smoke" > /tmp/projtest/README.md
+          git -C /tmp/projtest add -A
+          git -C /tmp/projtest commit -qm "init"
+
+      - name: Start the app (no APP_TOKEN) and run the smoke test
+        run: |
+          cd backend
+          nohup uvicorn app.main:app --host 127.0.0.1 --port 8080 > /tmp/server.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8080/api/system > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/api/system > /dev/null || {
+            echo "server did not start"; cat /tmp/server.log; exit 1; }
+          cd ..
+          python scripts/e2e_smoke.py http://127.0.0.1:8080
+
+      - name: Server log on failure
+        if: failure()
+        run: cat /tmp/server.log || true
