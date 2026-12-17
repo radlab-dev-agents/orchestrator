@@ -14,13 +14,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import uuid
 from typing import Any
 
 import sqlalchemy as sa
 
 from ..config import settings
 from ..db import session_scope
-from ..models import Agent, ChatSession, Flow, FlowRun, NodeRun, Project, Turn, utcnow
+from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..services import worktrees
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
@@ -294,30 +295,36 @@ class FlowSupervisor:
     async def _run_script_node(self, node: dict) -> None:
         flow_run_id = node["_flow_run_id"]
         node_run_id = node["_node_run_id"]
+        context = node.get("_context") or {}
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
             ctx = (flow_run.context or {}) if flow_run else {}
+            definition = None
+            if node.get("command_id"):
+                definition = await s.get(CommandDef, node["command_id"])
+                if definition is None:
+                    await self._set_node(
+                        node_run_id, flow_run_id, "failed",
+                        error="the referenced predefined command no longer exists")
+                    return
         cwd = ctx.get("worktree_path") or ctx.get("base_root") or str(settings.data_dir)
-        command = node.get("command") or ""
-        if not command.strip():
-            await self._set_node(node_run_id, flow_run_id, "failed", error="no command")
-            return
-        proc = await asyncio.create_subprocess_shell(
-            command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, start_new_session=True)
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(),
-                                            timeout=float(node.get("timeout_s") or 900))
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            await self._set_node(node_run_id, flow_run_id, "failed", error="script timeout")
+            command, timeout_s, runner_id = resolve_script(node, definition, context)
+        except ValueError as exc:      # also TemplateRenderError — a broken template
+            await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
             return
-        text = (out or b"").decode("utf-8", "replace")[-20000:]
-        ok = (proc.returncode or 0) == 0
-        await self._set_node(node_run_id, flow_run_id, "succeeded" if ok else "failed",
-                             outputs={"text": text, "structured": {"exit_code": proc.returncode}},
-                             error="" if ok else f"exit code {proc.returncode}")
+        result = await run_script(command, cwd=cwd, timeout_s=timeout_s,
+                                  runner_id=runner_id,
+                                  project_root=ctx.get("base_root") or "")
+        ok = result.get("status") == "succeeded"
+        structured: dict[str, Any] = {"exit_code": result.get("exit_code")}
+        structured["runner"] = (result.get("runner_name") or "remote") if runner_id \
+            else "local"
+        await self._set_node(
+            node_run_id, flow_run_id, "succeeded" if ok else "failed",
+            outputs={"text": (result.get("text") or "")[-20000:],
+                     "structured": structured},
+            error="" if ok else (result.get("error") or "script failed"))
 
     # ----------------------------------------------------------------- helpers
     async def _await_turn(self, turn_id: str, timeout: float | None = None) -> str:
@@ -406,6 +413,119 @@ class FlowSupervisor:
                 fr.error = error[:4000]
                 fr.finished_at = utcnow()
         await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.failed", "error": error})
+
+
+# --------------------------------------------------------------------------- #
+#  Script nodes: one code path, two machines
+# --------------------------------------------------------------------------- #
+def resolve_script(node: dict, definition: CommandDef | None,
+                   context: dict) -> tuple[str, float, str | None]:
+    """The effective (command, timeout, machine) of a script node.
+
+    A node that points at a predefined command takes EVERYTHING from the
+    definition — the text, the timeout and the machine (`runner_id`) — and only
+    then are the flow's templates rendered into the text. An inline command
+    keeps the old behaviour: exactly as written, on this machine, with the
+    node's own timeout.
+
+    Raises ValueError (also for a broken template) when there is nothing to run.
+    """
+    if definition is not None:
+        command = render(definition.command or "", context, strict=False)
+        timeout_s = float(definition.timeout_s or 900)
+        runner_id = definition.runner_id
+    else:
+        command = (node.get("command") or "").strip()
+        timeout_s = float(node.get("timeout_s") or 900)
+        runner_id = None
+    if not command.strip():
+        raise ValueError("no command")
+    return command, timeout_s, runner_id
+
+
+async def run_script(command: str, *, cwd: str, timeout_s: float,
+                     runner_id: str | None = None, project_root: str = "") -> dict:
+    """Runs one shell command — locally, or on a remote machine when the command's
+    definition says so. Both paths return the same shape, so the caller never
+    cares where the work happened: {status, text, exit_code, error, runner_name?}.
+    """
+    if runner_id:
+        return await _run_remote_script(runner_id, command, cwd=cwd,
+                                        project_root=project_root, timeout_s=timeout_s)
+    return await _run_local_script(command, cwd=cwd, timeout_s=timeout_s)
+
+
+async def _run_local_script(command: str, *, cwd: str, timeout_s: float) -> dict:
+    proc = await asyncio.create_subprocess_shell(
+        command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        return {"status": "failed", "text": "", "exit_code": None,
+                "error": "script timeout"}
+    text = (out or b"").decode("utf-8", "replace")[-20000:]
+    ok = (proc.returncode or 0) == 0
+    return {"status": "succeeded" if ok else "failed", "text": text,
+            "exit_code": proc.returncode,
+            "error": "" if ok else f"exit code {proc.returncode}"}
+
+
+def supports_script_jobs(conn: Any) -> bool:
+    """Can the connected worker run `script` jobs? (worker >= 1.1 — older ones
+    only know engine turns and would fail with a confusing KeyError)."""
+    raw = str((getattr(conn, "capabilities", None) or {}).get("version") or "0")
+    try:
+        parts = [int(p) for p in raw.split(".")[:2]]
+    except ValueError:
+        return False
+    while len(parts) < 2:
+        parts.append(0)
+    return tuple(parts) >= (1, 1)
+
+
+async def _run_remote_script(runner_id: str, command: str, *, cwd: str,
+                             project_root: str, timeout_s: float) -> dict:
+    """Dispatches a `script` job to a remote worker (`run-worker.sh`).
+
+    The worker runs the shell command on its machine and sends the output back;
+    paths travel as server paths — the worker maps them with its own `--path-map`.
+    """
+    from ..runners.hub import hub  # local import: avoids a cycle at module load
+
+    conn = hub.get(runner_id)
+    if conn is None:
+        return {"status": "failed", "text": "", "exit_code": None,
+                "error": ("The remote machine is offline. Start `./run-worker.sh` on it "
+                          "and check the address and client secret in the Machines tab.")}
+    if not supports_script_jobs(conn):
+        return {"status": "failed", "text": "", "exit_code": None,
+                "error": ("The worker on that machine is too old for script jobs — "
+                          "update it (git pull) and restart run-worker.sh "
+                          "(worker >= 1.1).")}
+
+    async def _no_events(_event: dict) -> None:
+        return None                    # scripts stream no events; the result carries it
+
+    payload = {"kind": "script", "turn_id": f"script-{uuid.uuid4().hex[:24]}",
+               "command": command, "cwd": cwd, "project_root": project_root,
+               "timeout_s": timeout_s}
+    try:
+        result = await hub.dispatch(runner_id, payload, _no_events, timeout_s + 30)
+    except TimeoutError:
+        return {"status": "failed", "text": "", "exit_code": None,
+                "error": "script timeout"}
+    except RuntimeError as exc:        # offline, busy, dropped connection
+        return {"status": "failed", "text": "", "exit_code": None, "error": str(exc)}
+    status = result.get("status") or "failed"
+    if status not in ("succeeded", "failed", "cancelled"):
+        status = "failed"
+    return {"status": status, "text": (result.get("text") or "")[-20000:],
+            "exit_code": result.get("exit_code"),
+            "error": (result.get("error") or "")[:2000],
+            "runner_name": result.get("runner_name") or ""}
 
 
 def _state(node_run: NodeRun) -> dict[str, Any]:

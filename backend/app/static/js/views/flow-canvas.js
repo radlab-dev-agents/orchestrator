@@ -37,8 +37,9 @@ function slug(text, fallback = 'step') {
   return base || fallback;
 }
 
-export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
+export function createFlowCanvas({ host, graph, agents, commands, onChange, onSelect }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
+  const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   let selected = null;          // {type: 'node'|'edge', key|index}
   let zoomed = false;
   let linking = null;           // {from, x1, y1}
@@ -60,6 +61,16 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
             <span class="fc-agent-name">${esc(agent.name)}</span>
             ${agent.runner_id ? `<span class="fc-dot" title="this agent runs on a remote machine">${icon('machine', 13)}</span>` : ''}
           </div>`).join('') : '<p class="tiny faint">No agents — add them in the Agents tab.</p>'}
+      </div>
+      <h4>Commands</h4>
+      <div class="fc-agents">
+        ${(commands || []).length ? commands.map((cmd) => `
+          <div class="fc-agent" draggable="true" data-command="${cmd.id}"
+               title="${esc(cmd.command)}">
+            <span class="fc-agent-ico">${icon('script', 14)}</span>
+            <span class="fc-agent-name">${esc(cmd.name)}</span>
+            ${cmd.runner_id ? `<span class="fc-dot" title="this command runs on a remote machine">${icon('machine', 13)}</span>` : ''}
+          </div>`).join('') : '<p class="tiny faint">No commands — add them in the Commands tab.</p>'}
       </div>
       <div class="fc-legend">
         <div><span class="fc-badge par">⟂</span> parallel branches</div>
@@ -228,11 +239,17 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
     const meta = KINDS[node.kind] || KINDS.agent;
     const p = pos(node);
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
+    const commandDef = node.command_id ? commandsById[node.command_id] : null;
     const subtitle = node.kind === 'agent'
       ? (agent ? `${agent.emoji || ''} ${agent.name}` : '⚠ pick an agent')
-      : node.kind === 'script' ? (node.command || 'command')
+      : node.kind === 'script'
+        ? (commandDef ? commandDef.name
+          : node.command_id ? `⚠ missing command · ${node.command || ''}`
+            : (node.command || 'command'))
         : node.kind === 'approval' ? (node.message || 'a human approves')
           : (node.note || 'note');
+    const remoteDot = node.kind === 'script' && commandDef?.runner_id
+      ? ` ${icon('machine', 11)}` : '';
     const isSel = selected?.type === 'node' && selected.key === node.key;
     return `<div class="fc-node ${isSel ? 'sel' : ''}" data-key="${node.key}"
               style="left:${p.x}px;top:${p.y}px;--c:${meta.color}">
@@ -242,7 +259,7 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
         ${parallel ? '<span class="fc-badge par" title="This branch can run in parallel with others">⟂</span>' : ''}
         ${joinCount > 1 ? `<span class="fc-badge" title="This node has ${joinCount} inputs">Σ ${node.join === 'any' ? 'any' : 'all'}</span>` : ''}
       </div>
-      <div class="fc-node-sub">${esc(subtitle.length > 30 ? `${subtitle.slice(0, 30)}…` : subtitle)}</div>
+      <div class="fc-node-sub">${esc(subtitle.length > 30 ? `${subtitle.slice(0, 30)}…` : subtitle)}${remoteDot}</div>
       <div class="fc-node-key mono">${esc(node.key)}</div>
       <div class="fc-port in" data-port="in" data-key="${node.key}" title="Input"></div>
       <div class="fc-port out" data-port="out" data-key="${node.key}" title="Drag to connect"></div>
@@ -396,12 +413,20 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
     });
     item.addEventListener('dblclick', () => addNode(item.dataset.kind, null));
   });
-  host.querySelectorAll('.fc-agent').forEach((item) => {
+  host.querySelectorAll('.fc-agent[data-agent]').forEach((item) => {
     item.addEventListener('dragstart', (event) => {
       event.dataTransfer.setData('text/plain', `agent:${item.dataset.agent}`);
       event.dataTransfer.effectAllowed = 'copy';
     });
     item.addEventListener('dblclick', () => addNode('agent', item.dataset.agent));
+  });
+  host.querySelectorAll('.fc-agent[data-command]').forEach((item) => {
+    item.addEventListener('dragstart', (event) => {
+      event.dataTransfer.setData('text/plain', `command:${item.dataset.command}`);
+      event.dataTransfer.effectAllowed = 'copy';
+    });
+    item.addEventListener('dblclick', () => addNode('script', null, null, null,
+                                                    item.dataset.command));
   });
 
   stage.addEventListener('dragover', (event) => {
@@ -419,6 +444,7 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
     const x = point.x - NODE_W / 2;
     const y = point.y - NODE_H / 2;
     if (kindTag === 'agent') addNode('agent', value, x, y);
+    else if (kindTag === 'command') addNode('script', null, x, y, value);
     else if (kindTag === 'kind') addNode(value, null, x, y);
   });
 
@@ -485,9 +511,11 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
     return { x: 60, y: 50 };
   }
 
-  function addNode(kind, agentId = null, x = null, y = null) {
+  function addNode(kind, agentId = null, x = null, y = null, commandId = null) {
     const agent = agentId ? agentsById[agentId] : null;
-    const label = agent ? agent.name : KINDS[kind].label;
+    const commandDef = commandId ? commandsById[commandId] : null;
+    const label = agent ? agent.name
+      : commandDef ? commandDef.name : KINDS[kind].label;
     const spot = (x === null || y === null) ? freeSpot() : { x, y };
     const node = {
       key: uniqueKey(label), kind, label,
@@ -503,7 +531,12 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
       node.join = 'all';
     }
     if (kind === 'approval') node.message = 'Approve the result of the previous step.';
-    if (kind === 'script') node.command = 'git status --short';
+    if (kind === 'script') {
+      // A predefined command: the node points at the definition (text, timeout
+      // and machine live there); `command` is only the display snapshot.
+      node.command = commandDef ? commandDef.command : 'git status --short';
+      if (commandDef) node.command_id = commandDef.id;
+    }
     if (kind === 'note') node.note = 'A note for humans — the node is skipped during execution.';
     graph.nodes.push(node);
     onChange?.();
@@ -649,10 +682,28 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
     ` : node.kind === 'approval' ? `
         ${field('Message', `<textarea id="fc-message" style="min-height:80px">${esc(node.message || '')}</textarea>`,
           'The flow stops here until a human clicks "Approve".')}
-    ` : node.kind === 'script' ? `
-        ${field('Komenda', `<input type="text" id="fc-command" class="mono" value="${esc(node.command || '')}">`,
-          'Runs inside the working tree of the flow run (shell).')}
-    ` : `
+    ` : node.kind === 'script' ? (() => {
+      const def = node.command_id ? commandsById[node.command_id] : null;
+      const machineHint = def
+        ? `Runs on: <b>${def.runner_id ? `🖥️ ${esc(def.runner_name || 'a remote machine')}` : 'this machine'}</b>`
+          + ` · timeout ${def.timeout_s}s · the definition in the Commands tab is the source of truth.`
+        : node.command_id
+          ? '⚠ The referenced command no longer exists — pick another one or detach this node.'
+          : 'Runs inside the working tree of the flow run (shell), on this machine.';
+      return `
+        ${field('Predefined command', `<select id="fc-cmdbase">
+          <option value="" ${node.command_id ? '' : 'selected'}>— this node's own command —</option>
+          ${node.command_id && !def ? `<option value="${esc(node.command_id)}" selected>⚠ missing command</option>` : ''}
+          ${(commands || []).map((c) => `<option value="${c.id}" ${node.command_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.runner_id ? ' 🖥' : ''}</option>`).join('')}
+        </select>`, def
+          ? 'The text, the timeout and <b>the machine</b> come from the definition.'
+          : 'Pick a command from the library — or type an ad-hoc one below.')}
+        ${field('Komenda', def
+          ? `<textarea id="fc-command" readonly style="min-height:90px">${esc(def.command)}</textarea>`
+          : `<input type="text" id="fc-command" class="mono" value="${esc(node.command || '')}">`,
+          machineHint)}
+      `;
+    })() : `
         ${field('Note text', `<textarea id="fc-note" style="min-height:80px">${esc(node.note || '')}</textarea>`,
           'The node is skipped during execution — it only documents the graph.')}
     `;
@@ -687,6 +738,23 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
     bind('#fc-command', 'command');
     bind('#fc-note', 'note');
     bind('#fc-join', 'join');
+
+    // Script node: pointing at a predefined command (text + timeout + machine
+    // come from the definition); clearing the select detaches the node again.
+    const cmdbase = inspector.querySelector('#fc-cmdbase');
+    if (cmdbase) {
+      cmdbase.onchange = () => {
+        const id = cmdbase.value || null;
+        if (id && commandsById[id]) {
+          node.command_id = id;
+          node.command = commandsById[id].command;   // display snapshot only
+        } else if (!id) {
+          delete node.command_id;                   // keep the text, editable again
+        }
+        onChange?.();
+        render();
+      };
+    }
     bind('#fc-schema', 'output_schema', (value) => {
       if (!value.trim()) return null;
       try {

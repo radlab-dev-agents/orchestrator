@@ -165,15 +165,24 @@ async function triggersModal(flowId, ctx) {
 }
 
 async function editor(flowId, ctx) {
-  const [flow, agents, projects, runs] = await Promise.all([
+  const [flow, agents, projects, runs, commands] = await Promise.all([
     api.get(`/api/flows/${flowId}`), api.get('/api/agents'),
     api.get('/api/projects'), api.get(`/api/flow-runs?flow_id=${flowId}`),
+    api.get('/api/commands'),
   ]);
   if (ctx.stale) return;
   const activeAgents = agents.filter((a) => !a.is_archived);
+  const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   let graph = JSON.parse(JSON.stringify(flow.graph || { nodes: [], edges: [] }));
   graph.nodes = graph.nodes || [];
   graph.edges = graph.edges || [];
+  // The definition is the source of truth — refresh the display snapshot of every
+  // node that points at a predefined command (the text may have changed since).
+  graph.nodes.forEach((n) => {
+    if (n.kind === 'script' && n.command_id && commandsById[n.command_id]) {
+      n.command = commandsById[n.command_id].command;
+    }
+  });
 
   ctx.setChrome(`Flow: ${flow.name}`, `
     <button class="btn small ghost" id="btn-example">Insert example</button>
@@ -212,7 +221,7 @@ async function editor(flowId, ctx) {
 
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
-    graph, agents: activeAgents, onChange: markDirty,
+    graph, agents: activeAgents, commands: commands || [], onChange: markDirty,
   });
   const autosave = () => { if (dirty) return save({ silent: true }); return null; };
 

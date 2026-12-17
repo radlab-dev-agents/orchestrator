@@ -127,7 +127,10 @@ async def ws_runner(ws: WebSocket) -> None:
                                              "name": conn.name})
             elif kind == "event":
                 payload = message.get("payload") or {}
-                callback = getattr(conn, "on_event", None)
+                # The batch carries the job id: route it to THAT job's callback
+                # (several jobs may be in flight on one machine).
+                callback = conn.handlers.get(payload.get("turn_id", "")) \
+                    or getattr(conn, "on_event", None)
                 if callback:
                     for event in payload.get("events", []):
                         await callback(event)

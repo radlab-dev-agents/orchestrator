@@ -318,6 +318,26 @@ class Runner(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
 
+# --------------------------------------------------------------------------- #
+#  Predefined commands (a library for script nodes)
+# --------------------------------------------------------------------------- #
+class CommandDef(Base, TimestampMixin):
+    """A named command (a shell script) that flow nodes can reuse.
+
+    The same idea as an agent: a definition you create once and attach where you
+    need it. `runner_id` says WHERE the command runs — NULL is this machine,
+    otherwise the remote machine (worker) from the Machines tab.
+    """
+    __tablename__ = "commands"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120))
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+    command: Mapped[str] = mapped_column(sa.Text, default="")
+    timeout_s: Mapped[int] = mapped_column(sa.Integer, default=900)
+    runner_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine
+
+
 class Trigger(Base, TimestampMixin):
     """Starts a flow run on a schedule (cron) or from an outside event (webhook).
 
