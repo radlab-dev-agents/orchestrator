@@ -14,14 +14,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
 
 from ..config import settings
 from ..db import session_scope
-from ..models import (Agent, ChatSession, Flow, FlowRun, NodeRun, Project, Turn, utcnow)
+from ..models import Agent, ChatSession, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..services import worktrees
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
@@ -37,6 +36,7 @@ class FlowSupervisor:
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task] = {}
+        self._node_tasks: set[asyncio.Task] = set()   # fire-and-forget node runs
         self._stopping = False
 
     async def start(self) -> None:
@@ -50,9 +50,10 @@ class FlowSupervisor:
 
     async def stop(self) -> None:
         self._stopping = True
-        for task in self._tasks.values():
+        for task in [*self._tasks.values(), *self._node_tasks]:
             task.cancel()
-        await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        await asyncio.gather(*self._tasks.values(), *self._node_tasks,
+                             return_exceptions=True)
 
     def launch(self, flow_run_id: str) -> None:
         if flow_run_id in self._tasks and not self._tasks[flow_run_id].done():
@@ -92,7 +93,7 @@ class FlowSupervisor:
                 await asyncio.sleep(0.6)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("flow_run %s crashed", flow_run_id)
             await self._fail(flow_run_id, f"{type(exc).__name__}: {exc}")
 
@@ -199,7 +200,9 @@ class FlowSupervisor:
                     continue
                 node_run.status = "running"
                 node_run.started_at = utcnow()
-                asyncio.create_task(self._run_node(node))
+                task = asyncio.create_task(self._run_node(node))
+                self._node_tasks.add(task)
+                task.add_done_callback(self._node_tasks.discard)
                 started = True
         return started
 
@@ -217,14 +220,14 @@ class FlowSupervisor:
             else:
                 await self._set_node(node_run_id, flow_run_id, "succeeded",
                                      outputs={"text": f"skipped unknown node kind: {kind}"})
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("node %s crashed", key)
             await self._set_node(node_run_id, flow_run_id, "failed",
                                  error=f"{type(exc).__name__}: {exc}")
 
     # ------------------------------------------------------------------ nodes
     async def _run_agent_node(self, node: dict) -> None:
-        from ..runner import runner   # local import: avoids a cycle
+        from ..runner import runner  # local import: avoids a cycle
 
         flow_run_id = node["_flow_run_id"]
         node_run_id = node["_node_run_id"]
@@ -305,7 +308,7 @@ class FlowSupervisor:
         try:
             out, _ = await asyncio.wait_for(proc.communicate(),
                                             timeout=float(node.get("timeout_s") or 900))
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
             await self._set_node(node_run_id, flow_run_id, "failed", error="script timeout")
@@ -367,7 +370,6 @@ class FlowSupervisor:
             }
             status = flow_run.status
             wt = ctx.get("worktree_path")
-            base_root = ctx.get("base_root")
             flow_run.status = status
         # diff of the whole flow
         if wt:
@@ -394,8 +396,6 @@ class FlowSupervisor:
                                                  "status": status, "result": result})
         await bus.publish("global", {"kind": "flow.finished", "flow_run_id": flow_run_id,
                                      "status": status})
-        if base_root and False:
-            pass
         log.info("flow_run %s finished: %s", flow_run_id, status)
 
     async def _fail(self, flow_run_id: str, error: str) -> None:

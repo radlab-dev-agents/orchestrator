@@ -11,7 +11,6 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-
 PERMISSION_PRESETS: dict[str, dict[str, str]] = {
     "readonly": {"label": "Read only", "desc": "The agent reads the repo, it cannot change anything."},
     "safe-edit": {"label": "Edit in directory", "desc": "Writes inside the workspace, commands from an allowlist."},
@@ -107,7 +106,7 @@ def shell_preview(argv: list[str]) -> str:
     return " ".join(shlex.quote(a if len(a) < 300 else a[:300] + "…") for a in argv)
 
 
-def compose_env(req: "TurnRequest", defaults: dict[str, str] | None = None) -> dict[str, str]:
+def compose_env(req: TurnRequest, defaults: dict[str, str] | None = None) -> dict[str, str]:
     """Process environment: scrubbed base env + variables from the env library.
 
     We deliberately do not hand the orchestrator configuration (APP_TOKEN,

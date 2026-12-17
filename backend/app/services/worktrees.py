@@ -91,7 +91,7 @@ async def diff_stat(worktree: str, base_ref: str = "HEAD") -> str:
     lines = [out.strip()]
     if untracked.strip():
         lines.append("\nNew/untracked files:\n" + untracked.strip()[:4000])
-    return "\n".join(l for l in lines if l).strip()
+    return "\n".join(part for part in lines if part).strip()
 
 
 async def diff_patch(worktree: str, base_ref: str = "HEAD", limit_bytes: int = 2_000_000) -> str:

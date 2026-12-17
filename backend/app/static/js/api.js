@@ -20,7 +20,10 @@ async function request(method, path, body) {
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 401) throw new ApiError('Unauthorized — set the API token in Settings.', 401);
+  if (res.status === 401) {
+    throw new ApiError(
+      'Unauthorized — set the API token in Settings (value: APP_TOKEN in .env).', 401);
+  }
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }

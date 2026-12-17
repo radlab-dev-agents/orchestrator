@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.services import worktrees  # noqa: E402
+from app.services import worktrees
 
 
 def git(*args: str, cwd: Path) -> None:
@@ -45,7 +45,7 @@ def test_merge_brings_agent_changes_into_repo(repo, tmp_path, monkeypatch):
         output = await worktrees.merge_branch(str(repo), wt.branch, "merge test")
         return wt, output
 
-    wt, output = asyncio.run(scenario())
+    _wt, output = asyncio.run(scenario())
     assert (repo / "new.txt").read_text(encoding="utf-8").startswith("agent work")
     log = subprocess.run(["git", "log", "--oneline"], cwd=repo,
                          capture_output=True, text=True).stdout

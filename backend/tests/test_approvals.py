@@ -5,18 +5,16 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.engines.base import TurnRequest  # noqa: E402
-from app.engines.claude import ClaudeEngine  # noqa: E402
-from app.services import approvals as svc  # noqa: E402
+from app.engines.base import TurnRequest
+from app.engines.claude import ClaudeEngine
+from app.services import approvals as svc
 
 
 def make_request(**kwargs) -> TurnRequest:
-    base = dict(turn_id="t1", prompt="do something", user_prompt="do something", cwd="/tmp",
-                permission_preset="safe-edit", max_turns=5)
+    base = {"turn_id": "t1", "prompt": "do something", "user_prompt": "do something",
+            "cwd": "/tmp", "permission_preset": "safe-edit", "max_turns": 5}
     base.update(kwargs)
     return TurnRequest(**base)
 

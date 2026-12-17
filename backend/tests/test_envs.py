@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 from pathlib import Path
 
@@ -10,8 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.services import secretbox  # noqa: E402
-from app.services.envs import BLOCKED_KEYS, merge, scrub_base_env  # noqa: E402
+from app.services import secretbox
+from app.services.envs import BLOCKED_KEYS, merge, scrub_base_env
 
 
 def test_encrypt_decrypt_roundtrip():
@@ -72,11 +71,10 @@ def test_merge_order_later_wins():
 
 def test_resolve_agent_env_order_and_secrets(tmp_path):
     """An isolated database in tmp_path — the service gets its own session, not the global one."""
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
     from app.db import Base
     from app.models import Agent, AgentEnvSet, EnvSet, EnvVar
     from app.services.envs import resolve_agent_env
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path/'env.db'}")
     factory = async_sessionmaker(engine, expire_on_commit=False)

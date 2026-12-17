@@ -7,10 +7,10 @@ is left to do. It emits exactly the same event format as the adapters.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 from .base import NormalizedEvent, ParserState, TurnRequest, as_obj, compose_env
 
@@ -18,7 +18,7 @@ from .base import NormalizedEvent, ParserState, TurnRequest, as_obj, compose_env
 class DemoEngine:
     name = "demo"
     label = "Demo (no model)"
-    caps = {
+    caps: ClassVar[dict[str, bool]] = {
         "resume": True, "fork": False, "approvals": True,
         "partial_stream": True, "cost": False, "structured_output": True,
     }

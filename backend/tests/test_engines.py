@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 
 import pytest
-
 from app.engines.base import ParserState, TurnRequest, compose_prompt
 from app.engines.claude import ClaudeEngine
 from app.engines.codex import CodexEngine
@@ -61,7 +60,7 @@ def parse_all(engine, lines, state=None):
 
 
 def test_claude_session_id_and_cost():
-    events, state = parse_all(ClaudeEngine(), CLAUDE_LINES)
+    _events, state = parse_all(ClaudeEngine(), CLAUDE_LINES)
     assert state.session_id == "sess-1"
     assert state.cost_usd == pytest.approx(0.0123)
     assert state.tokens_out == 42
@@ -118,7 +117,7 @@ def test_unknown_and_garbage_lines_are_ignored():
 
 # --- command construction ---------------------------------------------------
 def _req(**kwargs):
-    base = dict(turn_id="t1", prompt="task", user_prompt="task", cwd="/tmp")
+    base = {"turn_id": "t1", "prompt": "task", "user_prompt": "task", "cwd": "/tmp"}
     base.update(kwargs)
     return TurnRequest(**base)
 

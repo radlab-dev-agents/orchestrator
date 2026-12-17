@@ -20,9 +20,10 @@ import hashlib
 import hmac
 import logging
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable, Awaitable
+from datetime import UTC, datetime
+from typing import Any
 
 log = logging.getLogger("orchestrator.hub")
 
@@ -47,7 +48,7 @@ class RunnerConn:
     ws: Any
     capabilities: dict = field(default_factory=dict)
     inflight: dict[str, asyncio.Future] = field(default_factory=dict)
-    connected_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    connected_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     @property
     def name(self) -> str:
@@ -94,7 +95,7 @@ class RunnerHub:
         async with self._lock:
             if self._conns.get(conn.runner_id) is conn:
                 self._conns.pop(conn.runner_id, None)
-        for turn_id, future in list(conn.inflight.items()):
+        for future in list(conn.inflight.values()):
             if not future.done():
                 future.set_exception(RuntimeError("the machine disconnected during the turn"))
         conn.inflight.clear()

@@ -54,7 +54,11 @@ class Settings:
     database_url: str = field(default_factory=lambda: os.environ.get(
         "DATABASE_URL", "sqlite+aiosqlite:///./data/orchestrator.db"))
     # --- serwer ------------------------------------------------------------
-    host: str = field(default_factory=lambda: os.environ.get("APP_HOST", "0.0.0.0"))
+    # --- security ----------------------------------------------------------
+    # The app executes CLI agents with filesystem access. By default we bind to
+    # loopback only; exposing the app (APP_HOST=0.0.0.0) REQUIRES an APP_TOKEN —
+    # enforced at startup in main.py (the token is generated into .env if missing).
+    host: str = field(default_factory=lambda: os.environ.get("APP_HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: _int("APP_PORT", 8080))
     # --- paths -------------------------------------------------------------
     data_dir: Path = field(default_factory=lambda: Path(

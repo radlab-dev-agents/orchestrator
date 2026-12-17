@@ -63,6 +63,13 @@ async function route() {
     await view(args, viewCtx);
   } catch (err) {
     console.error(err);
+    // 401 = the server wants APP_TOKEN. Settings has the form for it (it
+    // renders even without authorization) — send the user there instead of a
+    // dead-end error on every view.
+    if (err && err.status === 401 && name !== 'settings') {
+      location.hash = '#/settings';
+      return;
+    }
     viewCtx.view.innerHTML =
       `<div class="notice err">Failed to load the view: ${esc(err.message)}</div>`;
   }
