@@ -80,9 +80,12 @@ async function bootFooter() {
     const info = await api.get('/api/system');
     const engines = await api.get('/api/system/engines');
     const ready = (engines.engines || []).filter((e) => e.installed).map((e) => e.name);
+    const dbLabel = info.is_sqlite ? 'sqlite' : 'postgres';
     document.getElementById('sysfoot').innerHTML =
-      `${esc(info.database)}<br>engines: ${esc(ready.join(', ') || 'none')}<br>` +
-      `concurrency limit: ${info.max_concurrent_turns}`;
+      `<div class="sys-status"><span class="live-dot ${ready.length ? 'ok' : ''}"></span>` +
+      `<span>${esc(ready.join(', ') || 'no engines')}</span>` +
+      `<span class="sys-slots mono">${info.max_concurrent_turns} slots</span></div>` +
+      `<div class="sys-db mono" title="${esc(info.database)}">${dbLabel} · ${esc(info.version || 'dev')}</div>`;
     if (info.auth_required && !localStorage.getItem('orch_token')) {
       toast('The app requires an API token — set it in Settings.', 'err');
     }

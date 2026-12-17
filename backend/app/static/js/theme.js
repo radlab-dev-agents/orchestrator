@@ -1,3 +1,5 @@
+import { icon as svgIcon } from './ui.js';
+
 // Theme handling: auto (follow the OS) | light | dark.
 // The resolved value is always written to <html data-theme="...">, so the CSS
 // only needs two palettes and switching never causes a flash of a wrong theme.
@@ -22,9 +24,9 @@ export function resolvedTheme(mode = themeMode()) {
 function paintToggle(mode, resolved) {
   const btn = document.getElementById('theme-toggle');
   if (!btn) return;
-  const icon = resolved === 'dark' ? '☀️' : '🌙';
+  const ico = resolved === 'dark' ? svgIcon('sun', 14) : svgIcon('moon', 14);
   const hint = resolved === 'dark' ? 'light' : 'dark';
-  btn.innerHTML = `<span class="ico">${icon}</span><span class="mode">${mode === 'auto' ? 'auto' : hint}</span>`;
+  btn.innerHTML = `<span class="ico">${ico}</span><span class="mode">${mode === 'auto' ? 'auto' : hint}</span>`;
   btn.title = `Theme: ${resolved} (${mode}). Click for ${hint}.`;
   btn.setAttribute('aria-label', `Switch to ${hint} theme`);
 }

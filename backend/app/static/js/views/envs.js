@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, modal, toast } from '../ui.js';
+import { esc, icon, modal, toast } from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -25,7 +25,7 @@ function setCard(set) {
   return `<section class="card env-set" data-set="${set.id}">
     <header class="card-head">
       <div>
-        <h3>🔐 ${esc(set.name)}</h3>
+        <h3 class="row" style="gap:7px">${icon('env', 15)} ${esc(set.name)}</h3>
         <p class="dim">${esc(set.description || 'no description')} · ${vars.length} var.
           · used by ${set.agents} agent(s)</p>
       </div>

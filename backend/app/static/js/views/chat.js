@@ -1,5 +1,5 @@
 import { api, openSocket as connectSocket } from '../api.js';
-import { esc, h, md, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
+import { esc, h, icon, md, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
          emptyState, confirmAction } from '../ui.js';
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
@@ -28,7 +28,7 @@ export async function chatView(args, ctx) {
     (sessions.length ? sessions.map((s) => {
     const agent = agentsById[s.agent_id] || {};
     return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}">
-      <b>${esc(agent.emoji || '💬')} ${esc(s.title || 'Chat')}</b>
+      <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span> ${esc(s.title || 'Chat')}</b>
       <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
     </div>`;
   }).join('') : `<div class="empty tiny" style="padding:20px">no chats</div>`);
@@ -75,7 +75,7 @@ export async function chatView(args, ctx) {
 
     paneEl.innerHTML = `
       <div class="chat-head">
-        <div style="font-size:18px">${esc(agent.emoji || '🤖')}</div>
+        <div class="chat-head-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
           <b style="font-size:13px">${esc(session.title || 'Chat')}</b>
           <div class="tiny faint">
@@ -92,12 +92,14 @@ export async function chatView(args, ctx) {
       </div>
       <div class="transcript" id="transcript"></div>
       <div class="composer">
-        <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
-        <div class="row">
-          <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
-          <div class="right row">
-            <button class="btn small ghost" id="btn-queue-test">Sample task</button>
-            <button class="btn primary small" id="btn-send">Send ↵</button>
+        <div class="composer-dock">
+          <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
+          <div class="row">
+            <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
+            <div class="right row">
+              <button class="btn small ghost" id="btn-queue-test">Sample task</button>
+              <button class="btn primary small" id="btn-send">Send ↵</button>
+            </div>
           </div>
         </div>
       </div>`;
@@ -170,7 +172,7 @@ export async function chatView(args, ctx) {
           : '<span class="badge warn dot">waiting for approval</span>';
       return `<div class="approval-card ${pending ? 'pending' : ''}">
         <div class="row wrap" style="gap:8px">
-          <b>✋ The agent asks for approval</b>
+          <b class="row" style="gap:6px">${icon('approval', 15)} The agent asks for approval</b>
           <span class="chip mono">${esc(row.tool_name)}</span>
           ${badge}
         </div>
@@ -241,7 +243,7 @@ export async function chatView(args, ctx) {
       const live = isActive && index === thoughts.length - 1;
       const open = index === thoughts.length - 1;   // the last block is always visible
       return `<details class="think ${live ? 'live' : ''}" ${open ? 'open' : ''}>
-        <summary>🧠 ${live ? 'thinking' : 'reasoning'}
+        <summary>${icon('brain', 14)} ${live ? 'thinking' : 'reasoning'}
           <span class="meta">${thought.length} ch.${index ? ` · step ${index + 1}` : ''}</span>
           ${live ? '<span class="dots"><span>.</span><span>.</span><span>.</span></span>' : ''}
         </summary>
@@ -252,7 +254,7 @@ export async function chatView(args, ctx) {
       ? '<div class="thinking">the agent is thinking…</div>' : '';
     const toolHtml = tools.map((card) => `
       <details class="tool">
-        <summary>🔧 <b>${esc(card.tool)}</b>
+        <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
           <span class="faint mono" style="font-size:11px">${esc(summarizeInput(card.input))}</span>
         </summary>
         <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── wynik ──\n${esc(card.result)}` : ''}</div>
@@ -260,11 +262,11 @@ export async function chatView(args, ctx) {
 
     return `
       <div class="msg user">
-        <div class="who">👤</div>
+        <div class="who">${icon('user', 14)}</div>
         <div class="bubble"><div class="body-text">${md(turn.prompt)}</div></div>
       </div>
       <div class="msg">
-        <div class="who" style="background:${esc(state.agent.color || '#6366f1')}22">${esc(state.agent.emoji || '🤖')}</div>
+        <div class="who agent-who" style="background:${esc(state.agent.color || '#0ea5e9')}18;border-color:${esc(state.agent.color || '#0ea5e9')}40">${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
         <div class="bubble">
           ${approvalsHtml(turn)}
           ${thinkHtml}
@@ -274,9 +276,9 @@ export async function chatView(args, ctx) {
               ? `<div class="body-text cursor">${esc(text)}</div>`
               : `<div class="body-text">${md(text)}</div>`)
             : (isStreaming ? `${waitingHtml || '<div class="thinking">agent pracuje…</div>'}` : '')}
-          ${toolHtml ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${toolHtml}</div>` : ''}
+          ${toolHtml ? `<div class="tool-stack">${toolHtml}</div>` : ''}
           ${changes.length ? `<div class="tiny faint" style="margin-top:8px">file changes: ${changes.length}</div>` : ''}
-          <div class="row wrap" style="margin-top:10px;gap:8px">
+          <div class="msg-foot row wrap">
             ${statusBadge(turn.status)}
             ${turn.cost_usd ? `<span class="chip">${money(turn.cost_usd)}</span>` : ''}
             ${turn.tokens_in || turn.tokens_out ? `<span class="chip">${turn.tokens_in}→${turn.tokens_out} tok.</span>` : ''}

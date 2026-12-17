@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, modal, toast, confirmAction, emptyState } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState } from '../ui.js';
 
 // Single characters only (no ZWJ sequences) — such emoji render everywhere,
 // including older systems and browsers without a profession-family emoji font.
@@ -36,25 +36,25 @@ export async function agentsView(_args, ctx) {
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
     return `<div class="card" data-agent="${agent.id}">
       <div class="row">
-        <div style="font-size:22px">${esc(agent.emoji || '🤖')}</div>
+        <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
           <b>${esc(agent.name)}</b>
-          <div class="tiny faint">${esc(agent.slug)}</div>
+          <div class="tiny faint mono">${esc(agent.slug)}</div>
         </div>
-        ${ready ? '' : '<span class="badge err dot">no CLI</span>'}
+        ${ready ? '<span class="badge ok dot">ready</span>' : '<span class="badge err dot">no CLI</span>'}
       </div>
       <p class="muted" style="font-size:12.5px;min-height:34px;margin:8px 0">
         ${esc(agent.description || 'no description')}
       </p>
       <div class="row wrap" style="margin-bottom:10px">
         <span class="badge accent">${esc(engine.label || agent.engine)}</span>
-        ${agent.model ? `<span class="badge">${esc(agent.model)}</span>` : ''}
+        ${agent.model ? `<span class="badge mono">${esc(agent.model)}</span>` : ''}
         <span class="badge">${esc(preset.label)}</span>
         ${agent.runner_id
-          ? `<span class="badge ${(runners.find((r) => r.id === agent.runner_id) || {}).online ? 'ok' : 'warn'} dot">🖥️ ${esc((runners.find((r) => r.id === agent.runner_id) || {}).name || 'remote')}</span>`
+          ? `<span class="badge ${(runners.find((r) => r.id === agent.runner_id) || {}).online ? 'ok' : 'warn'} dot">${icon('machine', 11)} ${esc((runners.find((r) => r.id === agent.runner_id) || {}).name || 'remote')}</span>`
           : ''}
         ${(agent.env_sets || []).length
-          ? `<span class="badge ok" title="${esc((agent.env_sets || []).map((e) => e.name).join(', '))}">🔐 ${(agent.env_sets || []).length} env</span>`
+          ? `<span class="badge ok" title="${esc((agent.env_sets || []).map((e) => e.name).join(', '))}">${icon('env', 11)} ${(agent.env_sets || []).length} env</span>`
           : ''}
         <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'chat' : 'chats'}</span>
       </div>

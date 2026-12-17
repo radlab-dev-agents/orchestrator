@@ -1,11 +1,11 @@
 import { api, setToken, token } from '../api.js';
-import { esc, toast, modal, fmtTime, confirmAction } from '../ui.js';
+import { esc, icon, toast, modal, fmtTime, confirmAction } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 
 const APPEARANCE = [
-  ['auto', '🖥️', 'Auto', 'Follow the system'],
-  ['light', '☀️', 'Light', 'Bright surfaces'],
-  ['dark', '🌙', 'Dark', 'Easy on the eyes'],
+  ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
+  ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
+  ['dark', icon('moon', 16), 'Dark', 'Easy on the eyes'],
 ];
 
 export async function settingsView(_args, ctx) {

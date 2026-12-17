@@ -1,4 +1,4 @@
-import { esc, toast } from '../ui.js';
+import { esc, icon, toast } from '../ui.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
 // parallel-branch badges. No external libraries — absolute positioning plus SVG for
@@ -10,10 +10,10 @@ const GRID = 10;
 const PORT = 11;
 
 const KINDS = {
-  agent: { icon: '🤖', label: 'Agent', color: 'var(--kind-agent)' },
-  approval: { icon: '✋', label: 'Approval', color: 'var(--kind-approval)' },
-  script: { icon: '⚙️', label: 'Script', color: 'var(--kind-script)' },
-  note: { icon: '📝', label: 'Note', color: 'var(--kind-note)' },
+  agent: { icon: icon('agent', 14), label: 'Agent', color: 'var(--kind-agent)' },
+  approval: { icon: icon('approval', 14), label: 'Approval', color: 'var(--kind-approval)' },
+  script: { icon: icon('script', 14), label: 'Script', color: 'var(--kind-script)' },
+  note: { icon: icon('note', 14), label: 'Note', color: 'var(--kind-note)' },
 };
 
 function snap(value) {
@@ -56,9 +56,9 @@ export function createFlowCanvas({ host, graph, agents, onChange, onSelect }) {
       <div class="fc-agents">
         ${(agents || []).length ? agents.map((agent) => `
           <div class="fc-agent" draggable="true" data-agent="${agent.id}" title="Drag onto the canvas">
-            <span>${esc(agent.emoji || '🤖')}</span>
+            <span class="fc-agent-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 14)}</span>
             <span class="fc-agent-name">${esc(agent.name)}</span>
-            ${agent.runner_id ? '<span class="fc-dot" title="this agent runs on a remote machine">🖥️</span>' : ''}
+            ${agent.runner_id ? `<span class="fc-dot" title="this agent runs on a remote machine">${icon('machine', 13)}</span>` : ''}
           </div>`).join('') : '<p class="tiny faint">No agents — add them in the Agents tab.</p>'}
       </div>
       <div class="fc-legend">
