@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from ...db import session_scope
 from ...flows.engine import supervisor
 from ...flows.templates import build_context, referenced_nodes, render
-from ...models import Agent, Flow, FlowRun, NodeRun, Turn, utcnow
+from ...models import Agent, CommandDef, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
@@ -36,6 +36,7 @@ def _graph(nodes: list[dict], edges: list[dict]) -> dict:
             "agent_id": node.get("agent_id"),
             "prompt": node.get("prompt", ""),
             "command": node.get("command", ""),
+            "command_id": node.get("command_id"),
             "message": node.get("message", ""),
             "output_schema": node.get("output_schema"),
             "timeout_s": node.get("timeout_s"),
@@ -135,6 +136,8 @@ async def validate_flow(flow_id: str):
                 dfs(key, [])
 
         agent_ids = {a.id for a in (await db.execute(sa.select(Agent))).scalars().all()}
+        command_ids = {c.id for c in (await db.execute(
+            sa.select(CommandDef))).scalars().all()}
         for key, node in nodes.items():
             if node["kind"] == "agent":
                 if not node.get("agent_id"):
@@ -143,8 +146,13 @@ async def validate_flow(flow_id: str):
                     problems.append(f"node '{key}': the referenced agent does not exist")
                 if not (node.get("prompt") or "").strip():
                     problems.append(f"node '{key}': empty prompt template")
-            if node["kind"] == "script" and not (node.get("command") or "").strip():
-                problems.append(f"node '{key}': no command")
+            if node["kind"] == "script":
+                if node.get("command_id"):
+                    if node["command_id"] not in command_ids:
+                        problems.append(
+                            f"node '{key}': the referenced command does not exist")
+                elif not (node.get("command") or "").strip():
+                    problems.append(f"node '{key}': no command")
 
         ctx = build_context({}, {}, {"id": "test"})
         for key, node in nodes.items():
