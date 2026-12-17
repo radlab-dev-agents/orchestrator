@@ -25,14 +25,14 @@ import socket
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 try:
     import websockets
 except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
-    raise SystemExit(2)
+    raise SystemExit(2) from None
 
 WORKER_VERSION = "1.0"
 
@@ -290,7 +290,7 @@ class Worker:
             try:
                 await asyncio.wait_for(readers, timeout=timeout)
                 exit_code = await proc.wait()
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 timed_out = True
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGTERM)
@@ -354,7 +354,7 @@ async def heartbeat(worker: Worker) -> None:
     while True:
         await asyncio.sleep(15)
         with contextlib.suppress(Exception):
-            await worker.send("heartbeat", {"ts": datetime.now(timezone.utc).isoformat()})
+            await worker.send("heartbeat", {"ts": datetime.now(UTC).isoformat()})
 
 
 async def session(args) -> None:

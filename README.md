@@ -187,6 +187,40 @@ After opening a specific run (Runs → click a row) you see:
 Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
 Screenshot: `docs/screens/15-run-graph.png`.
 
+## Triggers: cron schedules and webhooks
+
+A flow can start itself — **Flows → Triggers** on a flow card opens the trigger list:
+
+* **cron** — a standard five-field expression (`minute hour day-of-month month day-of-week`)
+  with `*`, ranges `a-b`, steps `*/n` and comma lists; `7` means Sunday. When both the
+  day-of-month and day-of-week fields are restricted, the classic cron rule applies: the
+  trigger fires when **either** matches. The scheduler ticks every 30 s in the background and
+  never fires the same trigger twice within one minute; an invalid expression written straight
+  into the database is logged and auto-disabled instead of killing the loop.
+* **webhook** — `POST /hooks/{trigger_id}` (note: **outside** `/api` on purpose). The secret is
+  shown exactly once at creation, like a machine secret; pass it in the
+  `X-Trigger-Secret` header or as `?secret=`. The JSON body (e.g. the GitHub push payload)
+  arrives under `inputs.payload`, so a node can use `{{ inputs.payload.ref }}`.
+  Non-JSON bodies are accepted too — the hook still fires.
+
+Both kinds merge the trigger's own `inputs` with the call's inputs and start a normal flow run
+(statuses, approvals, worktrees — everything the same as pressing **Run**). The run's context
+records where it came from (`trigger.source`: `cron` / `hook` / `manual`). The **Fire** button
+in the modal runs a trigger immediately (authenticated like the rest of `/api`).
+
+Endpoints:
+
+```
+GET|POST /api/flows/{flow_id}/triggers       list / create (webhook: secret returned ONCE)
+PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs) / remove
+POST /api/triggers/{id}/fire                 manual fire from the UI
+POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
+```
+
+The whole feature is dependency-free (a ~150-line cron parser in
+`backend/app/services/triggers.py`); the scheduler is a task in the application lifespan,
+next to the housekeeping loop.
+
 ## Remote machines: the secret is shown right away
 
 After adding a machine (Machines → **+ New machine**) a window opens immediately with a
@@ -452,6 +486,9 @@ GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret s
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
 POST /api/node-runs/{id}/approve|retry         gates and node retry
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
+GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
+PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now
+POST /hooks/{trigger_id}                       the hook itself (X-Trigger-Secret, no APP_TOKEN)
 WS   /ws/turns/{id}?since=N, /ws/flows/{id}, /ws/global
 ```
 
@@ -489,6 +526,8 @@ regressions.
 
 ## Known gaps (next steps)
 
+The full, prioritized roadmap lives in **[PLANNING.md](PLANNING.md)**. In short:
+
 - **Remote machines**: no tunneling (the worker connects over `ws://`/`wss://` — on a public
   network use HTTPS behind a reverse proxy), no file transfer other than the diff, no
   server-side merge of a remote worktree (you merge where the repository lives).
@@ -499,5 +538,5 @@ regressions.
 - **Migrations**: `./migrate.sh` adds tables and columns but does not change types or drop
   columns — those changes are done by hand after a review (Alembic is not needed as long as
   the schema only grows).
-- No full-text search in transcripts, no triggers (cron, git webhook), no loops in flows, no
-  approval-rule management in the UI.
+- No full-text search in transcripts, no loops in flows, no approval-rule management in the
+  UI. Triggers (cron + git webhook) are in — see the dedicated section above.

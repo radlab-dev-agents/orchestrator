@@ -62,9 +62,22 @@ echo "-> installing dependencies"
 
 if [ ! -f .env ]; then
   cp .env.example .env
-  echo "-> created .env from .env.example (set APP_TOKEN if you expose the app beyond localhost)"
+  echo "-> created .env from .env.example"
 else
   echo "-> .env already exists, not overwriting"
+fi
+
+# A network-exposed app (APP_HOST outside loopback) needs APP_TOKEN — generate one
+# now so the first start is already protected (the server enforces this too).
+if grep -Eq '^APP_HOST=(0\.0\.0\.0|::|[A-Za-z0-9-]+)' .env && \
+   ! grep -Eq '^APP_HOST=(127\.0\.0\.1|localhost)' .env && \
+   grep -Eq '^APP_TOKEN=$' .env; then
+  TOKEN="$("$PY" -c 'import secrets; print(secrets.token_urlsafe(24))')"
+  # portable in-place edit (no sed -i, works on macOS too)
+  TMP_ENV="$(mktemp)" && while IFS= read -r line; do
+    case "$line" in APP_TOKEN=*) printf 'APP_TOKEN=%s\n' "$TOKEN" ;; *) printf '%s\n' "$line" ;; esac
+  done < .env > "$TMP_ENV" && mv "$TMP_ENV" .env
+  echo "-> APP_HOST exposes the app: generated APP_TOKEN into .env"
 fi
 
 mkdir -p backend/data
