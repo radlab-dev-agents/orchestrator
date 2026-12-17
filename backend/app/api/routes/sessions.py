@@ -1,0 +1,201 @@
+"""Chat sessions and turns (the queue feeds the runner)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import sqlalchemy as sa
+from fastapi import APIRouter, HTTPException
+
+from ...db import session_scope
+from ...models import Agent, ChatSession, Project, RunEvent, Turn
+from ...realtime import bus
+from ...runner import runner
+from ...services import worktrees
+from .common import _log, _rows
+from .schemas import MergeIn, SessionIn, TurnIn
+
+router = APIRouter()
+
+
+# --------------------------------------------------------------------------- #
+#  Sessions and turns
+# --------------------------------------------------------------------------- #
+@router.get("/sessions")
+async def list_sessions(agent_id: str | None = None, limit: int = 100,
+                        origin: str = "chat"):
+    async with session_scope() as db:
+        stmt = sa.select(ChatSession).order_by(ChatSession.updated_at.desc()).limit(limit)
+        if origin and origin != "all":
+            stmt = stmt.where(ChatSession.origin == origin)
+        if agent_id:
+            stmt = stmt.where(ChatSession.agent_id == agent_id)
+        rows = (await db.execute(stmt)).scalars().all()
+        return [_rows(s) for s in rows]
+
+
+@router.post("/sessions")
+async def create_session(body: SessionIn):
+    async with session_scope() as db:
+        agent = await db.get(Agent, body.agent_id)
+        if not agent:
+            raise HTTPException(404, "agent does not exist")
+        isolate = agent.isolate_worktree if body.isolate_worktree is None else body.isolate_worktree
+        session = ChatSession(agent_id=agent.id, project_id=agent.project_id,
+                              title=body.title, isolate_worktree=isolate,
+                              working_dir=body.working_dir or agent.working_dir or "")
+        db.add(session)
+        _log(db, "session.created", "session", session.id, {"agent": agent.name})
+        await db.flush()
+        return _rows(session)
+
+
+@router.get("/sessions/{session_id}")
+async def get_session(session_id: str):
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        agent = await db.get(Agent, session.agent_id)
+        turns = (await db.execute(sa.select(Turn).where(Turn.session_id == session_id)
+                                  .order_by(Turn.seq))).scalars().all()
+        return {
+            "session": _rows(session),
+            "agent": _rows(agent) if agent else None,
+            "turns": [_rows(t) for t in turns],
+        }
+
+
+@router.delete("/sessions/{session_id}")
+async def delete_session(session_id: str):
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        await db.delete(session)
+        return {"ok": True}
+
+
+@router.post("/sessions/{session_id}/turns")
+async def create_turn(session_id: str, body: TurnIn):
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        running = (await db.execute(sa.select(Turn).where(
+            Turn.session_id == session_id,
+            Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
+        if running:
+            raise HTTPException(409, "this session already has a running turn — wait or cancel it")
+        last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
+                                 .order_by(Turn.seq.desc()).limit(1))).scalar()
+        turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=body.prompt,
+                    status="queued", working_dir=session.working_dir)
+        db.add(turn)
+        await db.flush()
+        turn_row = _rows(turn)
+    await runner.enqueue_turn(turn_row["id"])
+    await bus.publish("global", {"kind": "turn.queued", "turn_id": turn_row["id"],
+                                 "session_id": session_id})
+    return turn_row
+
+
+@router.get("/turns/{turn_id}")
+async def get_turn(turn_id: str):
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if not turn:
+            raise HTTPException(404, "turn does not exist")
+        return _rows(turn)
+
+
+@router.get("/turns/{turn_id}/events")
+async def get_events(turn_id: str, since: int = 0, limit: int = 5000):
+    async with session_scope() as db:
+        rows = (await db.execute(sa.select(RunEvent)
+                                 .where(RunEvent.turn_id == turn_id, RunEvent.seq > since)
+                                 .order_by(RunEvent.seq).limit(limit))).scalars().all()
+        return [_rows(e) for e in rows]
+
+
+@router.post("/turns/{turn_id}/retry")
+async def retry_turn(turn_id: str):
+    """Retries a turn (e.g. after the connection to a remote machine dropped)."""
+    async with session_scope() as s:
+        turn = await s.get(Turn, turn_id)
+        if turn is None:
+            raise HTTPException(404, "turn does not exist")
+        if turn.status in ("queued", "running", "waiting"):
+            raise HTTPException(409, "the turn is already running")
+        turn.status = "queued"
+        turn.error = ""
+        turn.started_at = None
+        turn.finished_at = None
+        _log(s, "turn.retry", "turn", turn_id)
+    await runner.enqueue_turn(turn_id)
+    return {"ok": True, "turn_id": turn_id}
+
+
+@router.post("/turns/{turn_id}/merge")
+async def merge_turn(turn_id: str, body: MergeIn | None = None):
+    """Merges the worktree branch of this turn into the project repository."""
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if turn is None:
+            raise HTTPException(404, "turn does not exist")
+        branch = turn.worktree_branch
+        base_root = (turn.output or {}).get("base_root")
+        if not branch or branch == "(detached)":
+            raise HTTPException(400, "this turn has no branch to merge "
+                                    "(work without isolation, a remote machine, or no worktree was created)")
+        if not base_root:
+            session = await db.get(ChatSession, turn.session_id)
+            project = await db.get(Project, session.project_id) if session and \
+                session.project_id else None
+            base_root = project.root_path if project else ""
+        if not base_root:
+            raise HTTPException(400, "cannot tell which repository to merge into")
+        payload = body or MergeIn()
+        worktree_path = turn.worktree_path
+    message = payload.message or f"Orchestrator: changes from turn {turn_id[:8]}"
+    committed = None
+    if worktree_path and Path(worktree_path).is_dir():
+        # The agent usually leaves changes uncommitted — save them on the branch first.
+        committed = await worktrees.commit_all(worktree_path, message)
+    try:
+        output = await worktrees.merge_branch(base_root, branch, message,
+                                              squash=payload.squash)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        _log(db, "turn.merged", "turn", turn_id, {"branch": branch, "commit": committed})
+    return {"ok": True, "branch": branch, "repo": base_root, "commit": committed,
+            "output": output[:2000]}
+
+
+@router.post("/turns/{turn_id}/cancel")
+async def cancel_turn(turn_id: str):
+    live = await runner.request_cancel(turn_id)
+    return {"ok": True, "signalled_process": live}
+
+
+@router.get("/turns/{turn_id}/diff")
+async def turn_diff(turn_id: str):
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if not turn:
+            raise HTTPException(404, "turn does not exist")
+        patch = ""
+        if turn.diff_patch_path and Path(turn.diff_patch_path).exists():
+            patch = Path(turn.diff_patch_path).read_text(encoding="utf-8", errors="replace")
+        return {"stat": turn.diff_stat, "patch": patch,
+                "worktree": turn.worktree_path, "log": turn.log_path}
+
+
+@router.get("/turns/{turn_id}/log")
+async def turn_log(turn_id: str):
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if not turn or not turn.log_path or not Path(turn.log_path).exists():
+            raise HTTPException(404, "no log found")
+        text = Path(turn.log_path).read_text(encoding="utf-8", errors="replace")
+        return {"path": turn.log_path, "content": text[-200_000:]}

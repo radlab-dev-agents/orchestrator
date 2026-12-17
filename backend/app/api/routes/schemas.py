@@ -1,0 +1,113 @@
+"""Input schemas (pydantic models) accepted by the REST API."""
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+# --------------------------------------------------------------------------- #
+#  Input schemas
+# --------------------------------------------------------------------------- #
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    root_path: str = Field(min_length=1)
+    description: str = ""
+
+
+class AgentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    emoji: str = "🤖"
+    color: str = "#6366f1"
+    engine: str = "claude"
+    model: str = ""
+    system_prompt: str = ""
+    skill_prompt: str = ""
+    project_id: str | None = None
+    working_dir: str = ""
+    permission_preset: str = "safe-edit"
+    isolate_worktree: bool = True
+    max_turns: int = Field(default=40, ge=0, le=10000)   # 0 = unlimited
+    max_budget_usd: float | None = None
+    turn_timeout_s: int = 1800
+    concurrency_limit: int = 1
+    engine_opts: dict = Field(default_factory=dict)
+    env_set_ids: list[str] = Field(default_factory=list)
+    runner_id: str | None = None      # NULL = the local machine
+    approval_bridge: bool = False     # ask a human to approve tool calls (Claude + MCP)
+
+
+class ApprovalIn(BaseModel):
+    tool_name: str = Field(min_length=1, max_length=120)
+    tool_input: dict = Field(default_factory=dict)
+    reason: str = ""
+
+
+class MergeIn(BaseModel):
+    message: str = ""
+    squash: bool = False
+
+
+class ToolDecisionIn(BaseModel):
+    decision: str = Field(pattern="^(allow|deny)$")
+    note: str = ""
+    remember: bool = False
+
+
+class RunnerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = ""
+
+
+class EnvSetIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = ""
+
+
+class EnvVarIn(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    value: str = ""
+    is_secret: bool = True
+
+
+class SessionIn(BaseModel):
+    agent_id: str
+    title: str = "New chat"
+    isolate_worktree: bool | None = None
+    working_dir: str = ""
+
+
+class TurnIn(BaseModel):
+    prompt: str = Field(min_length=1)
+
+
+class FlowIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = ""
+    project_id: str | None = None
+    nodes: list[dict] = Field(default_factory=list)
+    edges: list[dict] = Field(default_factory=list)
+
+
+class FlowRunIn(BaseModel):
+    inputs: dict = Field(default_factory=dict)
+    isolate: bool = True
+
+
+class DecisionIn(BaseModel):
+    decision: str = "approved"
+    note: str = ""
+
+
+class TriggerIn(BaseModel):
+    kind: str = "cron"                      # cron | webhook
+    name: str = Field(default="", max_length=120)
+    schedule: str = Field(default="", max_length=120)   # cron expression (kind=cron)
+    enabled: bool = True
+    inputs: dict = Field(default_factory=dict)          # merged into the run
+
+
+class TriggerUpdateIn(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    schedule: str | None = Field(default=None, max_length=120)
+    enabled: bool | None = None
+    inputs: dict | None = None
