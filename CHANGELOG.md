@@ -1,0 +1,166 @@
+# Changelog
+
+All notable changes to **Agent Orchestrator** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The version reported by `GET /api/system` (and shown in **Settings → Environment**) is
+`0.0.1`.
+
+## [0.0.1] — 2026-12-17
+
+First public snapshot: a complete, working local application for running and orchestrating
+CLI agents (Claude Code, Codex) — not an MVP. Everything described below is implemented,
+wired into the UI and covered by the test suite.
+
+### Added
+
+**Core and engine layer**
+- FastAPI application (`backend/app`) with SQLite (WAL) by default and a configuration-only
+  switch to PostgreSQL (`DATABASE_URL`); portable column types, no dialect-specific SQL.
+- Durable job queue in the database: transactional claim, heartbeat, orphan recovery after a
+  restart, global and per-agent concurrency limits, `SIGINT` → `SIGKILL` cancellation.
+- Engine adapter layer with a common interface (`build_command`, `build_env`, `parse_line`)
+  and three implementations: **Claude Code** (`claude -p --output-format stream-json`),
+  **Codex** (`codex exec --json`, `resume <thread_id>`) and a **demo** engine that emulates a
+  CLI without network or API keys.
+- Normalized event stream shared by all engines (`session.init`, `message.delta`, `message`,
+  `reasoning`, `tool.call`, `tool.result`, `file.change`, `plan.update`, `turn.completed`,
+  `turn.failed`), replayable over WebSocket with `?since=seq`.
+- Raw JSONL of every process kept in `data/logs/<turn_id>.jsonl`, so a parser drifting from a
+  new CLI version can be debugged against real data.
+- Additive schema migrations (`app/migrate.py`) with `--dry-run` and `--json`, logged in
+  `schema_migrations`, executed automatically on startup.
+
+**Agents, chats and configuration**
+- Agents as definitions: name, description, emoji picked from a ~70-emoji grid, engine, model,
+  system prompt, **working directory chosen in a built-in directory browser**
+  (`GET /api/fs/browse`, git detection, write permissions, hidden directories), permission
+  preset, runner (local or remote), turn limit (**`0` = unlimited**), budget, timeout.
+- Chats where every message is one CLI turn: live transcript, **"thinking" / reasoning blocks
+  visible as they stream**, tool calls, file changes, cost and token counters, raw process log,
+  diff, cancel, retry, and one-click worktree merge into the repository.
+- Permission presets instead of hand-written CLI flags: *read only* → *edit in directory* →
+  *edit + network* → *no questions* (blocked until `ALLOW_YOLO=1`) → *yolo* (hidden).
+- Projects with a `root_path`, validated so an agent can never run outside the configured
+  directories.
+
+**Flows (DAG) and the visual editor**
+- Durable flows with persistent state: agent nodes, approval gates, script steps, notes,
+  edge conditions (`always`, `on_success`, `on_failure`, expressions), node retry and timeout,
+  parallel branches, and `Σ all` / `Σ any` joins.
+- Structured output passing: a node with `output_schema` feeds the next node's prompt through
+  sandboxed Jinja2 templates (`{{ inputs.task }}`, `{{ nodes.plan.output.plan }}`).
+- Hand-written graphical editor (`views/flow-canvas.js`, zero libraries): palette of node types
+  and agents, drag & drop with a 10 px grid, connecting through ports (cycles and duplicates
+  rejected), property inspector, one-click variable insertion, auto layout, zoom, direction
+  switch, Ctrl/Cmd+S and Delete.
+- Flow validation endpoint, "insert example" chain (plan → gate → implementation → tests →
+  review) and a per-flow run list.
+- **Run graph** in the run details (`views/flow-diagram.js`): the same layout as the editor,
+  status colours (running / waiting for approval / done / failed / skipped), traversed edges
+  solid, conditions on labels, click a node → scroll to its timeline entry, zoom, layered
+  fallback layout when a graph has no stored coordinates.
+
+**Isolation, approvals, secrets**
+- One `git worktree` per run (per flow run inside a flow), diff against the base commit, and a
+  one-click **merge into the repository** (`git merge --no-ff`, dirty-repo guard, no automatic
+  conflict resolution).
+- Per-tool approvals for Claude Code through an MCP bridge (`tools/mcp_approval.py`, stdio
+  JSON-RPC 2.0, no dependencies): the CLI asks, a card appears in the chat (**Allow / Deny /
+  remember for this session**), the decision is returned as
+  `{"behavior":"allow","updatedInput":…}` / `{"behavior":"deny","message":…}`, and a timeout or
+  a broken link always means *deny* (fail-closed). "Remember" rules are stored per session.
+- Environment library: named env sets attached to agents in order, stored with Fernet
+  encryption (`ORCH_SECRET_KEY` or a generated `data/secret.key` with `0600`), values never
+  returned by the API (masked `••••abc`), the base environment scrubbed of `APP_TOKEN`,
+  `DATABASE_URL`, `ORCH_*`, `DATA_DIR`, and only key **names** recorded in the turn output.
+
+**Remote machines**
+- Worker client (`worker/worker.py` + `run-worker.sh`) that connects to the orchestrator over
+  WebSocket (`/ws/runner`), so no ports are opened on the remote machine and NAT works.
+- Client-secret authentication shown once (SHA-256 stored, constant-time comparison), instant
+  revoke, live online/offline status, path mapping (`--path-map`), scope limits, concurrency
+  limit, local worktrees, batched event streaming and the same adapters as the server.
+- Turns are finalized identically whether they run locally or remotely (`runner_id`,
+  `runner_name`, worktree, diff, log), and a dropped link is retried exactly once when **no**
+  event arrived yet (25 s), never duplicating work.
+
+**UI**
+- Single-page UI in Jinja2 + hand-written ES modules — no Node, no bundler, no CDN.
+- **Light and dark theme** (`static/js/theme.js`): `auto` | `light` | `dark`, stored in
+  `localStorage['orch_theme']`, resolved into `<html data-theme>` before the first paint, a
+  sun/moon toggle in the top bar, an **Appearance** card in Settings, and every colour defined
+  as a CSS token so both palettes stay in sync.
+- Views for agents, chats, flows, the canvas editor, runs (with the run graph), machines,
+  environments and settings (engines, projects, appearance, app token, event log).
+- Global event stream, toasts, modals, empty states and status badges with a single visual
+  language shared by the editor and the read-only diagram.
+
+**Operations, documentation, tests**
+- Scripts: `./init.sh` (idempotent bootstrap, **no demo data** unless `--insert-demo`/`--seed`,
+  `--reset`, `--no-venv`), `./run.sh` (`--port`, `--no-migrate`, `--insert-demo`),
+  `./migrate.sh` (`--dry-run`, `--json`), `./run-worker.sh`, plus
+  `scripts/seed_demo.py`, `scripts/e2e_smoke.py`, `scripts/reset-db.sh`, `scripts/dev.sh`.
+  Every script resolves one interpreter (`$PYTHON` → `.venv/bin/python` → `python3`) and never
+  needs `source activate`.
+- Playground seed: a small git repository, three demo agents (Architect, Implementer, Reviewer)
+  and the flow "Plan → approval → implementation → tests → review".
+- `README.md` (features, engines, flows, remote machines, security, PostgreSQL switch, API
+  overview, troubleshooting, known gaps), `PLAN.md` (architecture and delivery plan, decisions,
+  deviations) and `docs/screens/*.png` with 17 screenshots, including both themes.
+- **54 unit tests** (`backend/tests`: JSONL parsers on fixtures, templates and conditions, DAG
+  readiness, secrets, the MCP bridge, worktree merge, turn resume, the directory browser,
+  `max_turns=0`, reasoning events) and three end-to-end suites: `scripts/e2e_smoke.py`,
+  `tests/ui_smoke.py` (12 Playwright steps, fails on any JS console error, regenerates the
+  screenshots, verifies both themes), `tests/worker_smoke.py`, `tests/approval_smoke.py`.
+
+### Security
+
+- `APP_TOKEN` guards `/api` and the WebSocket endpoints once set; without it the app is meant
+  for localhost only.
+- "No questions" (`autonomous`) and "yolo" presets stay disabled until `ALLOW_YOLO=1`.
+- Worktree isolation by default, path validation against `projects.root_path`, no raw shell
+  interpolation of prompts.
+- Secrets encrypted at rest, masked in every API response, never sent to a remote machine
+  (variables are decrypted server-side), and never written to the audit log.
+- Every consequential action (agent created, flow started, gate approved, approval decided)
+  lands in `audit_log`.
+
+### Changed
+
+- **The product is English-only**: UI labels, JavaScript views, Python docstrings and comments,
+  log lines, error messages, shell scripts, tests, demo data, `README.md` and `PLAN.md`. There
+  is no i18n layer and no language switch.
+- The version reported by the app is `0.0.1` (previously the placeholder `0.1.0`) — this is the
+  first release, so the numbering starts at `0.0.1`.
+
+### Fixed
+
+Issues found and fixed while building this snapshot (kept here so the first release notes are
+honest about the behaviour they guarantee):
+
+- Duplicated chat events when the HTTP response and the WebSocket replay overlapped — events are
+  now merged by `seq`.
+- The machine secret was lost right after creation because the modal closed itself: the action
+  now returns `false`, the list refreshes immediately and the warning states that closing the
+  window means losing the secret for good.
+- Deleting a machine was blocked by archived agents — they are now detached automatically;
+  only active agents block the deletion (409 with a count).
+- `POST /api/sessions` crashed (`project_id` was not a valid `ChatSession` column) — the model
+  definition was corrected and the whole schema re-checked field by field.
+- A remote turn could be dispatched twice when the worker reconnected — retries are now allowed
+  only while no event has been received.
+- `max_turns = 0` used to be treated as "use the default" — the adapters now omit
+  `--max-turns` entirely and the queue enforces no interruption.
+- Singular/plural counters (`1 chat` / `n chats`) and node key slugs with accented characters.
+
+### Known limitations
+
+- Remote machines: no tunneling (use HTTPS behind a reverse proxy on a public network), no file
+  transfer other than the diff, and no server-side merge of a remote worktree.
+- The approval bridge covers Claude Code only; `codex exec` has no equivalent, so there the
+  permission preset and the sandbox apply.
+- Migrations add tables and columns but never change types or drop columns.
+- No full-text search in transcripts, no flow triggers (cron, git webhook), no loops in flows,
+  no approval-rule management in the UI.
