@@ -9,6 +9,7 @@ import { settingsView } from './views/settings.js';
 import { envsView } from './views/envs.js';
 import { machinesView } from './views/machines.js';
 import { commandsView } from './views/commands.js';
+import { backupView } from './views/backup.js';
 
 const viewEl = document.getElementById('view');
 
@@ -47,6 +48,7 @@ const routes = {
   machines: machinesView,
   commands: commandsView,
   envs: envsView,
+  backup: backupView,
   settings: settingsView,
 };
 
