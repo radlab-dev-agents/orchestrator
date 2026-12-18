@@ -1,0 +1,579 @@
+"""Import/export of the configuration as a single JSON file ("Backup").
+
+What travels in the file — the **definitions**, not the history:
+
+  * `projects`  — registered repositories,
+  * `runners`   — remote machines (name, host, concurrency + the **secret hash**),
+  * `env_sets`  — environment variable sets (optionally with plain values),
+  * `agents`    — agent definitions (project, machine and env-set links included),
+  * `commands`  — the predefined command library (machine link included),
+  * `flows`     — flow definitions (the graph is copied verbatim),
+  * `triggers`  — cron / webhook triggers (secret hash included).
+
+Chat history, turns, runs and events are NOT exported — this is a configuration
+backup, not a database dump.
+
+Matching on import, in this order: the same `id` → the natural key (`slug` for
+agents, `name` for everything else) → insert. Every reference (agent → project /
+machine / env set, command → machine, flow node → agent / command, trigger →
+flow) is remapped through the old → new id map, so importing into an instance
+that already knows some of these entities **merges** instead of duplicating.
+
+Machine and webhook secrets travel as hashes: the worker keeps its own secret
+file and outside callers keep their own secret, so both keep working after an
+import — the orchestrator only needs the hash to verify them.
+"""
+from __future__ import annotations
+
+import copy
+import re
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..engines.registry import engine_names
+from ..models import (
+    Agent,
+    AgentEnvSet,
+    CommandDef,
+    EnvSet,
+    EnvVar,
+    Flow,
+    Project,
+    Runner,
+    Trigger,
+    new_id,
+    utcnow,
+)
+from .secretbox import decrypt, encrypt, preview
+from .triggers import CronError, parse_cron
+
+FORMAT = "agent-orchestrator.transfer"
+FORMAT_VERSION = 1
+APP_VERSION = "0.1.0"          # keep in step with GET /api/system
+
+# Import order = dependency order: references resolve against earlier sections.
+SECTIONS = ("projects", "runners", "env_sets", "agents", "commands", "flows", "triggers")
+
+# The Agent columns that are part of a definition (not id / slug / timestamps /
+# workspace — those stay local: a slug is a stable identifier, workspaces are
+# per-instance runtime state).
+AGENT_FIELDS = (
+    "name", "description", "emoji", "color", "engine", "model", "system_prompt",
+    "skill_prompt", "working_dir", "permission_preset", "engine_opts",
+    "approval_bridge", "isolate_worktree", "max_turns", "max_budget_usd",
+    "turn_timeout_s", "concurrency_limit", "is_archived",
+)
+
+_VAR_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class TransferError(ValueError):
+    """A bad document or option — the route answers 400 with its message."""
+
+
+# --------------------------------------------------------------------------- #
+#  Export
+# --------------------------------------------------------------------------- #
+async def build_export(db: AsyncSession, only: list[str] | None = None,
+                       include_secrets: bool = True) -> dict:
+    wanted = _wanted_sections(only)
+    builders = {
+        "projects": _export_projects,
+        "runners": _export_runners,
+        "env_sets": lambda d: _export_env_sets(d, include_secrets),
+        "agents": _export_agents,
+        "commands": _export_commands,
+        "flows": _export_flows,
+        "triggers": _export_triggers,
+    }
+    sections: dict[str, list] = {}
+    for name in SECTIONS:
+        if name in wanted:
+            sections[name] = await builders[name](db)
+    return {
+        "format": FORMAT,
+        "version": FORMAT_VERSION,
+        "exported_at": utcnow().isoformat(),
+        "app_version": APP_VERSION,
+        "options": {"include_secrets": bool(include_secrets)},
+        "sections": sections,
+    }
+
+
+def _wanted_sections(only: list[str] | None) -> list[str]:
+    if not only:
+        return list(SECTIONS)
+    unknown = [name for name in only if name not in SECTIONS]
+    if unknown:
+        raise TransferError(f"unknown section(s): {', '.join(unknown)}")
+    return [name for name in SECTIONS if name in set(only)]
+
+
+async def _export_projects(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(sa.select(Project).order_by(Project.created_at))).scalars().all()
+    return [_rows(item, "id", "name", "root_path", "description") for item in rows]
+
+
+async def _export_runners(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(sa.select(Runner).order_by(Runner.created_at))).scalars().all()
+    return [_rows(item, "id", "name", "host", "max_concurrency",
+                  "secret_hash", "secret_hint") for item in rows]
+
+
+async def _export_env_sets(db: AsyncSession, include_secrets: bool) -> list[dict]:
+    sets = (await db.execute(sa.select(EnvSet).order_by(EnvSet.name))).scalars().all()
+    out = []
+    for env_set in sets:
+        variables = (await db.execute(
+            sa.select(EnvVar).where(EnvVar.env_set_id == env_set.id)
+            .order_by(EnvVar.key))).scalars().all()
+        entries = []
+        for var in variables:
+            entry = {"key": var.key, "is_secret": var.is_secret}
+            if include_secrets:
+                try:
+                    entry["value"] = decrypt(var.value_enc)
+                except ValueError:
+                    pass            # unreadable on this instance — travels without a value
+            entries.append(entry)
+        out.append(_rows(env_set, "id", "name", "description") | {"vars": entries})
+    return out
+
+
+async def _export_agents(db: AsyncSession) -> list[dict]:
+    agents = (await db.execute(sa.select(Agent).order_by(Agent.created_at))).scalars().all()
+    links = (await db.execute(sa.select(AgentEnvSet).order_by(AgentEnvSet.position))).scalars().all()
+    by_agent: dict[str, list[str]] = {}
+    for link in links:
+        by_agent.setdefault(link.agent_id, []).append(link.env_set_id)
+    out = []
+    for agent in agents:
+        item = _rows(agent, "id", "slug", *AGENT_FIELDS, "project_id", "runner_id")
+        item["env_set_ids"] = by_agent.get(agent.id, [])
+        out.append(item)
+    return out
+
+
+async def _export_commands(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(sa.select(CommandDef).order_by(CommandDef.created_at))).scalars().all()
+    return [_rows(item, "id", "name", "description", "command", "timeout_s",
+                  "runner_id") for item in rows]
+
+
+async def _export_flows(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
+    return [_rows(item, "id", "name", "description", "project_id", "graph") for item in rows]
+
+
+async def _export_triggers(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(sa.select(Trigger).order_by(Trigger.created_at))).scalars().all()
+    return [_rows(item, "id", "flow_id", "kind", "name", "schedule",
+                  "secret_hash", "secret_hint", "enabled", "inputs") for item in rows]
+
+
+def _rows(obj, *fields: str) -> dict:
+    return {name: _plain(getattr(obj, name, None)) for name in fields}
+
+
+def _plain(value):
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+# --------------------------------------------------------------------------- #
+#  Import
+# --------------------------------------------------------------------------- #
+async def apply_import(db: AsyncSession, document: dict, only: list[str] | None = None,
+                       on_match: str = "update") -> dict:
+    """Imports a document from `build_export`. Returns a per-section report.
+
+    `on_match` decides what happens when an entity already exists locally:
+    `update` overwrites its fields with the file's, `skip` leaves it as is.
+    In both cases the reference map still points at the matched row, so later
+    sections attach to it instead of creating twins.
+    """
+    if on_match not in ("update", "skip"):
+        raise TransferError("on_match must be 'update' or 'skip'")
+    sections = _document_sections(document)
+    wanted = _wanted_sections(only) if only else \
+        [name for name in SECTIONS if name in sections]
+
+    id_map: dict[str, dict[str, str]] = {name: {} for name in SECTIONS}
+    report: dict = {
+        "ok": True,
+        "imported_at": utcnow().isoformat(),
+        "source": {"exported_at": document.get("exported_at"),
+                   "app_version": document.get("app_version"),
+                   "format_version": document.get("version")},
+        "sections": {},
+        "total": {"created": 0, "updated": 0, "skipped": 0, "failed": 0},
+    }
+    for name in wanted:
+        stats = {"created": 0, "updated": 0, "skipped": 0, "failed": 0, "errors": []}
+        for item in sections.get(name) or []:
+            label = str(item.get("name") or item.get("id") or "?")
+            try:
+                outcome, row_id = await _IMPORTERS[name](db, item, on_match, id_map)
+            except Exception as exc:  # noqa: BLE001 — one bad item must not kill the import
+                stats["failed"] += 1
+                stats["errors"].append(f"{label}: {exc}")
+                continue
+            stats[outcome] += 1
+            old_id = str(item.get("id") or "")
+            if old_id and row_id:
+                id_map[name][old_id] = row_id
+            await db.flush()
+        report["sections"][name] = stats
+        for key in report["total"]:
+            report["total"][key] += stats[key]
+    return report
+
+
+def _document_sections(document) -> dict:
+    if not isinstance(document, dict):
+        raise TransferError("the file is not a JSON object")
+    if document.get("format") != FORMAT:
+        raise TransferError(
+            f"not a transfer file (format: {document.get('format')!r}, "
+            f"expected {FORMAT!r})")
+    try:
+        version = int(document.get("version", FORMAT_VERSION))
+    except (TypeError, ValueError):
+        raise TransferError("the file has a broken format version") from None
+    if version > FORMAT_VERSION:
+        raise TransferError(
+            f"the file was exported by a newer version (format v{version}, "
+            f"this app understands v{FORMAT_VERSION})")
+    sections = document.get("sections")
+    if not isinstance(sections, dict):
+        raise TransferError("the file has no 'sections' object")
+    unknown = [name for name in sections if name not in SECTIONS]
+    if unknown:
+        raise TransferError(f"the file carries unknown section(s): {', '.join(unknown)}")
+    return sections
+
+
+# --- matching ----------------------------------------------------------------
+async def _find(db: AsyncSession, model, item: dict, key: str = "name"):
+    """The row this item is: by `id` first, then by the natural key."""
+    old_id = str(item.get("id") or "")
+    if old_id:
+        row = await db.get(model, old_id)
+        if row is not None:
+            return row
+    natural = str(item.get(key) or "").strip()
+    if natural:
+        row = (await db.execute(
+            sa.select(model).where(getattr(model, key) == natural))).scalars().first()
+        if row is not None:
+            return row
+    return None
+
+
+def _remap(id_map: dict, section: str, ref: str | None) -> str | None:
+    if not ref:
+        return None
+    return id_map.get(section, {}).get(ref, ref)
+
+
+async def _ref(db: AsyncSession, id_map: dict, section: str, model, ref: str | None):
+    """A reference resolved through the id map — None when it dangles anywhere."""
+    mapped = _remap(id_map, section, ref)
+    if not mapped:
+        return None
+    return mapped if await db.get(model, mapped) else None
+
+
+def _text(item: dict, field: str, default: str = "") -> str:
+    value = item.get(field)
+    return str(value) if value is not None else default
+
+
+def _number(item: dict, field: str, default: int) -> int:
+    value = item.get(field)
+    return default if value is None else int(value)
+
+
+# --- per-section importers ----------------------------------------------------
+async def _import_projects(db, item, on_match, id_map):
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a project needs a name")
+    data = {"name": name, "root_path": _text(item, "root_path"),
+            "description": _text(item, "description")}
+    row = await _find(db, Project, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        return "updated", row.id
+    project = Project(id=item.get("id") or new_id(), **data)
+    db.add(project)
+    await db.flush()
+    return "created", project.id
+
+
+async def _import_runners(db, item, on_match, id_map):
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a machine needs a name")
+    data = {"name": name, "host": _text(item, "host"),
+            "max_concurrency": max(1, _number(item, "max_concurrency", 1))}
+    row = await _find(db, Runner, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        # The hash belongs to the secret the worker already holds — we only
+        # fill it in when the local row has none of its own.
+        if _text(item, "secret_hash") and not row.secret_hash:
+            row.secret_hash = _text(item, "secret_hash")
+            row.secret_hint = _text(item, "secret_hint")
+        return "updated", row.id
+    machine = Runner(id=item.get("id") or new_id(), **data,
+                     secret_hash=_text(item, "secret_hash"),
+                     secret_hint=_text(item, "secret_hint"))
+    db.add(machine)
+    await db.flush()
+    return "created", machine.id
+
+
+async def _import_env_sets(db, item, on_match, id_map):
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a set needs a name")
+    variables = item.get("vars") or []
+    row = await _find(db, EnvSet, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        row.name = name
+        row.description = _text(item, "description")
+        await _apply_vars(db, row.id, variables)
+        return "updated", row.id
+    env_set = EnvSet(id=item.get("id") or new_id(), name=name,
+                     description=_text(item, "description"))
+    db.add(env_set)
+    await db.flush()
+    await _apply_vars(db, env_set.id, variables)
+    return "created", env_set.id
+
+
+async def _apply_vars(db, set_id: str, variables: list[dict]) -> None:
+    """The file decides the membership; a variable without a value keeps the
+    one already stored (a secret need not travel in the export file)."""
+    existing = {var.key: var for var in (await db.execute(
+        sa.select(EnvVar).where(EnvVar.env_set_id == set_id))).scalars().all()}
+    seen: set[str] = set()
+    for entry in variables:
+        key = _text(entry, "key").strip()
+        if not _VAR_KEY_RE.fullmatch(key):
+            raise TransferError(f"bad variable name: {key!r}")
+        seen.add(key)
+        value = _text(entry, "value")
+        var = existing.get(key)
+        if var is None:
+            var = EnvVar(env_set_id=set_id, key=key)
+            db.add(var)
+        var.is_secret = bool(entry.get("is_secret", True))
+        if value:
+            var.value_enc = encrypt(value)
+            var.preview = preview(value)
+    for key, var in existing.items():
+        if key not in seen:
+            await db.delete(var)
+
+
+async def _import_agents(db, item, on_match, id_map):
+    engine = _text(item, "engine", "claude")
+    if engine not in engine_names():
+        raise TransferError(f"unknown engine: {engine}")
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("an agent needs a name")
+    data = {
+        "name": name,
+        "description": _text(item, "description"),
+        "emoji": _text(item, "emoji", "🤖"),
+        "color": _text(item, "color", "#6366f1"),
+        "engine": engine,
+        "model": _text(item, "model"),
+        "system_prompt": _text(item, "system_prompt"),
+        "skill_prompt": _text(item, "skill_prompt"),
+        "working_dir": _text(item, "working_dir"),
+        "permission_preset": _text(item, "permission_preset", "safe-edit"),
+        "engine_opts": item.get("engine_opts") or {},
+        "approval_bridge": bool(item.get("approval_bridge", False)),
+        "isolate_worktree": bool(item.get("isolate_worktree", True)),
+        "max_turns": max(0, _number(item, "max_turns", 40)),
+        "max_budget_usd": item.get("max_budget_usd"),
+        "turn_timeout_s": _number(item, "turn_timeout_s", 1800),
+        "concurrency_limit": max(1, _number(item, "concurrency_limit", 1)),
+        "is_archived": bool(item.get("is_archived", False)),
+    }
+    project_id = await _ref(db, id_map, "projects", Project, item.get("project_id"))
+    runner_id = await _ref(db, id_map, "runners", Runner, item.get("runner_id"))
+    env_ids = [mapped for mapped in
+               (_remap(id_map, "env_sets", ref) for ref in item.get("env_set_ids") or [])
+               if mapped and await db.get(EnvSet, mapped)]
+
+    row = await _find(db, Agent, item, key="slug")
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        row.project_id = project_id
+        row.runner_id = runner_id
+        await _apply_agent_env_sets(db, row.id, env_ids)
+        return "updated", row.id
+    # The slug stays a local identifier: on create we take the file's one when
+    # it is free, otherwise we derive it from the name (with a counter until free).
+    slug = _text(item, "slug").strip() or _slugify(name)
+    base = _slugify(name)
+    suffix = 0
+    while await _slug_taken(db, slug):
+        suffix += 1
+        slug = f"{base}-{suffix}"
+    agent = Agent(id=item.get("id") or new_id(), slug=slug,
+                  project_id=project_id, runner_id=runner_id, **data)
+    db.add(agent)
+    await db.flush()
+    await _apply_agent_env_sets(db, agent.id, env_ids)
+    return "created", agent.id
+
+
+async def _apply_agent_env_sets(db, agent_id: str, env_ids: list[str]) -> None:
+    await db.execute(sa.delete(AgentEnvSet).where(AgentEnvSet.agent_id == agent_id))
+    for position, env_id in enumerate(env_ids):
+        db.add(AgentEnvSet(agent_id=agent_id, env_set_id=env_id, position=position))
+
+
+async def _slug_taken(db, slug: str) -> bool:
+    return (await db.execute(
+        sa.select(Agent).where(Agent.slug == slug))).scalars().first() is not None
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:50] or "agent"
+
+
+async def _import_commands(db, item, on_match, id_map):
+    name = _text(item, "name").strip()
+    command = _text(item, "command")
+    if not name:
+        raise TransferError("a command needs a name")
+    if not command.strip():
+        raise TransferError(f"command {name!r} has no text")
+    data = {"name": name, "description": _text(item, "description"),
+            "command": command,
+            "timeout_s": min(86400, max(1, _number(item, "timeout_s", 900)))}
+    row = await _find(db, CommandDef, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        row.runner_id = await _ref(db, id_map, "runners", Runner, item.get("runner_id"))
+        return "updated", row.id
+    row = CommandDef(id=item.get("id") or new_id(),
+                     runner_id=await _ref(db, id_map, "runners", Runner,
+                                          item.get("runner_id")), **data)
+    db.add(row)
+    await db.flush()
+    return "created", row.id
+
+
+async def _import_flows(db, item, on_match, id_map):
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a flow needs a name")
+    data = {"name": name, "description": _text(item, "description"),
+            "project_id": await _ref(db, id_map, "projects", Project,
+                                     item.get("project_id")),
+            "graph": _remap_graph(item.get("graph"), id_map)}
+    row = await _find(db, Flow, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        return "updated", row.id
+    flow = Flow(id=item.get("id") or new_id(), **data)
+    db.add(flow)
+    await db.flush()
+    return "created", flow.id
+
+
+def _remap_graph(graph, id_map: dict) -> dict:
+    """Copies the graph, pointing its nodes at the imported agents/commands."""
+    graph = copy.deepcopy(graph) if isinstance(graph, dict) else {}
+    agents = id_map.get("agents", {})
+    commands = id_map.get("commands", {})
+    for node in graph.get("nodes") or []:
+        if isinstance(node, dict):
+            if node.get("agent_id"):
+                node["agent_id"] = agents.get(node["agent_id"], node["agent_id"])
+            if node.get("command_id"):
+                node["command_id"] = commands.get(node["command_id"], node["command_id"])
+    graph.setdefault("nodes", [])
+    graph.setdefault("edges", [])
+    return graph
+
+
+async def _import_triggers(db, item, on_match, id_map):
+    kind = _text(item, "kind", "cron")
+    if kind not in ("cron", "webhook"):
+        raise TransferError(f"unknown trigger kind: {kind}")
+    schedule = _text(item, "schedule")
+    if kind == "cron":
+        try:
+            parse_cron(schedule)
+        except CronError as exc:
+            raise TransferError(f"bad cron expression: {exc}") from exc
+    flow_id = await _ref(db, id_map, "flows", Flow, item.get("flow_id"))
+    if not flow_id:
+        raise TransferError("the flow this trigger belongs to is missing")
+    data = {"flow_id": flow_id, "kind": kind, "name": _text(item, "name"),
+            "schedule": schedule if kind == "cron" else "",
+            "secret_hash": _text(item, "secret_hash"),
+            "secret_hint": _text(item, "secret_hint"),
+            "enabled": bool(item.get("enabled", True)),
+            "inputs": item.get("inputs") or {}}
+    row = await _find(db, Trigger, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        return "updated", row.id
+    trigger = Trigger(id=item.get("id") or new_id(), **data)
+    db.add(trigger)
+    await db.flush()
+    return "created", trigger.id
+
+
+_IMPORTERS = {
+    "projects": _import_projects,
+    "runners": _import_runners,
+    "env_sets": _import_env_sets,
+    "agents": _import_agents,
+    "commands": _import_commands,
+    "flows": _import_flows,
+    "triggers": _import_triggers,
+}
+
+
+# --------------------------------------------------------------------------- #
+#  Counts (the export form lists the sections with their sizes)
+# --------------------------------------------------------------------------- #
+async def section_counts(db: AsyncSession) -> dict[str, int]:
+    models = {"projects": Project, "runners": Runner, "env_sets": EnvSet,
+              "agents": Agent, "commands": CommandDef, "flows": Flow, "triggers": Trigger}
+    out: dict[str, int] = {}
+    for name, model in models.items():
+        out[name] = (await db.execute(
+            sa.select(sa.func.count()).select_from(model))).scalar_one()
+    return out
