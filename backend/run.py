@@ -5,6 +5,11 @@ import argparse
 
 from app.config import settings
 
+# A worker streams batches of engine events; a single event can carry a huge
+# tool result (the engine output is read with no line limit). uvicorn's default
+# 16 MiB per WebSocket message would drop the connection mid-turn (close 1009).
+WS_MAX_SIZE = 64 * 1024 * 1024
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -20,4 +25,5 @@ if __name__ == "__main__":
         port=args.port,
         reload=args.reload,
         log_level="info",
+        ws_max_size=WS_MAX_SIZE,
     )

@@ -35,13 +35,12 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.4"   # 1.4 no 64 KiB stream limit on engine output (big lines used to kill the turn)
+WORKER_VERSION = "1.5"   # 1.5 engine output read in chunks — a line of any length survives
 
-# asyncio's default StreamReader limit is 64 KiB — but a single stream-json line
-# (a big tool result, a base64 image, a long reasoning item) can easily exceed it,
-# and `readline()` then raises "Separator is found, but chunk is longer than limit",
-# which propagated through gather() and failed the whole turn.
-STREAM_LIMIT = 16 * 1024 * 1024
+# A single stream-json line (a big tool result, a base64 image, a long reasoning
+# item) can be many megabytes; `readline()` stops at asyncio's stream limit and
+# raises "Separator is found, but chunk is longer than limit". The engine streams
+# are therefore read in chunks (`app.lines.iter_lines`) — no limit anywhere.
 
 # The engine adapters are shared with the server — the same code, the same parsers.
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -51,6 +50,7 @@ if str(BACKEND) not in sys.path:
 from app.engines.base import ParserState, TurnRequest, compose_env  # noqa: E402
 from app.engines.codex import tail_rollout_reasoning  # noqa: E402
 from app.engines.registry import discover, get_engine  # noqa: E402
+from app.lines import iter_lines  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -114,7 +114,7 @@ def write_bridge_config(bridge: dict) -> Path:
 async def git(*args: str, cwd: str) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         "git", *args, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, limit=STREAM_LIMIT)
+        stderr=asyncio.subprocess.STDOUT)
     out, _ = await proc.communicate()
     return proc.returncode or 0, out.decode("utf-8", "replace")
 
@@ -338,19 +338,13 @@ class Worker:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True, limit=STREAM_LIMIT)
+                start_new_session=True)
 
             async def read_stdout() -> None:
                 nonlocal rollout_task
                 assert proc.stdout is not None
-                while True:
-                    try:
-                        line = await proc.stdout.readline()
-                    except ValueError:   # a line over STREAM_LIMIT — drop it, keep reading
-                        continue
-                    if not line:
-                        break
-                    text = line.decode("utf-8", "replace").rstrip("\n")
+                async for line in iter_lines(proc.stdout):
+                    text = line.decode("utf-8", "replace")
                     if not text.strip():
                         continue
                     log_lines.append(text[:20000])
@@ -362,14 +356,8 @@ class Worker:
 
             async def read_stderr() -> None:
                 assert proc.stderr is not None
-                while True:
-                    try:
-                        line = await proc.stderr.readline()
-                    except ValueError:   # a line over STREAM_LIMIT — drop it, keep reading
-                        continue
-                    if not line:
-                        break
-                    text = line.decode("utf-8", "replace").rstrip("\n")
+                async for line in iter_lines(proc.stderr):
+                    text = line.decode("utf-8", "replace")
                     if text.strip():
                         stderr_tail.append(text[:500])
                         del stderr_tail[:-40]

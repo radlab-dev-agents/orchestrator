@@ -25,6 +25,10 @@ the agents do.
 - **Predefined commands** — a library of named shell commands (text, timeout and the
   machine it runs on: local or a remote one), reusable by flow script nodes — like agents,
   but for plain commands; edit the definition once and every flow picks it up.
+- **Backup to a JSON file** — export the whole configuration (agents, machines, commands,
+  projects, env sets, flows, triggers — sections pickable, counts shown) and import it back
+  into this or another instance: entities match by id, then by name, every reference is
+  remapped, nothing duplicates. Tab **Backup**.
 - **Work isolation** — every run happens in its own `git worktree`, so agents do not
   destroy each other's work; at the end you see a diff to review and **merge the branch into
   the repository** with one button (`git merge --no-ff`).
@@ -420,6 +424,45 @@ What happens underneath:
 A set can be attached to many agents and detached at any time. Deleting a set detaches it from
 the agents but does not delete the turn history (the key names stay in the audit).
 
+## Backup: the whole configuration as one JSON file
+
+Tab **Backup**. Export writes one JSON document with the definitions — every section is a
+checkbox with its count; Import reads a file back, previews what it carries and merges it in.
+
+What travels: **projects, machines, environment sets, agents, commands, flows, triggers**.
+The history — chats, turns, runs, events — stays in the database (this is a configuration
+backup, not a database dump).
+
+**Import semantics**
+
+* an entity matches a local one by **id** first, then by **name** (agents by slug);
+* a match with `update` (the default) has its fields overwritten, with `skip` it stays;
+  no match → the entity is inserted (its id preserved when it is free);
+* every reference is remapped through the old → new id map — agent → project / machine /
+  env set, command → machine, flow node → agent / command, trigger → flow — so importing
+  into an instance that already knows some of the entities **merges**, never duplicates;
+* a reference that resolves nowhere becomes NULL; the report says created / updated /
+  skipped / failed per section, item errors included;
+* an agent whose engine is missing on the target fails with a clear per-item error — the
+  rest of the import proceeds.
+
+**Secrets and machines**
+
+* env values travel as plain text **only with the "Secret values" toggle on** — store the
+  file like a password file; with it off, sets travel as keys only and the import keeps the
+  values already in the target database;
+* machines and webhook triggers travel as **secret hashes** — the worker keeps its own
+  secret file and outside callers keep their own secret, so both keep working after an
+  import;
+* the document is versioned (`agent-orchestrator.transfer`, v1) — a foreign or newer file
+  gets a clear 400, never a half-import.
+
+```
+GET  /api/transfer/sections                     sizes of every section
+GET  /api/transfer/export?only=agents,flows&include_secrets=false
+POST /api/transfer/import   {"document": …, "only": [...], "on_match": "update"|"skip"}
+```
+
 ## Security — read this before the first "no questions" run
 
 - The application runs **real commands** in your system with your permissions.
@@ -479,8 +522,9 @@ Files worth knowing:
 | `backend/app/flows/engine.py` | DAG execution, node readiness, gates, flow diff |
 | `backend/app/flows/templates.py` | Jinja2 in a sandbox + edge conditions |
 | `backend/app/services/worktrees.py` | git worktree, diff, commit |
-| `backend/app/api/routes.py` | the whole REST API |
-| `backend/app/static/js/views/*.js` | views: agents, chat, flows, runs, settings, environments, machines, commands |
+| `backend/app/services/transfer.py` | the JSON backup: export / import with reference remapping |
+| `backend/app/api/routes/` | the whole REST API (one module per domain) |
+| `backend/app/static/js/views/*.js` | views: agents, chat, flows, runs, settings, environments, machines, commands, backup |
 | `backend/app/static/js/theme.js` | the light/dark/auto theme switch |
 
 ### How to add a new engine (e.g. Gemini CLI, aider, your own script)
@@ -520,16 +564,20 @@ POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktre
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
 PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now
 POST /hooks/{trigger_id}                       the hook itself (X-Trigger-Secret, no APP_TOKEN)
+GET  /api/transfer/export?only=&include_secrets  the configuration as one JSON document
+GET  /api/transfer/sections                    section sizes for the export form
+POST /api/transfer/import                      merge a document back (update | skip)
 WS   /ws/turns/{id}?since=N, /ws/flows/{id}, /ws/global
 ```
 
 ## Tests
 
 ```bash
-cd backend && python -m pytest tests -q         # 83 tests: parsers, templates, conditions, DAG,
+cd backend && python -m pytest tests -q         # 117 tests: parsers, templates, conditions, DAG,
                                                 # secrets, the MCP bridge, worktree merge, turn
                                                 # resume, the directory browser, "unlimited",
-                                                # thinking blocks, predefined commands
+                                                # thinking blocks, predefined commands, the JSON
+                                                # backup round-trip
 python scripts/e2e_smoke.py                     # the whole flow over HTTP (demo engine)
 python tests/ui_smoke.py                        # Playwright: agent → chat → flow → gate → canvas
                                                 # → environments → machines → themes

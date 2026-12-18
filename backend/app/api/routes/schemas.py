@@ -120,3 +120,10 @@ class TriggerUpdateIn(BaseModel):
     schedule: str | None = Field(default=None, max_length=120)
     enabled: bool | None = None
     inputs: dict | None = None
+
+
+class TransferImportIn(BaseModel):
+    """The whole JSON document from GET /api/transfer/export plus the options."""
+    document: dict
+    only: list[str] = Field(default_factory=list)     # empty = every section present
+    on_match: str = Field(default="update", pattern="^(update|skip)$")

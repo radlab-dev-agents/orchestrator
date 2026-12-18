@@ -144,6 +144,22 @@ def main() -> int:
     print(f"  flow diff: {diff['stat'] or 'none'}")
     assert done["flow_run"]["status"] == "succeeded", done["flow_run"]
 
+    # --- backup (export → import round-trip) ---------------------------------
+    agents_before = call("GET", "/api/agents")
+    document = call("GET", "/api/transfer/export")
+    counts = {name: len(items) for name, items in document["sections"].items()}
+    print(f"  backup: {' · '.join(f'{n}x{c}' for n, c in counts.items())}")
+    assert counts["agents"] >= 2 and counts["flows"] >= 1, counts
+    exported = {a["name"] for a in document["sections"]["agents"]}
+    assert planner["name"] in exported and coder["name"] in exported
+    report = call("POST", "/api/transfer/import",
+                  {"document": document, "on_match": "skip"})
+    total = report["total"]
+    print(f"  backup re-import (skip): {total}")
+    assert total["failed"] == 0, report["sections"]
+    assert total["skipped"] == sum(counts.values()), total
+    assert len(call("GET", "/api/agents")) == len(agents_before)   # no duplicates
+
     print("\n✅ smoke test finished successfully")
     return 0
 

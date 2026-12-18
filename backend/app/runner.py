@@ -32,6 +32,7 @@ from .db import session_scope
 from .engines.base import NormalizedEvent, ParserState, TurnRequest, compose_prompt, shell_preview
 from .engines.codex import tail_rollout_reasoning
 from .engines.registry import engine_version, get_engine
+from .lines import iter_lines
 from .models import Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent, Turn, utcnow
 from .realtime import bus
 from .services import worktrees
@@ -455,11 +456,8 @@ class Runner:
 
             async def read_stderr() -> None:
                 assert proc.stderr is not None
-                while True:
-                    line = await proc.stderr.readline()
-                    if not line:
-                        break
-                    text = line.decode("utf-8", "replace").rstrip("\n")
+                async for line in iter_lines(proc.stderr):
+                    text = line.decode("utf-8", "replace")
                     if text.strip():
                         stderr_tail.append(text[:500])
                         del stderr_tail[:-40]
@@ -468,11 +466,8 @@ class Runner:
             async def read_stdout() -> None:
                 nonlocal rollout_task
                 assert proc.stdout is not None
-                while True:
-                    line = await proc.stdout.readline()
-                    if not line:
-                        break
-                    text = line.decode("utf-8", "replace").rstrip("\n")
+                async for line in iter_lines(proc.stdout):
+                    text = line.decode("utf-8", "replace")
                     if not text.strip():
                         continue
                     log_file.write(text[:20000] + "\n")
