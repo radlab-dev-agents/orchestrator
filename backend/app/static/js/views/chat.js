@@ -202,64 +202,90 @@ export async function chatView(args, ctx) {
   }
 
   function turnHtml(turn, events) {
-    const deltas = events.filter((e) => e.type === 'message.delta');
-    const messages = events.filter((e) => e.type === 'message');
-    const text = deltas.length
-      ? deltas.map((e) => e.payload?.text || '').join('')
-      : messages.map((e) => e.payload?.text || '').join('\n\n');
-    const thoughts = events.filter((e) => e.type === 'reasoning')
-      .map((e) => (e.payload?.text || '').trim()).filter(Boolean);
-    const tools = [];
+    // The transcript is ONE chronological timeline: every reasoning block, text
+    // segment and tool card is rendered exactly where the agent produced it —
+    // thinking → text → tools → thinking → … in the order of the events.
     const byCall = {};
+    const flow = [];      // {kind:'text'|'think'|'tool'|'notice', …} in event order
     const changes = [];
-    const notices = [];
+    let anyText = false;
+    let thinkStep = 0;
+    let lastThink = -1;
+    // A partial stream repeats its text as a full `message` event too — when
+    // deltas exist, only they build the text (the same rule as before).
+    const hasDeltas = events.some((e) => e.type === 'message.delta');
     for (const event of events) {
       const payload = event.payload || {};
-      if (event.type === 'tool.call') {
+      if (event.type === 'message.delta' || (event.type === 'message' && !hasDeltas)) {
+        const chunk = payload.text || '';
+        if (!chunk) continue;
+        const last = flow[flow.length - 1];
+        if (last && last.kind === 'text') last.text += (event.type === 'message' ? '\n\n' : '') + chunk;
+        else flow.push({ kind: 'text', text: chunk });
+        anyText = true;
+      } else if (event.type === 'reasoning') {
+        const thought = (payload.text || '').trim();
+        if (!thought) continue;
+        flow.push({ kind: 'think', text: thought, step: thinkStep++ });
+        lastThink = flow.length - 1;
+      } else if (event.type === 'tool.call') {
         const card = { tool: payload.tool || 'tool', input: payload.input, result: null, isError: false };
-        tools.push(card);
+        flow.push({ kind: 'tool', card });
         if (payload.call_id) byCall[payload.call_id] = card;
       } else if (event.type === 'tool.result') {
+        // The result belongs to its call — it shows up inside the card, at the
+        // place where the call was made, not at the end of the message.
         const card = byCall[payload.call_id];
         if (card) { card.result = payload.text; card.isError = payload.is_error; }
-        else tools.push({ tool: 'wynik', input: null, result: payload.text, isError: payload.is_error });
+        else flow.push({ kind: 'tool', card: { tool: 'wynik', input: null, result: payload.text, isError: payload.is_error } });
       } else if (event.type === 'file.change') {
         changes.push(payload);
       } else if (event.type === 'error') {
-        notices.push({ kind: 'err', message: payload.message || payload.subtype || 'error' });
+        flow.push({ kind: 'notice', level: 'err', message: payload.message || payload.subtype || 'error' });
       } else if (event.type === 'info' && payload.level === 'warning') {
-        notices.push({ kind: 'warn', message: payload.message });
+        flow.push({ kind: 'notice', level: 'warn', message: payload.message });
       } else if (event.type === 'turn.failed') {
-        notices.push({ kind: 'err', message: payload.message || 'the turn failed' });
+        flow.push({ kind: 'notice', level: 'err', message: payload.message || 'the turn failed' });
       }
     }
 
     const isActive = ACTIVE.includes(turn.status);
-    const isStreaming = isActive && !deltas.length && !text;
     const lastEvent = events[events.length - 1];
     const thinkingNow = isActive && !!lastEvent && lastEvent.type === 'reasoning';
-    // Reasoning is shown live: the last block stays open while the agent is thinking.
-    const thinkHtml = thoughts.length ? thoughts.map((thought, index) => {
-      // The last block keeps pulsing while the turn runs — proof that the agent is thinking.
-      const live = isActive && index === thoughts.length - 1;
-      const open = index === thoughts.length - 1;   // the last block is always visible
-      return `<details class="think ${live ? 'live' : ''}" ${open ? 'open' : ''}>
-        <summary>${icon('brain', 14)} ${live ? 'thinking' : 'reasoning'}
-          <span class="meta">${thought.length} ch.${index ? ` · step ${index + 1}` : ''}</span>
-          ${live ? '<span class="dots"><span>.</span><span>.</span><span>.</span></span>' : ''}
-        </summary>
-        <div class="think-body">${esc(thought)}</div>
-      </details>`;
-    }).join('') : '';
-    const waitingHtml = (thinkingNow && !text)
+    const lastIdx = flow.length - 1;
+
+    const flowHtml = flow.map((item, index) => {
+      if (item.kind === 'text') {
+        // Only the segment that is still receiving deltas gets the blinking cursor.
+        if (isActive) return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`;
+        return `<div class="body-text">${md(item.text)}</div>`;
+      }
+      if (item.kind === 'think') {
+        // The last block keeps pulsing while the turn runs — proof that the agent is thinking.
+        const live = isActive && index === lastThink;
+        const open = index === lastThink;   // the last block is always visible
+        return `<details class="think ${live ? 'live' : ''}" ${open ? 'open' : ''}>
+          <summary>${icon('brain', 14)} ${live ? 'thinking' : 'reasoning'}
+            <span class="meta">${item.text.length} ch.${item.step ? ` · step ${item.step + 1}` : ''}</span>
+            ${live ? '<span class="dots"><span>.</span><span>.</span><span>.</span></span>' : ''}
+          </summary>
+          <div class="think-body">${esc(item.text)}</div>
+        </details>`;
+      }
+      if (item.kind === 'tool') {
+        const card = item.card;
+        return `<details class="tool">
+          <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
+            <span class="faint mono" style="font-size:11px">${esc(summarizeInput(card.input))}</span>
+          </summary>
+          <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── wynik ──\n${esc(card.result)}` : ''}</div>
+        </details>`;
+      }
+      return `<div class="notice ${item.level}">${esc(item.message)}</div>`;
+    }).join('');
+
+    const waitingHtml = thinkingNow
       ? '<div class="thinking">the agent is thinking…</div>' : '';
-    const toolHtml = tools.map((card) => `
-      <details class="tool">
-        <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
-          <span class="faint mono" style="font-size:11px">${esc(summarizeInput(card.input))}</span>
-        </summary>
-        <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── wynik ──\n${esc(card.result)}` : ''}</div>
-      </details>`).join('');
 
     return `
       <div class="msg user">
@@ -270,14 +296,10 @@ export async function chatView(args, ctx) {
         <div class="who agent-who" style="background:${esc(state.agent.color || '#0ea5e9')}18;border-color:${esc(state.agent.color || '#0ea5e9')}40">${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
         <div class="bubble">
           ${approvalsHtml(turn)}
-          ${thinkHtml}
-          ${notices.map((n) => `<div class="notice ${n.kind}" style="margin-bottom:8px">${esc(n.message)}</div>`).join('')}
-          ${text
-            ? (isActive
-              ? `<div class="body-text cursor">${esc(text)}</div>`
-              : `<div class="body-text">${md(text)}</div>`)
-            : (isStreaming ? `${waitingHtml || '<div class="thinking">agent pracuje…</div>'}` : '')}
-          ${toolHtml ? `<div class="tool-stack">${toolHtml}</div>` : ''}
+          <div class="turn-flow">
+            ${flowHtml}
+            ${isActive && !anyText ? (waitingHtml || '<div class="thinking">agent pracuje…</div>') : ''}
+          </div>
           ${changes.length ? `<div class="tiny faint" style="margin-top:8px">file changes: ${changes.length}</div>` : ''}
           <div class="msg-foot row wrap">
             ${statusBadge(turn.status)}

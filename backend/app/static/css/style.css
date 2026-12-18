@@ -441,10 +441,9 @@ textarea { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; resize
 .msg .body-text pre code { background: none; padding: 0; }
 .msg pre.stream-tail { white-space: pre-wrap; font-family: inherit; font-size: 14px; }
 
-.tool-stack {
-  display: flex; flex-direction: column; gap: 6px; margin-top: 10px;
-  padding-left: 12px; border-left: 2px solid var(--border);
-}
+/* chronological turn timeline: thinking → text → tools → … in event order */
+.turn-flow { display: flex; flex-direction: column; gap: 10px; }
+.turn-flow > .think { margin-bottom: 0; }
 details.tool { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 0; overflow: hidden; }
 details.tool > summary {
   cursor: pointer; padding: 7px 10px; font-size: 12px; color: var(--text-dim);
