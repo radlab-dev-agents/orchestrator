@@ -35,7 +35,13 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.3"   # 1.3 tails the codex rollout JSONL so reasoning reaches the UI
+WORKER_VERSION = "1.4"   # 1.4 no 64 KiB stream limit on engine output (big lines used to kill the turn)
+
+# asyncio's default StreamReader limit is 64 KiB — but a single stream-json line
+# (a big tool result, a base64 image, a long reasoning item) can easily exceed it,
+# and `readline()` then raises "Separator is found, but chunk is longer than limit",
+# which propagated through gather() and failed the whole turn.
+STREAM_LIMIT = 16 * 1024 * 1024
 
 # The engine adapters are shared with the server — the same code, the same parsers.
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -108,7 +114,7 @@ def write_bridge_config(bridge: dict) -> Path:
 async def git(*args: str, cwd: str) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         "git", *args, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT)
+        stderr=asyncio.subprocess.STDOUT, limit=STREAM_LIMIT)
     out, _ = await proc.communicate()
     return proc.returncode or 0, out.decode("utf-8", "replace")
 
@@ -332,13 +338,16 @@ class Worker:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True)
+                start_new_session=True, limit=STREAM_LIMIT)
 
             async def read_stdout() -> None:
                 nonlocal rollout_task
                 assert proc.stdout is not None
                 while True:
-                    line = await proc.stdout.readline()
+                    try:
+                        line = await proc.stdout.readline()
+                    except ValueError:   # a line over STREAM_LIMIT — drop it, keep reading
+                        continue
                     if not line:
                         break
                     text = line.decode("utf-8", "replace").rstrip("\n")
@@ -354,7 +363,10 @@ class Worker:
             async def read_stderr() -> None:
                 assert proc.stderr is not None
                 while True:
-                    line = await proc.stderr.readline()
+                    try:
+                        line = await proc.stderr.readline()
+                    except ValueError:   # a line over STREAM_LIMIT — drop it, keep reading
+                        continue
                     if not line:
                         break
                     text = line.decode("utf-8", "replace").rstrip("\n")

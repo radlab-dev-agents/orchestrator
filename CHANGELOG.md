@@ -39,6 +39,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Worker: `ValueError: Separator is found, but chunk is longer than limit`** — a single
+  stream-json line over asyncio's default 64 KiB stream limit (a big tool result, a base64
+  image, a long reasoning item) made `proc.stdout.readline()` raise; the error propagated
+  through `gather()` and failed the whole turn even when the CLI exited 0. The subprocesses
+  now run with a 16 MiB stream limit (`STREAM_LIMIT`, `WORKER_VERSION` 1.4 — **restart
+  `run-worker.sh` on every machine**) and both readers tolerate an over-limit line instead
+  of dying on it.
 - **Worker: a turn that never finished on a remote machine** — the outbox flusher batched
   `event` messages, but when a `result` frame arrived in the middle of a batch (the job ends
   while the flusher is still writing the previous frame) it was re-emitted as an empty event
