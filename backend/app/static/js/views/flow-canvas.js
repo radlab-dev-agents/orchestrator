@@ -20,6 +20,20 @@ function snap(value) {
   return Math.max(0, Math.round(value / GRID) * GRID);
 }
 
+/**
+ * Coordinates travel through the API inside `node.position`, while dragging works on the
+ * flat `x`/`y` fields. `readPosition` adopts the stored pair into the flat fields (once,
+ * by mutation) and hands them back — so a graph reloaded from the server keeps the layout
+ * the user arranged instead of collapsing back into one row per level.
+ */
+function readPosition(node) {
+  if (node.x === undefined && node.y === undefined && node.position) {
+    node.x = Number(node.position.x) || 0;
+    node.y = Number(node.position.y) || 0;
+  }
+  return { x: Number(node.x) || 0, y: Number(node.y) || 0 };
+}
+
 // Node keys are ASCII slugs, because the key ends up inside template expressions
 // like `nodes.<key>.output`. Accents are stripped via Unicode decomposition; the few
 // letters that do not decompose are mapped by hand.
@@ -152,7 +166,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   // ------------------------------------------------------------------ geometria
   function pos(node) {
-    return { x: Number(node.x) || 0, y: Number(node.y) || 0 };
+    return readPosition(node);
   }
 
   function outPort(node) {
@@ -812,15 +826,25 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
   document.addEventListener('keydown', onKeyDown);
 
-  // nodes without a position (e.g. inserted from the example) get an automatic layout
+  // A graph that carries no coordinates at all (a fresh flow, a record written before the
+  // canvas existed) gets an automatic layout; otherwise the stored ones are adopted.
   const ensurePositions = (target = graph) => {
-    if (target.nodes.some((n) => n.x === undefined || n.y === undefined)) layoutGraph(target);
+    const placed = target.nodes.some((n) => {
+      const p = readPosition(n);
+      return p.x !== 0 || p.y !== 0;
+    });
+    if (placed) target.nodes.forEach(readPosition);
+    else layoutGraph(target);
   };
   ensurePositions();
   render();
 
   return {
-    getGraph: () => ({ nodes: graph.nodes.map((n) => ({ ...n })), edges: graph.edges.map((e) => ({ ...e })) }),
+    // `position` is the field the API keeps — the flat `x`/`y` only drive the canvas.
+    getGraph: () => ({
+      nodes: graph.nodes.map((n) => ({ ...n, position: pos(n) })),
+      edges: graph.edges.map((e) => ({ ...e })),
+    }),
     reload: (next) => {
       graph = next;
       graph.nodes = graph.nodes || [];

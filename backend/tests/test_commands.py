@@ -39,6 +39,40 @@ def test_graph_without_command_id_is_null():
     assert graph["nodes"][0]["command_id"] is None
 
 
+# --- the node coordinates ----------------------------------------------------
+def test_graph_keeps_the_arranged_layout():
+    """The layout the user dragged out has to survive save/load, not collapse
+    back into one row per level."""
+    graph = _graph([
+        {"key": "a", "position": {"x": 60, "y": 40}},
+        {"key": "b", "position": {"x": 420, "y": 210}},
+    ], [])
+    assert [n["position"] for n in graph["nodes"]] == [
+        {"x": 60, "y": 40}, {"x": 420, "y": 210}]
+
+
+def test_graph_accepts_flat_coordinates():
+    graph = _graph([{"key": "a", "x": 120, "y": 300}], [])
+    assert graph["nodes"][0]["position"] == {"x": 120, "y": 300}
+
+
+def test_graph_position_defaults_to_the_origin():
+    graph = _graph([{"key": "a"}, {"key": "b", "position": None}], [])
+    assert [n["position"] for n in graph["nodes"]] == [{"x": 0, "y": 0}] * 2
+
+
+def test_graph_keeps_the_whole_node_definition():
+    """Every field the inspector edits has to come back from save/load — `note`
+    (the text of a Note node) and `join` (the behaviour with several inputs, which
+    the engine reads) used to be dropped silently."""
+    graph = _graph([
+        {"key": "a", "kind": "note", "note": "context for humans"},
+        {"key": "b", "kind": "agent", "join": "any"},
+    ], [])
+    assert [n["note"] for n in graph["nodes"]] == ["context for humans", ""]
+    assert [n["join"] for n in graph["nodes"]] == ["all", "any"]
+
+
 # --- resolution: definition vs inline ---------------------------------------
 def test_definition_wins_over_inline_text():
     """Text, timeout AND machine come from the definition — never from the node."""

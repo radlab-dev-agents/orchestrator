@@ -240,7 +240,8 @@ async function editor(flowId, ctx) {
     const body = payload();
     await api.patch(`/api/flows/${flowId}`, body);
     dirty = false;
-    ctx.view.querySelector('#fc-dirty').textContent = '';
+    const badge = ctx.view.querySelector('#fc-dirty');
+    if (badge) badge.textContent = '';
     if (!silent) toast('Flow saved', 'ok');
     return body;
   }
@@ -356,5 +357,10 @@ async function editor(flowId, ctx) {
     }
   });
 
-  window.addEventListener('hashchange', () => canvas.destroy(), { once: true });
+  // Leaving the editor with unsaved changes would throw them away — the node layout the
+  // user arranged above all — so the last state is written back as a silent draft.
+  window.addEventListener('hashchange', () => {
+    canvas.destroy();
+    if (dirty) save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
+  }, { once: true });
 }

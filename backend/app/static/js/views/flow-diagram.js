@@ -36,8 +36,20 @@ function esc(value) {
   }[char]));
 }
 
+/** The API stores the coordinates as `position`; older payloads may carry flat `x`/`y`. */
+function coord(node) {
+  const stored = node.position || {};
+  return {
+    x: Number(node.x ?? stored.x) || 0,
+    y: Number(node.y ?? stored.y) || 0,
+  };
+}
+
 function hasPositions(nodes) {
-  return nodes.some((node) => Number(node.x) || Number(node.y));
+  return nodes.some((node) => {
+    const p = coord(node);
+    return p.x !== 0 || p.y !== 0;
+  });
 }
 
 // Simple layered layout — used when the graph carries no coordinates.
@@ -107,7 +119,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   const dir = direction || ((host.clientWidth || 700) < 780 ? 'tb' : 'lr');
 
   const positions = hasPositions(nodes)
-    ? Object.fromEntries(nodes.map((n) => [n.key, { x: Number(n.x) || 0, y: Number(n.y) || 0 }]))
+    ? Object.fromEntries(nodes.map((n) => [n.key, coord(n)]))
     : layeredLayout(nodes, edges, dir);
 
   let maxX = 0;

@@ -46,6 +46,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   now run with a 16 MiB stream limit (`STREAM_LIMIT`, `WORKER_VERSION` 1.4 — **restart
   `run-worker.sh` on every machine**) and both readers tolerate an over-limit line instead
   of dying on it.
+- **Flow editor: the node layout was thrown away on save** — the API stores the coordinates
+  of a node as `position`, while the canvas dragged nodes around on flat `x`/`y` and sent
+  those back; the server kept reading only `position`, so every save wrote `{0, 0}` and the
+  editor re-laid the whole graph out (one row per level — unreadable on a wider flow). The
+  canvas now adopts the stored `position` on load and writes it back on save, `POST/PATCH
+  /api/flows` accepts a flat `x`/`y` pair as well, the read-only diagram on a run picks the
+  stored coordinates up too, and leaving the editor with unsaved changes writes them back as
+  a silent draft. The same whitelist also dropped the text of a **note** node and the
+  **`join`** setting of a node with several inputs (the engine read it back as `all` every
+  time) — both are stored now.
 - **Worker: a turn that never finished on a remote machine** — the outbox flusher batched
   `event` messages, but when a `result` frame arrived in the middle of a batch (the job ends
   while the flusher is still writing the previous frame) it was re-emitted as an empty event

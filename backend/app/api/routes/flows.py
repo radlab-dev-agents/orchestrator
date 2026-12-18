@@ -23,6 +23,16 @@ router = APIRouter()
 # --------------------------------------------------------------------------- #
 #  Flow
 # --------------------------------------------------------------------------- #
+def _position(node: dict) -> dict:
+    """Node coordinates on the canvas. The editor keeps them in `position`; a flat
+    `x`/`y` pair is accepted as well, so whatever the client sends is remembered."""
+    stored = node.get("position")
+    stored = stored if isinstance(stored, dict) else {}
+    x = stored.get("x") if stored.get("x") is not None else node.get("x")
+    y = stored.get("y") if stored.get("y") is not None else node.get("y")
+    return {"x": x or 0, "y": y or 0}
+
+
 def _graph(nodes: list[dict], edges: list[dict]) -> dict:
     clean_nodes = []
     for node in nodes:
@@ -38,9 +48,11 @@ def _graph(nodes: list[dict], edges: list[dict]) -> dict:
             "command": node.get("command", ""),
             "command_id": node.get("command_id"),
             "message": node.get("message", ""),
+            "note": node.get("note", ""),
+            "join": node.get("join") or "all",
             "output_schema": node.get("output_schema"),
             "timeout_s": node.get("timeout_s"),
-            "position": node.get("position") or {"x": 0, "y": 0},
+            "position": _position(node),
         })
     keys = {n["key"] for n in clean_nodes}
     clean_edges = []
