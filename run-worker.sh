@@ -29,7 +29,7 @@ if [ ! -x "$WORKER_PY" ]; then
   echo "-> creating .worker-venv and installing 'websockets'"
   "$PY" -m venv .worker-venv
   "$WORKER_PY" -m pip install -q --upgrade pip
-  "$WORKER_PY" -m pip install -q websockets>=12 install sqlalchemy greenlet aiosqlite cryptography
+  "$WORKER_PY" -m pip install -q -r worker/requirements.txt
 fi
 PY="$WORKER_PY"        # from here on the script uses only this path
 
