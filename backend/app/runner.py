@@ -30,6 +30,7 @@ import sqlalchemy as sa
 from .config import settings
 from .db import session_scope
 from .engines.base import NormalizedEvent, ParserState, TurnRequest, compose_prompt, shell_preview
+from .engines.codex import tail_rollout_reasoning
 from .engines.registry import engine_version, get_engine
 from .models import Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent, Turn, utcnow
 from .realtime import bus
@@ -400,6 +401,8 @@ class Runner:
         state = ParserState()
         sink = EventSink(turn_id)
         warnings: list[str] = []
+        rollout_task: asyncio.Task | None = None
+        rollout_stop = asyncio.Event()
 
         if agent_snapshot["permission_preset"] == "autonomous" and not settings.allow_yolo:
             warnings.append("Preset 'autonomous' blocked (ALLOW_YOLO=0) — limited permissions used instead.")
@@ -463,6 +466,7 @@ class Runner:
                         log_file.write(json.dumps({"stderr": text[:2000]}) + "\n")
 
             async def read_stdout() -> None:
+                nonlocal rollout_task
                 assert proc.stdout is not None
                 while True:
                     line = await proc.stdout.readline()
@@ -474,6 +478,9 @@ class Runner:
                     log_file.write(text[:20000] + "\n")
                     for event in engine.parse_line(text, state):
                         await sink.add(event)
+                    if engine.name == "codex" and state.session_id and rollout_task is None:
+                        rollout_task = asyncio.create_task(tail_rollout_reasoning(
+                            state.session_id, sink.add, rollout_stop, state.warnings))
 
             readers = asyncio.gather(read_stdout(), read_stderr())
             try:
@@ -492,6 +499,10 @@ class Runner:
             finally:
                 if turn_id in self._cancel:
                     cancelled = True
+                rollout_stop.set()
+                if rollout_task is not None:
+                    with contextlib.suppress(Exception):
+                        await rollout_task
                 await sink.flush()
 
         duration = time.monotonic() - started

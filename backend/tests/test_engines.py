@@ -5,12 +5,14 @@ between CLI versions, and the parser is the only place that can notice it.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
+from app.engines import codex as codex_mod
 from app.engines.base import ParserState, TurnRequest, compose_prompt
 from app.engines.claude import ClaudeEngine
-from app.engines.codex import CodexEngine
+from app.engines.codex import CodexEngine, reasoning_text, tail_rollout_reasoning
 
 # --- Claude: a realistic stream-json fragment --------------------------------
 CLAUDE_LINES = [
@@ -168,3 +170,87 @@ def test_codex_autonomous_requires_permission():
 def test_compose_prompt_order():
     text = compose_prompt("You are a reviewer.", "Standards: PEP8.", "Review the changes.")
     assert text.index("You are a reviewer") < text.index("Standards") < text.index("Review the changes")
+
+
+# --- Codex reasoning text + rollout tailer ----------------------------------
+def test_reasoning_text_shapes():
+    assert reasoning_text({"text": "plain"}) == "plain"
+    assert reasoning_text({"summary": [{"type": "summary_text", "text": "one"},
+                                       {"type": "summary_text", "text": "two"}]}) \
+        == "one\n\ntwo"
+    assert reasoning_text({"summary_text": ["a", "b"]}) == "a\n\nb"
+    # the shape a router actually sends: empty summary_text + populated raw_content
+    assert reasoning_text({"summary_text": [], "raw_content": ["raw thought"]}) \
+        == "raw thought"
+    assert reasoning_text({"content": [{"type": "reasoning_text", "text": "ct"}]}) == "ct"
+    assert reasoning_text({}) == ""
+    assert reasoning_text({"text": "  ", "summary_text": []}) == ""
+
+
+def test_codex_reasoning_raw_content():
+    lines = [{"type": "thread.started", "thread_id": "thr-10"},
+             {"type": "item.completed", "item": {"id": "r1", "type": "reasoning",
+                                                 "summary_text": [],
+                                                 "raw_content": ["deep thought"]}}]
+    events, _ = parse_all(CodexEngine(), lines)
+    reasoning = next(e for e in events if e.type == "reasoning")
+    assert reasoning.payload["text"] == "deep thought"
+
+
+def _rollout_line(item_id: str, raw_content: list[str]) -> str:
+    return json.dumps({"type": "event_msg", "payload": {
+        "type": "item_completed",
+        "item": {"type": "Reasoning", "id": item_id,
+                 "summary_text": [], "raw_content": raw_content}}})
+
+
+def _make_session(tmp_path, thread_id: str):
+    session_dir = tmp_path / "sessions" / "2026" / "12" / "18"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    rollout = session_dir / f"rollout-2026-12-18T00-00-00-{thread_id}.jsonl"
+    return rollout
+
+
+def test_tailer_skips_history_and_dedupes(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(codex_mod, "ROLLOUT_POLL_S", 0.05)
+    monkeypatch.setattr(codex_mod, "ROLLOUT_DISCOVERY_S", 2.0)
+    rollout = _make_session(tmp_path, "thr-42")
+    rollout.write_text(_rollout_line("old", ["history thought"]) + "\n", encoding="utf-8")
+
+    collected = []
+    warnings = []
+
+    async def collect(event):
+        collected.append(event)
+
+    async def drive():
+        stop = asyncio.Event()
+        task = asyncio.create_task(tail_rollout_reasoning("thr-42", collect, stop, warnings))
+        await asyncio.sleep(0.3)
+        with rollout.open("a", encoding="utf-8") as fh:
+            fh.write(_rollout_line("r1", ["live thought"]) + "\n")
+            fh.write(_rollout_line("r1", ["live thought"]) + "\n")
+        await asyncio.sleep(0.3)
+        stop.set()
+        await task
+
+    asyncio.run(drive())
+    assert [e.payload["text"] for e in collected] == ["live thought"]
+    assert warnings == []
+
+
+def test_tailer_warns_when_no_rollout(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(codex_mod, "ROLLOUT_POLL_S", 0.05)
+    monkeypatch.setattr(codex_mod, "ROLLOUT_DISCOVERY_S", 0.2)
+    warnings = []
+
+    async def collect(event):
+        pass
+
+    async def drive():
+        await tail_rollout_reasoning("thr-42", collect, asyncio.Event(), warnings)
+
+    asyncio.run(drive())
+    assert any("no rollout file" in warning for warning in warnings)

@@ -13,9 +13,20 @@ Flag state: December 2026. The facts this code relies on:
   * The sandbox has no network by default — `npm install` fails on DNS until we enable
     `sandbox_workspace_write.network_access=true`.
   * Override flags (-C, -s, -c) must come BEFORE the word `resume`.
+  * The Reasoning item carries its text only in `raw_content` (routers emit empty
+    `summary_text`), and the core only sends raw reasoning with
+    `show_raw_agent_reasoning=true` — which `codex exec --json` drops from stdout
+    anyway. The rollout JSONL under `~/.codex/sessions/` always records it, so
+    `tail_rollout_reasoning()` watches the rollout file while the turn runs and
+    re-emits reasoning events for the UI.
 """
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+import time
+from pathlib import Path
 from typing import ClassVar
 
 from .base import (
@@ -26,6 +37,125 @@ from .base import (
     compose_env,
     truncate,
 )
+
+ROLLOUT_POLL_S = 0.4
+ROLLOUT_DISCOVERY_S = 20.0
+
+
+def reasoning_text(item: dict) -> str:
+    """Extract reasoning text from a Reasoning item in any shape the CLI/router uses."""
+    for key in ("text", "summary", "summary_text", "raw_content", "content"):
+        value = item.get(key)
+        if isinstance(value, str):
+            if value.strip():
+                return value
+            continue
+        if isinstance(value, list):
+            parts: list[str] = []
+            for entry in value:
+                if isinstance(entry, str):
+                    if entry.strip():
+                        parts.append(entry)
+                elif isinstance(entry, dict):
+                    entry_text = entry.get("text")
+                    if isinstance(entry_text, str) and entry_text.strip():
+                        parts.append(entry_text)
+            if parts:
+                return "\n\n".join(parts)
+    return ""
+
+
+def find_rollout(thread_id: str) -> Path | None:
+    """Locate the rollout file for a thread id under $CODEX_HOME/sessions (YYYY/MM/DD)."""
+    if not thread_id:
+        return None
+    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    pattern = f"rollout-*{thread_id}*.jsonl"
+    for glob in (f"*/*/*/{pattern}", f"*/*/{pattern}", f"*/{pattern}", pattern):
+        try:
+            candidates = sorted(root.glob(glob), key=lambda p: p.stat().st_mtime,
+                                reverse=True)
+        except OSError:
+            continue
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def _rollout_reasoning_event(line: str, seen: set[str]) -> NormalizedEvent | None:
+    line = line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    payload = obj.get("payload")
+    if obj.get("type") != "event_msg" or not isinstance(payload, dict):
+        return None
+    if payload.get("type") != "item_completed":
+        return None
+    item = payload.get("item")
+    if not isinstance(item, dict) or item.get("type") != "Reasoning":
+        return None
+    ident = str(item.get("id") or "")
+    if ident and ident in seen:
+        return None
+    text = reasoning_text(item)
+    if not text:
+        return None
+    seen.add(ident)
+    return NormalizedEvent("reasoning", {"text": truncate(text, 1500)},
+                           raw_type="item_completed")
+
+
+async def tail_rollout_reasoning(thread_id: str, emit, stop: asyncio.Event,
+                                 warnings: list[str]) -> None:
+    """Emit `reasoning` events for a Codex thread by tailing its rollout JSONL.
+
+    Starts at the end of the file (a resumed thread's history is not re-sent) and
+    polls until `stop` is set. Never raises: problems land in `warnings`.
+    """
+    try:
+        deadline = time.monotonic() + ROLLOUT_DISCOVERY_S
+        rollout: Path | None = None
+        while not stop.is_set():
+            rollout = find_rollout(thread_id)
+            if rollout is not None:
+                break
+            if time.monotonic() >= deadline:
+                warnings.append(f"codex rollout tailer: no rollout file for {thread_id} "
+                                f"after {int(ROLLOUT_DISCOVERY_S)} s")
+                return
+            await asyncio.sleep(ROLLOUT_POLL_S)
+        if rollout is None:
+            return
+        try:
+            offset = rollout.stat().st_size
+        except OSError:
+            offset = 0
+        seen: set[str] = set()
+        remainder = ""
+        while not stop.is_set():
+            try:
+                with rollout.open("r", encoding="utf-8", errors="replace") as fh:
+                    fh.seek(offset)
+                    chunk = fh.read()
+                    offset = fh.tell()
+            except OSError:
+                await asyncio.sleep(ROLLOUT_POLL_S)
+                continue
+            lines = (remainder + chunk).split("\n")
+            remainder = lines.pop()
+            for line in lines:
+                event = _rollout_reasoning_event(line, seen)
+                if event is not None:
+                    await emit(event)
+            await asyncio.sleep(ROLLOUT_POLL_S)
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"codex rollout tailer: {type(exc).__name__}: {exc}")
 
 
 class CodexEngine:
@@ -141,7 +271,7 @@ class CodexEngine:
             return []
 
         if itype == "reasoning":
-            text = item.get("text") or ""
+            text = reasoning_text(item)
             if text and done:
                 return [NormalizedEvent("reasoning", {"text": truncate(text, 1500)},
                                         raw_type=outer)]
