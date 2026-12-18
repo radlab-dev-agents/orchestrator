@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.2"   # 1.2 fixed the flusher dropping `result` frames
+WORKER_VERSION = "1.3"   # 1.3 tails the codex rollout JSONL so reasoning reaches the UI
 
 # The engine adapters are shared with the server — the same code, the same parsers.
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -43,6 +43,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.engines.base import ParserState, TurnRequest, compose_env  # noqa: E402
+from app.engines.codex import tail_rollout_reasoning  # noqa: E402
 from app.engines.registry import discover, get_engine  # noqa: E402
 
 
@@ -310,6 +311,8 @@ class Worker:
 
             state = ParserState()
             batch: list[dict] = []
+            rollout_task: asyncio.Task | None = None
+            rollout_stop = asyncio.Event()
 
             async def emit(event) -> None:
                 batch.append({"type": event.type, "payload": event.payload,
@@ -332,6 +335,7 @@ class Worker:
                 start_new_session=True)
 
             async def read_stdout() -> None:
+                nonlocal rollout_task
                 assert proc.stdout is not None
                 while True:
                     line = await proc.stdout.readline()
@@ -343,6 +347,9 @@ class Worker:
                     log_lines.append(text[:20000])
                     for event in engine.parse_line(text, state):
                         await emit(event)
+                    if engine.name == "codex" and state.session_id and rollout_task is None:
+                        rollout_task = asyncio.create_task(tail_rollout_reasoning(
+                            state.session_id, emit, rollout_stop, state.warnings))
 
             async def read_stderr() -> None:
                 assert proc.stderr is not None
@@ -371,6 +378,10 @@ class Worker:
                 with contextlib.suppress(Exception):
                     await readers
             finally:
+                rollout_stop.set()
+                if rollout_task is not None:
+                    with contextlib.suppress(Exception):
+                        await rollout_task
                 if batch:
                     await self.send("event", {"turn_id": turn_id, "events": batch[:]})
                     batch.clear()
