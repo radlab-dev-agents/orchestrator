@@ -11,6 +11,21 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Backup — the whole configuration as one JSON file** — tab **Backup** plus
+  `GET/POST /api/transfer/…` (and `GET /api/transfer/sections` for the export form): export
+  the definitions — projects, machines, env sets, agents, commands, flows, triggers — with
+  per-section checkboxes and counts, and import them back into this or any other instance.
+  Entities match by id, then by name (agents by slug); every reference (agent → project /
+  machine / env set, command → machine, flow node → agent / command, trigger → flow) is
+  remapped through the old → new id map, so a merge never duplicates; `on_match=update|skip`
+  decides what happens to existing matches; dangling references become NULL. Machines and
+  webhook triggers travel as **secret hashes** (the worker keeps its own secret file, outside
+  callers keep their own secret — both keep working). Env secrets travel as plain values only
+  with the "Secret values" toggle on; off, the import keeps the values already stored.
+  Versioned document (`agent-orchestrator.transfer`, v1) — a foreign/newer file gets a clear
+  400. The import report says created / updated / skipped / failed per section with item
+  errors. The logic lives in `services/transfer.py` (`backend/tests/test_transfer.py`, 13
+  tests); the e2e smoke does an export → re-import round-trip.
 - **Predefined commands** — a library of named shell commands, the script-node twin of an
   agent definition: name, description, text, timeout and **the machine it runs on** (this
   computer or a remote one from Machines). `CRUD /api/commands` (the list reports
