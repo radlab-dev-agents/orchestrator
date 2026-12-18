@@ -11,6 +11,21 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Predefined commands** — a library of named shell commands, the script-node twin of an
+  agent definition: name, description, text, timeout and **the machine it runs on** (this
+  computer or a remote one from Machines). `CRUD /api/commands` (the list reports
+  `runner_name`/`runner_online` and the number of flow nodes using each command); a flow
+  script node points at a definition via `command_id`, and the definition stays the source
+  of truth (text, timeout and machine come from it, templates are rendered with the flow's
+  context). The flow editor gained a **Commands** section in the palette and a
+  *Predefined command* select in the inspector. Execution: a command with a machine is
+  dispatched to the worker as a new **`script` job kind** (worker ≥ 1.1 — `WORKER_VERSION`
+  bumped; older workers get a clear "too old" error instead of a KeyError) and runs on
+  that machine; inline commands behave exactly as before (local, as written). Safety:
+  `validate` flags dangling references, deleting a command still used by a flow node is
+  refused (409), a machine with assigned commands cannot be deleted, and the worker hub
+  now routes events per job id (several jobs in flight on one machine no longer mix
+  sinks). The demo seed creates a "Run tests" command and uses it in the ready flow.
 - **Triggers** — a flow can start itself: `cron` schedules (dependency-free five-field
   parser, background scheduler with per-minute dedup, invalid expressions auto-disabled)
   and `webhook`s (`POST /hooks/{id}` outside `/api`, secret shown once, `X-Trigger-Secret`
@@ -21,6 +36,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   `requirements-dev.txt`; ruff/pytest configuration in `pyproject.toml`.
 - **`PLANNING.md`** — prioritized roadmap of the remaining gaps (migrations, worker file
   transfer, approval-rule UI, Codex bridge, flow loops, FTS, trigger follow-ups).
+
+### Fixed
+
+- **Worker: a turn that never finished on a remote machine** — the outbox flusher batched
+  `event` messages, but when a `result` frame arrived in the middle of a batch (the job ends
+  while the flusher is still writing the previous frame) it was re-emitted as an empty event
+  frame instead of being sent. The server never received the result: the turn stayed
+  `running` until timeout and the machine remained "busy" for every later dispatch. Now only
+  `event` messages are batched; `result`/`pong`/`heartbeat` pass through untouched and in
+  order (`WORKER_VERSION` 1.2 — **restart `run-worker.sh` on every machine**; regression
+  tests in `backend/tests/test_worker_flusher.py`).
 
 ### Changed
 

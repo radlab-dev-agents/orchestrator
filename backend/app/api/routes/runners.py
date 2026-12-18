@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...models import Agent, Runner, utcnow
+from ...models import Agent, CommandDef, Runner, utcnow
 from ...runners.hub import hub, new_secret
 from .common import _log
 from .schemas import RunnerIn
@@ -47,10 +47,15 @@ async def list_runners():
         counts = dict((await db.execute(
             sa.select(Agent.runner_id, sa.func.count()).where(Agent.runner_id.is_not(None))
             .group_by(Agent.runner_id))).all())
+        command_counts = dict((await db.execute(
+            sa.select(CommandDef.runner_id, sa.func.count())
+            .where(CommandDef.runner_id.is_not(None))
+            .group_by(CommandDef.runner_id))).all())
         out = []
         for row in rows:
             item = _runner_out(row, online)
             item["agents"] = counts.get(row.id, 0)
+            item["commands"] = command_counts.get(row.id, 0)
             out.append(item)
         return out
 
@@ -116,6 +121,13 @@ async def delete_runner(runner_id: str):
         if active:
             raise HTTPException(409, f"this machine has {len(active)} linked agent(s) — "
                                     f"reassign them locally first")
+        # Commands have no archive — a dangling command_id would break a flow node,
+        # so they block the deletion until they are reassigned.
+        linked_commands = (await db.execute(
+            sa.select(CommandDef).where(CommandDef.runner_id == runner_id))).scalars().all()
+        if linked_commands:
+            raise HTTPException(409, f"this machine has {len(linked_commands)} "
+                                    f"command(s) assigned — reassign them first")
         # Archived agents do not block the cleanup — we detach them from the machine being deleted.
         for agent in linked:
             agent.runner_id = None

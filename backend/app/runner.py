@@ -133,20 +133,28 @@ class Runner:
         await bus.publish("global", {"kind": "job.queued", "turn_id": turn_id, "job_id": job_id})
         return job_id
 
+    def _interrupt_process(self, proc: asyncio.subprocess.Process) -> None:
+        """Ask a CLI to stop cleanly, then kill its process group if it ignores SIGINT."""
+        if proc.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGINT)
+
+        async def _hard_kill() -> None:
+            await asyncio.sleep(8)
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+        task = asyncio.create_task(_hard_kill())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     async def request_cancel(self, turn_id: str) -> bool:
         self._cancel.add(turn_id)
         proc = self._procs.get(turn_id)
         if proc and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGINT)      # let the CLI close its transcript properly
-            async def _hard_kill():
-                await asyncio.sleep(8)
-                if proc.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(proc.pid, signal.SIGKILL)
-            task = asyncio.create_task(_hard_kill())
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._interrupt_process(proc)
             return True
         # it never started — mark it in the database
         async with session_scope() as s:
@@ -428,6 +436,12 @@ class Runner:
                 return "failed", str(exc)
 
             self._procs[turn_id] = proc
+            # request_cancel() can arrive after the turn is marked running but before
+            # create_subprocess_exec() returns and registers the process. In that race
+            # it records the cancellation without being able to signal a PID. Recheck
+            # immediately after registration so the newly-started CLI is stopped too.
+            if turn_id in self._cancel:
+                self._interrupt_process(proc)
             async with session_scope() as s:
                 job = (await s.execute(sa.select(Job).where(
                     Job.ref_id == turn_id, Job.state == "running"))).scalars().first()

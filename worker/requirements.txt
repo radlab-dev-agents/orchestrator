@@ -1,0 +1,5 @@
+websockets>=12
+sqlalchemy
+greenlet
+aiosqlite
+cryptography

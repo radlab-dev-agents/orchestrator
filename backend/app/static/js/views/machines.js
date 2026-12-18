@@ -29,6 +29,7 @@ function card(runner) {
       ${engines || '<span class="chip dim">no engines reported</span>'}
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
+      ${runner.commands ? `<span class="chip">${runner.commands} command(s)</span>` : ''}
     </div>
     <p class="tiny faint" style="margin:0 0 10px">
       ${runner.online

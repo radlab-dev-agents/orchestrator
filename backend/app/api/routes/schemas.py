@@ -58,6 +58,15 @@ class RunnerIn(BaseModel):
     description: str = ""
 
 
+class CommandIn(BaseModel):
+    """A predefined command: the text, the timeout and the machine it runs on."""
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    command: str = Field(min_length=1, max_length=20000)
+    timeout_s: int = Field(default=900, ge=1, le=86400)
+    runner_id: str | None = None      # NULL = the local machine
+
+
 class EnvSetIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = ""

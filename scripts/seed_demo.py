@@ -101,6 +101,14 @@ def main() -> int:
             "You are a reviewer. You judge changes briefly and to the point.")
         print(f"-> agents: {planner['name']}, {coder['name']}, {reviewer['name']}")
 
+        tests_command = api(args.base, "POST", "/api/commands", {
+            "name": "Run tests",
+            "description": "Playground: the test suite of the demo repo (never fails the node).",
+            "command": "python -m pytest -q || true",
+            "timeout_s": 300,
+        }, token=args.token)
+        print(f"-> command: {tests_command['name']} (predefined, local machine)")
+
         flow = api(args.base, "POST", "/api/flows", {
             "name": "Plan → approval → implementation → tests → review",
             "description": "A classic chain: plan first, then the code after approval, "
@@ -123,7 +131,8 @@ def main() -> int:
                            "Briefly describe what you changed.",
                  "position": {"x": 80, "y": 340}},
                 {"key": "test", "kind": "script", "label": "Tests",
-                 "command": "python -m pytest -q || true",
+                 "command_id": tests_command["id"],
+                 "command": tests_command["command"],
                  "position": {"x": 350, "y": 340}},
                 {"key": "review", "kind": "agent", "label": "Review",
                  "agent_id": reviewer["id"],

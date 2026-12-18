@@ -48,6 +48,9 @@ class RunnerConn:
     ws: Any
     capabilities: dict = field(default_factory=dict)
     inflight: dict[str, asyncio.Future] = field(default_factory=dict)
+    # Event callback per job id (`turn_id`) — with several jobs in flight the
+    # events of each one must reach ITS sink, not the last one registered.
+    handlers: dict[str, Callable[[dict], Awaitable[None]]] = field(default_factory=dict)
     connected_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     @property
@@ -131,12 +134,14 @@ class RunnerHub:
                 f"machine {conn.name} is busy ({conn.busy}/{conn.max_concurrency})")
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         conn.inflight[turn_id] = future
-        conn.on_event = on_event  # type: ignore[attr-defined]
+        conn.handlers[turn_id] = on_event
+        conn.on_event = on_event  # type: ignore[attr-defined]  # fallback for old routing
         try:
             await conn.ws.send_json({"type": "job", "payload": payload})
             return await asyncio.wait_for(future, timeout=timeout)
         finally:
             conn.inflight.pop(turn_id, None)
+            conn.handlers.pop(turn_id, None)
 
 
 hub = RunnerHub()

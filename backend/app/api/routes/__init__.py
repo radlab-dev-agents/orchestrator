@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import agents, approvals, envs, flows, projects, runners, sessions, system, triggers
+from . import agents, approvals, commands, envs, flows, projects, runners, sessions, system, triggers
 
 __all__ = ["AgentIn", "browse_dirs", "hook_router", "router"]
 
@@ -23,7 +23,7 @@ from .system import browse_dirs
 
 router = APIRouter(prefix="/api")
 # Same registration order as the old single module (route matching is order-sensitive).
-for _module in (system, projects, agents, approvals, runners, envs, sessions,
+for _module in (system, projects, agents, approvals, runners, envs, commands, sessions,
                 flows, triggers):
     router.include_router(_module.router)
 
