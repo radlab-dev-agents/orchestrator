@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.1"   # 1.1 added the `script` job kind (predefined commands)
+WORKER_VERSION = "1.2"   # 1.2 fixed the flusher dropping `result` frames
 
 # The engine adapters are shared with the server — the same code, the same parsers.
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -165,27 +165,40 @@ class Worker:
         await self._outbox.put({"type": kind, "payload": payload})
 
     async def flusher(self) -> None:
-        """Batches events — fewer WS frames, the same smoothness in the UI."""
+        """Batches events — fewer WS frames, the same smoothness in the UI.
+
+        ONLY `event` messages are batched. Anything else (`result`, `pong`,
+        `heartbeat`) is sent as-is, even in the middle of a batch: a `result`
+        that fell into the batching branch would be re-emitted as an empty
+        event frame and the turn would hang on the server until timeout.
+        """
         while True:
             message = await self._outbox.get()
-            if message["type"] == "event":
-                events = message["payload"]["events"]
-                turn_id = message["payload"]["turn_id"]
-                deadline = time.monotonic() + 0.08
-                while len(events) < 50 and time.monotonic() < deadline:
-                    try:
-                        nxt = self._outbox.get_nowait()
-                    except asyncio.QueueEmpty:
-                        break
-                    if nxt["type"] == "event" and nxt["payload"]["turn_id"] == turn_id:
-                        events.extend(nxt["payload"]["events"])
-                    else:
-                        await self.ws.send(json.dumps(message))
-                        message, events = nxt, (nxt["payload"].get("events") or [])
+            if message["type"] != "event":
+                await self.ws.send(json.dumps(message))
+                continue
+            events = message["payload"]["events"]
+            turn_id = message["payload"]["turn_id"]
+            deadline = time.monotonic() + 0.08
+            flushed = False
+            while len(events) < 50 and time.monotonic() < deadline:
+                try:
+                    nxt = self._outbox.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if nxt["type"] == "event" and nxt["payload"]["turn_id"] == turn_id:
+                    events.extend(nxt["payload"]["events"])
+                    continue
+                await self.ws.send(json.dumps(message))   # flush this batch first
+                flushed = True
+                if nxt["type"] != "event":
+                    await self.ws.send(json.dumps(nxt))   # result/pong — pass it through
+                    break
+                message, events = nxt, (nxt["payload"].get("events") or [])
+                flushed = False        # the new batch still has to be sent
+            if not flushed:
                 await self.ws.send(json.dumps({"type": "event",
                                                "payload": {"turn_id": turn_id, "events": events}}))
-            else:
-                await self.ws.send(json.dumps(message))
 
     async def run_script_job(self, payload: dict) -> None:
         """A predefined command from the flow library — a plain shell command.

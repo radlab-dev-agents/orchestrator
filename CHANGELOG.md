@@ -37,6 +37,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - **`PLANNING.md`** — prioritized roadmap of the remaining gaps (migrations, worker file
   transfer, approval-rule UI, Codex bridge, flow loops, FTS, trigger follow-ups).
 
+### Fixed
+
+- **Worker: a turn that never finished on a remote machine** — the outbox flusher batched
+  `event` messages, but when a `result` frame arrived in the middle of a batch (the job ends
+  while the flusher is still writing the previous frame) it was re-emitted as an empty event
+  frame instead of being sent. The server never received the result: the turn stayed
+  `running` until timeout and the machine remained "busy" for every later dispatch. Now only
+  `event` messages are batched; `result`/`pong`/`heartbeat` pass through untouched and in
+  order (`WORKER_VERSION` 1.2 — **restart `run-worker.sh` on every machine**; regression
+  tests in `backend/tests/test_worker_flusher.py`).
+
 ### Changed
 
 - **Security** — the app binds to `127.0.0.1` by default; exposing it (`APP_HOST` outside
