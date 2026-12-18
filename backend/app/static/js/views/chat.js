@@ -293,7 +293,7 @@ export async function chatView(args, ctx) {
         <div class="bubble"><div class="body-text">${md(turn.prompt)}</div></div>
       </div>
       <div class="msg">
-        <div class="who agent-who" style="background:${esc(state.agent.color || '#0ea5e9')}18;border-color:${esc(state.agent.color || '#0ea5e9')}40">${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
+        <div class="who agent-who"${state.agent.color ? ` style="border-color:${esc(state.agent.color)}66"` : ''}>${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
         <div class="bubble">
           ${approvalsHtml(turn)}
           <div class="turn-flow">

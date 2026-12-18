@@ -118,8 +118,9 @@ export function money(value) {
 }
 
 let modalEsc = null;
+let modalOnClose = null;
 
-export function modal({ title, body, actions = [], onMount, wide = false }) {
+export function modal({ title, body, actions = [], onMount, onClose, wide = false }) {
   closeModal();
   const root = document.getElementById('modal-root');
   const actionHtml = actions.map((a, i) =>
@@ -148,7 +149,24 @@ export function modal({ title, body, actions = [], onMount, wide = false }) {
       }
     });
   });
-  overlay.addEventListener('click', (event) => { if (event.target === overlay) closeModal(); });
+  // Only close when mousedown, mouseup and click all land on the backdrop —
+  // dragging a selection between the modal and the backdrop synthesizes a
+  // `click` event whose target is their common ancestor (`.overlay`).
+  let pressedOnBackdrop = false;
+  let releasedOnBackdrop = false;
+  overlay.addEventListener('mousedown', (event) => {
+    pressedOnBackdrop = event.target === overlay;
+    releasedOnBackdrop = false;
+  });
+  overlay.addEventListener('mouseup', (event) => {
+    releasedOnBackdrop = event.target === overlay;
+  });
+  overlay.addEventListener('click', (event) => {
+    if (pressedOnBackdrop && releasedOnBackdrop && event.target === overlay) closeModal();
+    pressedOnBackdrop = false;
+    releasedOnBackdrop = false;
+  });
+  modalOnClose = onClose || null;
   modalEsc = (event) => { if (event.key === 'Escape') closeModal(); };
   document.addEventListener('keydown', modalEsc);
   root.appendChild(overlay);
@@ -157,25 +175,30 @@ export function modal({ title, body, actions = [], onMount, wide = false }) {
 }
 
 export function closeModal() {
+  const onClose = modalOnClose;
+  modalOnClose = null;
   document.getElementById('modal-root').innerHTML = '';
   if (modalEsc) document.removeEventListener('keydown', modalEsc);
   modalEsc = null;
+  onClose?.();
 }
 
 export function confirmAction(message, okLabel = 'Delete') {
   return new Promise((resolve) => {
     let decided = false;
+    const settle = (value) => {
+      if (decided) return;
+      decided = true;
+      resolve(value);
+    };
     modal({
       title: 'Confirm',
       body: `<p>${esc(message)}</p>`,
       actions: [
-        { label: 'Cancel', kind: 'ghost', onClick: () => { decided = true; resolve(false); } },
-        { label: okLabel, kind: 'danger', onClick: () => { decided = true; resolve(true); } },
+        { label: 'Cancel', kind: 'ghost', onClick: () => settle(false) },
+        { label: okLabel, kind: 'danger', onClick: () => settle(true) },
       ],
-    });
-    const root = document.getElementById('modal-root');
-    root.addEventListener('click', (event) => {
-      if (event.target === root.querySelector('.overlay') && !decided) resolve(false);
+      onClose: () => settle(false),
     });
   });
 }
