@@ -31,16 +31,30 @@ async def _pump(ws: WebSocket, topic: str, initial: dict | None = None) -> None:
     if initial:
         await ws.send_json(initial)
     async with bus.subscribe(topic) as queue:
+        # One persistent task owns ws.receive(): it unblocks the moment the server
+        # shuts the socket down, so shutdown notices a dead/absent client instantly.
+        # Racing it against the queue means the pump no longer depends on ws.send()
+        # (the ping every 25 s) to discover that the client is gone.
+        receiver = asyncio.create_task(ws.receive())
         try:
             while True:
-                try:
-                    message = await asyncio.wait_for(queue.get(), timeout=25)
-                except TimeoutError:
+                getter = asyncio.create_task(queue.get())
+                done, _ = await asyncio.wait(
+                    {getter, receiver}, timeout=25, return_when=asyncio.FIRST_COMPLETED)
+                if receiver in done:
+                    with contextlib.suppress(Exception):
+                        receiver.result()
+                    getter.cancel()
+                    return
+                if getter in done:
+                    await ws.send_json(getter.result())
+                else:
+                    getter.cancel()
                     await ws.send_json({"kind": "ping"})   # keep-alive for proxies
-                    continue
-                await ws.send_json(message)
         except (WebSocketDisconnect, RuntimeError):
             return
+        finally:
+            receiver.cancel()
 
 
 @router.websocket("/ws/turns/{turn_id}")
