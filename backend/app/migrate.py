@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -71,26 +72,38 @@ async def _existing_columns(conn: AsyncConnection, table: str) -> dict[str, dict
     return {row["name"]: row for row in rows}
 
 
-async def _ensure_log_table(conn: AsyncConnection) -> None:
-    await conn.execute(sa.text(
-        f"CREATE TABLE IF NOT EXISTS {_LOG_TABLE} ("
-        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-        "applied_at TIMESTAMP, "
-        "kind VARCHAR(24), "
-        "target VARCHAR(200), "
-        "statement TEXT, "
-        "checksum VARCHAR(64))"))
-    # AUTOINCREMENT does not exist in PostgreSQL — there we use a sequence/identity.
-    if conn.dialect.name == "postgresql":
-        await conn.execute(sa.text(f"DROP TABLE IF EXISTS {_LOG_TABLE}"))
-        await conn.execute(sa.text(
+def _log_table_ddl(dialect_name: str) -> str:
+    """The migration-log table, per dialect.
+
+    SQLite: `INTEGER PRIMARY KEY AUTOINCREMENT` (the rowid alias). PostgreSQL:
+    a `BIGSERIAL` sequence and `TIMESTAMPTZ` — `AUTOINCREMENT` is SQLite-only
+    syntax, and creating the table with it used to crash the whole migration
+    on PostgreSQL (`syntax error at or near "AUTOINCREMENT"`) before the
+    PostgreSQL branch ever got a chance to run.
+    """
+    if dialect_name == "postgresql":
+        return (
             f"CREATE TABLE IF NOT EXISTS {_LOG_TABLE} ("
             "id BIGSERIAL PRIMARY KEY, "
             "applied_at TIMESTAMPTZ, "
             "kind VARCHAR(24), "
             "target VARCHAR(200), "
             "statement TEXT, "
-            "checksum VARCHAR(64))"))
+            "checksum VARCHAR(64))"
+        )
+    return (
+        f"CREATE TABLE IF NOT EXISTS {_LOG_TABLE} ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "applied_at TIMESTAMP, "
+        "kind VARCHAR(24), "
+        "target VARCHAR(200), "
+        "statement TEXT, "
+        "checksum VARCHAR(64))"
+    )
+
+
+async def _ensure_log_table(conn: AsyncConnection) -> None:
+    await conn.execute(sa.text(_log_table_ddl(conn.dialect.name)))
 
 
 async def _log(conn: AsyncConnection, kind: str, target: str, statement: str) -> None:
@@ -98,7 +111,8 @@ async def _log(conn: AsyncConnection, kind: str, target: str, statement: str) ->
         f"INSERT INTO {_LOG_TABLE} (applied_at, kind, target, statement, checksum) "
         "VALUES (:ts, :kind, :target, :stmt, :sum)"),
         {"ts": datetime.now(UTC), "kind": kind, "target": target,
-         "stmt": statement, "sum": str(abs(hash(statement)))[:16]})
+         "stmt": statement,
+         "sum": hashlib.sha256(statement.encode()).hexdigest()[:16]})
 
 
 async def plan(dry_run: bool = False) -> dict:
