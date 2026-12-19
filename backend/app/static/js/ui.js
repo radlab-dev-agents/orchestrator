@@ -205,6 +205,168 @@ export function confirmAction(message, okLabel = 'Delete') {
   });
 }
 
+// --- context menu ------------------------------------------------------------
+// A right-click menu anywhere in the app. `items` is a list of
+//   {label, icon, hint, danger, disabled, onClick}  a clickable entry
+//   {label, submenu: [...items]}                    a flyout — the same shape, one level deeper
+//   {header: 'text'}                               a caption, not clickable
+//   '-'                                            a separator
+// A submenu opens on hover (and on click, for touch), so a long list — every agent,
+// every command, every group — fits behind one entry instead of flooding the menu.
+let menuEls = [];                 // [root, submenu, sub-submenu…]
+let menuCleanup = null;
+
+function placeMenu(el, x, y, flip = false) {
+  const rect = el.getBoundingClientRect();
+  let left = flip ? x - rect.width : x;
+  if (left + rect.width > window.innerWidth - 8) left = window.innerWidth - rect.width - 8;
+  el.style.left = `${Math.max(6, left)}px`;
+  el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+}
+
+/** Closes every menu deeper than `depth` (depth 0 = the root menu stays). */
+function closeDeeperThan(depth) {
+  while (menuEls.length > depth) menuEls.pop()?.remove();
+}
+
+function buildMenu(items, depth) {
+  const el = h('<div class="ctx-menu" role="menu"></div>');
+  items.filter(Boolean).forEach((item) => {
+    if (item === '-') {
+      el.insertAdjacentHTML('beforeend', '<div class="ctx-sep"></div>');
+      return;
+    }
+    if (item.header) {
+      el.insertAdjacentHTML('beforeend', `<div class="ctx-head">${esc(item.header)}</div>`);
+      return;
+    }
+    const arrow = item.submenu ? '<span class="ctx-arrow">›</span>' : '';
+    const btn = h(`<button type="button" class="ctx-item${item.danger ? ' danger' : ''}${
+      item.submenu ? ' has-submenu' : ''}" role="menuitem" aria-haspopup="${
+      item.submenu ? 'true' : 'false'}">
+      <span class="ctx-ico">${item.icon || ''}</span>
+      <span class="ctx-label">${esc(item.label)}</span>
+      ${item.hint ? `<span class="ctx-hint">${esc(item.hint)}</span>` : ''}
+      ${arrow}
+    </button>`);
+    if (item.disabled) {
+      btn.disabled = true;
+    } else if (item.submenu) {
+      const open = () => {
+        const showing = menuEls[depth + 1];
+        if (showing && showing.dataset.from === item.label) {
+          closeDeeperThan(depth + 2);           // keep it, drop anything deeper
+          return;
+        }
+        closeDeeperThan(depth + 1);
+        const sub = buildMenu(item.submenu, depth + 1);
+        sub.dataset.from = item.label;
+        document.body.appendChild(sub);
+        const box = btn.getBoundingClientRect();
+        placeMenu(sub, box.right - 4, box.top - 6);
+        menuEls.push(sub);
+      };
+      btn.onmouseenter = open;
+      btn.onclick = (event) => { event.preventDefault(); open(); };
+    } else {
+      btn.onclick = (event) => { event.preventDefault(); closeMenu(); item.onClick?.(); };
+      btn.onmouseenter = () => closeDeeperThan(depth + 1);
+    }
+    el.appendChild(btn);
+  });
+  return el;
+}
+
+export function openMenu(x, y, items) {
+  closeMenu();
+  const el = buildMenu(items, 0);
+  document.body.appendChild(el);
+  placeMenu(el, x, y);
+  menuEls = [el];
+
+  const onDown = (event) => {
+    if (!menuEls.some((menu) => menu.contains(event.target))) closeMenu();
+  };
+  const onKey = (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      if (menuEls.length > 1) closeDeeperThan(1);       // Esc first closes the flyout
+      else closeMenu();
+    }
+  };
+  const onLeave = () => closeMenu();
+  // the listener lands after this very pointerdown, so opening the menu with a right
+  // click does not immediately close it again
+  setTimeout(() => document.addEventListener('pointerdown', onDown), 0);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('resize', onLeave);
+  window.addEventListener('blur', onLeave);
+  menuCleanup = () => {
+    document.removeEventListener('pointerdown', onDown);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('resize', onLeave);
+    window.removeEventListener('blur', onLeave);
+  };
+  return el;
+}
+
+export function closeMenu() {
+  menuCleanup?.();
+  menuCleanup = null;
+  menuEls.forEach((menu) => menu.remove());
+  menuEls = [];
+}
+
+/** A one-field modal — a group name, an expression, a title. Resolves to the text or null. */
+export function promptText({ title, label = '', value = '', placeholder = '', hint = '',
+                             okLabel = 'Save', mono = false }) {
+  return new Promise((resolve) => {
+    let decided = false;
+    const settle = (result) => {
+      if (decided) return;
+      decided = true;
+      resolve(result);
+    };
+    modal({
+      title,
+      body: `<label class="field"><span class="lbl">${esc(label)}</span>
+        <input type="text" id="prompt-input" class="${mono ? 'mono' : ''}"
+               value="${esc(value)}" placeholder="${esc(placeholder)}">
+        ${hint ? `<span class="hint">${hint}</span>` : ''}</label>`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost', onClick: () => settle(null) },
+        {
+          label: okLabel,
+          kind: 'primary',
+          onClick: (root) => {
+            const input = root.querySelector('#prompt-input');
+            const text = input.value.trim();
+            if (!text) {
+              toast('This field cannot be empty', 'err');
+              return false;                       // keep the modal open
+            }
+            settle(text);
+          },
+        },
+      ],
+      onClose: () => settle(null),
+      onMount: (root) => {
+        const input = root.querySelector('#prompt-input');
+        if (input) {
+          input.focus();
+          input.select();
+          input.onkeydown = (event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              root.querySelector('[data-action="1"]')?.click();
+            }
+          };
+        }
+      },
+    });
+  });
+}
+
 export function jsonBlock(value) {
   if (value === null || value === undefined) return '';
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);

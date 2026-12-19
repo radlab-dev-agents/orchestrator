@@ -109,6 +109,23 @@ class FlowIn(BaseModel):
     project_id: str | None = None
     nodes: list[dict] = Field(default_factory=list)
     edges: list[dict] = Field(default_factory=list)
+    # Named groups of nodes drawn as frames on the canvas (purely organisational).
+    groups: list[dict] = Field(default_factory=list)
+
+
+class GroupTemplateIn(BaseModel):
+    """A reusable group of nodes — the library the editor inserts from."""
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    nodes: list[dict] = Field(default_factory=list)
+    edges: list[dict] = Field(default_factory=list)
+
+
+class GroupTemplatePatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = None
+    nodes: list[dict] | None = None
+    edges: list[dict] | None = None
 
 
 class FlowRunIn(BaseModel):
@@ -127,9 +144,12 @@ class DecisionIn(BaseModel):
 
 
 class TriggerIn(BaseModel):
-    kind: str = "cron"                      # cron | webhook
+    kind: str = "cron"                      # cron | webhook | flow_run
     name: str = Field(default="", max_length=120)
     schedule: str = Field(default="", max_length=120)   # cron expression (kind=cron)
+    # kind=flow_run — start this flow when a run of `source_flow_id` finishes
+    source_flow_id: str | None = None
+    source_outcome: str = "any"             # any | succeeded | failed
     enabled: bool = True
     inputs: dict = Field(default_factory=dict)          # merged into the run
 
@@ -137,6 +157,8 @@ class TriggerIn(BaseModel):
 class TriggerUpdateIn(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     schedule: str | None = Field(default=None, max_length=120)
+    source_flow_id: str | None = None
+    source_outcome: str | None = None
     enabled: bool | None = None
     inputs: dict | None = None
 

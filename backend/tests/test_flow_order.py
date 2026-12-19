@@ -102,10 +102,12 @@ def test_a_diamond_is_rerun_once():
     assert downstream_of(g, "a") == ["a", "b", "c", "d"]
 
 
-def test_notes_are_never_rerun_and_never_a_step():
+def test_a_note_is_never_a_step_and_never_a_station():
     g = graph("plan", "note1", "code", edges=[("plan", "note1"), ("note1", "code")],
               kinds={"note1": "note"})
-    assert downstream_of(g, "plan") == ["plan", "code"]
+    # The flow does not pass through a note: `code` does not depend on `plan` just
+    # because the note is drawn between them (flow_edges).
+    assert downstream_of(g, "plan") == ["plan"]
     # numbering must not skip: a note between two steps is not a step
     assert execution_order(g) == ["plan", "code"]
     assert steps(g) == {"plan": 1, "code": 2}

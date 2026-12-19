@@ -135,11 +135,18 @@ async function detail(runId, ctx) {
           <span class="chip">start ${fmtTime(run.started_at)}</span>
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
+          ${ctxInfo.trigger ? `<span class="chip" title="This run was not started by hand">${
+            ctxInfo.trigger.kind === 'flow_run'
+              ? `after a run of “${esc(ctxInfo.upstream?.flow_name || 'another flow')}”`
+              : `started by a ${esc(ctxInfo.trigger.kind)} trigger`}</span>` : ''}
           ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
           <div class="right row">
             ${ctxInfo.diff_stat ? `<button class="btn small" id="diff-btn">diff</button>` : ''}
             ${ctxInfo.worktree && run.status === 'succeeded'
               ? `<button class="btn small" id="merge-run" title="Merge the worktree of this run into the repository">merge into repo</button>` : ''}
+            ${ctxInfo.upstream?.flow_run_id
+              ? '<button class="btn small ghost" id="upstream-run" title="The run whose finish started this one">↑ upstream run</button>'
+              : ''}
             <button class="btn small ghost" id="reload-btn">refresh</button>
           </div>
         </div>
@@ -244,6 +251,10 @@ async function detail(runId, ctx) {
 
     document.getElementById('back').onclick = () => ctx.navigate('#/runs');
     document.getElementById('reload-btn').onclick = () => load();
+    const upstreamBtn = document.getElementById('upstream-run');
+    if (upstreamBtn) {
+      upstreamBtn.onclick = () => ctx.navigate(`#/runs/${ctxInfo.upstream.flow_run_id}`);
+    }
 
     const mergeBtn = document.getElementById('merge-run');
     if (mergeBtn) {

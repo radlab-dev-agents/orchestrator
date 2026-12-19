@@ -19,6 +19,7 @@ from app.models import (
     EnvSet,
     EnvVar,
     Flow,
+    GroupTemplate,
     Project,
     Runner,
     Trigger,
@@ -73,6 +74,8 @@ async def _seed(maker, *, engine_name: str = "claude", agent_name: str = "Builde
         db.add(AgentEnvSet(agent_id="a-1", env_set_id="e-1", position=0))
         db.add(CommandDef(id="c-1", name="Run tests", command="pytest -q", timeout_s=300))
         db.add(Flow(id="f-1", name="CI", graph=GRAPH))
+        db.add(GroupTemplate(id="g-1", name="Build+test", description="a piece of CI",
+                             nodes=GRAPH["nodes"], edges=GRAPH["edges"]))
         db.add(Trigger(id="t-1", flow_id="f-1", kind="cron", name="nightly",
                        schedule="0 2 * * *"))
         await db.commit()
@@ -101,6 +104,10 @@ async def _snapshot(maker) -> dict:
             "vars": variables,
             "command": tup(await first(CommandDef), "id", "name", "runner_id"),
             "graph": flow.graph if flow else None,
+            "group": tup(await first(GroupTemplate), "id", "name", "description"),
+            "group_nodes": sorted((n["key"], n.get("agent_id") or "", n.get("command_id") or "")
+                                  for n in ((await first(GroupTemplate)).nodes or []))
+            if await first(GroupTemplate) else None,
             "trigger": tup(await first(Trigger), "id", "flow_id", "kind", "schedule"),
         }
 
@@ -149,7 +156,7 @@ def test_import_into_a_fresh_instance(tmp_path):
 
     _document, report, snapshot = _run(scenario)
     assert report["ok"] is True
-    assert report["total"] == {"created": 7, "updated": 0, "skipped": 0, "failed": 0}
+    assert report["total"] == {"created": 8, "updated": 0, "skipped": 0, "failed": 0}
     # the ids survive — references need no remapping when the instance is empty
     assert snapshot["agent"] == ("a-1", "builder", "Builder", "p-1", "r-1")
     assert snapshot["env_links"] == ["e-1"]
@@ -157,6 +164,8 @@ def test_import_into_a_fresh_instance(tmp_path):
     assert snapshot["machine"] == ("r-1", "gpu-box", "hash-1")
     assert snapshot["graph"]["nodes"][0]["agent_id"] == "a-1"
     assert snapshot["graph"]["nodes"][1]["command_id"] == "c-1"
+    assert snapshot["group"] == ("g-1", "Build+test", "a piece of CI")
+    assert snapshot["group_nodes"] == [("build", "a-1", ""), ("test", "", "c-1")]
     assert snapshot["trigger"] == ("t-1", "f-1", "cron", "0 2 * * *")
 
 
@@ -192,7 +201,7 @@ def test_import_merges_by_name_and_remaps_references(tmp_path):
         return report, snapshot, projects, agents, flows, triggers
 
     report, snapshot, projects, agents, _flows, triggers = _run(scenario)
-    assert report["total"]["created"] == 2                  # only machine + trigger
+    assert report["total"]["created"] == 3                  # machine, group, trigger
     assert report["total"]["updated"] == 5
     assert len(projects) == 1 and len(agents) == 1
     assert snapshot["agent"] == ("a-9", "builder", "Builder", "p-9", "r-1")
@@ -200,6 +209,8 @@ def test_import_merges_by_name_and_remaps_references(tmp_path):
     assert snapshot["vars"] == {"API_TOKEN": "tok-123", "REGION": "eu"}
     assert snapshot["graph"]["nodes"][0]["agent_id"] == "a-9"
     assert snapshot["graph"]["nodes"][1]["command_id"] == "c-9"
+    # the group library travels too — and its nodes point at the local agent/command
+    assert snapshot["group_nodes"] == [("build", "a-9", ""), ("test", "", "c-9")]
     assert triggers[0].flow_id == "f-9"
 
 
@@ -223,12 +234,49 @@ def test_skip_leaves_existing_entities_untouched(tmp_path):
         return skipped, snapshot, updated, after
 
     skipped, snapshot, updated, after = _run(scenario)
-    assert skipped["total"] == {"created": 0, "updated": 0, "skipped": 7, "failed": 0}
+    assert skipped["total"] == {"created": 0, "updated": 0, "skipped": 8, "failed": 0}
     assert skipped["sections"]["agents"] == {"created": 0, "updated": 0,
                                              "skipped": 1, "failed": 0, "errors": []}
     assert snapshot["agent"][2] == "Builder"                # the local name stays
     assert updated["sections"]["agents"]["updated"] == 1
     assert after["agent"][2] == "Builder XL"                # the file wins now
+
+
+def test_a_chain_of_flows_survives_the_move(tmp_path):
+    """A `flow_run` trigger names TWO flows — both have to be remapped on import."""
+    async def scenario():
+        src_engine, src = await _make_db(tmp_path / "src_chain.sqlite3")
+        async with src() as db:
+            db.add_all([Flow(id="f-1", name="First", graph={"nodes": [], "edges": []}),
+                        Flow(id="f-2", name="Second", graph={"nodes": [], "edges": []})])
+            await db.flush()
+            db.add(Trigger(id="t-1", flow_id="f-2", kind="flow_run", name="after First",
+                           source_flow_id="f-1", source_outcome="failed",
+                           inputs={"task": "carried"}))
+            await db.commit()
+            document = await transfer.build_export(db)
+
+        dst_engine, dst = await _make_db(tmp_path / "dst_chain.sqlite3")
+        async with dst() as db:
+            # the same flows by name, with other ids
+            db.add_all([Flow(id="f-9", name="First", graph={"nodes": [], "edges": []}),
+                        Flow(id="f-8", name="Second", graph={"nodes": [], "edges": []})])
+            await db.commit()
+            report = await transfer.apply_import(db, document)
+            await db.commit()
+            trigger = (await db.execute(sa.select(Trigger))).scalars().first()
+            flows = {f.name: f.id for f in (await db.execute(sa.select(Flow))).scalars().all()}
+            section = report["sections"]["triggers"]
+        await src_engine.dispose()
+        await dst_engine.dispose()
+        return trigger, flows, section
+
+    trigger, flows, section = _run(scenario)
+    assert section["failed"] == 0, section
+    # the dependent flow AND the watched one land on the local rows
+    assert (trigger.flow_id, trigger.source_flow_id) == (flows["Second"], flows["First"])
+    assert trigger.source_outcome == "failed"
+    assert trigger.inputs == {"task": "carried"}
 
 
 # --- secrets without values ----------------------------------------------------

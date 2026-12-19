@@ -9,7 +9,79 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Fixed
+
+- **A note no longer breaks the flow.** A note is a sticky note: it is never executed, so an
+  edge that touches one is now an **annotation** — drawn dashed, without an arrowhead and
+  without a condition — and it is invisible to the scheduling. Before, an agent with a note
+  drawn in front of it waited for a node run that never existed, decided that no incoming
+  edge was selected and was **skipped**; now it starts like any other root node. The flow
+  also no longer *passes through* a note (`agent → note → agent` does not connect the two
+  agents, see `flow_edges` in `flows/order.py`, used by the engine, the rerun plan, the
+  validation and the canvas), the run diagram shows a note as "note — not a step" instead of
+  "queued", and the note card carries a dashed frame and a "not a step" badge.
+
 ### Added
+
+- **Chaining flows: "start this flow when a run of that flow finishes"** — a third trigger
+  kind (`flow_run`) next to cron and the webhook. It watches a chosen flow (`source_flow_id`)
+  and an outcome (`any` / `succeeded` / `failed`, a cancelled run counting as failed); when a
+  run of the watched flow reaches its final state, the engine starts a run of the dependent
+  flow (`services/triggers.py: fire_flow_run_triggers`, called from `flows/engine.py:_finish`).
+  The new run keeps `upstream: {flow_id, flow_name, flow_run_id, status}` in its context and
+  the run view shows *"after a run of «…»"* plus a jump to the upstream run. The **Run** dialog
+  now asks *when* to start: right away, or after another flow's run — with a live hint whether
+  that flow is running now ("it starts the moment that run finishes") or not ("it waits for
+  the next finished run"). It is a trigger, not a lock: the dependent flow can always be started
+  by hand. A backup now carries the chain as well: the export keeps `source_flow_id` /
+  `source_outcome` and the import remaps the watched flow to the local one.
+  Also fixed `Trigger.last_flow_run_id`, which was always `null` because the id was
+  read before the flush.
+- **A Groups view — the library's own shelf** (`static/js/views/groups.js`, **Groups** in the
+  left sidebar). Every saved group shows the nodes it holds (with their kinds), the node and
+  edge counts and its date, and can be **renamed** or **deleted** from there — until now those
+  two actions existed only in the editor's palette right-click. *Use in a flow…* asks which
+  flow and opens its editor, where the group waits under *Groups*. Deleting a template leaves
+  the flows that already inserted it untouched (an inserted group is a copy, not a link).
+- **Submenus in the context menu** (`openMenu` in `static/js/ui.js`) — an entry can carry a
+  flyout list (`submenu: [...]`), opened on hover or click, positioned to the right of its
+  parent and clamped to the window; the menu scrolls when the list is longer than the screen,
+  and **Esc closes the flyout first, then the menu**. The editor uses it to offer the
+  **predefined agents and commands** straight from the canvas right-click (`Add agent`,
+  `Add script`) instead of only a bare node, and the same way lists the **groups saved in the
+  library** (*Insert a group from the library*).
+- **Right-click menus in the flow editor** — the secondary button opens the menu of whatever
+  is under the cursor: the canvas (add any node kind, group the selection, save it as a group,
+  paste here, select all, auto layout, fit to view), a node (group, save as group, duplicate,
+  copy, disconnect all edges, delete), an edge (the transition condition — `always`,
+  after success / failure, an expression — reverse direction with a cycle check, delete) and a
+  group frame (select its nodes, collapse/expand, rename, save to the library, remove the
+  frame, delete the group with its nodes). The menu is a small generic component
+  (`openMenu` in `static/js/ui.js`), so the rest of the app can reuse it.
+- **Selecting several nodes and edges** — **Ctrl/Cmd+click** toggles an item, **Shift+drag**
+  on the background marks a rectangle, **Ctrl+A** selects everything, **Esc** clears. The
+  inspector switches to a selection panel (group / save as group / copy / delete), dragging
+  any marked node moves the whole selection, and **Ctrl+C · Ctrl+V** copy a piece of a graph
+  between flows (fresh keys, layout and prompts kept, groups recreated as frames). Deleting a
+  selection cleans up the frames that pointed at the removed nodes; renaming a node's key
+  follows into the groups.
+- **Groups of nodes** — **Ctrl+G** (or the right-click menu) wraps the selected nodes in a
+  named frame stored in the flow graph (`graph.groups`: `[{id, name, nodes, collapsed}]`).
+  A group selects all its nodes on a title click, drags as one piece (also when one of its
+  nodes is grabbed), collapses into a single tile (edges of the hidden nodes attach to the
+  tile) and is purely organisational — the engine and the validation ignore it. The server
+  normalises what it stores (`_groups` in `routes/flows.py`): members that do not exist are
+  dropped, a node belongs to one group only, ids are unique, empty groups disappear. The run
+  view draws the same frames, always expanded.
+- **Group library — one group, many flows** — a group can be saved as a reusable template
+  (`GET|POST /api/node-groups`, `GET|PATCH|DELETE /api/node-groups/{id}`, table
+  `group_templates`); the palette of every flow editor lists them under **Groups**, so a
+  group can be dragged (or double-clicked) into **any** flow: its nodes arrive with fresh
+  keys, the layout, the prompts, the agent/command links and a frame named after the
+  template. Renaming and deleting from the library sit in the palette's own right-click menu.
+  The library is part of the backup (`node_groups` section of the transfer document — the
+  imported nodes are re-pointed at the local agents and commands, 16 tests in
+  `backend/tests/test_groups.py`).
 
 - **Rerun from a node** — a run can start again **from a chosen agent / command / approval**
   node: that node and everything that (directly or not) depends on it are reset to `pending`

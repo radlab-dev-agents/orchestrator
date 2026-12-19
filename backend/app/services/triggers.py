@@ -156,8 +156,11 @@ def verify_secret(secret: str, stored_hash: str) -> bool:
 #  Firing
 # --------------------------------------------------------------------------- #
 async def fire(trigger_id: str, inputs: dict | None = None,
-               source: str = "api") -> dict:
+               source: str = "api", context: dict | None = None) -> dict:
     """Starts a flow run for the trigger; merges the trigger's own inputs first.
+
+    `context` is merged into the run's context — a `flow_run` trigger puts the upstream
+    run there, so the run detail can say what it came from.
 
     Raises ValueError when the trigger or its flow is gone/disabled — the
     caller turns that into an HTTP status.
@@ -175,12 +178,13 @@ async def fire(trigger_id: str, inputs: dict | None = None,
             raise ValueError("the flow of this trigger no longer exists")
         merged = {**(trigger.inputs or {}), **(inputs or {})}
         run = FlowRun(flow_id=flow.id, project_id=flow.project_id, status="pending",
-                      inputs=merged, context={"isolate": True,
+                      inputs=merged, context={**(context or {}), "isolate": True,
                                               "trigger": {"id": trigger.id,
                                                           "kind": trigger.kind,
                                                           "source": source}},
                       started_at=utcnow())
         db.add(run)
+        await db.flush()             # the id is client-side generated — it exists now
         trigger.last_fired_at = utcnow()
         trigger.last_flow_run_id = run.id
         await db.flush()
@@ -190,6 +194,60 @@ async def fire(trigger_id: str, inputs: dict | None = None,
                                  "flow_run_id": run_id, "source": source})
     log.info("trigger %s fired (%s) -> flow_run %s", trigger_id[:8], source, run_id[:8])
     return {"flow_run_id": run_id, "flow": flow_name}
+
+
+# --------------------------------------------------------------------------- #
+#  Chaining flows: "start this one when a run of that one finishes"
+# --------------------------------------------------------------------------- #
+OUTCOMES = ("any", "succeeded", "failed")
+
+
+def outcome_matches(wanted: str, status: str) -> bool:
+    """`any` takes every finished run; `failed` also takes `cancelled` (it did not work)."""
+    wanted = (wanted or "any").strip()
+    if wanted in ("", "any"):
+        return True
+    if wanted == "succeeded":
+        return status == "succeeded"
+    return status in ("failed", "cancelled")
+
+
+async def fire_flow_run_triggers(flow_id: str, status: str,
+                                 flow_run_id: str | None = None) -> list[str]:
+    """Fires the `flow_run` triggers watching `flow_id`, after one of its runs finished.
+
+    Called by the flow engine when a run reaches its final state. Every enabled trigger
+    of another flow that watches this one and whose outcome matches starts its own run.
+
+    Nothing to fire — the common case when nobody chains flows, and the whole point of
+    «it just waits»: a flow with no run in progress has no finished run, so a dependent
+    trigger stays idle instead of guessing.
+    """
+    if status not in ("succeeded", "failed", "cancelled"):
+        return []
+    async with session_scope() as db:
+        rows = (await db.execute(sa.select(Trigger).where(
+            Trigger.enabled.is_(True), Trigger.kind == "flow_run",
+            Trigger.source_flow_id == flow_id))).scalars().all()
+        due = [(t.id, t.source_outcome) for t in rows if outcome_matches(t.source_outcome,
+                                                                        status)]
+        watched = await db.get(Flow, flow_id) if due else None
+        watched_name = watched.name if watched else ""
+    fired: list[str] = []
+    for trigger_id, _ in due:
+        try:
+            await fire(trigger_id, source="flow_run",
+                       context={"upstream": {"flow_id": flow_id,
+                                             "flow_name": watched_name,
+                                             "flow_run_id": flow_run_id,
+                                             "status": status}})
+            fired.append(trigger_id)
+        except ValueError as exc:      # trigger deleted in the meantime, flow gone
+            log.warning("flow_run trigger %s not fired: %s", trigger_id[:8], exc)
+    if fired:
+        log.info("flow %s finished %s -> %s trigger(s) started a run",
+                 flow_id[:8], status, len(fired))
+    return fired
 
 
 # --------------------------------------------------------------------------- #
