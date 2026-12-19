@@ -354,18 +354,28 @@ class GroupTemplate(Base, TimestampMixin):
 
 
 class Trigger(Base, TimestampMixin):
-    """Starts a flow run on a schedule (cron) or from an outside event (webhook).
+    """Starts a flow run on a schedule (cron), from an outside event (webhook) or when a
+    run of another flow finishes (`flow_run`).
 
     The webhook secret is shown once at creation time; the database keeps only
     its hash (same pattern as the remote machines).
+
+    For `flow_run` the trigger watches `source_flow_id` — every finished run of that flow
+    (matching `source_outcome`) starts a run of `flow_id`. The dependency is a *trigger*,
+    not a lock: this flow can still be started by hand at any time, and when the watched
+    flow has nothing running the trigger simply waits for its next finished run.
     """
     __tablename__ = "triggers"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
     flow_id: Mapped[str] = mapped_column(
         sa.ForeignKey("flows.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(sa.String(16))                  # cron | webhook
+    kind: Mapped[str] = mapped_column(sa.String(16))        # cron | webhook | flow_run
     name: Mapped[str] = mapped_column(sa.String(120), default="")
     schedule: Mapped[str] = mapped_column(sa.String(120), default="")  # cron expression
+    # `flow_run` only: which flow is watched and which finish counts.
+    source_flow_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("flows.id", ondelete="CASCADE"), nullable=True, index=True)
+    source_outcome: Mapped[str] = mapped_column(sa.String(16), default="any")  # any|succeeded|failed
     secret_hash: Mapped[str] = mapped_column(sa.String(128), default="")
     secret_hint: Mapped[str] = mapped_column(sa.String(12), default="")
     enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)

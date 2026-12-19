@@ -432,6 +432,18 @@ class FlowSupervisor:
         await bus.publish("global", {"kind": "flow.finished", "flow_run_id": flow_run_id,
                                      "status": status})
         log.info("flow_run %s finished: %s", flow_run_id, status)
+        # Flows chained to this one: a `flow_run` trigger watching this flow starts its
+        # own run now. A failure here must never make a finished run look unfinished.
+        with contextlib.suppress(Exception):
+            async with session_scope() as s:
+                fr = await s.get(FlowRun, flow_run_id)
+                watched = fr.flow_id if fr else ""
+            if watched:
+                from ..services.triggers import fire_flow_run_triggers  # local: cycle
+                started = await fire_flow_run_triggers(watched, status, flow_run_id)
+                if started:
+                    log.info("flow_run %s: %s dependent flow run(s) started",
+                             flow_run_id, len(started))
 
     async def _fail(self, flow_run_id: str, error: str) -> None:
         async with session_scope() as s:
