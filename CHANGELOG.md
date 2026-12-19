@@ -68,6 +68,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Planned runs — every schedule and every "after another flow" chain in one
+  view.** The nav gains a **Planned** entry (`views/planned.js`): one list of every
+  trigger of every flow — the next firing times of a cron, the flow and outcome a
+  `flow_run` trigger follows, the enabled flag, the latest run and when it last
+  fired. Picking one opens a **read-only diagram of the scheduling network** — flow
+  nodes coloured by their latest run, arrows labelled with the outcome, the next
+  firing time on every cron node — drawn on the same canvas the run diagram uses,
+  which gains a `flow` node kind (`views/flow-diagram.js`, `--kind-flow` in
+  `style.css`). One dependency-free endpoint feeds it — `GET /api/planned-runs`
+  (`api/routes/planned.py`) — returning the trigger list, the graph between flows and
+  the latest run of every flow in it (`node_runs`); disabled triggers wait in the list
+  but drop out of the diagram. 5 tests in `backend/tests/test_planned_runs.py`.
 - **Run from the flow card.** Every card in the Flows list gains a **Run** (▶)
   button next to the editor's: the **Run flow** dialog — the inputs, the
   worktree switch and *now* or *after another flow finishes* — is no longer
