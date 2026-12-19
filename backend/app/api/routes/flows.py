@@ -69,18 +69,30 @@ def _groups(groups: list[dict], keys: set[str]) -> list[dict]:
     return clean
 
 
+def _node_effort(node: dict) -> str | None:
+    """The effort pinned on an agent node, or None (not pinned — follow the agent).
+
+    Stored verbatim: `"__agent__"` is the editor's "from the agent" marker, a level
+    pins it on the node, `""` pins the CLI default. Anything else is dropped.
+    """
+    value = node.get("effort")
+    return value if isinstance(value, str) else None
+
+
 def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None) -> dict:
     clean_nodes = []
     for node in nodes:
         key = (node.get("key") or "").strip()
         if not key:
             continue
+        effort = _node_effort(node)
         clean_nodes.append({
             "key": key,
             "kind": node.get("kind", "agent"),
             "label": node.get("label") or key,
             "agent_id": node.get("agent_id"),
             "prompt": node.get("prompt", ""),
+            **({"effort": effort} if effort is not None else {}),
             "command": node.get("command", ""),
             "command_id": node.get("command_id"),
             "message": node.get("message", ""),

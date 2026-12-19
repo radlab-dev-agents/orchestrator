@@ -1,4 +1,5 @@
 import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
+import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
 // parallel-branch badges. No external libraries — absolute positioning plus SVG for
@@ -345,6 +346,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             : (node.command || 'command'))
         : node.kind === 'approval' ? (node.message || 'a human approves')
           : (node.note || 'note');
+    // The node's effort when it differs from what its agent alone would give:
+    // a pinned level ("high"), or "" pinning the CLI default over the agent's.
+    const effort = node.kind === 'agent' && nodeEffortValue(node) !== '__agent__'
+      ? nodeEffortLevel(node, agent) : '';
     const remoteDot = node.kind === 'script' && commandDef?.runner_id
       ? ` ${icon('machine', 11)}` : '';
     const isSel = selNodes.has(node.key);
@@ -358,6 +363,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       <div class="fc-node-head">
         <span class="fc-node-icon">${meta.icon}</span>
         <span class="fc-node-title">${esc(node.label || node.key)}</span>
+        ${effort ? `<span class="fc-badge effort" title="Reasoning effort for this node">⚡ ${esc(effort)}</span>` : ''}
         ${isNoteNode ? '<span class="fc-badge note" title="Sticky note — not a step">not a step</span>' : ''}
         ${parallel ? '<span class="fc-badge par" title="This branch can run in parallel with others">⟂</span>' : ''}
         ${joinCount > 1 ? `<span class="fc-badge" title="This node has ${joinCount} inputs">Σ ${node.join === 'any' ? 'any' : 'all'}</span>` : ''}
@@ -1482,6 +1488,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       node.prompt = agentPrompt(agentsById[node.agent_id]) || (agentId ? DEFAULT_TASK_PROMPT : '');
       node.output_schema = null;
       node.join = 'all';
+      node.effort = EFFORT_INHERIT;   // the agent's effort; the inspector can pin one here
     }
     if (kind === 'approval') node.message = 'Approve the result of the previous step.';
     if (kind === 'script') {
@@ -1767,6 +1774,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
   }
 
+  /** What the node's effort dropdown means right now — shown under it. */
+  function nodeEffortHint(node, agent) {
+    const value = nodeEffortValue(node);
+    if (value === EFFORT_INHERIT) {
+      return agent
+        ? `Follows the agent definition — currently <b>${esc(agent.effort || 'the CLI default')}</b>. `
+          + 'Pick a level to pin it on this node only.'
+        : 'Follows the agent definition — pick an agent first.';
+    }
+    if (!value) return 'This node runs at the <b>CLI default</b>, ignoring the agent\'s level.';
+    return `Pinned on this node (the agent's level: <b>${esc(agent?.effort || 'the CLI default')}</b>).`;
+  }
+
   function renderInspector() {
     // A field being typed into (the textarea, the schema) is about to be replaced by
     // this very re-render — commit its value first, or the keystrokes are lost.
@@ -1888,6 +1908,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
             `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
+        ${field('Reasoning effort', effortSelect('fc-effort', nodeEffortValue(node), node.agent_id),
+          nodeEffortHint(node, agentsById[node.agent_id]))}
         ${field('Structured output (JSON Schema, optional)',
           `<textarea id="fc-schema" class="mono" style="min-height:90px">${esc(
             node.output_schema ? JSON.stringify(node.output_schema, null, 2) : '')}</textarea>`,
@@ -1954,7 +1976,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     // Agent node: picking an agent drops its own prompt into "Polecenie", so the node
     // does not have to be filled in by hand. A prompt the user has written themselves
     // is kept — only an untouched one (empty, the default, or the previous agent's)
-    // is replaced.
+    // is replaced. A pinned effort stays pinned; the "from the agent" entry re-takes
+    // the agent's level.
     const agentSelect = inspector.querySelector('#fc-agent');
     if (agentSelect) {
       agentSelect.onchange = () => {
@@ -1971,6 +1994,18 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           if (untouched) node.prompt = text;
           else toast('Your own text in "Polecenie" was kept — clear it to take the agent\'s prompt', 'err');
         }
+        if (node.effort === EFFORT_INHERIT || node.effort === undefined) {
+          node.effort = EFFORT_INHERIT;   // follow the new agent's definition
+        }
+        onChange?.();
+        render();
+      };
+    }
+
+    const effortSelectEl = inspector.querySelector('#fc-effort');
+    if (effortSelectEl) {
+      effortSelectEl.onchange = () => {
+        node.effort = effortSelectEl.value;   // "__agent__", a level, or "" (the CLI default)
         onChange?.();
         render();
       };

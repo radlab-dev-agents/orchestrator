@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState } from '../ui.js';
+import { effortSelect } from './effort.js';
 
 // Single characters only (no ZWJ sequences) — such emoji render everywhere,
 // including older systems and browsers without a profession-family emoji font.
@@ -49,6 +50,7 @@ export async function agentsView(_args, ctx) {
       <div class="row wrap" style="margin-bottom:10px">
         <span class="badge accent">${esc(engine.label || agent.engine)}</span>
         ${agent.model ? `<span class="badge mono">${esc(agent.model)}</span>` : ''}
+        ${agent.effort ? `<span class="badge effort" title="Reasoning effort">⚡ ${esc(agent.effort)}</span>` : ''}
         <span class="badge">${esc(preset.label)}</span>
         ${agent.runner_id
           ? `<span class="badge ${(runners.find((r) => r.id === agent.runner_id) || {}).online ? 'ok' : 'warn'} dot">${icon('machine', 11)} ${esc((runners.find((r) => r.id === agent.runner_id) || {}).name || 'remote')}</span>`
@@ -108,8 +110,8 @@ export async function agentsView(_args, ctx) {
 export function openAgentForm(agent, projects, engines, ctx, envSets = [], runners = []) {
   const isNew = !agent;
   const a = agent || {
-    name: '', description: '', emoji: '🤖', engine: 'claude', model: '', system_prompt: '',
-    skill_prompt: '', project_id: projects[0]?.id || null, working_dir: '',
+    name: '', description: '', emoji: '🤖', engine: 'claude', model: '', effort: '',
+    system_prompt: '', skill_prompt: '', project_id: projects[0]?.id || null, working_dir: '',
     permission_preset: 'safe-edit', isolate_worktree: true, max_turns: 40,
     max_budget_usd: null, turn_timeout_s: 1800, concurrency_limit: 1, engine_opts: {},
     env_sets: [], runner_id: null,
@@ -151,6 +153,13 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         </select>
       </label>
     </div>
+    <label class="field"><span class="lbl">Reasoning effort</span>
+      ${effortSelect('f-effort', a.effort)}
+      <span class="hint">How hard the model thinks before it answers: more effort = better
+        reasoning, more tokens and time. The CLI default applies when nothing is picked
+        (Claude Code: <span class="mono">--effort</span>, Codex:
+        <span class="mono">model_reasoning_effort</span>).</span>
+    </label>
     <label class="field"><span class="lbl">Working directory</span>
       <div class="row" style="gap:6px">
         <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" style="flex:1">
@@ -253,6 +262,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             description: overlay.querySelector('#f-desc').value.trim(),
             engine: overlay.querySelector('#f-engine').value,
             model: overlay.querySelector('#f-model').value.trim(),
+            effort: overlay.querySelector('#f-effort').value,
             project_id: overlay.querySelector('#f-project').value || null,
             working_dir: overlay.querySelector('#f-cwd').value.trim(),
             permission_preset: overlay.querySelector('input[name="preset"]:checked').value,

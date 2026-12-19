@@ -1,4 +1,5 @@
 import { icon } from '../ui.js';
+import { nodeEffortLevel } from './effort.js';
 
 // Read-only flow graph preview — the same visual language as the editor (`flow-canvas.js`),
 // but without editing: nodes show the status from one specific run.
@@ -204,6 +205,9 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       : node.kind === 'script' ? (node.command || 'command')
         : node.kind === 'approval' ? (node.message || 'a human approves')
           : (node.note || 'note');
+    // The effort this node runs with: what its own choice gives (the agent's level
+    // when it inherits), or "" = the CLI decides — nothing to wear.
+    const effort = node.kind === 'agent' ? nodeEffortLevel(node, agent) : '';
     const duration = run?.started_at && run?.finished_at
       ? `${Math.max(1, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000))} s`
       : '';
@@ -216,6 +220,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
         <span class="fd-node-icon">${meta.icon}</span>
         ${step ? `<span class="fd-node-step" title="step ${step} of the run">${step}</span>` : ''}
         <span class="fd-node-title">${esc(node.label || node.key)}</span>
+        ${effort ? `<span class="fd-node-effort" title="Reasoning effort">⚡ ${esc(effort)}</span>` : ''}
         <span class="fd-node-st">${status.icon}</span>
         ${canRerun ? `<button type="button" class="fd-rerun" data-rerun="${esc(node.key)}"
             title="Run again from this node — it and everything that depends on it">${icon('rerun', 12)}</button>` : ''}
