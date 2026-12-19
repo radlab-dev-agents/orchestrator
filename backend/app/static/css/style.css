@@ -630,9 +630,11 @@ details.tool .tools-body {
 
 /* --- graphical flow editor -------------------------------------------------- */
 .fc-meta {
-  display: grid; grid-template-columns: 1.1fr 1.6fr 1fr auto; gap: 12px;
+  display: grid; grid-template-columns: 1.1fr 1fr auto; gap: 12px;
   align-items: end; margin-bottom: 12px;
 }
+.fc-meta .fc-desc { grid-column: 1 / -1; margin-bottom: 0; }
+.fc-meta .fc-desc textarea { height: 68px; min-height: 68px; }
 .fc-dirty { color: var(--amber); font-size: 12px; padding-bottom: 8px; white-space: nowrap; }
 .fc-shell {
   display: grid; grid-template-columns: 218px 1fr 318px; gap: 0;

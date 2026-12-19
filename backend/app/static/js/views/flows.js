@@ -195,13 +195,13 @@ async function editor(flowId, ctx) {
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
         <input type="text" id="f-name" value="${esc(flow.name)}"></label>
-      <label class="field"><span class="lbl">Description</span>
-        <input type="text" id="f-desc" value="${esc(flow.description || '')}"></label>
       <label class="field"><span class="lbl">Project (shared worktree)</span>
         <select id="f-project"><option value="">— none —</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
       <span class="fc-dirty" id="fc-dirty"></span>
+      <label class="field fc-desc"><span class="lbl">Description</span>
+        <textarea id="f-desc" rows="2" placeholder="What this flow does">${esc(flow.description || '')}</textarea></label>
     </div>
     <div class="fc-shell" id="fc-host"></div>
     <div id="problems"></div>
@@ -213,11 +213,13 @@ async function editor(flowId, ctx) {
   `;
 
   let dirty = false;
+
   const markDirty = () => {
     dirty = true;
     const badge = ctx.view.querySelector('#fc-dirty');
     if (badge) badge.textContent = '● unsaved changes';
   };
+  ctx.view.querySelectorAll('#f-name, #f-desc').forEach((el) => el.addEventListener('input', markDirty));
 
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
