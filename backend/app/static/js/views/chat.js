@@ -80,8 +80,8 @@ export async function chatView(args, ctx) {
           <b style="font-size:13px">${esc(session.title || 'Chat')}</b>
           <div class="tiny faint">
             ${esc(agent.name || '')} · ${esc(agent.engine || '')}${agent.model ? ` / ${esc(agent.model)}` : ''}
-            · ${esc(agent.permission_preset || '')}
-            ${session.isolate_worktree ? ' · worktree' : ' · shared directory'}
+            · ${esc(agent.permission_preset || '')} · <button class="iso-switch" id="btn-isolate"
+              title="Click to switch between the shared project directory and an isolated git worktree (applies to the next turn)">${session.isolate_worktree ? 'worktree' : 'shared directory'}</button>
             ${session.engine_session_id ? ` · session: <span class="mono">${esc(session.engine_session_id.slice(0, 8))}</span>` : ''}
           </div>
         </div>
@@ -416,6 +416,21 @@ export async function chatView(args, ctx) {
         input.focus();
       };
     }
+    paneEl.querySelector('#btn-isolate').onclick = async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const next = !state.session.isolate_worktree;
+        const updated = await api.patch(`/api/sessions/${sessionId}`, { isolate_worktree: next });
+        state.session = { ...state.session, ...updated };
+        toast(next ? 'The next turn works in an isolated worktree.'
+                   : 'The next turn works in the shared project directory.');
+        renderPane({ keepScroll: true });
+      } catch (err) {
+        toast(err.message || 'Could not change the isolation', 'err');
+        button.disabled = false;
+      }
+    };
     paneEl.querySelector('#del-session').onclick = async () => {
       if (!confirm('Delete this chat together with its transcript?')) return;
       await api.del(`/api/sessions/${sessionId}`);
@@ -554,11 +569,29 @@ function newSessionModal(agents, ctx) {
       <input type="text" id="s-title" value="New chat">
     </label>
     <label class="field" style="display:flex;gap:9px;align-items:center">
-      <input type="checkbox" id="s-isolate" checked style="width:auto">
+      <input type="checkbox" id="s-isolate" style="width:auto">
       <span>Isolate the agent's work in a git worktree</span>
-    </label>`;
+    </label>
+    <div class="tiny faint" id="s-isolate-hint"></div>`;
   modal({
     title: 'New chat', body,
+    // The checkbox used to be hard-coded to `checked`, so every chat started in a
+    // worktree even when the agent had isolation switched off — the session setting
+    // wins over the agent one and nothing in the UI could change it afterwards.
+    onMount: (overlay) => {
+      const select = overlay.querySelector('#s-agent');
+      const box = overlay.querySelector('#s-isolate');
+      const hint = overlay.querySelector('#s-isolate-hint');
+      const sync = () => {
+        const chosen = active.find((a) => a.id === select.value);
+        box.checked = chosen ? chosen.isolate_worktree !== false : true;
+        hint.textContent = chosen && chosen.isolate_worktree === false
+          ? `Agent „${chosen.name}” has isolation switched off — the chat will work directly in its directory.`
+          : 'A copy of the project on its own branch; the agent never touches your working copy.';
+      };
+      select.addEventListener('change', sync);
+      sync();
+    },
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
