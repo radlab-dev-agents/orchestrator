@@ -172,6 +172,15 @@ def test_compose_prompt_order():
     assert text.index("You are a reviewer") < text.index("Standards") < text.index("Review the changes")
 
 
+def test_compose_prompt_skips_a_role_the_task_already_carries():
+    # the flow canvas copies the agent's prompt into the node's own text
+    task = "You are a reviewer.\n\nReview the changes."
+    text = compose_prompt("You are a reviewer.", "Standards: PEP8.", task)
+    assert text.count("You are a reviewer") == 1
+    assert "# Rola i zasady" not in text
+    assert "# Kontekst dodatkowy" in text
+
+
 # --- Codex reasoning text + rollout tailer ----------------------------------
 def test_reasoning_text_shapes():
     assert reasoning_text({"text": "plain"}) == "plain"

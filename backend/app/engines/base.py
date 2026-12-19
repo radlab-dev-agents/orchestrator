@@ -128,11 +128,16 @@ def compose_prompt(system_prompt: str, skill_prompt: str, user_prompt: str) -> s
 
     We deliberately avoid flags such as --append-system-prompt: those bind us to one CLI,
     and version differences are the most common source of breakage.
+
+    A section the task text already carries is not repeated: the flow editor drops the
+    agent's prompt into the node's "Polecenie", so prepending it again would send the
+    same role twice.
     """
+    task = user_prompt.strip()
     parts: list[str] = []
-    if system_prompt.strip():
+    if system_prompt.strip() and system_prompt.strip() not in task:
         parts.append(f"# Rola i zasady\n{system_prompt.strip()}")
-    if skill_prompt.strip():
+    if skill_prompt.strip() and skill_prompt.strip() not in task:
         parts.append(f"# Kontekst dodatkowy\n{skill_prompt.strip()}")
     parts.append(f"# Task\n{user_prompt.strip()}")
     return "\n\n".join(parts)
