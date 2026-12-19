@@ -1,4 +1,4 @@
-import { esc, icon, toast } from '../ui.js';
+import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
 // parallel-branch badges. No external libraries — absolute positioning plus SVG for
@@ -18,6 +18,9 @@ const KINDS = {
 
 // The task text a fresh agent node starts with, used when the agent's own definition
 // carries no prompt.
+/** Copy/paste buffer shared by every editor on the page (nodes, edges, groups). */
+let CLIPBOARD = null;
+
 const DEFAULT_TASK_PROMPT = 'Do the task:\n\n{{ inputs.task }}\n\nBriefly describe what you did.';
 
 /**
@@ -64,10 +67,18 @@ function slug(text, fallback = 'step') {
   return base || fallback;
 }
 
-export function createFlowCanvas({ host, graph, agents, commands, onChange, onSelect }) {
+export function createFlowCanvas({ host, graph, agents, commands, onChange, onSelect,
+                                   templates = [], onSaveGroup = null, onRenameGroup = null,
+                                   onDeleteGroup = null }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
+  let templatesList = templates || [];    // the group library shown in the palette
+  // Selection is a set of nodes plus a set of edges (Ctrl+click, Shift+drag marquee);
+  // `selected` stays the single item the inspector talks about — the last one touched.
   let selected = null;          // {type: 'node'|'edge', key|index}
+  const selNodes = new Set();   // node keys
+  const selEdges = new Set();   // edge indexes
+  // The clipboard lives at module level (`CLIPBOARD`): copy in one flow, paste in another.
   let zoomed = false;
   let linking = null;           // {from, x1, y1}
 
@@ -99,6 +110,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             ${cmd.runner_id ? `<span class="fc-dot" title="this command runs on a remote machine">${icon('machine', 13)}</span>` : ''}
           </div>`).join('') : '<p class="tiny faint">No commands — add them in the Commands tab.</p>'}
       </div>
+      <h4>Groups</h4>
+      <div class="fc-agents" id="fc-tpls"></div>
       <div class="fc-legend">
         <div><span class="fc-badge par">⟂</span> parallel branches</div>
         <div><span class="fc-badge">Σ all</span> waits for every input</div>
@@ -107,6 +120,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           Drag from a dot on any side of a node to connect — the arrow
           marks the flow direction. Click an edge to change its condition.
           Scroll zooms; dragging the background pans.
+        </div>
+        <div class="tiny faint" style="margin-top:8px">
+          <b>Right-click</b> anything for its menu · <b>Ctrl+click</b> marks several
+          nodes · <b>Shift+drag</b> marks a rectangle · <b>Ctrl+G</b> groups them.
         </div>
       </div>
     </aside>
@@ -147,6 +164,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   graph.nodes = graph.nodes || [];
   graph.edges = graph.edges || [];
+  graph.groups = graph.groups || [];
 
   // ------------------------------------------------------------------ zoom
   const zoomLabel = host.querySelector('#fc-zoom-label');
@@ -258,13 +276,27 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const from = byKey[edge.from];
       const to = byKey[edge.to];
       if (!from || !to) return '';
-      const sideA = SIDE_VEC[edge.from_port] ? edge.from_port : defaultSide(true);
-      const sideB = SIDE_VEC[edge.to_port] ? edge.to_port : defaultSide(false);
-      const a = portPoint(from, sideA);
-      const b = portPoint(to, sideB);
+      let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : defaultSide(true);
+      let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : defaultSide(false);
+      let a = portPoint(from, sideA);
+      let b = portPoint(to, sideB);
+      // An endpoint that sits inside a collapsed group attaches to the group's tile —
+      // the picture stays readable while the members are hidden.
+      const collapsedFrom = hiddenByCollapse(edge.from);
+      const collapsedTo = hiddenByCollapse(edge.to);
+      if (collapsedFrom) {
+        const anchor = boxAnchor(groupTile(collapsedFrom), b);
+        a = { x: anchor.x, y: anchor.y };
+        sideA = anchor.side;
+      }
+      if (collapsedTo) {
+        const anchor = boxAnchor(groupTile(collapsedTo), a);
+        b = { x: anchor.x, y: anchor.y };
+        sideB = anchor.side;
+      }
       const d = pathBetween(a, sideA, b, sideB);
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      const isSel = selected?.type === 'edge' && selected.index === index;
+      const isSel = selEdges.has(index);
       const label = edge.condition && edge.condition !== 'always' ? edge.condition : '';
       return `<g class="fc-edge ${isSel ? 'sel' : ''}" data-edge="${index}">
         <path d="${d}" class="fc-edge-hit"/>
@@ -276,8 +308,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
     edgeLayer.querySelectorAll('[data-edge]').forEach((group) => {
       group.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
         event.stopPropagation();
-        select({ type: 'edge', index: Number(group.dataset.edge) });
+        const target = { type: 'edge', index: Number(group.dataset.edge) };
+        if (event.ctrlKey || event.metaKey) toggleSelect(target);
+        else select(target);
       });
     });
   }
@@ -297,8 +332,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           : (node.note || 'note');
     const remoteDot = node.kind === 'script' && commandDef?.runner_id
       ? ` ${icon('machine', 11)}` : '';
-    const isSel = selected?.type === 'node' && selected.key === node.key;
-    return `<div class="fc-node ${isSel ? 'sel' : ''}" data-key="${node.key}"
+    const isSel = selNodes.has(node.key);
+    // A node of a collapsed group is not drawn — the tile of the group stands for it.
+    const hidden = hiddenByCollapse(node.key);
+    return `<div class="fc-node ${isSel ? 'sel' : ''}${hidden ? ' is-hidden' : ''}" data-key="${node.key}"
               style="left:${p.x}px;top:${p.y}px;--c:${meta.color}">
       <div class="fc-node-head">
         <span class="fc-node-icon">${meta.icon}</span>
@@ -322,6 +359,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const incomingCount = (key) => graph.edges.filter((e) => e.to === key).length;
 
     canvas.querySelectorAll('.fc-node').forEach((el) => el.remove());
+    canvas.querySelectorAll('.fc-group').forEach((el) => el.remove());
+    // Frames go in first so they stay behind the nodes they hold.
+    canvas.insertAdjacentHTML('afterbegin', graph.groups.map(groupHtml).join(''));
     canvas.insertAdjacentHTML('beforeend', graph.nodes.map((node) =>
       nodeHtml(node, parallelKeys.has(node.key), incomingCount(node.key))).join(''));
 
@@ -340,6 +380,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
     drawEdges();
     bindNodes();
+    bindGroups();
     renderInspector();
     if (!zoomed) { fitZoom(); zoomed = true; } else { applyZoom(zoom); }
   }
@@ -365,10 +406,26 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (event.button !== 0) return;
     if (event.target.classList.contains('fc-port')) return;
     event.stopPropagation();
-    select({ type: 'node', key: node.key }, { keepInspector: true });
+    // Ctrl/Cmd+click marks a node without starting a drag.
+    if (event.ctrlKey || event.metaKey) {
+      toggleSelect({ type: 'node', key: node.key });
+      return;
+    }
+    if (!selNodes.has(node.key)) select({ type: 'node', key: node.key }, { keepInspector: true });
+    else selected = { type: 'node', key: node.key };
+
+    // What travels with the grabbed node: the whole selection when it is part of one,
+    // otherwise its group (so a frame never tears away from its nodes).
+    let movers = [node];
+    const group = groupOfNode(node.key);
+    if (selNodes.size > 1 && selNodes.has(node.key)) {
+      movers = graph.nodes.filter((n) => selNodes.has(n.key));
+    } else if (group) {
+      movers = groupMembers(group);
+    }
+    const origins = Object.fromEntries(movers.map((n) => [n.key, pos(n)]));
     const startX = event.clientX;
     const startY = event.clientY;
-    const origin = pos(node);
     el.classList.add('dragging');
     el.setPointerCapture(event.pointerId);
     let moved = false;
@@ -377,10 +434,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const dx = (move.clientX - startX) / zoom;
       const dy = (move.clientY - startY) / zoom;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-      node.x = snap(origin.x + dx);
-      node.y = snap(origin.y + dy);
-      el.style.left = `${node.x}px`;
-      el.style.top = `${node.y}px`;
+      movers.forEach((item) => {
+        item.x = snap(origins[item.key].x + dx);
+        item.y = snap(origins[item.key].y + dy);
+        const itemEl = canvas.querySelector(`.fc-node[data-key="${item.key}"]`);
+        if (itemEl) {
+          itemEl.style.left = `${item.x}px`;
+          itemEl.style.top = `${item.y}px`;
+        }
+      });
+      syncGroupFrames();
       drawEdges();
     };
     const onUp = () => {
@@ -473,14 +536,686 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     select({ type: 'edge', index: graph.edges.length - 1 });
   }
 
-  function select(target, opts = {}) {
-    selected = target;
+  // ------------------------------------------------------------------ zaznaczanie
+  function paintSelection() {
     canvas.querySelectorAll('.fc-node').forEach((el) => {
-      el.classList.toggle('sel', target?.type === 'node' && el.dataset.key === target.key);
+      el.classList.toggle('sel', selNodes.has(el.dataset.key));
     });
     drawEdges();
+  }
+
+  function clearSelection() {
+    selected = null;
+    selNodes.clear();
+    selEdges.clear();
+  }
+
+  /** A plain pick: one node or one edge, replacing whatever was selected. */
+  function select(target, opts = {}) {
+    clearSelection();
+    selected = target;
+    if (target?.type === 'node') selNodes.add(target.key);
+    if (target?.type === 'edge') selEdges.add(target.index);
+    paintSelection();
     if (!opts.keepInspector) renderInspector();
   }
+
+  /** Ctrl/Cmd+click: this item joins (or leaves) the selection, nothing is lost. */
+  function toggleSelect(target) {
+    const isNode = target?.type === 'node';
+    const set = isNode ? selNodes : selEdges;
+    const value = isNode ? target.key : target.index;
+    if (set.has(value)) {
+      set.delete(value);
+      if (selected?.type === target.type
+        && (isNode ? selected.key === target.key : selected.index === target.index)) {
+        selected = null;
+      }
+    } else {
+      set.add(value);
+      selected = target;
+    }
+    paintSelection();
+    renderInspector();
+  }
+
+  function selectAll() {
+    clearSelection();
+    graph.nodes.forEach((n) => selNodes.add(n.key));
+    graph.edges.forEach((e, i) => selEdges.add(i));
+    paintSelection();
+    renderInspector();
+  }
+
+  function selectionKeys() {
+    const keys = new Set(selNodes);
+    // A lone selected edge still means its two ends — deleting it is one thing, but
+    // "group what I selected" should not come back empty.
+    selEdges.forEach((index) => {
+      const edge = graph.edges[index];
+      if (edge) { keys.add(edge.from); keys.add(edge.to); }
+    });
+    return keys;
+  }
+
+  function selectionSize() {
+    return selNodes.size + selEdges.size;
+  }
+
+  // ------------------------------------------------------------------ grupy
+  // A group is a frame around some nodes: it selects them together, drags them as one
+  // piece, collapses into a single tile — and can be saved to the library and dropped
+  // into another flow.
+  const GROUP_HEAD = 26;      // the strip with the name, also the drag handle
+  const GROUP_PAD = { left: 16, right: 16, top: GROUP_HEAD + 4, bottom: 14 };
+
+  function groupMembers(group) {
+    const keys = new Set(group?.nodes || []);
+    return graph.nodes.filter((n) => keys.has(n.key));
+  }
+
+  function groupOfNode(key) {
+    return graph.groups.find((g) => (g.nodes || []).includes(key)) || null;
+  }
+
+  function hiddenByCollapse(key) {
+    const group = groupOfNode(key);
+    return group?.collapsed ? group : null;
+  }
+
+  function groupBox(group) {
+    const members = groupMembers(group).map(pos);
+    if (!members.length) return null;
+    const left = Math.min(...members.map((p) => p.x));
+    const top = Math.min(...members.map((p) => p.y));
+    const right = Math.max(...members.map((p) => p.x + NODE_W));
+    const bottom = Math.max(...members.map((p) => p.y + NODE_H));
+    return {
+      x: left - GROUP_PAD.left, y: top - GROUP_PAD.top,
+      w: right - left + GROUP_PAD.left + GROUP_PAD.right,
+      h: bottom - top + GROUP_PAD.top + GROUP_PAD.bottom,
+    };
+  }
+
+  /** Collapsed: the group stands for its members as one small tile. */
+  function groupTile(group) {
+    const box = groupBox(group);
+    if (!box) return null;
+    return { x: box.x, y: box.y, w: Math.max(180, Math.min(box.w, 240)), h: GROUP_HEAD + 20 };
+  }
+
+  /** The rectangle an edge should attach to when its node is hidden inside a group. */
+  function boxAnchor(box, towards) {
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h / 2;
+    if (Math.abs(towards.x - cx) >= Math.abs(towards.y - cy)) {
+      return towards.x >= cx
+        ? { x: box.x + box.w, y: cy, side: 'right' }
+        : { x: box.x, y: cy, side: 'left' };
+    }
+    return towards.y >= cy
+      ? { x: cx, y: box.y + box.h, side: 'bottom' }
+      : { x: cx, y: box.y, side: 'top' };
+  }
+
+  function uniqueGroupId(base) {
+    const start = slug(base || 'group', 'group');
+    let id = start;
+    let index = 2;
+    while (graph.groups.some((g) => g.id === id)) id = `${start}_${index++}`;
+    return id;
+  }
+
+  /** Put `keys` in a new group. A node belongs to one group, so it leaves the old one. */
+  function addGroup(name, keys) {
+    const members = [...new Set(keys)].filter((key) => graph.nodes.some((n) => n.key === key));
+    if (!members.length) return null;
+    const taken = new Set(members);
+    graph.groups.forEach((g) => { g.nodes = (g.nodes || []).filter((k) => !taken.has(k)); });
+    graph.groups = graph.groups.filter((g) => g.nodes.length);
+    const label = String(name || '').trim() || 'Group';
+    const group = { id: uniqueGroupId(label), name: label, nodes: members, collapsed: false };
+    graph.groups.push(group);
+    return group;
+  }
+
+  function groupHtml(group) {
+    const box = group.collapsed ? groupTile(group) : groupBox(group);
+    if (!box) return '';
+    const count = (group.nodes || []).length;
+    return `<div class="fc-group${group.collapsed ? ' collapsed' : ''}" data-group="${esc(group.id)}"
+        style="left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px">
+      <div class="fc-group-head" data-group-drag="${esc(group.id)}"
+           title="Drag to move the whole group — click to select it">
+        <button type="button" class="fc-group-chev" data-group-toggle="${esc(group.id)}"
+          title="${group.collapsed ? 'Expand this group' : 'Collapse this group'}">${group.collapsed ? '▸' : '▾'}</button>
+        <span class="fc-group-name">${esc(group.name)}</span>
+        <span class="fc-group-count">${count}</span>
+        <button type="button" class="fc-group-menu" data-group-menu="${esc(group.id)}"
+          title="Group actions">…</button>
+      </div>
+    </div>`;
+  }
+
+  /** Frames follow their nodes — used while dragging instead of a full re-render. */
+  function syncGroupFrames() {
+    canvas.querySelectorAll('.fc-group').forEach((el) => {
+      const group = graph.groups.find((g) => g.id === el.dataset.group);
+      if (!group) return;
+      const box = group.collapsed ? groupTile(group) : groupBox(group);
+      if (!box) return;
+      el.style.left = `${box.x}px`;
+      el.style.top = `${box.y}px`;
+      el.style.width = `${box.w}px`;
+      el.style.height = `${box.h}px`;
+    });
+  }
+
+  function bindGroups() {
+    canvas.querySelectorAll('[data-group-toggle]').forEach((btn) => {
+      btn.onclick = (event) => { event.stopPropagation(); toggleCollapse(btn.dataset.groupToggle); };
+    });
+    canvas.querySelectorAll('[data-group-menu]').forEach((btn) => {
+      btn.onclick = (event) => {
+        event.stopPropagation();
+        const rect = btn.getBoundingClientRect();
+        openGroupMenu(btn.dataset.groupMenu, rect.left, rect.bottom + 4);
+      };
+    });
+    canvas.querySelectorAll('[data-group-drag]').forEach((handle) => {
+      handle.addEventListener('pointerdown', (event) => startGroupDrag(event, handle.dataset.groupDrag));
+    });
+  }
+
+  function selectGroup(group) {
+    clearSelection();
+    (group?.nodes || []).forEach((key) => selNodes.add(key));
+    paintSelection();
+    renderInspector();
+  }
+
+  function toggleCollapse(id) {
+    const group = graph.groups.find((g) => g.id === id);
+    if (!group) return;
+    group.collapsed = !group.collapsed;
+    onChange?.();
+    render();
+  }
+
+  function startGroupDrag(event, id) {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    const group = graph.groups.find((g) => g.id === id);
+    if (!group) return;
+    const movers = groupMembers(group);
+    if (!movers.length) return;
+    const origins = Object.fromEntries(movers.map((n) => [n.key, pos(n)]));
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let moved = false;
+
+    const onMove = (move) => {
+      const dx = (move.clientX - startX) / zoom;
+      const dy = (move.clientY - startY) / zoom;
+      if (!moved && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) moved = true;
+      movers.forEach((node) => {
+        node.x = snap(origins[node.key].x + dx);
+        node.y = snap(origins[node.key].y + dy);
+        const el = canvas.querySelector(`.fc-node[data-key="${node.key}"]`);
+        if (el) {
+          el.style.left = `${node.x}px`;
+          el.style.top = `${node.y}px`;
+        }
+      });
+      syncGroupFrames();
+      drawEdges();
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (moved) {
+        onChange?.();
+        render();
+      } else {
+        selectGroup(group);           // a click on the title = select the whole group
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function suggestGroupName(keys) {
+    const members = keys.map((key) => graph.nodes.find((n) => n.key === key)).filter(Boolean);
+    if (!members.length) return 'Group';
+    const first = members[0].label || members[0].key;
+    return members.length > 1 ? `${first} + ${members.length - 1}` : first;
+  }
+
+  /** "Group these nodes" — asks for the name, then draws the frame. */
+  function groupSelectionInteractive() {
+    const keys = [...selectionKeys()];
+    if (!keys.length) {
+      toast('Select the nodes to group first', 'err');
+      return Promise.resolve(null);
+    }
+    return promptText({
+      title: 'Group nodes',
+      label: 'Group name',
+      value: suggestGroupName(keys),
+      hint: 'The frame drags and collapses as one piece, and can be saved to the library.',
+      okLabel: 'Create group',
+    }).then((name) => {
+      if (!name) return null;
+      const group = addGroup(name, keys);
+      if (group) {
+        onChange?.();
+        render();
+        selectGroup(group);
+      }
+      return group;
+    });
+  }
+
+  function dissolveGroup(id, { withNodes = false } = {}) {
+    const index = graph.groups.findIndex((g) => g.id === id);
+    if (index < 0) return;
+    const group = graph.groups[index];
+    graph.groups.splice(index, 1);
+    if (withNodes) {
+      const keys = new Set(group.nodes || []);
+      graph.nodes = graph.nodes.filter((n) => !keys.has(n.key));
+      graph.edges = graph.edges.filter((e) => !keys.has(e.from) && !keys.has(e.to));
+      clearSelection();
+    }
+    onChange?.();
+    render();
+  }
+
+  function removeFromGroup(group, keys) {
+    const drop = new Set(keys);
+    group.nodes = (group.nodes || []).filter((k) => !drop.has(k));
+    graph.groups = graph.groups.filter((g) => g.nodes.length);
+    onChange?.();
+    render();
+  }
+
+  async function renameGroup(group) {
+    const name = await promptText({ title: 'Rename group', label: 'Group name',
+                                    value: group.name, okLabel: 'Rename' });
+    if (!name || name === group.name) return;
+    group.name = name;
+    onChange?.();
+    render();
+  }
+
+  // ------------------------------------------------------------------ schowek i szablony
+  /** The nodes of `keys` plus the edges and groups that live entirely inside them. */
+  function payloadFromKeys(keys) {
+    const wanted = new Set(keys);
+    const nodes = graph.nodes.filter((n) => wanted.has(n.key))
+      .map((n) => ({ ...n, position: pos(n) }));
+    const nodeEdges = graph.edges.filter((e) => wanted.has(e.from) && wanted.has(e.to))
+      .map((e) => ({ ...e }));
+    const groups = graph.groups
+      .filter((g) => (g.nodes || []).length && (g.nodes || []).every((k) => wanted.has(k)))
+      .map((g) => ({ name: g.name, nodes: [...g.nodes] }));
+    return { nodes, edges: nodeEdges, groups };
+  }
+
+  function copySelection() {
+    const payload = payloadFromKeys(selectionKeys());
+    if (!payload.nodes.length) return;
+    CLIPBOARD = payload;
+    toast(`${payload.nodes.length} node(s) copied — paste in this flow or another one`);
+  }
+
+  /**
+   * Drop a piece of a graph onto the canvas: fresh keys (never a collision), the layout
+   * and the prompts kept, the groups inside it recreated as frames.
+   */
+  function pastePayload(payload, at = null, { asGroup = null } = {}) {
+    if (!payload?.nodes?.length) return [];
+    const keyMap = {};
+    payload.nodes.forEach((node) => { keyMap[node.key] = uniqueKey(node.label || node.key); });
+    const xs = payload.nodes.map((n) => pos(n).x);
+    const ys = payload.nodes.map((n) => pos(n).y);
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    const origin = at || freeSpot();
+    const dx = origin.x - minX;
+    const dy = origin.y - minY;
+
+    const created = payload.nodes.map((node) => {
+      const copy = JSON.parse(JSON.stringify(node));
+      copy.key = keyMap[node.key];
+      copy.x = snap(pos(node).x + dx);
+      copy.y = snap(pos(node).y + dy);
+      delete copy.position;
+      return copy;
+    });
+    graph.nodes.push(...created);
+    (payload.edges || []).forEach((edge) => {
+      if (keyMap[edge.from] && keyMap[edge.to]) {
+        graph.edges.push({ ...edge, from: keyMap[edge.from], to: keyMap[edge.to] });
+      }
+    });
+    if (asGroup) {
+      addGroup(asGroup, created.map((n) => n.key));
+    } else {
+      (payload.groups || []).forEach((group) => {
+        const keys = (group.nodes || []).map((k) => keyMap[k]).filter(Boolean);
+        if (keys.length) addGroup(group.name, keys);
+      });
+    }
+    clearSelection();
+    created.forEach((n) => selNodes.add(n.key));
+    onChange?.();
+    render();
+    return created;
+  }
+
+  function pasteClipboard(at = null) {
+    if (!CLIPBOARD) { toast('Nothing copied yet', 'err'); return []; }
+    return pastePayload(CLIPBOARD, at);
+  }
+
+  function duplicateSelection() {
+    const payload = payloadFromKeys(selectionKeys());
+    if (!payload.nodes.length) return;
+    const xs = payload.nodes.map((n) => pos(n).x);
+    const ys = payload.nodes.map((n) => pos(n).y);
+    return pastePayload(payload, { x: Math.min(...xs) + 40, y: Math.min(...ys) + 40 });
+  }
+
+  /** Insert a group from the library — it arrives as a frame with the template's name. */
+  function insertTemplate(template, at = null) {
+    if (!template) return [];
+    return pastePayload({ nodes: template.nodes || [], edges: template.edges || [], groups: [] },
+                        at, { asGroup: template.name });
+  }
+
+  async function saveSelectionAsGroup() {
+    if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
+    const keys = [...selectionKeys()];
+    if (!keys.length) { toast('Select the nodes to save first', 'err'); return null; }
+    const name = await promptText({
+      title: 'Save as a group',
+      label: 'Group name',
+      value: suggestGroupName(keys),
+      hint: 'It lands in <b>Groups</b> on the left — drag it into any flow, also another one.',
+      okLabel: 'Save to library',
+    });
+    if (!name) return null;
+    const payload = payloadFromKeys(keys);
+    return onSaveGroup({ name, description: '', nodes: payload.nodes, edges: payload.edges });
+  }
+
+  function saveGroupAsTemplate(group) {
+    if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
+    const payload = payloadFromKeys(group.nodes || []);
+    if (!payload.nodes.length) return null;
+    return onSaveGroup({ name: group.name, description: '', nodes: payload.nodes,
+                         edges: payload.edges });
+  }
+
+  function renderTemplateList() {
+    const box = host.querySelector('#fc-tpls');
+    if (!box) return;
+    box.innerHTML = templatesList.length ? templatesList.map((template) => `
+      <div class="fc-agent fc-tpl" draggable="true" data-template="${esc(template.id)}"
+           title="${esc(template.description || 'Drag onto the canvas to insert')}">
+        <span class="fc-agent-ico">${icon('flow', 13)}</span>
+        <span class="fc-agent-name">${esc(template.name)}</span>
+        <span class="fc-dot tiny">${template.node_count ?? (template.nodes || []).length}</span>
+      </div>`).join('')
+      : '<p class="tiny faint">Select nodes → right-click → “Save selection as a group”.</p>';
+    box.querySelectorAll('[data-template]').forEach((item) => {
+      const template = templatesList.find((t) => t.id === item.dataset.template);
+      if (!template) return;
+      item.addEventListener('dragstart', (event) => {
+        event.dataTransfer.setData('text/plain', `template:${template.id}`);
+        event.dataTransfer.effectAllowed = 'copy';
+      });
+      item.addEventListener('dblclick', () => insertTemplate(template));
+      item.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openMenu(event.clientX, event.clientY, [
+          { header: template.name },
+          { label: 'Insert into this flow', onClick: () => insertTemplate(template) },
+          { label: 'Rename…', onClick: async () => {
+            const name = await promptText({ title: 'Rename group in the library',
+                                            label: 'Group name', value: template.name,
+                                            okLabel: 'Rename' });
+            if (name && name !== template.name) await onRenameGroup?.(template, name);
+          } },
+          '-',
+          { label: 'Delete from the library', danger: true, onClick: () => onDeleteGroup?.(template) },
+        ]);
+      });
+    });
+  }
+
+  function setTemplates(list) {
+    templatesList = list || [];
+    renderTemplateList();
+  }
+
+  function disconnectNode(key) {
+    const before = graph.edges.length;
+    graph.edges = graph.edges.filter((e) => e.from !== key && e.to !== key);
+    if (graph.edges.length === before) return;
+    onChange?.();
+    render();
+  }
+
+  // ------------------------------------------------------------------ menu kontekstowe
+  function addNodeAt(kind, point) {
+    return addNode(kind, null,
+                   point ? snap(point.x - NODE_W / 2) : null,
+                   point ? snap(point.y - NODE_H / 2) : null);
+  }
+
+  function openCanvasMenu(event) {
+    const point = toCanvas(event.clientX, event.clientY);
+    const count = selNodes.size;
+    openMenu(event.clientX, event.clientY, [
+      { header: 'Canvas' },
+      { label: 'Add agent node', icon: KINDS.agent.icon, onClick: () => addNodeAt('agent', point) },
+      { label: 'Add approval', icon: KINDS.approval.icon, onClick: () => addNodeAt('approval', point) },
+      { label: 'Add script', icon: KINDS.script.icon, onClick: () => addNodeAt('script', point) },
+      { label: 'Add note', icon: KINDS.note.icon, onClick: () => addNodeAt('note', point) },
+      '-',
+      { label: count > 1 ? `Group ${count} selected nodes…` : 'Group selected nodes…',
+        hint: 'Ctrl+G', disabled: !count, onClick: groupSelectionInteractive },
+      { label: 'Save selection as a group…', disabled: !count, onClick: saveSelectionAsGroup },
+      '-',
+      { label: 'Paste here', hint: 'Ctrl+V', disabled: !CLIPBOARD, onClick: () => pasteClipboard(point) },
+      { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
+      '-',
+      { label: 'Auto layout', onClick: autoLayout },
+      { label: 'Fit to view', onClick: () => fitZoom() },
+    ]);
+  }
+
+  function openNodeMenu(key, event) {
+    if (!selNodes.has(key)) select({ type: 'node', key });
+    const node = graph.nodes.find((n) => n.key === key);
+    if (!node) return;
+    const group = groupOfNode(key);
+    const count = selNodes.size;
+    openMenu(event.clientX, event.clientY, [
+      { header: node.label || key },
+      { label: count > 1 ? `Group ${count} selected nodes…` : 'Group this node…',
+        hint: 'Ctrl+G', onClick: groupSelectionInteractive },
+      { label: 'Save selection as a group…', onClick: saveSelectionAsGroup },
+      group ? { label: `Take out of “${group.name}”`,
+                onClick: () => removeFromGroup(group, [...selNodes]) } : null,
+      '-',
+      { label: 'Duplicate', hint: 'Ctrl+D', onClick: duplicateSelection },
+      { label: 'Copy', hint: 'Ctrl+C', onClick: copySelection },
+      { label: 'Disconnect all edges', onClick: () => disconnectNode(key) },
+      '-',
+      { label: count > 1 ? `Delete ${count} nodes` : 'Delete node', hint: 'Del',
+        danger: true, onClick: deleteSelection },
+    ]);
+  }
+
+  function reverseEdge(index) {
+    const edge = graph.edges[index];
+    if (!edge) return;
+    const from = edge.from;
+    const to = edge.to;
+    graph.edges.splice(index, 1);
+    const wouldCycle = reachable(from, to);        // any other path back closes a loop
+    graph.edges.splice(index, 0, edge);
+    if (wouldCycle) {
+      toast('Reversing this edge would create a cycle', 'err');
+      return;
+    }
+    edge.from = to;
+    edge.to = from;
+    const port = edge.from_port;
+    edge.from_port = edge.to_port;
+    edge.to_port = port;
+    onChange?.();
+    render();
+  }
+
+  function openEdgeMenu(index, event) {
+    if (!selEdges.has(index)) select({ type: 'edge', index });
+    const edge = graph.edges[index];
+    if (!edge) return;
+    const condition = edge.condition || 'always';
+    const custom = !['always', 'on_success', 'on_failure'].includes(condition);
+    const setCondition = (value) => {
+      edge.condition = value;
+      onChange?.();
+      drawEdges();
+      renderInspector();
+    };
+    const mark = (value) => (condition === value ? icon('check', 12) : '');
+    openMenu(event.clientX, event.clientY, [
+      { header: `${edge.from} → ${edge.to}` },
+      { label: 'always', icon: mark('always'), onClick: () => setCondition('always') },
+      { label: 'when the previous one succeeded', icon: mark('on_success'),
+        onClick: () => setCondition('on_success') },
+      { label: 'when the previous one failed', icon: mark('on_failure'),
+        onClick: () => setCondition('on_failure') },
+      { label: 'expression…', icon: custom ? icon('check', 12) : '',
+        onClick: async () => {
+          const expression = await promptText({
+            title: 'Transition condition',
+            label: 'Expression',
+            value: custom ? condition : '',
+            placeholder: "nodes.review.output.verdict == 'changes'",
+            hint: 'Available: <span class="mono">nodes.&lt;key&gt;.output</span>, <span class="mono">inputs.…</span>',
+            mono: true,
+            okLabel: 'Use it',
+          });
+          if (expression) setCondition(expression);
+        } },
+      '-',
+      { label: 'Reverse direction', onClick: () => reverseEdge(index) },
+      { label: 'Delete transition', danger: true, onClick: () => {
+        selEdges.clear();
+        selNodes.clear();
+        selEdges.add(index);
+        deleteSelection();
+      } },
+    ]);
+  }
+
+  function openGroupMenu(id, x, y) {
+    const group = graph.groups.find((g) => g.id === id);
+    if (!group) return;
+    const count = (group.nodes || []).length;
+    openMenu(x, y, [
+      { header: `Group: ${group.name}` },
+      { label: 'Select its nodes', onClick: () => selectGroup(group) },
+      { label: group.collapsed ? 'Expand' : 'Collapse', onClick: () => toggleCollapse(id) },
+      { label: 'Rename…', onClick: () => renameGroup(group) },
+      '-',
+      // The group already has a name — it lands in the library under it (the palette
+      // menu renames it if another name is wanted).
+      { label: `Save “${group.name}” to the group library`,
+        onClick: () => saveGroupAsTemplate(group) },
+      { label: `Remove the frame (keep ${count} nodes)`, onClick: () => dissolveGroup(id) },
+      '-',
+      { label: 'Delete the group and its nodes', danger: true,
+        onClick: () => dissolveGroup(id, { withNodes: true }) },
+    ]);
+  }
+
+  /** Shift+drag on the background: everything the rectangle touches gets selected. */
+  function startMarquee(event) {
+    const start = toCanvas(event.clientX, event.clientY);
+    const additive = event.ctrlKey || event.metaKey;
+    const baseNodes = new Set(selNodes);
+    const baseEdges = new Set(selEdges);
+    const rubber = document.createElement('div');
+    rubber.className = 'fc-marquee';
+    canvas.appendChild(rubber);
+
+    const onMove = (move) => {
+      const point = toCanvas(move.clientX, move.clientY);
+      const x = Math.min(start.x, point.x);
+      const y = Math.min(start.y, point.y);
+      const w = Math.abs(point.x - start.x);
+      const h = Math.abs(point.y - start.y);
+      rubber.style.left = `${x}px`;
+      rubber.style.top = `${y}px`;
+      rubber.style.width = `${w}px`;
+      rubber.style.height = `${h}px`;
+
+      selNodes.clear();
+      selEdges.clear();
+      if (additive) {
+        baseNodes.forEach((key) => selNodes.add(key));
+        baseEdges.forEach((index) => selEdges.add(index));
+      }
+      const touches = (box) => box.x + box.w >= x && box.x <= x + w
+        && box.y + box.h >= y && box.y <= y + h;
+      graph.nodes.forEach((node) => {
+        const p = pos(node);
+        if (touches({ x: p.x, y: p.y, w: NODE_W, h: NODE_H })) selNodes.add(node.key);
+      });
+      // a collapsed group is picked through its tile
+      graph.groups.forEach((group) => {
+        const tile = group.collapsed ? groupTile(group) : null;
+        if (tile && touches(tile)) (group.nodes || []).forEach((key) => selNodes.add(key));
+      });
+      graph.edges.forEach((edge, index) => {
+        if (selNodes.has(edge.from) && selNodes.has(edge.to)) selEdges.add(index);
+      });
+      paintSelection();
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      rubber.remove();
+      renderInspector();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  // Right-click: the menu belongs to whatever sits under the cursor.
+  stage.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const nodeEl = event.target.closest?.('.fc-node');
+    const edgeEl = event.target.closest?.('[data-edge]');
+    const groupEl = event.target.closest?.('.fc-group');
+    if (nodeEl) return openNodeMenu(nodeEl.dataset.key, event);
+    if (edgeEl) return openEdgeMenu(Number(edgeEl.dataset.edge), event);
+    if (groupEl) return openGroupMenu(groupEl.dataset.group, event.clientX, event.clientY);
+    return openCanvasMenu(event);
+  });
 
   // ------------------------------------------------------------------ paleta
   host.querySelectorAll('.fc-pal-item').forEach((item) => {
@@ -523,13 +1258,21 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (kindTag === 'agent') addNode('agent', value, x, y);
     else if (kindTag === 'command') addNode('script', null, x, y, value);
     else if (kindTag === 'kind') addNode(value, null, x, y);
+    else if (kindTag === 'template') {
+      insertTemplate(templatesList.find((t) => t.id === value), { x: snap(x), y: snap(y) });
+    }
   });
 
   // The background: a click clears the selection, a drag pans the diagram — the same
   // way the other node editors do it.
   stage.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
-    if (event.target.closest('.fc-node, .fc-edge, .fc-zoom')) return;
+    if (event.target.closest('.fc-node, .fc-edge, .fc-zoom, .fc-group-head, .fc-group-menu')) return;
+    if (event.shiftKey) {                 // Shift+drag marks everything in the rectangle
+      event.preventDefault();
+      startMarquee(event);
+      return;
+    }
     const startX = event.clientX;
     const startY = event.clientY;
     const scrollX = stage.scrollLeft;
@@ -548,7 +1291,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       stage.classList.remove('panning');
-      if (!moved) select(null);
+      if (!moved) {
+        clearSelection();
+        paintSelection();
+        renderInspector();
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -667,19 +1414,24 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return node;
   }
 
-  function deleteSelected() {
-    if (!selected) return;
-    if (selected.type === 'node') {
-      const key = selected.key;
-      graph.nodes = graph.nodes.filter((n) => n.key !== key);
-      graph.edges = graph.edges.filter((e) => e.from !== key && e.to !== key);
-    } else if (selected.type === 'edge') {
-      graph.edges.splice(selected.index, 1);
+  /** Delete everything selected: the marked edges and the marked nodes with their edges. */
+  function deleteSelection() {
+    const keys = new Set(selNodes);
+    const deadEdges = new Set([...selEdges].map((index) => graph.edges[index]).filter(Boolean));
+    if (!keys.size && !deadEdges.size) return;
+    if (keys.size) {
+      graph.nodes = graph.nodes.filter((n) => !keys.has(n.key));
+      graph.edges = graph.edges.filter((e) => !keys.has(e.from) && !keys.has(e.to));
+      graph.groups.forEach((g) => { g.nodes = (g.nodes || []).filter((k) => !keys.has(k)); });
+      graph.groups = graph.groups.filter((g) => g.nodes.length);
     }
-    selected = null;
+    graph.edges = graph.edges.filter((e) => !deadEdges.has(e));
+    clearSelection();
     onChange?.();
     render();
   }
+
+  const deleteSelected = deleteSelection;   // the name the inspector buttons use
 
   // ------------------------------------------------------------------ layout
   // A layered (Sugiyama-style) layout: nodes stand in columns by their depth, each
@@ -930,6 +1682,29 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     // A field being typed into (the textarea, the schema) is about to be replaced by
     // this very re-render — commit its value first, or the keystrokes are lost.
     commitFocusedField();
+    // The sets decide what the inspector is about; `selected` only names the last item.
+    if (selNodes.size + selEdges.size > 1) {
+      const nodes = selNodes.size;
+      const edges = selEdges.size;
+      inspector.innerHTML = `<h4>Selection</h4>
+        <p class="tiny"><b>${nodes}</b> node(s)${edges ? ` · <b>${edges}</b> edge(s)` : ''}</p>
+        <p class="tiny faint">Ctrl+click adds and removes items, Shift+drag on the background
+        marks a rectangle. A group becomes a frame you can collapse and drag as one piece.</p>
+        <div class="fc-insp-actions">
+          <button class="btn small" id="fc-group-sel">Group these nodes…</button>
+          <button class="btn small ghost" id="fc-save-group">Save as group…</button>
+          <button class="btn small ghost" id="fc-copy-sel">Copy</button>
+          <button class="btn small danger" id="fc-del-sel">Delete selection</button>
+        </div>`;
+      inspector.querySelector('#fc-group-sel').onclick = () => groupSelectionInteractive();
+      inspector.querySelector('#fc-save-group').onclick = () => saveSelectionAsGroup();
+      inspector.querySelector('#fc-copy-sel').onclick = () => copySelection();
+      inspector.querySelector('#fc-del-sel').onclick = () => deleteSelection();
+      return;
+    }
+    if (selNodes.size === 1) selected = { type: 'node', key: [...selNodes][0] };
+    else if (selEdges.size === 1) selected = { type: 'edge', index: [...selEdges][0] };
+    else selected = null;
     if (!selected) {
       inspector.innerHTML = `<div class="fc-insp-empty">
         <h4>Nothing selected</h4>
@@ -938,7 +1713,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <p class="tiny faint">Add nodes by dragging them from the left column —
         including specific agents.</p>
         <p class="tiny faint">Shortcuts: <b>Delete</b> removes the selection,
-        <b>Ctrl/Cmd+S</b> saves the flow.</p>
+        <b>Ctrl/Cmd+S</b> saves the flow, <b>Ctrl+click</b> marks several nodes,
+        <b>Shift+drag</b> marks a rectangle, <b>Ctrl+G</b> groups them,
+        <b>right-click</b> opens the menu of whatever is under the cursor.</p>
       </div>`;
       return;
     }
@@ -1137,7 +1914,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         if (e.from === oldKey) e.from = next;
         if (e.to === oldKey) e.to = next;
       });
+      // …and into the groups, or a frame would lose the node it just renamed
+      graph.groups.forEach((group) => {
+        group.nodes = (group.nodes || []).map((key) => (key === oldKey ? next : key));
+      });
       selected = { type: 'node', key: next };
+      selNodes.clear();
+      selNodes.add(next);
       onChange?.();
       render();
     };
@@ -1164,7 +1947,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function onKeyDown(event) {
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+    const active = document.activeElement;
+    const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(active?.tagName)
+      || Boolean(active?.isContentEditable);
+    if (typing) {
       // Ctrl+S while typing: the field is about to be replaced — hand its value to
       // the model first, so the save (and Delete) sees what is on the screen.
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -1172,10 +1958,26 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       }
       return;
     }
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    if (mod && key === 'a') { event.preventDefault(); selectAll(); return; }
+    if (mod && key === 'g') { event.preventDefault(); groupSelectionInteractive(); return; }
+    if (mod && key === 'c') { copySelection(); return; }
+    if (mod && key === 'v') { event.preventDefault(); pasteClipboard(); return; }
+    if (mod && key === 'd') { event.preventDefault(); duplicateSelection(); return; }
+    if (event.key === 'Escape') {
+      closeMenu();
+      if (selectionSize()) {
+        clearSelection();
+        paintSelection();
+        renderInspector();
+      }
+      return;
+    }
     if (event.key === 'Delete' || event.key === 'Backspace') {
-      if (selected) {
+      if (selectionSize()) {
         event.preventDefault();
-        deleteSelected();
+        deleteSelection();
       }
     }
   }
@@ -1192,6 +1994,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     else layoutGraph(target);
   };
   ensurePositions();
+  renderTemplateList();
   render();
 
   return {
@@ -1199,12 +2002,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     getGraph: () => ({
       nodes: graph.nodes.map((n) => ({ ...n, position: pos(n) })),
       edges: graph.edges.map((e) => ({ ...e })),
+      groups: graph.groups.map((g) => ({ id: g.id, name: g.name,
+                                         nodes: [...(g.nodes || [])],
+                                         collapsed: Boolean(g.collapsed) })),
     }),
     reload: (next) => {
       graph = next;
       graph.nodes = graph.nodes || [];
       graph.edges = graph.edges || [];
-      selected = null;
+      graph.groups = graph.groups || [];
+      clearSelection();
       ensurePositions(graph);
       zoomed = false;      // a new graph → fit the view again
       render();
@@ -1212,6 +2019,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     layout: autoLayout,
     addNode,
     deleteSelected,
-    destroy: () => document.removeEventListener('keydown', onKeyDown),
+    deleteSelection,
+    // The group library: `setTemplates` after saving/deleting, `insertTemplate` to paste
+    // one onto the canvas programmatically (the palette drag uses the same path).
+    setTemplates,
+    insertTemplate,
+    groupSelection: groupSelectionInteractive,
+    saveSelectionAsGroup,
+    copySelection,
+    paste: pasteClipboard,
+    selectAll,
+    getSelection: () => ({ nodes: [...selNodes], edges: [...selEdges] }),
+    destroy: () => {
+      document.removeEventListener('keydown', onKeyDown);
+      closeMenu();
+    },
   };
 }

@@ -165,10 +165,10 @@ async function triggersModal(flowId, ctx) {
 }
 
 async function editor(flowId, ctx) {
-  const [flow, agents, projects, runs, commands] = await Promise.all([
+  const [flow, agents, projects, runs, commands, groupLibrary] = await Promise.all([
     api.get(`/api/flows/${flowId}`), api.get('/api/agents'),
     api.get('/api/projects'), api.get(`/api/flow-runs?flow_id=${flowId}`),
-    api.get('/api/commands'),
+    api.get('/api/commands'), api.get('/api/node-groups'),
   ]);
   if (ctx.stale) return;
   const activeAgents = agents.filter((a) => !a.is_archived);
@@ -176,6 +176,8 @@ async function editor(flowId, ctx) {
   let graph = JSON.parse(JSON.stringify(flow.graph || { nodes: [], edges: [] }));
   graph.nodes = graph.nodes || [];
   graph.edges = graph.edges || [];
+  graph.groups = graph.groups || [];
+  let groupTemplates = groupLibrary || [];
   // The definition is the source of truth — refresh the display snapshot of every
   // node that points at a predefined command (the text may have changed since).
   graph.nodes.forEach((n) => {
@@ -224,6 +226,30 @@ async function editor(flowId, ctx) {
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: commands || [], onChange: markDirty,
+    templates: groupTemplates,
+    // The group library: saving a selection, and keeping the palette in sync with it.
+    onSaveGroup: async ({ name, nodes, edges }) => {
+      const created = await api.post('/api/node-groups', { name, description: '', nodes, edges });
+      groupTemplates = [...groupTemplates, created];
+      canvas.setTemplates(groupTemplates);
+      toast(`Group “${created.name}” saved to the library`, 'ok');
+      return created;
+    },
+    onRenameGroup: async (template, name) => {
+      const updated = await api.patch(`/api/node-groups/${template.id}`, { name });
+      const index = groupTemplates.findIndex((t) => t.id === template.id);
+      if (index >= 0) groupTemplates[index] = updated;
+      canvas.setTemplates(groupTemplates);
+      toast('Group renamed', 'ok');
+    },
+    onDeleteGroup: async (template) => {
+      if (!await confirmAction(`Delete the group “${template.name}” from the library? A flow that `
+        + 'already holds it keeps its nodes.', 'Delete')) return;
+      await api.del(`/api/node-groups/${template.id}`);
+      groupTemplates = groupTemplates.filter((t) => t.id !== template.id);
+      canvas.setTemplates(groupTemplates);
+      toast('Group removed from the library', 'ok');
+    },
   });
   const autosave = () => { if (dirty) return save({ silent: true }); return null; };
 
@@ -235,6 +261,7 @@ async function editor(flowId, ctx) {
       project_id: ctx.view.querySelector('#f-project').value || null,
       nodes: data.nodes,
       edges: data.edges,
+      groups: data.groups,
     };
   }
 

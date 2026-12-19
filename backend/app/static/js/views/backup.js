@@ -13,6 +13,7 @@ const SECTIONS = [
   ['runners', 'Machines', 'remote workers — they travel as a secret hash'],
   ['env_sets', 'Environments', 'variable sets — values optional'],
   ['flows', 'Flows', 'definitions with the whole graph'],
+  ['node_groups', 'Node groups', 'the group library — reusable pieces of a flow'],
   ['triggers', 'Triggers', 'cron / webhook rules of the flows'],
 ];
 const LABELS = Object.fromEntries(SECTIONS);

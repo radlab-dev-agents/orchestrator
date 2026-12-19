@@ -159,6 +159,24 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     </g>`;
   }).join('');
 
+  // Groups are drawn as frames around their nodes — the same picture the editor draws,
+  // so a run reads the way the flow was built. Collapsed groups open here on purpose:
+  // the point of this view is the status of every single node.
+  const groupFrames = (graph?.groups || []).filter((g) => (g.nodes || []).length).map((group) => {
+    const boxes = (group.nodes || []).map((key) => positions[key]).filter(Boolean)
+      .map((p) => ({ x: p.x, y: p.y }));
+    if (!boxes.length) return '';
+    const left = Math.min(...boxes.map((b) => b.x)) - 16;
+    const top = Math.min(...boxes.map((b) => b.y)) - 28;
+    const right = Math.max(...boxes.map((b) => b.x + NODE_W)) + 16;
+    const bottom = Math.max(...boxes.map((b) => b.y + NODE_H)) + 14;
+    const x = Math.max(2, left);
+    const y = Math.max(2, top);
+    return `<div class="fd-group" style="left:${x}px;top:${y}px;width:${right - x}px;height:${bottom - y}px">
+      <span class="fd-group-name">${esc(group.name)}</span>
+    </div>`;
+  }).join('');
+
   const RERUNNABLE = new Set(['agent', 'script', 'approval']);
   const nodeHtml = nodes.map((node) => {
     const meta = KINDS[node.kind] || KINDS.agent;
@@ -216,6 +234,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
             </defs>
             ${edgeSvg}
           </svg>
+          ${groupFrames}
           ${nodeHtml}
         </div>
       </div>

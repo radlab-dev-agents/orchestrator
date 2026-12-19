@@ -205,6 +205,121 @@ export function confirmAction(message, okLabel = 'Delete') {
   });
 }
 
+// --- context menu ------------------------------------------------------------
+// A right-click menu anywhere in the app. `items` is a list of
+//   {label, icon, hint, danger, disabled, onClick}  a clickable entry
+//   {header: 'text'}                               a caption, not clickable
+//   '-'                                            a separator
+let menuEl = null;
+let menuCleanup = null;
+
+export function openMenu(x, y, items) {
+  closeMenu();
+  const el = h('<div class="ctx-menu" role="menu"></div>');
+  items.filter(Boolean).forEach((item) => {
+    if (item === '-') {
+      el.insertAdjacentHTML('beforeend', '<div class="ctx-sep"></div>');
+      return;
+    }
+    if (item.header) {
+      el.insertAdjacentHTML('beforeend', `<div class="ctx-head">${esc(item.header)}</div>`);
+      return;
+    }
+    const btn = h(`<button type="button" class="ctx-item${item.danger ? ' danger' : ''}"
+        role="menuitem">
+      <span class="ctx-ico">${item.icon || ''}</span>
+      <span class="ctx-label">${esc(item.label)}</span>
+      ${item.hint ? `<span class="ctx-hint">${esc(item.hint)}</span>` : ''}
+    </button>`);
+    if (item.disabled) btn.disabled = true;
+    else btn.onclick = (event) => { event.preventDefault(); closeMenu(); item.onClick?.(); };
+    el.appendChild(btn);
+  });
+  document.body.appendChild(el);
+  // keep the menu inside the window — right-clicking near the edge must not clip it
+  const rect = el.getBoundingClientRect();
+  el.style.left = `${Math.max(6, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+  menuEl = el;
+
+  const onDown = (event) => { if (!el.contains(event.target)) closeMenu(); };
+  const onKey = (event) => {
+    if (event.key === 'Escape') { event.stopPropagation(); closeMenu(); }
+  };
+  const onLeave = () => closeMenu();
+  // the listener lands after this very pointerdown, so opening the menu with a right
+  // click does not immediately close it again
+  setTimeout(() => document.addEventListener('pointerdown', onDown), 0);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('resize', onLeave);
+  window.addEventListener('blur', onLeave);
+  menuCleanup = () => {
+    document.removeEventListener('pointerdown', onDown);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('resize', onLeave);
+    window.removeEventListener('blur', onLeave);
+  };
+  return el;
+}
+
+export function closeMenu() {
+  if (!menuEl) return;
+  menuCleanup?.();
+  menuCleanup = null;
+  menuEl.remove();
+  menuEl = null;
+}
+
+/** A one-field modal — a group name, an expression, a title. Resolves to the text or null. */
+export function promptText({ title, label = '', value = '', placeholder = '', hint = '',
+                             okLabel = 'Save', mono = false }) {
+  return new Promise((resolve) => {
+    let decided = false;
+    const settle = (result) => {
+      if (decided) return;
+      decided = true;
+      resolve(result);
+    };
+    modal({
+      title,
+      body: `<label class="field"><span class="lbl">${esc(label)}</span>
+        <input type="text" id="prompt-input" class="${mono ? 'mono' : ''}"
+               value="${esc(value)}" placeholder="${esc(placeholder)}">
+        ${hint ? `<span class="hint">${hint}</span>` : ''}</label>`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost', onClick: () => settle(null) },
+        {
+          label: okLabel,
+          kind: 'primary',
+          onClick: (root) => {
+            const input = root.querySelector('#prompt-input');
+            const text = input.value.trim();
+            if (!text) {
+              toast('This field cannot be empty', 'err');
+              return false;                       // keep the modal open
+            }
+            settle(text);
+          },
+        },
+      ],
+      onClose: () => settle(null),
+      onMount: (root) => {
+        const input = root.querySelector('#prompt-input');
+        if (input) {
+          input.focus();
+          input.select();
+          input.onkeydown = (event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              root.querySelector('[data-action="1"]')?.click();
+            }
+          };
+        }
+      },
+    });
+  });
+}
+
 export function jsonBlock(value) {
   if (value === null || value === undefined) return '';
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
