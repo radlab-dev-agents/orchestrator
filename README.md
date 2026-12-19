@@ -292,9 +292,10 @@ the plan it applied: `{"node": …, "rerun": [keys…]}`.
 Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
 Screenshot: `docs/screens/15-run-graph.png`.
 
-## Triggers: cron schedules and webhooks
+## Triggers: cron schedules, webhooks, and "after another flow finishes"
 
-A flow can start itself — **Flows → Triggers** on a flow card opens the trigger list:
+A flow can start itself — **Triggers** (on a flow card, and in the editor's toolbar) opens
+the trigger list:
 
 * **cron** — a standard five-field expression (`minute hour day-of-month month day-of-week`)
   with `*`, ranges `a-b`, steps `*/n` and comma lists; `7` means Sunday. When both the
@@ -307,17 +308,33 @@ A flow can start itself — **Flows → Triggers** on a flow card opens the trig
   `X-Trigger-Secret` header or as `?secret=`. The JSON body (e.g. the GitHub push payload)
   arrives under `inputs.payload`, so a node can use `{{ inputs.payload.ref }}`.
   Non-JSON bodies are accepted too — the hook still fires.
+* **after another flow** (`kind: flow_run`) — **start this flow when a run of the flow you
+  pick finishes**. You can say *any finished run*, *only when it succeeded* or *only when it
+  failed* (a cancelled run counts as failed). The easiest way in is the **Run** dialog: pick
+  *"When a run of another flow finishes…"*, choose the flow and the outcome, press START — the
+  inputs you typed travel with the trigger, so the run that starts later sees them.
+  This is a **trigger, not a lock**: the dependent flow can still be started by hand at any
+  time, and while the watched flow has nothing running, the trigger simply **waits** for its
+  next finished run — the dialog says which case you are in. When a watched flow's run ends,
+  every matching trigger starts its own run; the new run's context keeps
+  `upstream: {flow_id, flow_name, flow_run_id, status}`, and the run view shows
+  *"after a run of «…»"* with a link to that upstream run.
 
-Both kinds merge the trigger's own `inputs` with the call's inputs and start a normal flow run
+Every kind merges the trigger's own `inputs` with the call's inputs and starts a normal flow run
 (statuses, approvals, worktrees — everything the same as pressing **Run**). The run's context
-records where it came from (`trigger.source`: `cron` / `hook` / `manual`). The **Fire** button
-in the modal runs a trigger immediately (authenticated like the rest of `/api`).
+records where it came from (`trigger.source`: `cron` / `hook` / `manual` / `flow_run`). The
+**Fire** button in the modal runs a trigger immediately (authenticated like the rest of
+`/api`). Deleting the watched flow deletes the triggers that wait for it (they could never
+fire again); deleting the dependent flow deletes its own triggers. A **backup carries the chain
+too**: the export keeps `source_flow_id` / `source_outcome`, and an import remaps the watched
+flow to the local one (by id, then by name) — so a `flow_run` trigger never lands pointing at a
+flow that does not exist.
 
 Endpoints:
 
 ```
-GET|POST /api/flows/{flow_id}/triggers       list / create (webhook: secret returned ONCE)
-PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs) / remove
+GET|POST /api/flows/{flow_id}/triggers       list / create (kind: cron|webhook|flow_run)
+PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs/source) / remove
 POST /api/triggers/{id}/fire                 manual fire from the UI
 POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
 ```

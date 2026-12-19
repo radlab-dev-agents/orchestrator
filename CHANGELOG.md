@@ -23,6 +23,20 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Chaining flows: "start this flow when a run of that flow finishes"** — a third trigger
+  kind (`flow_run`) next to cron and the webhook. It watches a chosen flow (`source_flow_id`)
+  and an outcome (`any` / `succeeded` / `failed`, a cancelled run counting as failed); when a
+  run of the watched flow reaches its final state, the engine starts a run of the dependent
+  flow (`services/triggers.py: fire_flow_run_triggers`, called from `flows/engine.py:_finish`).
+  The new run keeps `upstream: {flow_id, flow_name, flow_run_id, status}` in its context and
+  the run view shows *"after a run of «…»"* plus a jump to the upstream run. The **Run** dialog
+  now asks *when* to start: right away, or after another flow's run — with a live hint whether
+  that flow is running now ("it starts the moment that run finishes") or not ("it waits for
+  the next finished run"). It is a trigger, not a lock: the dependent flow can always be started
+  by hand. A backup now carries the chain as well: the export keeps `source_flow_id` /
+  `source_outcome` and the import remaps the watched flow to the local one.
+  Also fixed `Trigger.last_flow_run_id`, which was always `null` because the id was
+  read before the flush.
 - **A Groups view — the library's own shelf** (`static/js/views/groups.js`, **Groups** in the
   left sidebar). Every saved group shows the nodes it holds (with their kinds), the node and
   edge counts and its date, and can be **renamed** or **deleted** from there — until now those
