@@ -82,7 +82,11 @@ async def update_agent(agent_id: str, body: AgentIn):
         agent = await db.get(Agent, agent_id)
         if not agent:
             raise HTTPException(404, "agent does not exist")
-        payload = body.model_dump()
+        # `exclude_unset`: PATCH sends only what the form changed. With the full
+        # model dump a client that omitted `isolate_worktree` silently reset it to
+        # the schema default (True) — an agent "switched off worktrees" started
+        # creating them again after any partial update.
+        payload = body.model_dump(exclude_unset=True)
         env_ids = payload.pop("env_set_ids", None)
         if payload.get("runner_id") and await db.get(Runner, payload["runner_id"]) is None:
             raise HTTPException(400, "the selected machine does not exist")
