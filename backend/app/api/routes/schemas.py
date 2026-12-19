@@ -129,8 +129,10 @@ class GroupTemplatePatchIn(BaseModel):
 
 
 class FlowRunIn(BaseModel):
+    """Start a flow run. `isolate` is opt-in: by default the run works in the project's
+    own tree, so a chain of runs never piles up worktrees."""
     inputs: dict = Field(default_factory=dict)
-    isolate: bool = True
+    isolate: bool = False
 
 
 class FlowRerunIn(BaseModel):
@@ -152,6 +154,7 @@ class TriggerIn(BaseModel):
     source_outcome: str = "any"             # any | succeeded | failed
     enabled: bool = True
     inputs: dict = Field(default_factory=dict)          # merged into the run
+    isolate: bool = False                   # give each fired run its own worktree?
 
 
 class TriggerUpdateIn(BaseModel):
@@ -161,6 +164,7 @@ class TriggerUpdateIn(BaseModel):
     source_outcome: str | None = None
     enabled: bool | None = None
     inputs: dict | None = None
+    isolate: bool | None = None
 
 
 class TransferImportIn(BaseModel):

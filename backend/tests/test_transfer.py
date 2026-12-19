@@ -252,7 +252,7 @@ def test_a_chain_of_flows_survives_the_move(tmp_path):
             await db.flush()
             db.add(Trigger(id="t-1", flow_id="f-2", kind="flow_run", name="after First",
                            source_flow_id="f-1", source_outcome="failed",
-                           inputs={"task": "carried"}))
+                           inputs={"task": "carried"}, isolate=True))
             await db.commit()
             document = await transfer.build_export(db)
 
@@ -277,6 +277,7 @@ def test_a_chain_of_flows_survives_the_move(tmp_path):
     assert (trigger.flow_id, trigger.source_flow_id) == (flows["Second"], flows["First"])
     assert trigger.source_outcome == "failed"
     assert trigger.inputs == {"task": "carried"}
+    assert trigger.isolate is True                  # the worktree choice travels too
 
 
 # --- secrets without values ----------------------------------------------------

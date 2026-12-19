@@ -92,7 +92,7 @@ async def create_trigger(flow_id: str, body: TriggerIn):
                       source_outcome=(body.source_outcome if body.kind == "flow_run"
                                       else "any"),
                       secret_hash=secret_hash, secret_hint=hint,
-                      enabled=body.enabled, inputs=body.inputs)
+                      enabled=body.enabled, inputs=body.inputs, isolate=body.isolate)
         db.add(row)
         _log(db, "trigger.created", "trigger", row.id,
              {"kind": body.kind, "flow": flow_id})
@@ -124,6 +124,8 @@ async def update_trigger(trigger_id: str, body: TriggerUpdateIn):
             row.enabled = body.enabled
         if body.inputs is not None:
             row.inputs = body.inputs
+        if body.isolate is not None:
+            row.isolate = body.isolate
         if body.source_flow_id is not None or body.source_outcome is not None:
             if row.kind != "flow_run":
                 raise HTTPException(400, "only a flow_run trigger watches another flow")

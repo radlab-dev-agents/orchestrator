@@ -181,7 +181,7 @@ async def _export_node_groups(db: AsyncSession) -> list[dict]:
 async def _export_triggers(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Trigger).order_by(Trigger.created_at))).scalars().all()
     return [_rows(item, "id", "flow_id", "kind", "name", "schedule",
-                  "source_flow_id", "source_outcome",
+                  "source_flow_id", "source_outcome", "isolate",
                   "secret_hash", "secret_hint", "enabled", "inputs") for item in rows]
 
 
@@ -588,6 +588,7 @@ async def _import_triggers(db, item, on_match, id_map):
             "secret_hash": _text(item, "secret_hash"),
             "secret_hint": _text(item, "secret_hint"),
             "enabled": bool(item.get("enabled", True)),
+            "isolate": bool(item.get("isolate", False)),
             "inputs": item.get("inputs") or {}}
     row = await _find(db, Trigger, item)
     if row is not None:

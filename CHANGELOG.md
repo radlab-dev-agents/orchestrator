@@ -9,6 +9,21 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Changed
+
+- **Isolation is opt-in for flows — no worktree unless you ask.** The **Run** dialog no longer
+  pre-ticks *Isolate the whole run in a git worktree* and no longer pre-fills the **Inputs**
+  box with a sample task: both start empty, as the run is expected to. Behind it the defaults
+  moved with it — `FlowRunIn.isolate` is `false` (`api/routes/schemas.py`), the engine only
+  creates a worktree when `context.isolate` says so (`flows/engine.py`), and a run started by
+  a trigger takes the trigger's own `isolate` column (**off** by default,
+  `services/triggers.py: fire`). Rationale: a chain of runs — *this flow after that one* — or a
+  cron schedule used to leave one `git worktree` behind per firing. The switches stay: one
+  checkbox per run in the dialog, one per trigger in the Triggers modal (`isolate` in
+  `TriggerIn`/`TriggerUpdateIn`, a `worktree` chip in the list), and the choice travels in a
+  backup (export/import in `services/transfer.py`). Existing triggers are migrated to
+  `isolate = false` — tick the box where you want the old behaviour.
+
 ### Fixed
 
 - **A note no longer breaks the flow.** A note is a sticky note: it is never executed, so an

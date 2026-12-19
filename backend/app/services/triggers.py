@@ -178,7 +178,8 @@ async def fire(trigger_id: str, inputs: dict | None = None,
             raise ValueError("the flow of this trigger no longer exists")
         merged = {**(trigger.inputs or {}), **(inputs or {})}
         run = FlowRun(flow_id=flow.id, project_id=flow.project_id, status="pending",
-                      inputs=merged, context={**(context or {}), "isolate": True,
+                      inputs=merged, context={**(context or {}),
+                                              "isolate": bool(trigger.isolate),
                                               "trigger": {"id": trigger.id,
                                                           "kind": trigger.kind,
                                                           "source": source}},

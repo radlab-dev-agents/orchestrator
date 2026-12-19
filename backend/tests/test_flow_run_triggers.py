@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.api.routes import triggers as triggers_mod
-from app.api.routes.schemas import TriggerIn
+from app.api.routes.schemas import FlowRunIn, TriggerIn
 from app.db import Base
 from app.flows import engine as engine_mod
 from app.models import Flow, FlowRun, NodeRun, Trigger
@@ -176,6 +176,42 @@ def test_nothing_happens_while_the_watched_flow_has_no_finished_run(db):
 
 
 # --------------------------------------------------------------------------- #
+#  A chained run does not get a worktree unless the trigger asks for one
+# --------------------------------------------------------------------------- #
+def test_a_chained_run_shares_the_project_tree_by_default(db):
+    """A chain of runs must not leave a worktree behind per hop."""
+    factory, _launched = db
+    first, second, _ = _seed_two_flows(factory)
+
+    asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1"))
+
+    runs = _runs_of(factory, second)
+    assert [run.context["isolate"] for run in runs] == [False]
+
+
+def test_a_trigger_can_still_ask_for_a_worktree(db):
+    factory, _launched = db
+    first, second, trigger_id = _seed_two_flows(factory)
+
+    async def switch_on():
+        async with factory() as session:
+            row = await session.get(Trigger, trigger_id)
+            row.isolate = True
+            await session.commit()
+
+    asyncio.run(switch_on())
+    asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1"))
+
+    assert [run.context["isolate"] for run in _runs_of(factory, second)] == [True]
+
+
+def test_a_manual_run_is_not_isolated_unless_asked():
+    """The Run dialog sends nothing special any more — the default is the shared tree."""
+    assert FlowRunIn().isolate is False
+    assert FlowRunIn(isolate=True).isolate is True
+
+
+# --------------------------------------------------------------------------- #
 #  The engine calls it when a run really finishes
 # --------------------------------------------------------------------------- #
 def test_the_engine_starts_dependents_when_a_run_finishes(db):
@@ -281,6 +317,20 @@ def test_the_list_names_the_watched_flow(db):
     listed = {t["id"]: t for t in asyncio.run(triggers_mod.list_triggers(second))}
     assert listed[created["id"]]["source_flow_name"] == "First"
     assert listed[created["id"]]["source_outcome"] == "failed"
+
+
+def test_the_worktree_switch_travels_with_the_trigger(db):
+    factory, _ = db
+    first, second, _ = _seed_two_flows(factory)
+
+    plain = asyncio.run(triggers_mod.create_trigger(
+        second, TriggerIn(kind="flow_run", source_flow_id=first)))
+    assert plain["isolate"] is False               # off unless asked for
+
+    opted_in = asyncio.run(triggers_mod.create_trigger(
+        second, TriggerIn(kind="flow_run", name="with worktree", source_flow_id=first,
+                          isolate=True)))
+    assert opted_in["isolate"] is True
 
 
 def test_a_cron_trigger_keeps_its_shape(db):

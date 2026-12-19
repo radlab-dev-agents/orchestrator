@@ -98,6 +98,7 @@ async function triggersModal(flowId, ctx) {
       <b>${esc(t.name || t.id.slice(0, 8))}</b>
       <span class="muted tiny">${describeTrigger(t)}</span>
       ${t.enabled ? '<span class="chip">on</span>' : '<span class="chip muted">off</span>'}
+      ${t.isolate ? '<span class="chip">worktree</span>' : ''}
       <span class="muted tiny right">${t.last_fired_at ? 'fired ' + fmtTime(t.last_fired_at) : 'never fired'}</span>
       <button class="btn small" data-fire="${t.id}">Fire</button>
       <button class="btn small" data-toggle="${t.id}" data-on="${t.enabled}">${t.enabled ? 'Disable' : 'Enable'}</button>
@@ -139,6 +140,10 @@ async function triggersModal(flowId, ctx) {
         <input id="trig-sched" placeholder="cron: */30 * * * *  (min hour dom mon dow)"
                style="flex:2;min-width:200px">
       </div>
+      <label class="field" style="display:flex;gap:9px;align-items:center;margin-top:8px">
+        <input type="checkbox" id="trig-isolate" style="width:auto">
+        <span>Every run this trigger starts gets its own git worktree
+          <span class="muted tiny">(off by default)</span></span></label>
       <p class="muted tiny" id="trig-hint" style="margin-top:6px"></p>`,
     actions: [
       { label: 'Add', kind: 'primary', onClick: async (overlay) => {
@@ -149,6 +154,7 @@ async function triggersModal(flowId, ctx) {
           schedule: overlay.querySelector('#trig-sched').value.trim(),
           source_flow_id: kind === 'flow_run' ? overlay.querySelector('#trig-src').value : null,
           source_outcome: overlay.querySelector('#trig-outcome').value,
+          isolate: overlay.querySelector('#trig-isolate').checked,
         };
         try {
           const created = await api.post(`/api/flows/${flowId}/triggers`, body);
@@ -407,10 +413,11 @@ async function editor(flowId, ctx) {
     modal({
       title: 'Run flow',
       body: `<label class="field"><span class="lbl">Inputs (JSON) — available in templates as {{ inputs.… }}</span>
-          <textarea id="r-inputs" style="min-height:110px">{"task": "Briefly describe how this repository works"}</textarea></label>
+          <textarea id="r-inputs" style="min-height:110px" placeholder=""></textarea></label>
         <label class="field" style="display:flex;gap:9px;align-items:center">
-          <input type="checkbox" id="r-isolate" checked style="width:auto">
-          <span>Isolate the whole run in a git worktree</span></label>
+          <input type="checkbox" id="r-isolate" style="width:auto">
+          <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
+            default — a chain of runs then never piles up worktrees)</span></span></label>
         <div class="field">
           <span class="lbl">When should this flow start?</span>
           <select id="r-when">
@@ -452,6 +459,7 @@ async function editor(flowId, ctx) {
                 kind: 'flow_run', name: `after ${allFlows.find((f) => f.id === sourceId)?.name || ''}`,
                 inputs, source_flow_id: sourceId,
                 source_outcome: overlay.querySelector('#r-outcome').value,
+                isolate: overlay.querySelector('#r-isolate').checked,
               });
               toast(`Saved — this flow starts when a run of “${trigger.source_flow_name}” finishes`);
               return;
@@ -468,7 +476,6 @@ async function editor(flowId, ctx) {
         const afterEl = overlay.querySelector('#r-after');
         const srcEl = overlay.querySelector('#r-src');
         const hint = overlay.querySelector('#r-after-hint');
-        const isolateRow = overlay.querySelector('#r-isolate').closest('label');
         // Does the watched flow have something running right now? That is what decides
         // between "it will start the moment this finishes" and "it waits for the next run".
         const explain = async () => {
@@ -492,7 +499,6 @@ async function editor(flowId, ctx) {
         whenEl.onchange = () => {
           const after = whenEl.value === 'after';
           afterEl.style.display = after ? '' : 'none';
-          isolateRow.style.display = after ? 'none' : '';   // a saved trigger runs later
           if (after) explain();
         };
         srcEl.onchange = explain;

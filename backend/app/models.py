@@ -380,6 +380,9 @@ class Trigger(Base, TimestampMixin):
     secret_hint: Mapped[str] = mapped_column(sa.String(12), default="")
     enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)
     inputs: Mapped[dict] = mapped_column(JSONType, default=dict)      # merged into the run
+    # Should a run started by this trigger get its own git worktree? Off by default:
+    # a recurring trigger would otherwise leave one worktree behind per firing.
+    isolate: Mapped[bool] = mapped_column(sa.Boolean, default=False)
     last_fired_at: Mapped[datetime | None] = mapped_column(
         sa.DateTime(timezone=True), nullable=True)
     last_flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)

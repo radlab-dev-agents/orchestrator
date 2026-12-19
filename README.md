@@ -29,12 +29,14 @@ the agents do.
   projects, env sets, flows, triggers — sections pickable, counts shown) and import it back
   into this or another instance: entities match by id, then by name, every reference is
   remapped, nothing duplicates. Tab **Backup**.
-- **Work isolation** — by default every run happens in its own `git worktree`, so agents do
+- **Work isolation** — a chat turn works in its own `git worktree` by default, so agents do
   not destroy each other's work; at the end you see a diff to review and **merge the branch
   into the repository** with one button (`git merge --no-ff`). The switch is real in both
   directions: turn it off on the agent (or per chat — the **worktree / shared directory**
   button in the chat header) and the agent works directly in the project directory, on the
-  branch you have checked out.
+  branch you have checked out. A **flow run** is the other way round — **opt-in**: the Run
+  dialog keeps *Isolate the whole run in a git worktree* unchecked, because a chain of runs
+  would otherwise leave one worktree behind per hop.
 - **Per-tool approvals** — Claude Code asks you to approve a specific call
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
   goes back to the CLI through the MCP bridge. You can also "remember for this session".
@@ -278,6 +280,14 @@ The order comes from the graph — a node always comes after everything it depen
 (`flows/order.py`, `execution_order`), so a canvas where `code` was drawn before `plan`
 still lists `plan` first.
 
+**Run** — the button on a flow card and in the editor's toolbar — opens a dialog with two
+honest defaults: **Inputs** is an empty box (type `{"task": "…"}` only when your nodes use
+`{{ inputs.… }}`), and **Isolate the whole run in a git worktree** is **unchecked**, so the
+run works in the project's own directory. That is what makes chains cheap: a flow started
+*after another flow* or by a cron trigger does not create a worktree per firing. Isolation is
+still one click away — per run in this dialog, and per trigger in the **Triggers** modal
+(`isolate`, off by default; `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+
 **Run again from a node** — every executable node (agent, script, approval) has a
 *rerun from here* button, on the graph (hover the node) and in its timeline entry. That
 node **and everything that depends on it** is reset to `pending` and runs a second time;
@@ -321,7 +331,10 @@ the trigger list:
   *"after a run of «…»"* with a link to that upstream run.
 
 Every kind merges the trigger's own `inputs` with the call's inputs and starts a normal flow run
-(statuses, approvals, worktrees — everything the same as pressing **Run**). The run's context
+(statuses, approvals — everything the same as pressing **Run**). Each trigger also has its own
+**worktree** switch (`isolate`, **off** by default): switched off, the runs it starts work in
+the project's directory; switched on, every fired run gets its own worktree (the list then
+shows a `worktree` chip). The run's context
 records where it came from (`trigger.source`: `cron` / `hook` / `manual` / `flow_run`). The
 **Fire** button in the modal runs a trigger immediately (authenticated like the rest of
 `/api`). Deleting the watched flow deletes the triggers that wait for it (they could never
@@ -562,8 +575,8 @@ POST /api/transfer/import   {"document": …, "only": [...], "on_match": "update
   (the UI asks for it in Settings). Without a token the application is open to the whole
   network — if you expose it beyond localhost, **always** set a token or an authenticating
   reverse proxy.
-- Every run happens in an isolated worktree; you see the diff before the merge. A directory
-  outside the configured paths is never run.
+- Every chat turn happens in an isolated worktree (a flow run only when you tick the box);
+  you see the diff before the merge. A directory outside the configured paths is never run.
 - All decisions (creating an agent, starting a flow, approving a gate) land in `audit_log`.
 
 ## Switching to PostgreSQL

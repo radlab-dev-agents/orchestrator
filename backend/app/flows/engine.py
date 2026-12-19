@@ -158,7 +158,7 @@ class FlowSupervisor:
             ctx = dict(flow_run.context or {})
             if not ctx.get("worktree_path") and flow_run.project_id:
                 project = await s.get(Project, flow_run.project_id)
-                isolate = bool(ctx.get("isolate", True))
+                isolate = bool(ctx.get("isolate", False))
                 if project and isolate and await worktrees.is_git_repo(project.root_path):
                     try:
                         wt = await worktrees.create_worktree(
