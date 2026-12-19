@@ -29,6 +29,7 @@ const ICONS = {
   play: '<polygon points="6 4 20 12 6 20 6 4"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   skip: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/>',
+  rerun: '<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
 };
 
 export function icon(name, size = 15, cls = '') {
