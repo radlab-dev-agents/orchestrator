@@ -24,6 +24,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   backup (export/import in `services/transfer.py`). Existing triggers are migrated to
   `isolate = false` — tick the box where you want the old behaviour.
 
+- **The last of the Polish — the code and the interface speak English.** Comments and
+  docstrings across the backend, the engines and the worker, the log lines (`"komenda …"` →
+  `"command …"`), the error messages (`"nieznany silnik"` → `"unknown engine"`, `"cykl"` →
+  `"cycle"`) and the strings the UI still showed in Polish — labels and toasts (**Silnik** →
+  **Engine**, **Edytor** → **Edit**, **zatwierdzone** → **approved**, **Skopiowane** →
+  **Copied**) — are in English now. Two of them reach beyond the pixel: the section headings
+  `compose_prompt` prepends to a prompt changed with them (`# Rola i zasady` →
+  `# Role and rules`, `# Kontekst dodatkowy` → `# Additional context`, `engines/base.py`),
+  and the tool card a timeline files an orphan result under is called **result** instead of
+  *wynik* (`turn-flow.js`, `views/chat.js`). The agent's prompt lands in the node's **Prompt**
+  field — the flow docs called it *Polecenie* — and the cycle tests look for the path separator
+  instead of the word "cykl".
+
 ### Fixed
 
 - **Ctrl+C actually stops the server now.** The cron scheduler's sleep between ticks
@@ -324,7 +337,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 - **Flow — the agent's prompt lands in the node** — picking an agent in a flow node (drag
   from the palette, or the *Agent* select in the inspector) copies the prompt from the agent's
-  definition (`system_prompt`, falling back to `skill_prompt`) into **Polecenie**. A text the
+  definition (`system_prompt`, falling back to `skill_prompt`) into **Prompt**. A text the
   user wrote themselves is kept — only an empty one, the default task text, or the previous
   agent's prompt is replaced (a toast says so). Since the role would otherwise be sent twice,
   `compose_prompt` skips a section the task text already carries
