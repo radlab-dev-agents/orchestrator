@@ -242,6 +242,43 @@ def test_skip_leaves_existing_entities_untouched(tmp_path):
     assert after["agent"][2] == "Builder XL"                # the file wins now
 
 
+def test_a_chain_of_flows_survives_the_move(tmp_path):
+    """A `flow_run` trigger names TWO flows — both have to be remapped on import."""
+    async def scenario():
+        src_engine, src = await _make_db(tmp_path / "src_chain.sqlite3")
+        async with src() as db:
+            db.add_all([Flow(id="f-1", name="First", graph={"nodes": [], "edges": []}),
+                        Flow(id="f-2", name="Second", graph={"nodes": [], "edges": []})])
+            await db.flush()
+            db.add(Trigger(id="t-1", flow_id="f-2", kind="flow_run", name="after First",
+                           source_flow_id="f-1", source_outcome="failed",
+                           inputs={"task": "carried"}))
+            await db.commit()
+            document = await transfer.build_export(db)
+
+        dst_engine, dst = await _make_db(tmp_path / "dst_chain.sqlite3")
+        async with dst() as db:
+            # the same flows by name, with other ids
+            db.add_all([Flow(id="f-9", name="First", graph={"nodes": [], "edges": []}),
+                        Flow(id="f-8", name="Second", graph={"nodes": [], "edges": []})])
+            await db.commit()
+            report = await transfer.apply_import(db, document)
+            await db.commit()
+            trigger = (await db.execute(sa.select(Trigger))).scalars().first()
+            flows = {f.name: f.id for f in (await db.execute(sa.select(Flow))).scalars().all()}
+            section = report["sections"]["triggers"]
+        await src_engine.dispose()
+        await dst_engine.dispose()
+        return trigger, flows, section
+
+    trigger, flows, section = _run(scenario)
+    assert section["failed"] == 0, section
+    # the dependent flow AND the watched one land on the local rows
+    assert (trigger.flow_id, trigger.source_flow_id) == (flows["Second"], flows["First"])
+    assert trigger.source_outcome == "failed"
+    assert trigger.inputs == {"task": "carried"}
+
+
 # --- secrets without values ----------------------------------------------------
 def test_export_without_secrets(tmp_path):
     async def scenario():
