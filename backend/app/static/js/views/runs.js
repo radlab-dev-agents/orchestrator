@@ -22,12 +22,25 @@ export async function runsView(args, ctx) {
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
-          <td class="tiny">${run.error ? '<span class="badge err">error</span>' : ''}</td>
+          <td class="tiny" style="text-align:right;white-space:nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
         </tr>`).join('')}</tbody>
     </table>` : emptyState('No runs yet', 'Run a flow from the editor to see the history node by node.');
 
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
     row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);
+  });
+  ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
+    btn.onclick = async (event) => {
+      event.stopPropagation();                     // delete, not navigate
+      if (!await confirmAction('Delete this run? Its node runs, turns and chat sessions will be removed.', 'Delete')) return;
+      try {
+        await api.del(`/api/flow-runs/${btn.dataset.del}`);
+        toast('Run deleted', 'ok');
+        runsView([], ctx);
+      } catch (err) {
+        toast(err.message || 'Delete failed', 'err');
+      }
+    };
   });
   const refreshBtn = document.getElementById('refresh');
   if (refreshBtn) refreshBtn.onclick = () => runsView([], ctx);
@@ -49,7 +62,8 @@ async function detail(runId, ctx) {
 
     ctx.setChrome(`Run · ${flow?.name || ''}`,
       `<button class="btn" id="back">← list</button>
-       ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}`);
+       ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}
+       <button class="btn danger" id="delete-run">Delete</button>`);
 
     ctx.view.innerHTML = `
       <div class="card" style="margin-bottom:14px">
@@ -170,6 +184,19 @@ async function detail(runId, ctx) {
       await api.post(`/api/flow-runs/${runId}/cancel`);
       toast('Flow stopped');
       load();
+    };
+    const deleteBtn = document.getElementById('delete-run');
+    if (deleteBtn) deleteBtn.onclick = async () => {
+      if (!await confirmAction('Delete this run? Its node runs, turns and chat sessions will be removed.', 'Delete')) return;
+      try {
+        await api.del(`/api/flow-runs/${runId}`);
+        socket?.close();
+        socket = null;
+        toast('Run deleted', 'ok');
+        ctx.navigate('#/runs');
+      } catch (err) {
+        toast(err.message || 'Delete failed', 'err');
+      }
     };
     const diffBtn = document.getElementById('diff-btn');
     if (diffBtn) diffBtn.onclick = async () => {

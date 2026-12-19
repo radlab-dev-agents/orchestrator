@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from ...db import session_scope
 from ...flows.engine import supervisor
 from ...flows.templates import build_context, referenced_nodes, render
-from ...models import Agent, CommandDef, Flow, FlowRun, NodeRun, Turn, utcnow
+from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
@@ -222,6 +222,46 @@ async def get_flow_run(flow_run_id: str):
         flow = await db.get(Flow, flow_run.flow_id)
         return {"flow_run": _rows(flow_run), "node_runs": [_rows(n) for n in nodes],
                 "flow": _rows(flow) if flow else None}
+
+
+@router.delete("/flow-runs/{flow_run_id}")
+async def delete_flow_run(flow_run_id: str):
+    """Delete a run with everything it produced: node runs, the chat sessions the engine
+    created for the agent nodes, and their turns/events (FK cascades carry those along;
+    turns that belong to the run but have no session are collected by `node_run_id`)."""
+    async with session_scope() as db:
+        flow_run = await db.get(FlowRun, flow_run_id)
+        if not flow_run:
+            raise HTTPException(404, "run does not exist")
+        node_runs = (await db.execute(sa.select(NodeRun)
+                                      .where(NodeRun.flow_run_id == flow_run_id))).scalars().all()
+        node_ids = [n.id for n in node_runs]
+        session_ids = sorted({n.session_id for n in node_runs if n.session_id})
+        running = (await db.execute(sa.select(Turn).join(
+            NodeRun, NodeRun.turn_id == Turn.id).where(
+            NodeRun.flow_run_id == flow_run_id,
+            Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
+        active_ids = [t.id for t in running]
+    for turn_id in active_ids:                    # stop the engines before deleting underneath them
+        with contextlib.suppress(Exception):
+            await runner.request_cancel(turn_id)
+    async with session_scope() as db:
+        for session_id in session_ids:
+            session = await db.get(ChatSession, session_id)
+            if session:
+                await db.delete(session)
+        if node_ids:
+            orphans = (await db.execute(sa.select(Turn)
+                                        .where(Turn.node_run_id.in_(node_ids)))).scalars().all()
+            for turn in orphans:
+                await db.delete(turn)
+        run = await db.get(FlowRun, flow_run_id)
+        if run:
+            await db.delete(run)
+            _log(db, "flow_run.deleted", "flow_run", flow_run_id,
+                 {"nodes": len(node_ids), "sessions": len(session_ids)})
+    await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.deleted"})
+    return {"ok": True}
 
 
 @router.get("/flow-runs/{flow_run_id}/diff")
