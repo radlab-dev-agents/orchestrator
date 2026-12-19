@@ -109,6 +109,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Flow editor — pan, wheel zoom, four-sided ports, `on_success` by default, Ctrl+S
+  keeps the caret** — the canvas behaves like the other node editors: dragging the
+  background pans the diagram (grab/grabbing cursor, a plain click still clears the
+  selection), and the wheel zooms without a modifier, anchored at the cursor. Every node
+  now carries a connection dot on **each of its four sides**: a link can start from any
+  port and land on any side (dropped on a node body, the nearest side is picked), the
+  edge stores `from_port`/`to_port` (kept by `PATCH /api/flows/{id}`, drawn by the editor
+  and by the read-only run diagram; edges saved before ports fall back to the side the
+  layout direction implies), and the curve leaves each end through its side's normal.
+  A new connection defaults to **`on_success`** instead of `always`. **Ctrl+S** no longer
+  drops the focus while typing in an inspector field — the field's value is still
+  committed before the save, and the caret goes back where it was.
+
 - **Flow editor — the description as a full-row textarea** — the flow description moves out
   of the cramped meta row into a multi-line textarea spanning the whole row (a placeholder
   invites a short summary of what the flow does), and typing into the **name** or the

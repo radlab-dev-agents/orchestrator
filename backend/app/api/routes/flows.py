@@ -60,8 +60,14 @@ def _graph(nodes: list[dict], edges: list[dict]) -> dict:
         src = edge.get("from") or edge.get("source")
         dst = edge.get("to") or edge.get("target")
         if src in keys and dst in keys and src != dst:
-            clean_edges.append({"from": src, "to": dst,
-                                "condition": (edge.get("condition") or "always").strip()})
+            clean = {"from": src, "to": dst,
+                     "condition": (edge.get("condition") or "always").strip()}
+            # The canvas side each end connects to — pure geometry, kept so the
+            # editor and the run preview draw the edge the way it was drawn.
+            for field in ("from_port", "to_port"):
+                if edge.get(field) in ("top", "right", "bottom", "left"):
+                    clean[field] = edge[field]
+            clean_edges.append(clean)
     return {"nodes": clean_nodes, "edges": clean_edges}
 
 

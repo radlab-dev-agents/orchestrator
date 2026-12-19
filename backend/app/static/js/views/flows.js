@@ -354,16 +354,31 @@ async function editor(flowId, ctx) {
 
   // Ctrl+S saves the whole flow — whatever is being edited right now: the name, the
   // description or the project select (capture phase: before the canvas commits its
-  // own inspector fields), and the node the user is typing into.
+  // own inspector fields), and the node the user is typing into. Committing the field
+  // re-renders the inspector, which replaces the focused input — so the caret's spot
+  // is remembered and restored right after, and the canvas' own (bubble-phase)
+  // Ctrl+S handler is skipped to avoid a second commit.
   const onCtrlS = (event) => {
     if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) return;
     event.preventDefault();
+    event.stopPropagation();
     const active = document.activeElement;
-    if (active instanceof HTMLSelectElement) active.blur();
-    else if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+    let caret = null;
+    if (active instanceof HTMLSelectElement) {
+      active.blur();
+    } else if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+      caret = { id: active.id, start: active.selectionStart, end: active.selectionEnd };
       active.dispatchEvent(new Event('change'));
     }
-    save();
+    const refocus = () => {
+      if (!caret?.id) return;
+      const el = ctx.view.querySelector(`#${CSS.escape(caret.id)}`);
+      if (!el || el === document.activeElement) return;
+      el.focus();
+      try { el.setSelectionRange(caret.start, caret.end); } catch { /* no caret in this type */ }
+    };
+    refocus();
+    save().finally(refocus);
   };
   document.addEventListener('keydown', onCtrlS, true);
 

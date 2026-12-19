@@ -86,25 +86,25 @@ function layeredLayout(nodes, edges, direction) {
   return positions;
 }
 
-function outPort(point, direction) {
-  return direction === 'tb'
-    ? { x: point.x + NODE_W / 2, y: point.y + NODE_H }
-    : { x: point.x + NODE_W, y: point.y + NODE_H / 2 };
-}
+// Edges may store the canvas side each end connects to (the editor's ports); an
+// edge saved before ports existed falls back to the side the direction implies.
+const SIDE_VEC = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
 
-function inPort(point, direction) {
-  return direction === 'tb'
-    ? { x: point.x + NODE_W / 2, y: point.y }
-    : { x: point.x, y: point.y + NODE_H / 2 };
-}
-
-function pathBetween(a, b, direction) {
-  if (direction === 'tb') {
-    const dy = Math.max(36, Math.abs(b.y - a.y) * 0.45);
-    return `M ${a.x} ${a.y} C ${a.x} ${a.y + dy}, ${b.x} ${b.y - dy}, ${b.x} ${b.y}`;
+function sidePoint(point, side) {
+  switch (side) {
+    case 'top': return { x: point.x + NODE_W / 2, y: point.y };
+    case 'bottom': return { x: point.x + NODE_W / 2, y: point.y + NODE_H };
+    case 'left': return { x: point.x, y: point.y + NODE_H / 2 };
+    default: return { x: point.x + NODE_W, y: point.y + NODE_H / 2 };
   }
-  const dx = Math.max(44, Math.abs(b.x - a.x) * 0.45);
-  return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
+}
+
+/** A cubic curve that leaves `a` through its side and enters `b` through its own. */
+function pathBetween(a, sideA, b, sideB) {
+  const [ax, ay] = SIDE_VEC[sideA] || SIDE_VEC.right;
+  const [bx, by] = SIDE_VEC[sideB] || SIDE_VEC.left;
+  const k = Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) * 0.4);
+  return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
 }
 
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick }) {
@@ -135,9 +135,11 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const from = positions[edge.from];
     const to = positions[edge.to];
     if (!from || !to) return '';
-    const a = outPort(from, dir);
-    const b = inPort(to, dir);
-    const d = pathBetween(a, b, dir);
+    const sideA = SIDE_VEC[edge.from_port] ? edge.from_port : (dir === 'tb' ? 'bottom' : 'right');
+    const sideB = SIDE_VEC[edge.to_port] ? edge.to_port : (dir === 'tb' ? 'top' : 'left');
+    const a = sidePoint(from, sideA);
+    const b = sidePoint(to, sideB);
+    const d = pathBetween(a, sideA, b, sideB);
     const fromRun = runsByKey[edge.from];
     const toRun = runsByKey[edge.to];
     // "done" = source already succeeded; "active" = signal is currently flowing into a running target.

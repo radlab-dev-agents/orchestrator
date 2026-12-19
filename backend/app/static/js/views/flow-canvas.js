@@ -104,8 +104,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <div><span class="fc-badge">Σ all</span> waits for every input</div>
         <div><span class="fc-badge">Σ any</span> starts on the first one</div>
         <div class="tiny faint" style="margin-top:8px">
-          Drag from the dot on the right edge of a node to connect.
-          Click an edge to change its condition.
+          Drag from a dot on any side of a node to connect — the arrow
+          marks the flow direction. Click an edge to change its condition.
+          Scroll zooms; dragging the background pans.
         </div>
       </div>
     </aside>
@@ -182,25 +183,41 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return readPosition(node);
   }
 
-  function outPort(node) {
-    const p = pos(node);
-    if (direction === 'tb') return { x: p.x + NODE_W / 2, y: p.y + NODE_H };
-    return { x: p.x + NODE_W, y: p.y + NODE_H / 2 };
+  // Every node carries a port on each of its four sides; an edge stores the side it
+  // leaves from (`from_port`) and the one it enters (`to_port`). An edge saved before
+  // ports existed falls back to the side the current layout direction implies.
+  const SIDE_VEC = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
+  const SIDES = Object.keys(SIDE_VEC);
+
+  function defaultSide(isSource) {
+    return direction === 'tb' ? (isSource ? 'bottom' : 'top') : (isSource ? 'right' : 'left');
   }
 
-  function inPort(node) {
+  function portPoint(node, side) {
     const p = pos(node);
-    if (direction === 'tb') return { x: p.x + NODE_W / 2, y: p.y };
-    return { x: p.x, y: p.y + NODE_H / 2 };
-  }
-
-  function pathBetween(a, b) {
-    if (direction === 'tb') {
-      const dy = Math.max(36, Math.abs(b.y - a.y) * 0.45);
-      return `M ${a.x} ${a.y} C ${a.x} ${a.y + dy}, ${b.x} ${b.y - dy}, ${b.x} ${b.y}`;
+    switch (side) {
+      case 'top': return { x: p.x + NODE_W / 2, y: p.y };
+      case 'bottom': return { x: p.x + NODE_W / 2, y: p.y + NODE_H };
+      case 'left': return { x: p.x, y: p.y + NODE_H / 2 };
+      default: return { x: p.x + NODE_W, y: p.y + NODE_H / 2 };
     }
-    const dx = Math.max(44, Math.abs(b.x - a.x) * 0.45);
-    return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
+  }
+
+  /** The side of a node the point faces — used when a link is dropped on the body. */
+  function facingSide(node, point) {
+    const p = pos(node);
+    const dx = point.x - (p.x + NODE_W / 2);
+    const dy = point.y - (p.y + NODE_H / 2);
+    if (Math.abs(dx) / NODE_W > Math.abs(dy) / NODE_H) return dx >= 0 ? 'right' : 'left';
+    return dy >= 0 ? 'bottom' : 'top';
+  }
+
+  /** A cubic curve that leaves `a` through its side and enters `b` through its own. */
+  function pathBetween(a, sideA, b, sideB) {
+    const [ax, ay] = SIDE_VEC[sideA] || SIDE_VEC.right;
+    const [bx, by] = SIDE_VEC[sideB] || SIDE_VEC.left;
+    const k = Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) * 0.4);
+    return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
   }
 
   function levels() {
@@ -241,14 +258,17 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const from = byKey[edge.from];
       const to = byKey[edge.to];
       if (!from || !to) return '';
-      const a = outPort(from);
-      const b = inPort(to);
+      const sideA = SIDE_VEC[edge.from_port] ? edge.from_port : defaultSide(true);
+      const sideB = SIDE_VEC[edge.to_port] ? edge.to_port : defaultSide(false);
+      const a = portPoint(from, sideA);
+      const b = portPoint(to, sideB);
+      const d = pathBetween(a, sideA, b, sideB);
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const isSel = selected?.type === 'edge' && selected.index === index;
       const label = edge.condition && edge.condition !== 'always' ? edge.condition : '';
       return `<g class="fc-edge ${isSel ? 'sel' : ''}" data-edge="${index}">
-        <path d="${pathBetween(a, b)}" class="fc-edge-hit"/>
-        <path d="${pathBetween(a, b)}" class="fc-edge-line" marker-end="url(#fc-arrow)"/>
+        <path d="${d}" class="fc-edge-hit"/>
+        <path d="${d}" class="fc-edge-line" marker-end="url(#fc-arrow)"/>
         ${label ? `<text x="${mid.x}" y="${mid.y - 6}" text-anchor="middle" class="fc-edge-label">${
           esc(label.length > 34 ? `${label.slice(0, 34)}…` : label)}</text>` : ''}
       </g>`;
@@ -288,8 +308,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       </div>
       <div class="fc-node-sub">${esc(subtitle.length > 30 ? `${subtitle.slice(0, 30)}…` : subtitle)}${remoteDot}</div>
       <div class="fc-node-key mono">${esc(node.key)}</div>
-      <div class="fc-port in" data-port="in" data-key="${node.key}" title="Input"></div>
-      <div class="fc-port out" data-port="out" data-key="${node.key}" title="Drag to connect"></div>
+      ${SIDES.map((side) => `<div class="fc-port" data-port="${side}" data-key="${node.key}"
+        title="Drag to connect"></div>`).join('')}
     </div>`;
   }
 
@@ -318,7 +338,6 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     host.querySelector('#fc-edges').setAttribute('width', maxX);
     host.querySelector('#fc-edges').setAttribute('height', maxY);
 
-    canvas.classList.toggle('tb', direction === 'tb');
     drawEdges();
     bindNodes();
     renderInspector();
@@ -331,13 +350,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const key = el.dataset.key;
       const node = graph.nodes.find((n) => n.key === key);
       el.addEventListener('pointerdown', (event) => startDrag(event, node, el));
-      el.querySelector('[data-port="out"]').addEventListener('pointerdown', (event) => {
-        event.stopPropagation();
-        startLinking(event, node);
-      });
-      el.querySelector('[data-port="in"]').addEventListener('pointerup', (event) => {
-        event.stopPropagation();
-        completeLinking(node);
+      // Only pointerdown lives on the port — the release is resolved by the window
+      // listener of `startLinking`, which finds the port under the cursor itself.
+      el.querySelectorAll('.fc-port').forEach((port) => {
+        port.addEventListener('pointerdown', (event) => {
+          event.stopPropagation();
+          startLinking(event, node, port.dataset.port);
+        });
       });
     });
   }
@@ -381,33 +400,59 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     el.addEventListener('pointercancel', onUp);
   }
 
-  function startLinking(event, node) {
+  function startLinking(event, node, fromSide) {
     if (event.button !== 0) return;
-    const a = outPort(node);
-    linking = { from: node.key, node };
+    const side = SIDE_VEC[fromSide] ? fromSide : defaultSide(true);
+    const a = portPoint(node, side);
+    linking = { from: node.key, node, fromSide: side };
     tempPath.style.display = 'block';
-    tempPath.setAttribute('d', pathBetween(a, a));
+    tempPath.setAttribute('d', pathBetween(a, side, a, side));
 
     const onMove = (move) => {
-      tempPath.setAttribute('d', pathBetween(a, toCanvas(move.clientX, move.clientY)));
+      const point = toCanvas(move.clientX, move.clientY);
+      // The curve ends through the side the hovered node faces (or, over empty space,
+      // the side the pointer leaves the source port through).
+      const hovered = graph.nodes.find((n) => {
+        if (n === node) return false;
+        const p = pos(n);
+        return point.x >= p.x && point.x <= p.x + NODE_W
+          && point.y >= p.y && point.y <= p.y + NODE_H;
+      });
+      const endSide = hovered ? facingSide(hovered, point)
+        : (Math.abs(point.x - a.x) > Math.abs(point.y - a.y)
+          ? (point.x >= a.x ? 'right' : 'left')
+          : (point.y >= a.y ? 'bottom' : 'top'));
+      tempPath.setAttribute('d', pathBetween(a, side, point, endSide));
     };
     const onUp = (up) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       const element = document.elementFromPoint(up.clientX, up.clientY);
-      const targetNode = element?.closest?.('.fc-node');
+      const portEl = element?.closest?.('.fc-port');
+      const targetEl = element?.closest?.('.fc-node');
+      const targetNode = targetEl
+        ? graph.nodes.find((n) => n.key === targetEl.dataset.key) : null;
       tempPath.style.display = 'none';
-      if (targetNode) completeLinking(graph.nodes.find((n) => n.key === targetNode.dataset.key));
-      else { linking = null; render(); }
+      if (targetNode) {
+        completeLinking(targetNode,
+          portEl?.dataset.port || facingSide(targetNode, toCanvas(up.clientX, up.clientY)));
+      } else {
+        linking = null;
+        render();
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
-  function completeLinking(targetNode) {
+  function completeLinking(targetNode, toSide) {
     if (!linking || !targetNode) { linking = null; return; }
     const from = linking.from;
     const to = targetNode.key;
+    const fromSide = linking.fromSide;
+    const targetSide = SIDE_VEC[toSide] ? toSide : defaultSide(false);
     linking = null;
     if (from === to) { toast('A node cannot be connected to itself', 'err'); render(); return; }
     if (graph.edges.some((e) => e.from === from && e.to === to)) {
@@ -418,7 +463,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       render();
       return;
     }
-    graph.edges.push({ from, to, condition: 'always' });
+    graph.edges.push({
+      from, to,
+      condition: 'on_success',
+      from_port: fromSide,
+      to_port: targetSide,
+    });
     onChange?.();
     select({ type: 'edge', index: graph.edges.length - 1 });
   }
@@ -475,11 +525,34 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     else if (kindTag === 'kind') addNode(value, null, x, y);
   });
 
+  // The background: a click clears the selection, a drag pans the diagram — the same
+  // way the other node editors do it.
   stage.addEventListener('pointerdown', (event) => {
-    if (event.target === stage || event.target === canvas ||
-        event.target.id === 'fc-edges' || event.target === edgeLayer) {
-      select(null);
-    }
+    if (event.button !== 0) return;
+    if (event.target.closest('.fc-node, .fc-edge, .fc-zoom')) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const scrollX = stage.scrollLeft;
+    const scrollY = stage.scrollTop;
+    let moved = false;
+    stage.classList.add('panning');
+    const onMove = (move) => {
+      const dx = move.clientX - startX;
+      const dy = move.clientY - startY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+      stage.scrollLeft = scrollX - dx;
+      stage.scrollTop = scrollY - dy;
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      stage.classList.remove('panning');
+      if (!moved) select(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   });
 
   host.querySelector('[data-dir]').onclick = (event) => {
@@ -493,19 +566,37 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     fitZoom();
   };
 
+  /** Zoom so the canvas point under (clientX, clientY) stays under the cursor. */
+  function zoomAt(clientX, clientY, next) {
+    const target = Math.min(1.6, Math.max(0.35, Number(next.toFixed(2))));
+    if (target === zoom) return;
+    const rect = stage.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const canvasX = (stage.scrollLeft + sx) / zoom;
+    const canvasY = (stage.scrollTop + sy) / zoom;
+    applyZoom(target);
+    stage.scrollLeft = canvasX * target - sx;
+    stage.scrollTop = canvasY * target - sy;
+  }
+
   host.querySelectorAll('[data-zoom]').forEach((btn) => {
     btn.onclick = () => {
+      const rect = stage.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
       const action = btn.dataset.zoom;
-      if (action === 'in') applyZoom(zoom + 0.15);
-      else if (action === 'out') applyZoom(zoom - 0.15);
+      if (action === 'in') zoomAt(cx, cy, zoom + 0.15);
+      else if (action === 'out') zoomAt(cx, cy, zoom - 0.15);
       else fitZoom();
     };
   });
 
+  // The wheel is the zoom, the way it is in the node editors — no modifier needed.
   stage.addEventListener('wheel', (event) => {
-    if (!(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
-    applyZoom(zoom + (event.deltaY > 0 ? -0.08 : 0.08));
+    const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
+    zoomAt(event.clientX, event.clientY, zoom * factor);
   }, { passive: false });
 
   // ------------------------------------------------------------------ operacje
