@@ -49,6 +49,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Run from the flow card.** Every card in the Flows list gains a **Run** (▶)
+  button next to the editor's: the **Run flow** dialog — the inputs, the
+  worktree switch and *now* or *after another flow finishes* — is no longer
+  hidden in the editor. It is extracted into a shared `runFlowModal`
+  (`views/flows.js`) that both the editor and the card open, so the same inputs
+  and the same chaining option travel whichever path you take.
 - **Reasoning effort — how hard the model thinks.** Every agent gets an **effort**
   (`low` / `medium` / `high` / `xhigh` / `max`, or nothing — the CLI default) in its
   form (`agents.effort`, `api/routes/schemas.py`), and a flow node can **pin its own
