@@ -29,7 +29,7 @@ export const NODE_STATUS = {
   failed: { icon: icon('x', 12), color: 'var(--st-failed)', label: 'failed' },
   cancelled: { icon: icon('stop', 12), color: 'var(--st-cancelled)', label: 'cancelled' },
   skipped: { icon: icon('skip', 12), color: 'var(--st-skipped)', label: 'skipped' },
-  // A note is not part of the run: „queued" would suggest it is about to start.
+  // A note is not part of the run: “queued” would suggest it is about to start.
   annotation: { icon: icon('note', 12), color: 'var(--kind-note)', label: 'note — not a step' },
 };
 
@@ -63,7 +63,7 @@ function layeredLayout(nodes, edges, direction) {
   const preds = (key) => edges.filter((e) => e.to === key).map((e) => e.from);
   const walk = (key) => {
     if (depth[key] !== undefined) return depth[key];
-    if (visiting.has(key)) return 0;              // cykl — przerywamy
+    if (visiting.has(key)) return 0;              // cycle — stop
     visiting.add(key);
     const ps = preds(key).filter((p) => keys.includes(p));
     depth[key] = ps.length ? Math.max(...ps.map(walk)) + 1 : 0;

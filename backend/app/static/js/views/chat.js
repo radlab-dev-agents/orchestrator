@@ -50,7 +50,7 @@ export async function chatView(args, ctx) {
     return;
   }
 
-  const approvals = new Map();      // turn_id -> [wnioski]
+  const approvals = new Map();      // turn_id -> [approval requests]
   const state = {
     sessionId, session: null, agent: null, turns: [], events: new Map(),
     sockets: new Map(), pendingRender: new Set(), approvals: new Map(),
@@ -167,7 +167,7 @@ export async function chatView(args, ctx) {
       const input = row.tool_input ? JSON.stringify(row.tool_input, null, 2) : '';
       const pending = row.status === 'pending';
       const badge = row.status === 'approved'
-        ? '<span class="badge ok dot">zatwierdzone</span>'
+        ? '<span class="badge ok dot">approved</span>'
         : row.status === 'denied' ? '<span class="badge err dot">denied</span>'
           : '<span class="badge warn dot">waiting for approval</span>';
       return `<div class="approval-card ${pending ? 'pending' : ''}">
@@ -177,7 +177,7 @@ export async function chatView(args, ctx) {
           ${badge}
         </div>
         ${row.note ? `<p class="tiny faint" style="margin:6px 0 0">${esc(row.note)}</p>` : ''}
-        <details style="margin-top:6px"><summary class="tiny faint">argumenty</summary>
+        <details style="margin-top:6px"><summary class="tiny faint">arguments</summary>
           <pre class="tools-body" style="margin-top:6px">${esc(input)}</pre></details>
         ${pending ? `<div class="row wrap" style="gap:8px;margin-top:9px">
           <button class="btn small primary" data-approve="${row.id}">Allow</button>
@@ -237,7 +237,7 @@ export async function chatView(args, ctx) {
         // place where the call was made, not at the end of the message.
         const card = byCall[payload.call_id];
         if (card) { card.result = payload.text; card.isError = payload.is_error; }
-        else flow.push({ kind: 'tool', card: { tool: 'wynik', input: null, result: payload.text, isError: payload.is_error } });
+        else flow.push({ kind: 'tool', card: { tool: 'result', input: null, result: payload.text, isError: payload.is_error } });
       } else if (event.type === 'file.change') {
         changes.push(payload);
       } else if (event.type === 'error') {
@@ -278,7 +278,7 @@ export async function chatView(args, ctx) {
           <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
             <span class="faint mono" style="font-size:11px">${esc(summarizeInput(card.input))}</span>
           </summary>
-          <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── wynik ──\n${esc(card.result)}` : ''}</div>
+          <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── result ──\n${esc(card.result)}` : ''}</div>
         </details>`;
       }
       return `<div class="notice ${item.level}">${esc(item.message)}</div>`;
@@ -586,7 +586,7 @@ function newSessionModal(agents, ctx) {
         const chosen = active.find((a) => a.id === select.value);
         box.checked = chosen ? chosen.isolate_worktree !== false : true;
         hint.textContent = chosen && chosen.isolate_worktree === false
-          ? `Agent „${chosen.name}” has isolation switched off — the chat will work directly in its directory.`
+          ? `Agent “${chosen.name}” has isolation switched off — the chat will work directly in its directory.`
           : 'A copy of the project on its own branch; the agent never touches your working copy.';
       };
       select.addEventListener('change', sync);

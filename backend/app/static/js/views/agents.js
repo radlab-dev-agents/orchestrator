@@ -140,7 +140,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
     </label>
     <div class="three">
-      <label class="field"><span class="lbl">Silnik</span>
+      <label class="field"><span class="lbl">Engine</span>
         <select id="f-engine">${engineOptions}</select>
       </label>
       <label class="field"><span class="lbl">Model (optional)</span>
@@ -190,7 +190,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
           </label>`).join('')}
       </div>
     </label>
-    <label class="field"><span class="lbl">System prompt (rola)</span>
+    <label class="field"><span class="lbl">System prompt (role)</span>
       <textarea id="f-system" style="min-height:110px">${esc(a.system_prompt)}</textarea>
       <span class="hint">Prepended to every call, before the task itself.</span>
     </label>
@@ -283,7 +283,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
           if (!payload.name) throw new Error('Name is required');
           if (isNew) await api.post('/api/agents', payload);
           else await api.patch(`/api/agents/${a.id}`, payload);
-          toast(isNew ? 'Agent utworzony' : 'Zapisano', 'ok');
+          toast(isNew ? 'Agent created' : 'Saved', 'ok');
           agentsView([], ctx);
         },
       },

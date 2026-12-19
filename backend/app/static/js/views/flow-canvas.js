@@ -26,7 +26,7 @@ const DEFAULT_TASK_PROMPT = 'Do the task:\n\n{{ inputs.task }}\n\nBriefly descri
 
 /**
  * The prompt an agent definition carries: its role text, falling back to the extra
- * context. This is what lands in the node's "Polecenie" when the agent is picked.
+ * context. This is what lands in the node's "Prompt" when the agent is picked.
  */
 function agentPrompt(agent) {
   if (!agent) return '';
@@ -197,7 +197,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return { x: (clientX - rect.left) / zoom, y: (clientY - rect.top) / zoom };
   }
 
-  // ------------------------------------------------------------------ geometria
+  // ------------------------------------------------------------------ geometry
   function pos(node) {
     return readPosition(node);
   }
@@ -239,8 +239,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
   }
 
-  // ------------------------------------------------------------------ notatki
-  // A note is a sticky note („przyklejona karteczka"): it is never executed, so an
+  // ------------------------------------------------------------------ notes
+  // A note is a sticky note on the canvas: it is never executed, so an
   // edge that touches one is an **annotation** — a dashed line with no arrowhead and
   // no condition. It carries no flow at all: the engine ignores it, you cannot loop
   // through it, and the flow does not pass through a note.
@@ -413,7 +413,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (!zoomed) { fitZoom(); zoomed = true; } else { applyZoom(zoom); }
   }
 
-  // ------------------------------------------------------------------ interakcje
+  // ------------------------------------------------------------------ interactions
   function bindNodes() {
     canvas.querySelectorAll('.fc-node').forEach((el) => {
       const key = el.dataset.key;
@@ -571,7 +571,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     select({ type: 'edge', index: graph.edges.length - 1 });
   }
 
-  // ------------------------------------------------------------------ zaznaczanie
+  // ------------------------------------------------------------------ selection
   function paintSelection() {
     canvas.querySelectorAll('.fc-node').forEach((el) => {
       el.classList.toggle('sel', selNodes.has(el.dataset.key));
@@ -637,7 +637,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return selNodes.size + selEdges.size;
   }
 
-  // ------------------------------------------------------------------ grupy
+  // ------------------------------------------------------------------ groups
   // A group is a frame around some nodes: it selects them together, drags them as one
   // piece, collapses into a single tile — and can be saved to the library and dropped
   // into another flow.
@@ -885,7 +885,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     render();
   }
 
-  // ------------------------------------------------------------------ schowek i szablony
+  // ------------------------------------------------------------------ clipboard and templates
   /** The nodes of `keys` plus the edges and groups that live entirely inside them. */
   function payloadFromKeys(keys) {
     const wanted = new Set(keys);
@@ -1046,7 +1046,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     render();
   }
 
-  // ------------------------------------------------------------------ menu kontekstowe
+  // ------------------------------------------------------------------ context menu
   function addNodeAt(kind, point, agentId = null, commandId = null) {
     return addNode(kind, agentId,
                    point ? snap(point.x - NODE_W / 2) : null,
@@ -1310,7 +1310,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return openCanvasMenu(event);
   });
 
-  // ------------------------------------------------------------------ paleta
+  // ------------------------------------------------------------------ palette
   host.querySelectorAll('.fc-pal-item').forEach((item) => {
     item.addEventListener('dragstart', (event) => {
       event.dataTransfer.setData('text/plain', `kind:${item.dataset.kind}`);
@@ -1439,7 +1439,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     zoomAt(event.clientX, event.clientY, zoom * factor);
   }, { passive: false });
 
-  // ------------------------------------------------------------------ operacje
+  // ------------------------------------------------------------------ operations
   function uniqueKey(base) {
     let key = slug(base);
     let index = 2;
@@ -1768,7 +1768,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     zoomed = true;
   }
 
-  // ------------------------------------------------------------------ inspektor
+  // ------------------------------------------------------------------ inspector
   function field(label, inner, hint = '') {
     return `<label class="field"><span class="lbl">${label}</span>${inner}${
       hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
@@ -1902,9 +1902,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ${(agents || []).map((a) => `<option value="${a.id}" ${node.agent_id === a.id ? 'selected' : ''}>
             ${esc(a.emoji || '')} ${esc(a.name)}${a.runner_id ? ' (remote)' : ''}</option>`).join('')}
         </select>`, agentPrompt(agentsById[node.agent_id])
-          ? 'The agent\'s own prompt from its definition fills in "Polecenie".'
+          ? 'The agent\'s own prompt from its definition fills in "Prompt".'
           : 'This agent has no prompt — the node keeps its own text.')}
-        ${field('Polecenie', `<textarea id="fc-prompt" style="min-height:130px">${esc(node.prompt || '')}</textarea>`,
+        ${field('Prompt', `<textarea id="fc-prompt" style="min-height:130px">${esc(node.prompt || '')}</textarea>`,
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
             `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
@@ -1933,7 +1933,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </select>`, def
           ? 'The text, the timeout and <b>the machine</b> come from the definition.'
           : 'Pick a command from the library — or type an ad-hoc one below.')}
-        ${field('Komenda', def
+        ${field('Command', def
           ? `<textarea id="fc-command" readonly style="min-height:90px">${esc(def.command)}</textarea>`
           : `<input type="text" id="fc-command" class="mono" value="${esc(node.command || '')}">`,
           machineHint)}
@@ -1973,7 +1973,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bind('#fc-note', 'note');
     bind('#fc-join', 'join');
 
-    // Agent node: picking an agent drops its own prompt into "Polecenie", so the node
+    // Agent node: picking an agent drops its own prompt into "Prompt", so the node
     // does not have to be filled in by hand. A prompt the user has written themselves
     // is kept — only an untouched one (empty, the default, or the previous agent's)
     // is replaced. A pinned effort stays pinned; the "from the agent" entry re-takes
@@ -1992,7 +1992,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         node.agent_id = nextId;
         if (text) {
           if (untouched) node.prompt = text;
-          else toast('Your own text in "Polecenie" was kept — clear it to take the agent\'s prompt', 'err');
+          else toast('Your own text in "Prompt" was kept — clear it to take the agent\'s prompt', 'err');
         }
         if (node.effort === EFFORT_INHERIT || node.effort === undefined) {
           node.effort = EFFORT_INHERIT;   // follow the new agent's definition
@@ -2077,7 +2077,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     inspector.querySelector('#fc-del-node').onclick = deleteSelected;
   }
 
-  // ------------------------------------------------------------------ klawiatura
+  // ------------------------------------------------------------------ keyboard
   /** The inspector field with focus — the re-render below replaces the whole inspector. */
   function commitFocusedField() {
     const el = document.activeElement;

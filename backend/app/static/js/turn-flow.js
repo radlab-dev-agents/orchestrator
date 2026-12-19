@@ -62,7 +62,7 @@ export function turnBlocks(events) {
         card.result = payload.text;
         card.isError = !!payload.is_error;
       } else {
-        addTool({ tool: 'wynik', input: null, result: payload.text,
+        addTool({ tool: 'result', input: null, result: payload.text,
                   isError: !!payload.is_error });
       }
     } else if (event.type === 'error') {

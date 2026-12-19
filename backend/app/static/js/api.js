@@ -66,7 +66,7 @@ export function openSocket(path) {
 
 export function closeAllSockets() {
   for (const socket of liveSockets) {
-    try { socket.close(); } catch { /* ignorujemy */ }
+    try { socket.close(); } catch { /* we ignore it */ }
   }
   liveSockets.clear();
 }

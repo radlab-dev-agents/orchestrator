@@ -103,7 +103,7 @@ export async function machinesView(_args, ctx) {
             onClick: async (overlay) => {
               await api.patch(`/api/runners/${runner.id}`,
                 { name: overlay.querySelector('#m-name').value.trim() });
-              toast('Zapisano', 'ok');
+              toast('Saved', 'ok');
               machinesView([], ctx);
             },
           },
@@ -178,7 +178,7 @@ function showSecret(created, ctx) {
             toast('Copied to clipboard', 'ok');
           } catch {
             document.execCommand('copy');
-            toast('Skopiowane', 'ok');
+            toast('Copied', 'ok');
           }
           return false;
         },

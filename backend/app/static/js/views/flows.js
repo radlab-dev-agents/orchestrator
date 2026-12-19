@@ -38,7 +38,7 @@ export async function flowsView(args, ctx) {
         </div>
         <div class="row">
           <button class="btn small primary" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
-          <button class="btn small" data-open="${flow.id}">Edytor</button>
+          <button class="btn small" data-open="${flow.id}">Edit</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
           <button class="btn small" data-triggers="${flow.id}">Triggers</button>
           <button class="btn small danger right" data-del="${flow.id}">Delete</button>

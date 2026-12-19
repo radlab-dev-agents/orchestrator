@@ -133,5 +133,5 @@ def test_noise_and_orphan_results(turn_blocks):
         ev("turn.completed", subtype="success"),
     ])
     assert kinds(blocks) == ["tools"]
-    assert blocks[0]["cards"] == [{"tool": "wynik", "input": None,
+    assert blocks[0]["cards"] == [{"tool": "result", "input": None,
                                    "result": "nothing called it", "isError": False}]
