@@ -8,3 +8,4 @@ data/
 .worker-venv/
 /.idea/
 /.idea/*
+/demo-repo/
