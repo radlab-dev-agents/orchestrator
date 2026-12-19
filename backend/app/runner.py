@@ -385,7 +385,7 @@ class Runner:
                 return job.id, turn.id, session.id, agent_id
         return None
 
-    # ------------------------------------------------------------------ wykonanie
+    # ------------------------------------------------------------------ execution
     async def _run_job(self, job_id: str, turn_id: str,
                        session_id: str, agent_id: str) -> None:
         assert self._sem is not None

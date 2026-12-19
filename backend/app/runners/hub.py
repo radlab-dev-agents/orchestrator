@@ -75,7 +75,7 @@ class RunnerHub:
         self._conns: dict[str, RunnerConn] = {}
         self._lock = asyncio.Lock()
 
-    # ---------------------------------------------------------------- rejestr
+    # ---------------------------------------------------------------- registration
     async def attach(self, conn: RunnerConn) -> None:
         async with self._lock:
             previous = self._conns.get(conn.runner_id)
@@ -138,7 +138,7 @@ class RunnerHub:
             log.warning("could not send cancel for turn %s to %s", turn_id, runner_id)
             return False
 
-    # --------------------------------------------------------------- wykonanie
+    # --------------------------------------------------------------- execution
     async def dispatch(self, runner_id: str, payload: dict,
                        on_event: Callable[[dict], Awaitable[None]],
                        timeout: float) -> dict:

@@ -1,4 +1,4 @@
-"""Adapter OpenAI Codex CLI (tryb `codex exec`).
+"""Adapter OpenAI Codex CLI (`codex exec` mode).
 
 Flag state: December 2026. The facts this code relies on:
   * `codex exec "prompt"` = a one-shot run; `--json` gives JSONL on stdout

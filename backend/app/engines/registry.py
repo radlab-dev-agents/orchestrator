@@ -21,7 +21,7 @@ def get_engine(name: str):
     try:
         return _ENGINES[name]
     except KeyError:
-        raise ValueError(f"nieznany silnik: {name}") from None
+        raise ValueError(f"unknown engine: {name}") from None
 
 
 def engine_names() -> list[str]:

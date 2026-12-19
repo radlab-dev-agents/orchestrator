@@ -1,7 +1,7 @@
-"""Adapter Claude Code (tryb headless, `claude -p`).
+"""Adapter Claude Code (headless mode, `claude -p`).
 
 Flag state: December 2026. The key facts this code relies on:
-  * `-p/--print` = tryb nieinteraktywny; `--output-format stream-json --verbose`
+  * `-p/--print` = non-interactive mode; `--output-format stream-json --verbose`
     gives JSONL (one object per line), `--include-partial-messages` adds token deltas.
   * `--session-id <uuid>` lets *us* assign the session id; `--resume <id>` resumes the chat,
     `--fork-session` forks it into a new one.

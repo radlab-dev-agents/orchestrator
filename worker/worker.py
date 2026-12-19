@@ -177,7 +177,7 @@ async def diff_of(worktree: str) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- #
-#  Wykonanie jednego zlecenia
+#  Running a single job
 # --------------------------------------------------------------------------- #
 class Worker:
     def __init__(self, ws, args) -> None:
@@ -272,7 +272,7 @@ class Worker:
             elif turn_id in self.cancelled:
                 result["status"], result["error"] = "cancelled", "cancelled by the user"
             else:
-                log(f"komenda {turn_id[:8]}: {command[:80]}")
+                log(f"command {turn_id[:8]}: {command[:80]}")
                 proc = await asyncio.create_subprocess_shell(
                     command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT, start_new_session=True)
@@ -543,10 +543,10 @@ async def session(args) -> None:
                 if kind == "job":
                     payload = message.get("payload") or {}
                     if payload.get("kind") == "script":
-                        log(f"komenda {payload.get('turn_id', '')[:8]}")
+                        log(f"command {payload.get('turn_id', '')[:8]}")
                     else:
-                        log(f"zlecenie {payload.get('turn_id', '')[:8]} "
-                            f"(silnik {payload.get('engine')})")
+                        log(f"job {payload.get('turn_id', '')[:8]} "
+                            f"(engine {payload.get('engine')})")
                     task = asyncio.create_task(handle(payload))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)

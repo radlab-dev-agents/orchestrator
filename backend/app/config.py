@@ -50,10 +50,10 @@ def _float(name: str, default: float) -> float:
 
 @dataclass(frozen=True)
 class Settings:
-    # --- baza danych -------------------------------------------------------
+    # --- database ----------------------------------------------------------
     database_url: str = field(default_factory=lambda: os.environ.get(
         "DATABASE_URL", "sqlite+aiosqlite:///./data/orchestrator.db"))
-    # --- serwer ------------------------------------------------------------
+    # --- server ------------------------------------------------------------
     # --- security ----------------------------------------------------------
     # The app executes CLI agents with filesystem access. By default we bind to
     # loopback only; exposing the app (APP_HOST=0.0.0.0) REQUIRES an APP_TOKEN —
@@ -68,11 +68,11 @@ class Settings:
     # Key used to encrypt secrets at rest. Empty = use the key from DATA_DIR/secret.key
     secret_key: str = field(default_factory=lambda: os.environ.get("ORCH_SECRET_KEY", "").strip())
     allow_yolo: bool = field(default_factory=lambda: _flag("ALLOW_YOLO", False))
-    # --- wykonanie ---------------------------------------------------------
+    # --- execution ---------------------------------------------------------
     max_concurrent_turns: int = field(default_factory=lambda: _int("MAX_CONCURRENT_TURNS", 3))
     default_turn_timeout_s: float = field(default_factory=lambda: _float("TURN_TIMEOUT_S", 1800))
     max_turns_default: int = field(default_factory=lambda: _int("MAX_TURNS_DEFAULT", 40))
-    # --- zachowanie --------------------------------------------------------
+    # --- behavior ----------------------------------------------------------
     expose_demo_engine: bool = field(default_factory=lambda: _flag("DEMO_ENGINE", True))
     # Address at which workers and the MCP bridge reach this server (when it is not localhost)
     public_url: str = field(default_factory=lambda: os.environ.get("ORCH_PUBLIC_URL", "").strip())

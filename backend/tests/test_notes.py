@@ -139,14 +139,15 @@ def test_a_loop_through_a_note_is_not_a_cycle(tmp_path, monkeypatch):
     result = _validate(tmp_path, monkeypatch,
                        [{"from": "plan", "to": "note1"}, {"from": "note1", "to": "plan"}],
                        {"plan": "agent", "note1": "note"})
-    assert not [p for p in result["problems"] if "cykl" in p], result["problems"]
+    # the cycle report is the only problem that prints a whole path
+    assert not [p for p in result["problems"] if " -> " in p], result["problems"]
 
 
 def test_a_loop_between_two_agents_is_still_a_cycle(tmp_path, monkeypatch):
     result = _validate(tmp_path, monkeypatch,
                        [{"from": "plan", "to": "code"}, {"from": "code", "to": "plan"}],
                        {"plan": "agent", "code": "agent"})
-    assert [p for p in result["problems"] if "cykl" in p]
+    assert [p for p in result["problems"] if " -> " in p]
 
 
 # --------------------------------------------------------------------------- #

@@ -177,8 +177,8 @@ def test_compose_prompt_skips_a_role_the_task_already_carries():
     task = "You are a reviewer.\n\nReview the changes."
     text = compose_prompt("You are a reviewer.", "Standards: PEP8.", task)
     assert text.count("You are a reviewer") == 1
-    assert "# Rola i zasady" not in text
-    assert "# Kontekst dodatkowy" in text
+    assert "# Role and rules" not in text
+    assert "# Additional context" in text
 
 
 # --- Codex reasoning text + rollout tailer ----------------------------------

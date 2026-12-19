@@ -46,7 +46,7 @@ async def list_agents():
 @router.post("/agents")
 async def create_agent(body: AgentIn):
     if body.engine not in engine_names():
-        raise HTTPException(400, f"nieznany silnik: {body.engine}")
+        raise HTTPException(400, f"unknown engine: {body.engine}")
     async with session_scope() as db:
         slug = _slugify(body.name)
         taken = (await db.execute(sa.select(Agent).where(Agent.slug == slug))).scalars().first()

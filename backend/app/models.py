@@ -72,7 +72,7 @@ class Agent(Base, TimestampMixin):
     # Reasoning effort ("" = the CLI decides): low|medium|high|xhigh|max — see engines/base.EFFORT_LEVELS
     effort: Mapped[str] = mapped_column(sa.String(12), default="")
     system_prompt: Mapped[str] = mapped_column(sa.Text, default="")
-    skill_prompt: Mapped[str] = mapped_column(sa.Text, default="")           # dodatkowy kontekst/zasady
+    skill_prompt: Mapped[str] = mapped_column(sa.Text, default="")           # extra context/rules
 
     project_id: Mapped[str | None] = mapped_column(
         sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
@@ -81,7 +81,7 @@ class Agent(Base, TimestampMixin):
     working_dir: Mapped[str] = mapped_column(sa.String(1024), default="")
 
     permission_preset: Mapped[str] = mapped_column(sa.String(24), default="safe-edit")
-    engine_opts: Mapped[dict] = mapped_column(JSONType, default=dict)   # swobodne nadpisania CLI
+    engine_opts: Mapped[dict] = mapped_column(JSONType, default=dict)   # free-form CLI overrides
 
     runner_id: Mapped[str | None] = mapped_column(
         sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine
@@ -143,7 +143,7 @@ class Turn(Base, TimestampMixin):
     worktree_branch: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
     result_text: Mapped[str] = mapped_column(sa.Text, default="")
     output_schema: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
-    output: Mapped[dict] = mapped_column(JSONType, default=dict)   # structured_output / metadane
+    output: Mapped[dict] = mapped_column(JSONType, default=dict)   # structured_output / metadata
 
 
 class RunEvent(Base):

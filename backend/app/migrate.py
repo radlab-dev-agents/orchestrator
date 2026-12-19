@@ -10,7 +10,7 @@ only creates *new tables* and will not add a column to an existing one. This mod
      by hand, after review.
 
 Usage:
-    ./migrate.sh            # zastosuj
+    ./migrate.sh            # apply
     ./migrate.sh --dry-run  # only show what would be done
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from . import models  # noqa: F401  (rejestracja tabel w metadanych)
+from . import models  # noqa: F401  (registers the tables in the metadata)
 from .config import settings
 from .db import Base, engine
 

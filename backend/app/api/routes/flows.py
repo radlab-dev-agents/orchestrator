@@ -202,7 +202,7 @@ async def validate_flow(flow_id: str):
             state[node] = 1
             for nxt in adjacency.get(node, []):
                 if state.get(nxt) == 1:
-                    problems.append(f"cykl: {' -> '.join([*path, node, nxt])}")
+                    problems.append(f"cycle: {' -> '.join([*path, node, nxt])}")
                 elif not state.get(nxt):
                     dfs(nxt, [*path, node])
             state[node] = 2

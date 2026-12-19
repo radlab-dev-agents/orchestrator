@@ -79,7 +79,7 @@ async def lifespan(app: FastAPI):
         from .migrate import plan as _migrate_plan
         report = await _migrate_plan()
         for item in report["applied"]:
-            log.info("migracja: %s", item)
+            log.info("migrate: %s", item)
     except Exception as exc:  # noqa: BLE001 — startup must never fail because of a migration
         log.warning("automatic migration failed: %s (run ./migrate.sh)", exc)
     await runner.start()
