@@ -9,7 +9,6 @@ restricted, a date matching EITHER field fires (otherwise both must match).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import hmac
 import logging
@@ -304,5 +303,8 @@ async def scheduler_loop(interval_s: float = 30.0) -> None:
             raise
         except Exception as exc:  # noqa: BLE001 — a scheduler must never die
             log.warning("cron tick failed: %s", exc)
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.sleep(interval_s)
+        # A bare sleep, NOT contextlib.suppress(CancelledError): the lifespan cancels
+        # this task on shutdown, and a suppressed cancel inside the sleep would be
+        # swallowed without asyncio re-delivering it — the task would never finish
+        # and uvicorn would hang forever at "Waiting for application shutdown".
+        await asyncio.sleep(interval_s)

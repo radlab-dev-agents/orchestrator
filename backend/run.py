@@ -34,4 +34,8 @@ if __name__ == "__main__":
         reload=args.reload,
         log_level="info",
         ws_max_size=WS_MAX_SIZE,
+        # Safety net for the shutdown phase: if a background task or a stubborn
+        # connection hangs, uvicorn force-closes after 10 s instead of waiting
+        # for Ctrl+C forever. (Does not cover the lifespan phase.)
+        timeout_graceful_shutdown=10,
     )
