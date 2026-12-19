@@ -432,7 +432,7 @@ export async function chatView(args, ctx) {
       }
     };
     paneEl.querySelector('#del-session').onclick = async () => {
-      if (!confirm('Delete this chat together with its transcript?')) return;
+      if (!await confirmAction('Delete this chat together with its transcript?')) return;
       await api.del(`/api/sessions/${sessionId}`);
       toast('Chat deleted', 'ok');
       ctx.navigate('#/chat');

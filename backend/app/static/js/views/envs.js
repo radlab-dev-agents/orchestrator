@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction } from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -58,7 +58,7 @@ export async function envsView(args, ctx) {
 
   ctx.view.querySelectorAll('[data-del-var]').forEach((btn) => {
     btn.onclick = async () => {
-      if (!confirm('Delete this variable?')) return;
+      if (!await confirmAction('Delete this variable?')) return;
       await api.del(`/api/env-vars/${btn.dataset.delVar}`);
       toast('Variable deleted', 'ok');
       envsView([], ctx);
@@ -67,7 +67,7 @@ export async function envsView(args, ctx) {
 
   ctx.view.querySelectorAll('[data-del-set]').forEach((btn) => {
     btn.onclick = async () => {
-      if (!confirm('Delete the whole set? It will be detached from the agents.')) return;
+      if (!await confirmAction('Delete the whole set? It will be detached from the agents.')) return;
       await api.del(`/api/env-sets/${btn.dataset.delSet}`);
       toast('Set deleted', 'ok');
       envsView([], ctx);
