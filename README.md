@@ -180,6 +180,40 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   (↕ vertical in a narrow panel, ↔ horizontal), **Ctrl/Cmd+S** saves, **Delete** removes the
   selection.
 * **Insert example** — a ready chain: plan → gate → implementation → tests → review.
+* **Right-click (secondary button)** — the menu belongs to whatever is under the cursor:
+  * on the **background**: add a node of any kind, **group the selection**, **save the
+    selection as a group**, **paste here**, select all, auto layout, fit to view;
+  * on a **node**: group / save as a group, duplicate, copy, disconnect all edges, delete;
+  * on an **edge**: the transition condition (`always`, `after success`, `after failure`, an
+    expression), **reverse direction** (refused if it would close a cycle), delete;
+  * on a **group frame**: select its nodes, collapse/expand, rename, save to the library,
+    remove the frame, delete the group with its nodes.
+* **Selecting several items** — **Ctrl/Cmd+click** adds and removes a node or an edge,
+  **Shift+drag** on the background marks a rectangle, **Ctrl+A** takes everything,
+  **Esc** clears. Dragging one of the marked nodes moves the whole selection;
+  **Ctrl+C / Ctrl+V** copy a selection between flows (**Ctrl+D** duplicates it in place).
+* **Groups** — select some nodes and press **Ctrl+G** (or right-click → *Group selected
+  nodes*): a named frame appears around them. A group:
+  * selects all of its nodes when you click its title, and **drags as one piece** (also when
+    you grab one of its nodes — a frame never tears away from what it holds);
+  * **collapses** to a single tile (▸) when the detail is not needed — the edges that enter
+    and leave the group attach to the tile;
+  * is **purely organisational**: the engine ignores it, validation ignores it.
+  Groups live in the flow graph (`graph.groups`), so they travel with the flow, its export
+  and the backup.
+
+### The group library: one group, many flows
+
+Right-click a group → **Save “…” to the group library** (or right-click a selection →
+*Save selection as a group*). The group appears under **Groups** in the left column of every
+flow editor: drag it onto the canvas or double-click it, and its nodes arrive **with fresh
+keys** (so nothing collides), the layout, the prompts and a frame named after the group.
+Right-click an entry to insert it, rename it or delete it from the library. This is the
+"build it once, drop it into every flow" path — the same way agents and commands work.
+
+Endpoints: `GET|POST /api/node-groups`, `GET|PATCH|DELETE /api/node-groups/{id}`
+(`POST` with `{name, description, nodes, edges}`). The library is part of the backup
+(`node_groups` section) — imported nodes are re-pointed at the local agents and commands.
 
 ## Predefined commands: a library for script nodes
 
@@ -217,6 +251,8 @@ After opening a specific run (Runs → click a row) you see:
   🔄 running (pulses), ✋ waiting for approval, ✅ done, ❌ failed, ⏭ skipped;
 * "traversed" edges (the source node succeeded) are solid, the rest are dashed, and the
   conditions (`on_failure`, expressions) are visible on the labels;
+* **groups keep their frames** here too — a run reads the way the flow was built (drawn
+  expanded on purpose: this view is about the status of every single node);
 * clicking a node highlights and scrolls to the matching timeline entry below;
 * a graph without stored positions gets a computed layout (layers by dependency);
 * the drawing scales to the card width; large graphs get zoom buttons.
@@ -581,6 +617,7 @@ POST /api/flows/{id}/validate|runs             graph validation and start
 GET|POST /api/env-sets                         the env library (values always masked)
 POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
 CRUD /api/commands                             the predefined-command library (machine per command)
+GET|POST /api/node-groups, PATCH|DELETE /{id}  the group library (reusable pieces of a flow)
 GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret shown once)
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
 POST /api/node-runs/{id}/approve|retry         gates and node retry
