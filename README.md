@@ -221,6 +221,23 @@ After opening a specific run (Runs → click a row) you see:
 * a graph without stored positions gets a computed layout (layers by dependency);
 * the drawing scales to the card width; large graphs get zoom buttons.
 
+Under the graph come the **steps in execution order** (not in the order the rows were
+created): each entry carries its step number, the same number the node shows on the graph.
+The order comes from the graph — a node always comes after everything it depends on
+(`flows/order.py`, `execution_order`), so a canvas where `code` was drawn before `plan`
+still lists `plan` first.
+
+**Run again from a node** — every executable node (agent, script, approval) has a
+*rerun from here* button, on the graph (hover the node) and in its timeline entry. That
+node **and everything that depends on it** is reset to `pending` and runs a second time;
+the steps above keep their results and are reused, so a mistake in step 3 does not cost
+steps 1-2. Pressing it on the approval does not re-run the planning that fed it, and
+pressing it on the last node re-runs only that node.
+`POST /api/flow-runs/{id}/rerun` with `{"node_key": "…"}` does the same over the API; it
+works on a finished, failed, cancelled or still running run (the nodes of the rerun set are
+stopped first — their tasks and their turns — before their rows are cleared) and returns
+the plan it applied: `{"node": …, "rerun": [keys…]}`.
+
 Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
 Screenshot: `docs/screens/15-run-graph.png`.
 
@@ -568,6 +585,7 @@ GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret s
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
 POST /api/node-runs/{id}/approve|retry         gates and node retry
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
+POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
 PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now
 POST /hooks/{trigger_id}                       the hook itself (X-Trigger-Secret, no APP_TOKEN)
