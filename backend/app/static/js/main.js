@@ -5,6 +5,7 @@ import { agentsView } from './views/agents.js';
 import { chatView } from './views/chat.js';
 import { flowsView } from './views/flows.js';
 import { runsView } from './views/runs.js';
+import { groupsView } from './views/groups.js';
 import { settingsView } from './views/settings.js';
 import { envsView } from './views/envs.js';
 import { machinesView } from './views/machines.js';
@@ -45,6 +46,7 @@ const routes = {
   chat: chatView,
   flows: flowsView,
   runs: runsView,
+  groups: groupsView,
   machines: machinesView,
   commands: commandsView,
   envs: envsView,

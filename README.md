@@ -220,6 +220,12 @@ keys** (so nothing collides), the layout, the prompts and a frame named after th
 Right-click an entry to insert it, rename it or delete it from the library. This is the
 "build it once, drop it into every flow" path — the same way agents and commands work.
 
+**Managing the shelf** — **Groups** in the left sidebar is the library's own view: every
+group with the nodes it holds, how many (and which kinds), and the two things that need a
+home outside the canvas — **Rename** and **Delete** (*Use in a flow…* asks which flow and
+opens its editor, where the group waits under *Groups*). Deleting removes the template only:
+flows that already inserted it keep their nodes, because an inserted group is a copy.
+
 Endpoints: `GET|POST /api/node-groups`, `GET|PATCH|DELETE /api/node-groups/{id}`
 (`POST` with `{name, description, nodes, edges}`). The library is part of the backup
 (`node_groups` section) — imported nodes are re-pointed at the local agents and commands.

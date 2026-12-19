@@ -23,6 +23,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **A Groups view — the library's own shelf** (`static/js/views/groups.js`, **Groups** in the
+  left sidebar). Every saved group shows the nodes it holds (with their kinds), the node and
+  edge counts and its date, and can be **renamed** or **deleted** from there — until now those
+  two actions existed only in the editor's palette right-click. *Use in a flow…* asks which
+  flow and opens its editor, where the group waits under *Groups*. Deleting a template leaves
+  the flows that already inserted it untouched (an inserted group is a copy, not a link).
 - **Submenus in the context menu** (`openMenu` in `static/js/ui.js`) — an entry can carry a
   flyout list (`submenu: [...]`), opened on hover or click, positioned to the right of its
   parent and clamped to the window; the menu scrolls when the list is longer than the screen,
