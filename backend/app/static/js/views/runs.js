@@ -100,6 +100,58 @@ function askRerun(label, keys, labels = {}) {
   });
 }
 
+// What a timeline node actually is, as a preview you can open by clicking its row:
+// the prompt an agent node sends, the command a script node runs. The engine stores
+// the rendered prompt in `outputs.prompt`, so a finished node shows the real text
+// and a queued one shows the template it will render.
+function previewBlocks(node, definition, agent, cmdsById) {
+  const blocks = [];
+  const kind = node.kind || 'agent';
+  if (kind === 'agent') {
+    const sent = ((node.outputs || {}).prompt || '').trim();
+    const template = (definition.prompt || '').trim();
+    const own = agent
+      ? ((agent.system_prompt || '').trim() || (agent.skill_prompt || '').trim()) : '';
+    if (sent) blocks.push({ label: 'Prompt sent to the agent', body: sent });
+    else if (template) blocks.push({
+      label: 'Node prompt', note: 'template — variables are filled in when it runs',
+      body: template,
+    });
+    if (own) blocks.push({ label: `Agent prompt — ${agent.name}`, body: own });
+    if (!sent && !template && !own) {
+      blocks.push({ label: 'Prompt', note: 'none set', body: 'This node has no prompt.' });
+    }
+  } else if (kind === 'script') {
+    const def = definition.command_id ? cmdsById[definition.command_id] : null;
+    const command = (def ? def.command : (definition.command || '')).trim();
+    const meta = [
+      def ? `from the “${def.name}” command in the library`
+        : definition.command_id ? '⚠ the referenced command no longer exists'
+          : 'typed inline in this node',
+      def?.runner_id ? `remote machine · ${def.runner_name || 'unknown'}` : 'this machine',
+      `timeout ${def ? def.timeout_s : (definition.timeout_s || 900)}s`,
+    ];
+    blocks.push({
+      label: def ? 'Command — from the command definition' : 'Command',
+      body: command || '(empty)', meta: meta.join(' · '),
+    });
+  } else if (kind === 'approval') {
+    blocks.push({ label: 'Approval message', body: (definition.message || '').trim() || '(none)' });
+  } else if (kind === 'note') {
+    blocks.push({ label: 'Note', body: (definition.note || '').trim() || '(none)' });
+  }
+  return blocks;
+}
+
+function previewHtml(blocks) {
+  return blocks.map((block) => `<div class="tl-pv">
+      <div class="tl-pv-label">${esc(block.label)}${
+        block.note ? ` <span class="faint">${esc(block.note)}</span>` : ''}</div>
+      <pre>${esc(block.body)}</pre>
+      ${block.meta ? `<div class="tl-pv-meta">${esc(block.meta)}</div>` : ''}
+    </div>`).join('');
+}
+
 async function detail(runId, ctx) {
   let socket = null;
 
@@ -118,9 +170,12 @@ async function detail(runId, ctx) {
       - (orderIndex[b.node_key] ?? Number.MAX_SAFE_INTEGER));
     const graphNodes = (graph.nodes || []);
     const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
-    const agentCache = await api.get('/api/agents');
+    const [agentCache, cmdCache] = await Promise.all([
+      api.get('/api/agents'), api.get('/api/commands'),
+    ]);
     if (ctx.stale) return;
     const agentsById = Object.fromEntries(agentCache.map((a) => [a.id, a]));
+    const cmdsById = Object.fromEntries(cmdCache.map((c) => [c.id, c]));
     const ctxInfo = run.context || {};
 
     ctx.setChrome(`Run · ${flow?.name || ''}`,
@@ -159,7 +214,7 @@ async function detail(runId, ctx) {
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap" style="margin-bottom:8px">
           <b style="font-size:13px">Flow timeline</b>
-          <span class="tiny faint">steps in execution order — click a node to jump to it</span>
+          <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command</span>
           <div class="right row wrap" style="gap:10px">
             ${Object.entries({
               succeeded: icon('check', 12), running: icon('runs', 12),
@@ -182,6 +237,7 @@ async function detail(runId, ctx) {
           const text = outputs.text || '';
           const structured = outputs.structured;
           const step = stepOf[node.node_key];
+          const preview = previewHtml(previewBlocks(node, definition, agent, cmdsById));
           return `<div class="tl-item" data-tl="${esc(node.node_key)}">
             <div class="tl-ico">${
               node.kind === 'approval' ? icon('approval', 16) : node.kind === 'script' ? icon('script', 16) : (agent?.emoji ? esc(agent.emoji) : icon('agent', 16))
@@ -210,6 +266,7 @@ async function detail(runId, ctx) {
                 ${node.started_at ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
                 ${node.session_id ? ` · session <span class="mono">${esc(node.session_id.slice(0, 8))}</span>` : ''}
               </div>
+              ${preview ? `<div class="tl-preview" hidden>${preview}</div>` : ''}
               ${definition.message && node.kind === 'approval' ? `<div class="notice warn" style="margin-top:8px">${esc(definition.message)}</div>` : ''}
               ${structured ? `<details class="tool" style="margin-top:8px"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
               ${text ? `<details class="tool" style="margin-top:8px"><summary>answer (${text.length} characters)</summary><div class="tools-body">${esc(text.slice(0, 6000))}</div></details>` : ''}
@@ -230,8 +287,25 @@ async function detail(runId, ctx) {
         row.scrollIntoView({ block: 'center', behavior: 'smooth' });
         row.classList.add('hl');
         setTimeout(() => row.classList.remove('hl'), 1600);
+        const pv = row.querySelector('.tl-preview');
+        if (pv && pv.hidden) togglePreview(row);
       },
       onRerun: (key) => rerunFrom(key),
+    });
+
+    // Clicking a timeline row toggles its preview (prompt / command). Clicks on the
+    // row's own controls — buttons, the transcript/chat links, output <details> — pass through.
+    function togglePreview(row) {
+      const pv = row.querySelector('.tl-preview');
+      if (!pv) return;
+      pv.hidden = !pv.hidden;
+      row.classList.toggle('sel', !pv.hidden);
+    }
+    ctx.view.querySelectorAll('.tl-item[data-tl]').forEach((row) => {
+      row.onclick = (event) => {
+        if (event.target.closest('button, a, details, summary')) return;
+        togglePreview(row);
+      };
     });
 
     async function rerunFrom(key) {
