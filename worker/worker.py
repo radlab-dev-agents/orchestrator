@@ -56,6 +56,26 @@ from app.lines import iter_lines  # noqa: E402
 # --------------------------------------------------------------------------- #
 #  Helpers
 # --------------------------------------------------------------------------- #
+async def drain_readers(readers) -> None:
+    """Wait for reader tasks we cancelled ourselves.
+
+    Awaiting a cancelled future raises `CancelledError` — a `BaseException` — so the
+    old `contextlib.suppress(Exception)` never caught it and a timed-out job left
+    the handler as if the job itself had been cancelled. When *we* are the ones
+    being cancelled, the exception must travel further.
+    """
+    with contextlib.suppress(Exception):
+        readers.cancel()
+    try:
+        await readers
+    except asyncio.CancelledError:
+        me = asyncio.current_task()
+        if me is not None and me.cancelling():
+            raise
+    except Exception:      # noqa: BLE001
+        pass
+
+
 def log(message: str) -> None:
     stamp = datetime.now().strftime("%H:%M:%S")
     print(f"[{stamp}] {message}", flush=True)
@@ -165,8 +185,28 @@ class Worker:
         self.args = args
         self.mapper = PathMapper(args.path_map)
         self.cancelled: set[str] = set()
+        self._procs: dict[str, asyncio.subprocess.Process] = {}   # turn_id -> CLI process
         self._outbox: asyncio.Queue = asyncio.Queue()
         self.name = args.name or socket.gethostname()
+
+    async def cancel(self, turn_id: str) -> None:
+        """Stop a job that is running right now.
+
+        Setting a flag is not enough: the flag was only read *after* the CLI had
+        exited, so a `cancel` from the server (or a shutdown of the orchestrator)
+        changed nothing on this machine — the agent kept working, its result went
+        nowhere and the server had already closed the turn.
+        """
+        self.cancelled.add(turn_id)
+        proc = self._procs.get(turn_id)
+        if proc is None or proc.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGINT)
+        await asyncio.sleep(2)
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
 
     async def send(self, kind: str, payload: dict) -> None:
         await self._outbox.put({"type": kind, "payload": payload})
@@ -236,6 +276,7 @@ class Worker:
                 proc = await asyncio.create_subprocess_shell(
                     command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+                self._procs[turn_id] = proc     # so `cancel` can find it
                 try:
                     out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
                 except TimeoutError:
@@ -255,11 +296,19 @@ class Worker:
                         "exit_code": exit_code, "text": text,
                         "error": "" if ok else f"exit code {exit_code}",
                     })
+        except asyncio.CancelledError:
+            proc = self._procs.get(turn_id)
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            raise
         except Exception as exc:  # noqa: BLE001
             result["error"] = f"{type(exc).__name__}: {exc}"
         finally:
+            self._procs.pop(turn_id, None)
             result["duration_s"] = round(time.monotonic() - started, 2)
-            await self.send("result", result)
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.send("result", result)
 
     async def run_job(self, payload: dict) -> None:
         if payload.get("kind") == "script":
@@ -339,6 +388,10 @@ class Worker:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True)
+            self._procs[turn_id] = proc
+            if turn_id in self.cancelled:      # cancel arrived before the process existed
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGINT)
 
             async def read_stdout() -> None:
                 nonlocal rollout_task
@@ -374,9 +427,7 @@ class Worker:
                 await asyncio.sleep(2)
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
-                readers.cancel()
-                with contextlib.suppress(Exception):
-                    await readers
+                await drain_readers(readers)
             finally:
                 rollout_stop.set()
                 if rollout_task is not None:
@@ -416,6 +467,18 @@ class Worker:
         except FileNotFoundError as exc:
             result["error"] = (f"Executable not found ({exc}). "
                                f"Install the CLI on this machine or provide the full path.")
+        except asyncio.CancelledError:
+            # The connection to the orchestrator is gone (or the worker is stopping).
+            # Without this the CLI kept running in its own session: the agent worked,
+            # nobody could see it, and its work landed on disk unexpectedly.
+            proc = self._procs.get(turn_id)
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                result["status"], result["error"] = "cancelled", "cancelled (connection lost)"
+                await self.send("result", result)
+            raise
         except Exception as exc:  # noqa: BLE001
             result["error"] = f"{type(exc).__name__}: {exc}"
         finally:
@@ -487,7 +550,10 @@ async def session(args) -> None:
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
                 elif kind == "cancel":
-                    worker.cancelled.add((message.get("payload") or {}).get("turn_id", ""))
+                    turn_id = (message.get("payload") or {}).get("turn_id", "")
+                    task = asyncio.create_task(worker.cancel(turn_id))
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
                 elif kind == "ping":
                     await worker.send("pong", {})
         finally:

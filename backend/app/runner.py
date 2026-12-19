@@ -35,6 +35,7 @@ from .engines.registry import engine_version, get_engine
 from .lines import iter_lines
 from .models import Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent, Turn, utcnow
 from .realtime import bus
+from .sanitize import clean, clean_text
 from .services import worktrees
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
@@ -57,30 +58,93 @@ class EventSink:
 
     async def add(self, event: NormalizedEvent) -> None:
         self.seq += 1
+        # A CLI prints anything — including bytes PostgreSQL refuses (U+0000, lone
+        # surrogates). Cleaning here covers the local runner AND the remote worker
+        # (its events arrive through the same sink), and the push to the browser.
+        payload = clean(event.payload)
         row = {
             "turn_id": self.turn_id,
             "seq": self.seq,
             "ts": utcnow(),
-            "type": event.type,
-            "payload": event.payload,
-            "raw_type": event.raw_type,
+            "type": clean_text(event.type, 40),
+            "payload": payload,
+            "raw_type": clean_text(event.raw_type, 60),
         }
         self._buffer.append(row)
         await bus.publish(f"turn:{self.turn_id}",
                           {"kind": "event", "turn_id": self.turn_id, "seq": self.seq,
-                           "type": event.type, "payload": event.payload})
+                           "type": row["type"], "payload": payload})
         if len(self._buffer) >= 40 or (
                 time.monotonic() - self._last_flush > settings.event_flush_ms / 1000):
             await self.flush()
 
     async def flush(self) -> None:
+        """Store the buffered events. **Never** breaks the turn.
+
+        Storing a transcript is not worth losing a 30-minute turn: when the batch
+        INSERT fails (the DataError above, a closed connection, a full disk) we
+        retry row by row, and drop only the rows that still cannot be stored. The
+        browser has already received every event over the WebSocket, so the UI
+        stays complete; the database is the durable copy, not the only one.
+        """
         async with self._lock:
             if not self._buffer:
                 return
             batch, self._buffer = self._buffer, []
             self._last_flush = time.monotonic()
-            async with session_scope() as s:
-                await s.execute(sa.insert(RunEvent), batch)
+            try:
+                async with session_scope() as s:
+                    await s.execute(sa.insert(RunEvent), batch)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # A transcript write must not kill a turn (ruff: BLE001 applies below
+                # only to rows we deliberately drop).
+                log.exception("could not store %s events of turn %s — retrying one by one",
+                              len(batch), self.turn_id)
+            kept = 0
+            for row in batch:
+                try:
+                    async with session_scope() as s:
+                        await s.execute(sa.insert(RunEvent), [row])
+                    kept += 1
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001  (the row is dropped, the turn goes on)
+                    log.warning("dropping an unstorable event (turn %s, seq %s, type %s)",
+                                self.turn_id, row.get("seq"), row.get("type"))
+            if kept != len(batch):
+                log.warning("turn %s: stored %s/%s events of a batch",
+                            self.turn_id, kept, len(batch))
+
+
+async def _drain(awaitable, *, cancel: bool = True) -> None:
+    """Wait for a task/future we gave up on, without turning that into our own death.
+
+    Two rules:
+
+    * a cancelled future raises ``CancelledError`` when awaited — ``suppress(Exception)``
+      does not catch it (``CancelledError`` is a ``BaseException`` since 3.8), so the
+      neat "the turn timed out" path used to escape as a bogus cancellation;
+    * but if *this* task is being cancelled (the app is stopping, the user hit
+      Ctrl-C), the ``CancelledError`` must travel further — swallowing it would
+      leave the turn running while the process is going down.
+
+    ``Task.cancelling()`` tells the two apart: it is non-zero only when somebody
+    cancelled *us*.
+    """
+    if cancel:
+        with contextlib.suppress(Exception):
+            awaitable.cancel()
+    try:
+        await awaitable
+    except asyncio.CancelledError:
+        me = asyncio.current_task()
+        if me is not None and me.cancelling():
+            raise
+    except Exception:      # noqa: BLE001 — a drained child is never interesting
+        pass
 
 
 def _max_turns(value) -> int:
@@ -97,6 +161,7 @@ class Runner:
         self._active_sessions: dict[str, str] = {}       # session_id -> turn_id
         self._active_agents: dict[str, int] = defaultdict(int)
         self._procs: dict[str, asyncio.subprocess.Process] = {}
+        self._remotes: dict[str, str] = {}               # turn_id -> runner_id (remote machine)
         self._cancel: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
@@ -154,9 +219,19 @@ class Runner:
 
     async def request_cancel(self, turn_id: str) -> bool:
         self._cancel.add(turn_id)
+        signalled = False
         proc = self._procs.get(turn_id)
         if proc and proc.returncode is None:
             self._interrupt_process(proc)
+            signalled = True
+        # A remote turn has no local process: the worker has to be told, otherwise
+        # the agent on the other machine runs to the end and nobody sees the result.
+        runner_id = self._remotes.get(turn_id)
+        if runner_id:
+            from .runners.hub import hub
+            if await hub.cancel(runner_id, turn_id):
+                signalled = True
+        if signalled:
             return True
         # it never started — mark it in the database
         async with session_scope() as s:
@@ -167,6 +242,25 @@ class Runner:
         await bus.publish(f"turn:{turn_id}", {"kind": "status", "turn_id": turn_id,
                                              "status": "cancelled"})
         return False
+
+    async def _stop_work(self, turn_id: str) -> None:
+        """Stop the *actual* work of a turn, not just its bookkeeping.
+
+        This is the difference between "the UI says the agent stopped" and "the
+        agent stopped". The CLI runs in its own session (`start_new_session=True`)
+        and a worker is a separate process on another machine — cancelling the
+        asyncio task that *watches* them changes nothing for them. A turn that is
+        abandoned (task cancelled, exception, app shutdown) must take the engine
+        down with it, otherwise the agent keeps editing files after the transcript
+        has already been closed.
+        """
+        proc = self._procs.get(turn_id)
+        if proc is not None and proc.returncode is None:
+            self._interrupt_process(proc)          # SIGINT, SIGKILL after 8 s
+        runner_id = self._remotes.get(turn_id)
+        if runner_id:
+            from .runners.hub import hub
+            await hub.cancel(runner_id, turn_id)
 
     # ------------------------------------------------------------------ recovery
     async def _recover(self) -> None:
@@ -285,39 +379,63 @@ class Runner:
         try:
             status, error = await self._execute_turn(turn_id)
         except asyncio.CancelledError:
-            status, error = "cancelled", "interrupted (application shutdown)"
+            # A cancellation is NOT necessarily an application shutdown. This task is
+            # cancelled when the app stops (`runner.stop()`), but a CancelledError can
+            # also reach us from a child future we cancelled ourselves (the readers of
+            # a timed-out turn) or from anything else that cancelled us. The old code
+            # blamed "application shutdown" every time and left the CLI running, so a
+            # live agent looked dead in the UI while it kept working.
+            stopping = self._stopping
+            with contextlib.suppress(Exception):
+                await self._stop_work(turn_id)     # the engine must die with the turn
+            status = "cancelled"
+            error = ("interrupted (application shutdown)" if stopping else
+                     "interrupted (the turn was cancelled inside the app — see the "
+                     "server log; the engine process was stopped)")
+            if not stopping:
+                log.warning("turn %s was cancelled without a shutdown — stopping its engine",
+                            turn_id, exc_info=True)
             raise
         except Exception as exc:
             log.exception("turn %s failed to execute", turn_id)
-            status, error = "failed", f"{type(exc).__name__}: {exc}"
+            status, error = "failed", f"{type(exc).__name__}: {clean_text(str(exc), 2000)}"
+            # An exception in the middle of a turn (a database error while storing an
+            # event, a bug in a parser) used to leave the CLI running to completion:
+            # invisible work, a transcript that stops mid-sentence.
+            with contextlib.suppress(Exception):
+                await self._stop_work(turn_id)
         finally:
             self._active_sessions.pop(session_id, None)
             self._active_agents[agent_id] = max(0, self._active_agents[agent_id] - 1)
             self._cancel.discard(turn_id)
             self._procs.pop(turn_id, None)
+            self._remotes.pop(turn_id, None)
             self._sem.release()
-            async with session_scope() as s:
-                job = await s.get(Job, job_id)
-                if job:
-                    job.state = "done"
-                    job.error = error[:2000] if error else ""
-                    job.pid = None
-                if status in TERMINAL:
-                    # The exception may have hit before the status was saved — never leave
-                    # the turn in "queued", it would never be picked up again.
-                    turn = await s.get(Turn, turn_id)
-                    if turn is not None and turn.status not in TERMINAL:
-                        turn.status = status
-                        turn.error = (error or "")[:2000]
-                        turn.finished_at = utcnow()
-                        if turn.started_at is None:
-                            turn.started_at = utcnow()
+            with contextlib.suppress(Exception):
+                async with session_scope() as s:
+                    job = await s.get(Job, job_id)
+                    if job:
+                        job.state = "done"
+                        job.error = clean_text(error, 2000) if error else ""
+                        job.pid = None
+                    if status in TERMINAL:
+                        # The exception may have hit before the status was saved — never leave
+                        # the turn in "queued", it would never be picked up again.
+                        turn = await s.get(Turn, turn_id)
+                        if turn is not None and turn.status not in TERMINAL:
+                            turn.status = status
+                            turn.error = clean_text(error or "", 2000)
+                            turn.finished_at = utcnow()
+                            if turn.started_at is None:
+                                turn.started_at = utcnow()
             if status in TERMINAL:
-                await bus.publish(f"turn:{turn_id}", {
-                    "kind": "status", "turn_id": turn_id, "status": status, "error": error})
-                await bus.publish("global", {
-                    "kind": "turn.finished", "turn_id": turn_id, "status": status,
-                    "error": error, "agent_id": agent_id, "session_id": session_id})
+                with contextlib.suppress(Exception):
+                    await bus.publish(f"turn:{turn_id}", {
+                        "kind": "status", "turn_id": turn_id, "status": status,
+                        "error": error})
+                    await bus.publish("global", {
+                        "kind": "turn.finished", "turn_id": turn_id, "status": status,
+                        "error": error, "agent_id": agent_id, "session_id": session_id})
 
     async def _execute_turn(self, turn_id: str) -> tuple[str, str]:
         # --- input data ---
@@ -488,16 +606,17 @@ class Runner:
                 await asyncio.sleep(3)
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
-                readers.cancel()
-                with contextlib.suppress(Exception):
-                    await readers
+                # `await` on a cancelled future raises CancelledError — a BaseException,
+                # so the old `suppress(Exception)` never caught it. The turn then left
+                # this function as "cancelled / interrupted (application shutdown)"
+                # instead of the "timeout" it actually was.
+                await _drain(readers)
             finally:
                 if turn_id in self._cancel:
                     cancelled = True
                 rollout_stop.set()
                 if rollout_task is not None:
-                    with contextlib.suppress(Exception):
-                        await rollout_task
+                    await _drain(rollout_task, cancel=False)
                 await sink.flush()
 
         duration = time.monotonic() - started
@@ -557,6 +676,9 @@ class Runner:
         from .runners.hub import hub
 
         runner_id = agent["runner_id"]
+        # Remembered so a cancellation/shutdown can tell THAT machine to stop:
+        # there is no local process to signal for a remote turn.
+        self._remotes[turn_id] = runner_id
         if not hub.is_online(runner_id):
             message = ("The remote machine is offline. Start `./run-worker.sh` on it "
                        "and check the address and client secret in the Machines tab.")
@@ -764,10 +886,12 @@ class Runner:
                 return
             turn.status = status
             turn.finished_at = utcnow()
-            turn.error = (error or "")[:8000]
+            turn.error = clean_text(error or "", 8000)
             for key, value in fields.items():
                 if value is not None and hasattr(turn, key):
-                    setattr(turn, key, value)
+                    # Result text, structured output and stderr tails land in JSON
+                    # columns — the same U+0000 that broke `run_events` breaks these.
+                    setattr(turn, key, clean(value))
             if fields.get("cost") is None:
                 turn.cost_usd = turn.cost_usd or 0.0
             session = await s.get(ChatSession, turn.session_id)
@@ -788,10 +912,10 @@ class Runner:
                                        "failed" if status in ("failed", "timeout") else
                                        "cancelled")
                     node_run.finished_at = utcnow()
-                    node_run.outputs = {
+                    node_run.outputs = clean({
                         "text": (turn.result_text or "")[:20000],
                         "structured": (turn.output or {}).get("structured"),
-                    }
+                    })
                     node_run.error = turn.error
             s.add(AuditLog(action=f"turn.{status}", entity="turn", entity_id=turn_id,
                            meta={"error": (error or "")[:300]}))

@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import signal
 import uuid
 from typing import Any
 
@@ -23,6 +25,7 @@ from ..config import settings
 from ..db import session_scope
 from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
+from ..sanitize import clean, clean_text
 from ..services import worktrees
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
@@ -349,9 +352,11 @@ class FlowSupervisor:
                 return
             node_run.status = status
             node_run.finished_at = utcnow()
-            node_run.error = (error or "")[:4000]
+            node_run.error = clean_text(error or "", 4000)
             if outputs:
-                node_run.outputs = {**(node_run.outputs or {}), **outputs}
+                # Script output is raw shell text — U+0000 in it would break the
+                # JSONB column exactly like it broke `run_events` (see sanitize.py).
+                node_run.outputs = clean({**(node_run.outputs or {}), **outputs})
         await bus.publish(f"flow:{flow_run_id}", {
             "kind": "node.finished", "node_run_id": node_run_id, "status": status})
 
@@ -466,6 +471,12 @@ async def _run_local_script(command: str, *, cwd: str, timeout_s: float) -> dict
             proc.kill()
         return {"status": "failed", "text": "", "exit_code": None,
                 "error": "script timeout"}
+    except asyncio.CancelledError:
+        # The flow run was cancelled (or the whole app stopped): the shell command
+        # lives in its own session, so nobody else would ever stop it.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        raise
     text = (out or b"").decode("utf-8", "replace")[-20000:]
     ok = (proc.returncode or 0) == 0
     return {"status": "succeeded" if ok else "failed", "text": text,

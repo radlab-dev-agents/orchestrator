@@ -120,6 +120,24 @@ class RunnerHub:
             for rid, conn in self._conns.items()
         }
 
+    async def cancel(self, runner_id: str, turn_id: str) -> bool:
+        """Tell a worker to stop a job it is running **now**.
+
+        The worker knows the `cancel` frame (it kills the process group), but until
+        now the server never sent one: cancelling a remote turn only changed a row
+        in our database while the agent on the other machine worked to the end —
+        and its result went nowhere.
+        """
+        conn = self._conns.get(runner_id)
+        if conn is None:
+            return False
+        try:
+            await conn.ws.send_json({"type": "cancel", "payload": {"turn_id": turn_id}})
+            return True
+        except Exception:  # noqa: BLE001 — a dead socket is not an error worth raising
+            log.warning("could not send cancel for turn %s to %s", turn_id, runner_id)
+            return False
+
     # --------------------------------------------------------------- wykonanie
     async def dispatch(self, runner_id: str, payload: dict,
                        on_event: Callable[[dict], Awaitable[None]],
