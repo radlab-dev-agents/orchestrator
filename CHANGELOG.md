@@ -65,6 +65,20 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **"Worktree isolation is off" was ignored for chats** — the **New chat** dialog had the
+  checkbox hard-coded to `checked` and always sent it, so the session stored
+  `isolate_worktree=True` and the agent's own setting never had a chance; there was also no
+  way to change it afterwards (`PATCH /api/sessions/{id}` answered 405) although the chat
+  header displayed the value. The dialog now follows the selected agent (with a hint when
+  the agent works in the shared directory), the header chip is a button that switches the
+  chat and persists it through the new `PATCH /api/sessions/{id}` (`title`,
+  `isolate_worktree`, `working_dir`), and `PATCH /api/agents/{id}` uses
+  `exclude_unset` — a partial update no longer resets `isolate_worktree` to the schema
+  default `True`. `Runner._wants_isolation()` states the rule in one place (the chat
+  decides, the agent is the fallback, `NULL` never means "isolate"), the runner logs which
+  directory it chose, and `backend/tests/test_isolation.py` pins the resolution table plus
+  the two routes (11 tests).
+
 - **"interrupted (application shutdown)" on a turn that keeps working** — the message was
   the hard-coded label of *every* `CancelledError` reaching the job task, and a
   cancellation only ever changed a row in the database: the CLI runs in its own session
