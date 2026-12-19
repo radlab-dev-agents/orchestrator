@@ -86,6 +86,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **The Max turns field showed `40` for an unlimited agent** — the label was the typo
+  "Max tur", and an agent with the *unlimited* checkbox set (`max_turns = 0`) displayed
+  `40` in the disabled input, because `0 || 40` — a form that meant "no limit" looked
+  like a finite cap of forty. The field now reads **Max turns** and, when unlimited,
+  stays empty with an `∞` placeholder, so it shows what the checkbox says.
+
 - **"Worktree isolation is off" was ignored for chats** — the **New chat** dialog had the
   checkbox hard-coded to `checked` and always sent it, so the session stored
   `isolate_worktree=True` and the agent's own setting never had a chance; there was also no
