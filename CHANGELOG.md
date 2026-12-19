@@ -98,6 +98,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Flow — the agent's prompt lands in the node** — picking an agent in a flow node (drag
+  from the palette, or the *Agent* select in the inspector) copies the prompt from the agent's
+  definition (`system_prompt`, falling back to `skill_prompt`) into **Polecenie**. A text the
+  user wrote themselves is kept — only an empty one, the default task text, or the previous
+  agent's prompt is replaced (a toast says so). Since the role would otherwise be sent twice,
+  `compose_prompt` skips a section the task text already carries
+  (`backend/tests/test_engines.py`).
 - **Security** — the app binds to `127.0.0.1` by default; exposing it (`APP_HOST` outside
   loopback) now generates a missing `APP_TOKEN` at startup (written to `.env`) and refuses
   to run without one; `init.sh` generates the token too; token checks use
