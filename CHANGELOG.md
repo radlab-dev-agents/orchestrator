@@ -26,6 +26,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Ctrl+C actually stops the server now.** The cron scheduler's sleep between ticks
+  wrapped `asyncio.sleep` in `contextlib.suppress(asyncio.CancelledError)`
+  (`services/triggers.py: scheduler_loop`) — so when the lifespan cancelled the task on
+  shutdown, the cancel was swallowed inside the sleep and asyncio never re-delivered it:
+  the task never finished, `await task` hung, and uvicorn sat forever at "Waiting for
+  application shutdown" (a second Ctrl+C can't help there — no `force_exit` in that
+  phase). It took a `kill -9`. The sleep is bare now, so the cancel lands. Two related
+  snappiness fixes: the WebSocket pump (`api/ws.py: _pump`) races a persistent
+  `ws.receive()` against the event queue, so a closed client is noticed immediately
+  instead of at the next 25 s ping; and `run.py` sets `timeout_graceful_shutdown=10` so a
+  stuck connection or background task is force-cancelled after 10 s.
 - **A note no longer breaks the flow.** A note is a sticky note: it is never executed, so an
   edge that touches one is now an **annotation** — drawn dashed, without an arrowhead and
   without a condition — and it is invisible to the scheduling. Before, an agent with a note
