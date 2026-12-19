@@ -181,6 +181,7 @@ async def _export_node_groups(db: AsyncSession) -> list[dict]:
 async def _export_triggers(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Trigger).order_by(Trigger.created_at))).scalars().all()
     return [_rows(item, "id", "flow_id", "kind", "name", "schedule",
+                  "source_flow_id", "source_outcome",
                   "secret_hash", "secret_hint", "enabled", "inputs") for item in rows]
 
 
@@ -563,7 +564,7 @@ async def _import_node_groups(db, item, on_match, id_map):
 
 async def _import_triggers(db, item, on_match, id_map):
     kind = _text(item, "kind", "cron")
-    if kind not in ("cron", "webhook"):
+    if kind not in ("cron", "webhook", "flow_run"):
         raise TransferError(f"unknown trigger kind: {kind}")
     schedule = _text(item, "schedule")
     if kind == "cron":
@@ -574,8 +575,16 @@ async def _import_triggers(db, item, on_match, id_map):
     flow_id = await _ref(db, id_map, "flows", Flow, item.get("flow_id"))
     if not flow_id:
         raise TransferError("the flow this trigger belongs to is missing")
+    # A `flow_run` trigger waits for ANOTHER flow — the same remap as the trigger's own
+    # flow, so a chain survives a move to another installation.
+    source_flow_id = None
+    if kind == "flow_run":
+        source_flow_id = await _ref(db, id_map, "flows", Flow, item.get("source_flow_id"))
     data = {"flow_id": flow_id, "kind": kind, "name": _text(item, "name"),
             "schedule": schedule if kind == "cron" else "",
+            "source_flow_id": source_flow_id,
+            "source_outcome": (_text(item, "source_outcome", "any") or "any")
+            if kind == "flow_run" else "any",
             "secret_hash": _text(item, "secret_hash"),
             "secret_hint": _text(item, "secret_hint"),
             "enabled": bool(item.get("enabled", True)),

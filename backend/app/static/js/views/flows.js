@@ -73,30 +73,71 @@ export async function flowsView(args, ctx) {
   });
 }
 
+const OUTCOME_LABEL = { any: 'any finished run', succeeded: 'only when it succeeded',
+                        failed: 'only when it failed' };
+
+/** How a trigger reads in a sentence — the same wording in the list and the run dialog. */
+function describeTrigger(t) {
+  if (t.kind === 'flow_run') {
+    return `when a run of “${t.source_flow_name || 'a deleted flow'}” finishes `
+      + `(${OUTCOME_LABEL[t.source_outcome] || 'any finished run'})`;
+  }
+  if (t.kind === 'cron') return `every ${esc(t.schedule)}`;
+  return `on an HTTP call to ${`…/hooks/${t.id.slice(0, 8)}…`}`;
+}
+
 async function triggersModal(flowId, ctx) {
-  const triggers = await api.get(`/api/flows/${flowId}/triggers`);
+  const [triggers, flows] = await Promise.all([
+    api.get(`/api/flows/${flowId}/triggers`), api.get('/api/flows'),
+  ]);
   if (ctx.stale) return;
+  const others = flows.filter((f) => f.id !== flowId);      // a flow cannot wait for itself
   const listHtml = triggers.length ? triggers.map((t) => `
     <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--line)">
-      <span class="badge">${t.kind}</span>
+      <span class="badge">${t.kind === 'flow_run' ? 'after flow' : esc(t.kind)}</span>
       <b>${esc(t.name || t.id.slice(0, 8))}</b>
-      <span class="muted tiny">${t.kind === 'cron' ? esc(t.schedule) : `…/hooks/${t.id.slice(0, 8)}…`}</span>
+      <span class="muted tiny">${describeTrigger(t)}</span>
       ${t.enabled ? '<span class="chip">on</span>' : '<span class="chip muted">off</span>'}
       <span class="muted tiny right">${t.last_fired_at ? 'fired ' + fmtTime(t.last_fired_at) : 'never fired'}</span>
       <button class="btn small" data-fire="${t.id}">Fire</button>
       <button class="btn small" data-toggle="${t.id}" data-on="${t.enabled}">${t.enabled ? 'Disable' : 'Enable'}</button>
       <button class="btn small danger" data-del-t="${t.id}">×</button>
-    </div>`).join('') : '<p class="muted tiny">No triggers yet — add a cron schedule or a webhook.</p>';
+    </div>`).join('')
+    : '<p class="muted tiny">No triggers yet — a cron schedule, a webhook, or another flow finishing its run.</p>';
 
   modal({
     title: 'Flow triggers',
     body: `
+      <p class="muted tiny" style="margin-bottom:8px">
+        Three ways to start this flow without pressing Run: on a schedule, from the outside,
+        or <b>when a run of another flow finishes</b>. The third one is a trigger, not a lock —
+        you can still start this flow by hand at any time, and while that other flow has
+        nothing running the trigger just <b>waits</b> for its next finished run.
+      </p>
       <div id="trig-list">${listHtml}</div>
       <h3 style="margin:16px 0 8px">Add trigger</h3>
       <div class="row wrap" style="gap:8px">
-        <select id="trig-kind"><option value="cron">cron (schedule)</option><option value="webhook">webhook (HTTP)</option></select>
+        <select id="trig-kind">
+          <option value="flow_run">when another flow finishes</option>
+          <option value="cron">cron (schedule)</option>
+          <option value="webhook">webhook (HTTP)</option>
+        </select>
         <input id="trig-name" placeholder="name" style="flex:1;min-width:120px">
-        <input id="trig-sched" placeholder="cron: */30 * * * *  (min hour dom mon dow)" style="flex:2;min-width:200px">
+      </div>
+      <div class="row wrap" id="trig-flow-row" style="gap:8px;margin-top:8px">
+        <select id="trig-src" style="flex:2;min-width:200px">
+          <option value="">— pick the flow it waits for —</option>
+          ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
+        </select>
+        <select id="trig-outcome">
+          <option value="any">any finished run</option>
+          <option value="succeeded">only when it succeeded</option>
+          <option value="failed">only when it failed</option>
+        </select>
+      </div>
+      <div class="row wrap" id="trig-cron-row" style="gap:8px;margin-top:8px">
+        <input id="trig-sched" placeholder="cron: */30 * * * *  (min hour dom mon dow)"
+               style="flex:2;min-width:200px">
       </div>
       <p class="muted tiny" id="trig-hint" style="margin-top:6px"></p>`,
     actions: [
@@ -106,6 +147,8 @@ async function triggersModal(flowId, ctx) {
           kind,
           name: overlay.querySelector('#trig-name').value.trim(),
           schedule: overlay.querySelector('#trig-sched').value.trim(),
+          source_flow_id: kind === 'flow_run' ? overlay.querySelector('#trig-src').value : null,
+          source_outcome: overlay.querySelector('#trig-outcome').value,
         };
         try {
           const created = await api.post(`/api/flows/${flowId}/triggers`, body);
@@ -119,6 +162,8 @@ async function triggersModal(flowId, ctx) {
                 <input readonly value="${esc(created.secret)}" style="width:100%;margin-top:8px" onclick="this.select()">`,
               actions: [{ label: 'OK', kind: 'primary' }],
             });
+          } else if (kind === 'flow_run') {
+            toast(`Saved — this flow starts when a run of “${created.source_flow_name}” finishes`);
           } else {
             toast('Trigger added');
           }
@@ -129,15 +174,19 @@ async function triggersModal(flowId, ctx) {
     ],
     onMount: (overlay) => {
       const kindEl = overlay.querySelector('#trig-kind');
-      const schedEl = overlay.querySelector('#trig-sched');
+      const schedRow = overlay.querySelector('#trig-cron-row');
+      const flowRow = overlay.querySelector('#trig-flow-row');
       const hint = overlay.querySelector('#trig-hint');
       const sync = () => {
-        const cron = kindEl.value === 'cron';
-        schedEl.style.display = cron ? '' : 'none';
-        schedEl.placeholder = 'cron: */30 * * * *  (min hour dom mon dow)';
-        hint.textContent = cron
+        const kind = kindEl.value;
+        schedRow.style.display = kind === 'cron' ? '' : 'none';
+        flowRow.style.display = kind === 'flow_run' ? '' : 'none';
+        hint.innerHTML = kind === 'cron'
           ? 'Five fields: minute hour day-of-month month day-of-week. 7 = Sunday.'
-          : 'After saving you get a URL + secret (shown once) for your git host.';
+          : kind === 'webhook'
+            ? 'After saving you get a URL + secret (shown once) for your git host.'
+            : 'The flow above is only watched — its finished run starts <b>this</b> flow, '
+              + 'with the inputs you give it (each finished run starts a new one).';
       };
       kindEl.onchange = sync; sync();
       overlay.querySelectorAll('[data-fire]').forEach((b) => {
@@ -165,10 +214,10 @@ async function triggersModal(flowId, ctx) {
 }
 
 async function editor(flowId, ctx) {
-  const [flow, agents, projects, runs, commands, groupLibrary] = await Promise.all([
+  const [flow, agents, projects, runs, commands, groupLibrary, allFlows] = await Promise.all([
     api.get(`/api/flows/${flowId}`), api.get('/api/agents'),
     api.get('/api/projects'), api.get(`/api/flow-runs?flow_id=${flowId}`),
-    api.get('/api/commands'), api.get('/api/node-groups'),
+    api.get('/api/commands'), api.get('/api/node-groups'), api.get('/api/flows'),
   ]);
   if (ctx.stale) return;
   const activeAgents = agents.filter((a) => !a.is_archived);
@@ -190,6 +239,7 @@ async function editor(flowId, ctx) {
     <button class="btn small ghost" id="btn-example">Insert example</button>
     <button class="btn small" id="btn-autolayout">Auto layout</button>
     <button class="btn small" id="btn-validate">Validate</button>
+    <button class="btn small" id="btn-triggers">Triggers</button>
     <button class="btn small" id="btn-save">Save</button>
     <button class="btn small primary" id="btn-run">Run ▶</button>`);
 
@@ -336,6 +386,8 @@ async function editor(flowId, ctx) {
     toast('Example inserted — check the agents and save', 'ok');
   };
 
+  document.getElementById('btn-triggers').onclick = () => triggersModal(flowId, ctx);
+
   document.getElementById('btn-validate').onclick = async () => {
     await save({ silent: true });
     const result = await api.post(`/api/flows/${flowId}/validate`);
@@ -351,13 +403,35 @@ async function editor(flowId, ctx) {
 
   document.getElementById('btn-run').onclick = async () => {
     await autosave();
+    const others = allFlows.filter((f) => f.id !== flowId);
     modal({
       title: 'Run flow',
       body: `<label class="field"><span class="lbl">Inputs (JSON) — available in templates as {{ inputs.… }}</span>
           <textarea id="r-inputs" style="min-height:110px">{"task": "Briefly describe how this repository works"}</textarea></label>
         <label class="field" style="display:flex;gap:9px;align-items:center">
           <input type="checkbox" id="r-isolate" checked style="width:auto">
-          <span>Isolate the whole run in a git worktree</span></label>`,
+          <span>Isolate the whole run in a git worktree</span></label>
+        <div class="field">
+          <span class="lbl">When should this flow start?</span>
+          <select id="r-when">
+            <option value="now">Now — start a run immediately</option>
+            <option value="after">When a run of another flow finishes…</option>
+          </select>
+        </div>
+        <div id="r-after" style="display:none">
+          <div class="row wrap" style="gap:8px">
+            <select id="r-src" style="flex:2;min-width:200px">
+              <option value="">— pick the flow it waits for —</option>
+              ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
+            </select>
+            <select id="r-outcome">
+              <option value="any">any finished run</option>
+              <option value="succeeded">only when it succeeded</option>
+              <option value="failed">only when it failed</option>
+            </select>
+          </div>
+          <p class="muted tiny" id="r-after-hint" style="margin-top:6px"></p>
+        </div>`,
       actions: [
         { label: 'Cancel', kind: 'ghost' },
         {
@@ -369,6 +443,19 @@ async function editor(flowId, ctx) {
             } catch {
               throw new Error('Inputs must be valid JSON');
             }
+            if (overlay.querySelector('#r-when').value === 'after') {
+              // Not a run now — a trigger. It keeps the same inputs, so the run that
+              // starts later sees exactly what you typed here.
+              const sourceId = overlay.querySelector('#r-src').value;
+              if (!sourceId) throw new Error('Pick the flow whose finished run starts this one');
+              const trigger = await api.post(`/api/flows/${flowId}/triggers`, {
+                kind: 'flow_run', name: `after ${allFlows.find((f) => f.id === sourceId)?.name || ''}`,
+                inputs, source_flow_id: sourceId,
+                source_outcome: overlay.querySelector('#r-outcome').value,
+              });
+              toast(`Saved — this flow starts when a run of “${trigger.source_flow_name}” finishes`);
+              return;
+            }
             const run = await api.post(`/api/flows/${flowId}/runs`, {
               inputs, isolate: overlay.querySelector('#r-isolate').checked,
             });
@@ -376,6 +463,41 @@ async function editor(flowId, ctx) {
           },
         },
       ],
+      onMount: (overlay) => {
+        const whenEl = overlay.querySelector('#r-when');
+        const afterEl = overlay.querySelector('#r-after');
+        const srcEl = overlay.querySelector('#r-src');
+        const hint = overlay.querySelector('#r-after-hint');
+        const isolateRow = overlay.querySelector('#r-isolate').closest('label');
+        // Does the watched flow have something running right now? That is what decides
+        // between "it will start the moment this finishes" and "it waits for the next run".
+        const explain = async () => {
+          if (!srcEl.value) {
+            hint.innerHTML = 'Pick a flow — this flow then waits for the end of its run.';
+            return;
+          }
+          hint.innerHTML = 'checking…';
+          let active = [];
+          try {
+            active = (await api.get(`/api/flow-runs?flow_id=${srcEl.value}&limit=5`))
+              .filter((r) => ['pending', 'running', 'waiting'].includes(r.status));
+          } catch { /* the hint is a nicety — never block the dialog on it */ }
+          const name = esc(allFlows.find((f) => f.id === srcEl.value)?.name || 'that flow');
+          hint.innerHTML = active.length
+            ? `<b>${name}</b> is running now — this flow starts as soon as that run finishes.`
+            : `<b>${name}</b> has nothing running right now, so this flow simply <b>waits</b> `
+              + 'for its next finished run. Nothing breaks in the meantime — and you can '
+              + 'still start this flow by hand whenever you want.';
+        };
+        whenEl.onchange = () => {
+          const after = whenEl.value === 'after';
+          afterEl.style.display = after ? '' : 'none';
+          isolateRow.style.display = after ? 'none' : '';   // a saved trigger runs later
+          if (after) explain();
+        };
+        srcEl.onchange = explain;
+        explain();
+      },
     });
   };
 
