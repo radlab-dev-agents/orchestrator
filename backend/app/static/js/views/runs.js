@@ -123,6 +123,7 @@ async function detail(runId, ctx) {
                 <span class="tiny faint">${node.attempt > 1 ? `attempt ${node.attempt}` : ''}</span>
                 <div class="right row">
                   ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
+                  ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
                   ${node.status === 'waiting' ? `
                     <button class="btn small primary" data-approve="${node.id}">Approve</button>
                     <button class="btn small danger" data-reject="${node.id}">Reject</button>` : ''}
@@ -210,6 +211,12 @@ async function detail(runId, ctx) {
     };
     ctx.view.querySelectorAll('[data-turn]').forEach((btn) => {
       btn.onclick = () => showTurn(btn.dataset.turn);
+    });
+    ctx.view.querySelectorAll('[data-chat]').forEach((btn) => {
+      btn.onclick = () => {
+        localStorage.setItem('orch_chat_origin', 'flow');   // so the session shows in the sidebar
+        ctx.navigate(`#/chat/${btn.dataset.chat}`);
+      };
     });
     ctx.view.querySelectorAll('[data-approve]').forEach((btn) => {
       btn.onclick = async () => {
