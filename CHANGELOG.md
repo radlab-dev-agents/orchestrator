@@ -37,6 +37,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   field — the flow docs called it *Polecenie* — and the cycle tests look for the path separator
   instead of the word "cykl".
 
+- **A confirmation asks in the app's voice.** The last two native `confirm()` boxes —
+  the chat's *"Delete this chat together with its transcript?"* and the environments
+  view's *"Delete this variable?"* / *"Delete the whole set?"* — now open the styled
+  confirmation modal (`confirmAction`, `ui.js`) instead of the browser's grey one, so
+  every deletion in the interface asks the same way.
+
 ### Fixed
 
 - **Ctrl+C actually stops the server now.** The cron scheduler's sleep between ticks
