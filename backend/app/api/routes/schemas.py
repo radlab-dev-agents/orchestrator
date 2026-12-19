@@ -109,6 +109,23 @@ class FlowIn(BaseModel):
     project_id: str | None = None
     nodes: list[dict] = Field(default_factory=list)
     edges: list[dict] = Field(default_factory=list)
+    # Named groups of nodes drawn as frames on the canvas (purely organisational).
+    groups: list[dict] = Field(default_factory=list)
+
+
+class GroupTemplateIn(BaseModel):
+    """A reusable group of nodes — the library the editor inserts from."""
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    nodes: list[dict] = Field(default_factory=list)
+    edges: list[dict] = Field(default_factory=list)
+
+
+class GroupTemplatePatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = None
+    nodes: list[dict] | None = None
+    edges: list[dict] | None = None
 
 
 class FlowRunIn(BaseModel):

@@ -8,6 +8,7 @@ What travels in the file — the **definitions**, not the history:
   * `agents`    — agent definitions (project, machine and env-set links included),
   * `commands`  — the predefined command library (machine link included),
   * `flows`     — flow definitions (the graph is copied verbatim),
+  * `node_groups` — the group library: reusable pieces of a flow graph,
   * `triggers`  — cron / webhook triggers (secret hash included).
 
 Chat history, turns, runs and events are NOT exported — this is a configuration
@@ -39,6 +40,7 @@ from ..models import (
     EnvSet,
     EnvVar,
     Flow,
+    GroupTemplate,
     Project,
     Runner,
     Trigger,
@@ -53,7 +55,8 @@ FORMAT_VERSION = 1
 APP_VERSION = "0.1.0"          # keep in step with GET /api/system
 
 # Import order = dependency order: references resolve against earlier sections.
-SECTIONS = ("projects", "runners", "env_sets", "agents", "commands", "flows", "triggers")
+SECTIONS = ("projects", "runners", "env_sets", "agents", "commands", "flows",
+            "node_groups", "triggers")
 
 # The Agent columns that are part of a definition (not id / slug / timestamps /
 # workspace — those stay local: a slug is a stable identifier, workspaces are
@@ -85,6 +88,7 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
         "agents": _export_agents,
         "commands": _export_commands,
         "flows": _export_flows,
+        "node_groups": _export_node_groups,
         "triggers": _export_triggers,
     }
     sections: dict[str, list] = {}
@@ -164,6 +168,14 @@ async def _export_commands(db: AsyncSession) -> list[dict]:
 async def _export_flows(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
     return [_rows(item, "id", "name", "description", "project_id", "graph") for item in rows]
+
+
+async def _export_node_groups(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(
+        sa.select(GroupTemplate).order_by(GroupTemplate.name))).scalars().all()
+    return [{"id": t.id, "name": t.name, "description": t.description,
+             "nodes": copy.deepcopy(t.nodes or []),
+             "edges": copy.deepcopy(t.edges or [])} for t in rows]
 
 
 async def _export_triggers(db: AsyncSession) -> list[dict]:
@@ -507,20 +519,46 @@ async def _import_flows(db, item, on_match, id_map):
     return "created", flow.id
 
 
-def _remap_graph(graph, id_map: dict) -> dict:
-    """Copies the graph, pointing its nodes at the imported agents/commands."""
-    graph = copy.deepcopy(graph) if isinstance(graph, dict) else {}
+def _remap_nodes(nodes, id_map: dict) -> list:
+    """A copy of the nodes, pointing them at the imported agents/commands."""
+    out = copy.deepcopy(nodes) if isinstance(nodes, list) else []
     agents = id_map.get("agents", {})
     commands = id_map.get("commands", {})
-    for node in graph.get("nodes") or []:
+    for node in out:
         if isinstance(node, dict):
             if node.get("agent_id"):
                 node["agent_id"] = agents.get(node["agent_id"], node["agent_id"])
             if node.get("command_id"):
                 node["command_id"] = commands.get(node["command_id"], node["command_id"])
-    graph.setdefault("nodes", [])
+    return out
+
+
+def _remap_graph(graph, id_map: dict) -> dict:
+    """Copies the graph, pointing its nodes at the imported agents/commands."""
+    graph = copy.deepcopy(graph) if isinstance(graph, dict) else {}
+    graph["nodes"] = _remap_nodes(graph.get("nodes"), id_map)
     graph.setdefault("edges", [])
     return graph
+
+
+async def _import_node_groups(db, item, on_match, id_map):
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a group needs a name")
+    data = {"name": name, "description": _text(item, "description"),
+            "nodes": _remap_nodes(item.get("nodes"), id_map),
+            "edges": copy.deepcopy(item.get("edges") or [])}
+    row = await _find(db, GroupTemplate, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        return "updated", row.id
+    template = GroupTemplate(id=item.get("id") or new_id(), **data)
+    db.add(template)
+    await db.flush()
+    return "created", template.id
 
 
 async def _import_triggers(db, item, on_match, id_map):
@@ -562,6 +600,7 @@ _IMPORTERS = {
     "agents": _import_agents,
     "commands": _import_commands,
     "flows": _import_flows,
+    "node_groups": _import_node_groups,
     "triggers": _import_triggers,
 }
 

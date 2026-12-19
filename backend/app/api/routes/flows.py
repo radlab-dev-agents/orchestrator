@@ -16,7 +16,7 @@ from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Tu
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
-from .common import _log, _rows
+from .common import _log, _rows, _slugify
 from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn
 
 router = APIRouter()
@@ -35,7 +35,41 @@ def _position(node: dict) -> dict:
     return {"x": x or 0, "y": y or 0}
 
 
-def _graph(nodes: list[dict], edges: list[dict]) -> dict:
+def _groups(groups: list[dict], keys: set[str]) -> list[dict]:
+    """Named groups of nodes — frames on the canvas, nothing more.
+
+    Cleaned here rather than in the client, so a graph written by hand (an import, an
+    API call, an older record) cannot carry a group that points at a node which no
+    longer exists, or two groups claiming the same node.
+    """
+    clean: list[dict] = []
+    taken_ids: set[str] = set()
+    claimed: set[str] = set()
+    for group in groups or []:
+        if not isinstance(group, dict):
+            continue
+        members = []
+        for key in group.get("nodes") or []:
+            if isinstance(key, str) and key in keys and key not in claimed:
+                members.append(key)
+                claimed.add(key)
+        if not members:
+            continue
+        name = str(group.get("name") or "").strip()[:120] or "Group"
+        group_id = str(group.get("id") or "").strip()[:80]
+        if not group_id or group_id in taken_ids:
+            group_id = _slugify(name)
+            base, index = group_id, 2
+            while group_id in taken_ids:
+                group_id = f"{base}_{index}"
+                index += 1
+        taken_ids.add(group_id)
+        clean.append({"id": group_id, "name": name, "nodes": members,
+                      "collapsed": bool(group.get("collapsed"))})
+    return clean
+
+
+def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None) -> dict:
     clean_nodes = []
     for node in nodes:
         key = (node.get("key") or "").strip()
@@ -70,7 +104,7 @@ def _graph(nodes: list[dict], edges: list[dict]) -> dict:
                 if edge.get(field) in ("top", "right", "bottom", "left"):
                     clean[field] = edge[field]
             clean_edges.append(clean)
-    return {"nodes": clean_nodes, "edges": clean_edges}
+    return {"nodes": clean_nodes, "edges": clean_edges, "groups": _groups(groups or [], keys)}
 
 
 @router.get("/flows")
@@ -84,7 +118,7 @@ async def list_flows():
 async def create_flow(body: FlowIn):
     async with session_scope() as db:
         flow = Flow(name=body.name, description=body.description, project_id=body.project_id,
-                    graph=_graph(body.nodes, body.edges))
+                    graph=_graph(body.nodes, body.edges, body.groups))
         db.add(flow)
         _log(db, "flow.created", "flow", flow.id, {"name": body.name})
         await db.flush()
@@ -109,7 +143,7 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow.name = body.name
         flow.description = body.description
         flow.project_id = body.project_id
-        flow.graph = _graph(body.nodes, body.edges)
+        flow.graph = _graph(body.nodes, body.edges, body.groups)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
         return _rows(flow)

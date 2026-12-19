@@ -338,6 +338,21 @@ class CommandDef(Base, TimestampMixin):
         sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine
 
 
+class GroupTemplate(Base, TimestampMixin):
+    """A named, reusable piece of a flow graph: nodes plus the edges between them.
+
+    Kept outside the flow it was cut from, so the same group can be dropped into any
+    other flow — the shape and the prompts travel, the node keys are re-generated on
+    insert, so a template never collides with what the target flow already has.
+    """
+    __tablename__ = "group_templates"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120))
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+    nodes: Mapped[list] = mapped_column(JSONType, default=list)   # [{key, kind, …}]
+    edges: Mapped[list] = mapped_column(JSONType, default=list)   # [{from, to, …}]
+
+
 class Trigger(Base, TimestampMixin):
     """Starts a flow run on a schedule (cron) or from an outside event (webhook).
 
