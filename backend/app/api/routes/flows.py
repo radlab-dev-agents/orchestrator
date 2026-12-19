@@ -91,13 +91,19 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
             "position": _position(node),
         })
     keys = {n["key"] for n in clean_nodes}
+    # A note is a sticky note: it never runs, so an edge touching one is only a dashed
+    # annotation — it carries no condition and no flow (see flows/order.py).
+    kinds = {n["key"]: n["kind"] for n in clean_nodes}
+    runnable = {key for key, kind in kinds.items() if kind != "note"}
     clean_edges = []
     for edge in edges:
         src = edge.get("from") or edge.get("source")
         dst = edge.get("to") or edge.get("target")
         if src in keys and dst in keys and src != dst:
+            annotation = src not in runnable or dst not in runnable
             clean = {"from": src, "to": dst,
-                     "condition": (edge.get("condition") or "always").strip()}
+                     "condition": "always" if annotation
+                     else (edge.get("condition") or "always").strip()}
             # The canvas side each end connects to — pure geometry, kept so the
             # editor and the run preview draw the edge the way it was drawn.
             for field in ("from_port", "to_port"):
@@ -171,9 +177,13 @@ async def validate_flow(flow_id: str):
         edges = graph.get("edges", [])
         problems: list[str] = []
 
+        # Cycles are looked for among transitions only: you cannot loop through a
+        # note, because the flow does not pass through one.
+        runnable = {k for k, node in nodes.items() if (node.get("kind") or "agent") != "note"}
         adjacency: dict[str, list[str]] = {k: [] for k in nodes}
         for edge in edges:
-            adjacency.setdefault(edge["from"], []).append(edge["to"])
+            if edge["from"] in runnable and edge["to"] in runnable:
+                adjacency.setdefault(edge["from"], []).append(edge["to"])
         state: dict[str, int] = {}
 
         def dfs(node: str, path: list[str]) -> None:

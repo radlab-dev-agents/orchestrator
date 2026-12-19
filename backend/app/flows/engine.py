@@ -4,6 +4,9 @@ Semantics (deliberately minimal, yet sufficient):
   * a node is ready when ALL of its incoming nodes are in a terminal state
     and at least one incoming edge was "selected" (condition true);
   * if no edge was selected -> the node is skipped;
+  * an edge that touches a note is an annotation, not a transition: it is drawn on
+    the canvas (dashed, no arrow) but it is invisible here — a note never passes the
+    flow on, and an edge *from* a note never makes its target wait for anything;
   * the state of every node lives in the database, so an app restart resumes the flow
     from the first unfinished node;
   * all agent nodes of one flow run work in THE SAME working tree — otherwise the
@@ -27,13 +30,14 @@ from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Pro
 from ..realtime import bus
 from ..sanitize import clean, clean_text
 from ..services import worktrees
-from .order import downstream_of, is_runnable
+from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
 log = logging.getLogger("orchestrator.flows")
 
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
-WILDCARD_KINDS = {"note"}
+# Kinds that get no node run at all — a note is only drawn (same set as order.py).
+WILDCARD_KINDS = NOT_RUNNABLE
 
 
 class FlowSupervisor:
@@ -184,7 +188,7 @@ class FlowSupervisor:
                 node = nodes.get(key)
                 if node is None:
                     continue
-                incoming = [e for e in edges if e.get("to") == key]
+                incoming = incoming_edges(nodes, edges, key)
                 ready, skip, error = _readiness(incoming, states, context,
                                                 str(node.get("join") or "all"))
                 if error:
