@@ -11,6 +11,27 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Rerun from a node** — a run can start again **from a chosen agent / command / approval**
+  node: that node and everything that (directly or not) depends on it are reset to `pending`
+  and run a second time, while every step above keeps its result and is not touched — a
+  mistake in step 3 no longer costs steps 1-2. New endpoint `POST /api/flow-runs/{id}/rerun`
+  with `{"node_key": …}`, and a **rerun from here** button on every executable node of the run
+  graph (on hover) plus in its timeline entry; a confirmation lists exactly the steps that
+  will run, in order. The same `FlowRun` is reused (no duplicate history): the nodes of the
+  rerun set are stopped first — their tasks *and* their turns, waiting for the turns to
+  settle so a late `cancelled` write cannot swallow the reset — then their rows are cleared
+  and the supervisor relaunched; it works on finished, failed, cancelled and still running
+  runs. Notes are never part of a rerun (they are canvas annotations, not steps). The plan is
+  computed in `backend/app/flows/order.py` (`downstream_of`) — same file as the execution
+  order below; 17 tests in `backend/tests/test_flow_order.py`, an API smoke and a Playwright
+  check cover it.
+- **Steps of a run in execution order** — the list under the run graph follows the order in
+  which the nodes actually run (topological: a node after everything it depends on, canvas
+  order within one wave — `flows/order.py`, `execution_order`), not the order in which the
+  engine happened to create the `NodeRun` rows; `GET /api/flow-runs/{id}` returns it as
+  `execution_order` and `steps` (1-based numbers), and both the graph nodes and the timeline
+  entries show their step number.
+
 - **Deleting runs** — the **Runs** list gets a delete button per row and the run detail
   view a **Delete** button: `DELETE /api/flow-runs/{id}` removes the run with its node
   runs, the chat sessions the engine created for the agent nodes, and their turns and

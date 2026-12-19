@@ -27,6 +27,7 @@ from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Pro
 from ..realtime import bus
 from ..sanitize import clean, clean_text
 from ..services import worktrees
+from .order import downstream_of, is_runnable
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
 log = logging.getLogger("orchestrator.flows")
@@ -40,7 +41,9 @@ class FlowSupervisor:
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task] = {}
-        self._node_tasks: set[asyncio.Task] = set()   # fire-and-forget node runs
+        # (flow_run_id, node_key) -> task. The key (not just a set) is what makes a
+        # rerun possible: "cancel THAT node and nothing else" needs to find it.
+        self._node_tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._stopping = False
 
     async def start(self) -> None:
@@ -54,10 +57,25 @@ class FlowSupervisor:
 
     async def stop(self) -> None:
         self._stopping = True
-        for task in [*self._tasks.values(), *self._node_tasks]:
+        tasks = [*self._tasks.values(), *self._node_tasks.values()]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._tasks.values(), *self._node_tasks,
-                             return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def cancel_nodes(self, flow_run_id: str, keys) -> list[str]:
+        """Stop the node tasks of a run — used by a rerun before it resets their rows.
+
+        Without this the old attempt would keep writing to the rows the new attempt
+        has just cleared (it waits for its turn, then sets the status and outputs).
+        """
+        wanted = set(keys)
+        victims = [(key, task) for (run_id, key), task in self._node_tasks.items()
+                   if run_id == flow_run_id and key in wanted and not task.done()]
+        for _, task in victims:
+            task.cancel()
+        if victims:
+            await asyncio.gather(*(task for _, task in victims), return_exceptions=True)
+        return [key for key, _ in victims]
 
     def launch(self, flow_run_id: str) -> None:
         if flow_run_id in self._tasks and not self._tasks[flow_run_id].done():
@@ -205,8 +223,9 @@ class FlowSupervisor:
                 node_run.status = "running"
                 node_run.started_at = utcnow()
                 task = asyncio.create_task(self._run_node(node))
-                self._node_tasks.add(task)
-                task.add_done_callback(self._node_tasks.discard)
+                slot = (flow_run_id, key)
+                self._node_tasks[slot] = task
+                task.add_done_callback(lambda _t, s=slot: self._node_tasks.pop(s, None))
                 started = True
         return started
 
@@ -587,6 +606,99 @@ def _readiness(incoming: list[dict], states: dict[str, dict],
 async def _get_node_run(s, flow_run_id: str, key: str) -> NodeRun | None:
     return (await s.execute(sa.select(NodeRun).where(
         NodeRun.flow_run_id == flow_run_id, NodeRun.node_key == key))).scalars().first()
+
+
+# --------------------------------------------------------------------------- #
+#  Rerun from a node
+# --------------------------------------------------------------------------- #
+class RerunError(ValueError):
+    """The rerun cannot be started (bad node, missing run) — the API answers 400."""
+
+
+async def _terminal_turns(turn_ids: list[str], timeout: float = 12.0) -> None:
+    """Wait until the turns we cancelled have settled (best effort).
+
+    A turn writes its final status into its `NodeRun` (`runner._finalize`). If that
+    write landed after we cleared the row, the node would come back as `cancelled`
+    instead of `pending` and the run would never pick it up again.
+    """
+    deadline = asyncio.get_running_loop().time() + timeout
+    pending = list(turn_ids)
+    while pending and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.25)
+        async with session_scope() as s:
+            rows = (await s.execute(sa.select(Turn).where(Turn.id.in_(pending)))).scalars().all()
+            pending = [t.id for t in rows if t.status not in TERMINAL_TURNS]
+
+
+TERMINAL_TURNS = {"succeeded", "failed", "cancelled", "timeout"}
+
+
+async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
+    """Run a flow run again **from** `node_key` — that node and everything below it.
+
+    The nodes above the chosen one keep their outputs and are not touched: a mistake
+    in step 3 does not cost steps 1-2. Everything that (directly or not) depends on
+    the chosen node is reset to `pending` and runs again with the same upstream
+    results — the engine does the rest, exactly as in a fresh run.
+
+    Safe on a finished, failed, cancelled or still running run: the nodes of the
+    rerun set are stopped first (their tasks *and* their turns), then their rows are
+    cleared.
+    """
+    from ..runner import runner  # local import: avoids a cycle at module load
+
+    async with session_scope() as s:
+        flow_run = await s.get(FlowRun, flow_run_id)
+        if flow_run is None:
+            raise RerunError("run does not exist")
+        flow = await s.get(Flow, flow_run.flow_id)
+        graph = (flow.graph if flow else {}) or {}
+        nodes = {n["key"]: n for n in graph.get("nodes", []) if n.get("key")}
+        node = nodes.get(node_key)
+        if node is None:
+            raise RerunError(f"the flow has no node '{node_key}'")
+        if not is_runnable(node.get("kind")):
+            raise RerunError(f"node '{node_key}' is a {node.get('kind')} — nothing to run")
+        targets = downstream_of(graph, node_key)
+        runs = {r.node_key: r for r in (await s.execute(sa.select(NodeRun).where(
+            NodeRun.flow_run_id == flow_run_id))).scalars().all()}
+        active_turns = [runs[key].turn_id for key in targets
+                        if key in runs and runs[key].turn_id
+                        and runs[key].status in ("pending", "running", "waiting")]
+
+    cancelled_nodes = await supervisor.cancel_nodes(flow_run_id, targets)
+    for turn_id in active_turns:
+        with contextlib.suppress(Exception):
+            await runner.request_cancel(turn_id)
+    await _terminal_turns(active_turns)
+
+    async with session_scope() as s:
+        flow_run = await s.get(FlowRun, flow_run_id)
+        if flow_run is None:                       # deleted while we were stopping things
+            raise RerunError("run does not exist")
+        for key in targets:
+            node_run = await _get_node_run(s, flow_run_id, key)
+            if node_run is None:                   # never created (e.g. a node added later)
+                node_run = NodeRun(flow_run_id=flow_run_id, node_key=key,
+                                   kind=(nodes.get(key) or {}).get("kind", "agent"))
+                s.add(node_run)
+            node_run.status = "pending"
+            node_run.outputs = {}
+            node_run.error = ""
+            node_run.started_at = None
+            node_run.finished_at = None
+            node_run.turn_id = None
+            node_run.session_id = None
+        flow_run.status = "running"
+        flow_run.finished_at = None
+        flow_run.error = ""
+    supervisor.launch(flow_run_id)
+    await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.rerun", "node": node_key,
+                                             "nodes": targets})
+    log.info("flow_run %s: rerun from %s (%s nodes)", flow_run_id, node_key, len(targets))
+    return {"ok": True, "node": node_key, "rerun": targets,
+            "cancelled_nodes": cancelled_nodes, "cancelled_turns": len(active_turns)}
 
 
 supervisor = FlowSupervisor()

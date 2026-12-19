@@ -8,14 +8,16 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...flows.engine import supervisor
+from ...flows.engine import RerunError, apply_rerun, supervisor
+from ...flows.order import execution_order
+from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
 from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
 from .common import _log, _rows
-from .schemas import DecisionIn, FlowIn, FlowRunIn, MergeIn
+from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn
 
 router = APIRouter()
 
@@ -226,8 +228,27 @@ async def get_flow_run(flow_run_id: str):
         nodes = (await db.execute(sa.select(NodeRun).where(NodeRun.flow_run_id == flow_run_id)
                                   .order_by(NodeRun.created_at))).scalars().all()
         flow = await db.get(Flow, flow_run.flow_id)
+        graph = (flow.graph if flow else {}) or {}
+        # The order the run executes its nodes in — the run view sorts the steps by it
+        # instead of by `created_at` (which says when a row was made, not when it runs).
+        order = execution_order(graph)
         return {"flow_run": _rows(flow_run), "node_runs": [_rows(n) for n in nodes],
-                "flow": _rows(flow) if flow else None}
+                "flow": _rows(flow) if flow else None,
+                "execution_order": order, "steps": node_steps(graph)}
+
+
+@router.post("/flow-runs/{flow_run_id}/rerun")
+async def rerun_flow_run(flow_run_id: str, body: FlowRerunIn):
+    """Run this flow run again from `node_key`: that node and everything downstream.
+
+    The nodes above keep their results, so a rerun costs only the part that is
+    actually affected. Returns the applied plan (`rerun`: the node keys that will run
+    again), which is what the UI shows before the click.
+    """
+    try:
+        return await apply_rerun(flow_run_id, body.node_key)
+    except RerunError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.delete("/flow-runs/{flow_run_id}")

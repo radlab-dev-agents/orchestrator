@@ -107,7 +107,10 @@ function pathBetween(a, sideA, b, sideB) {
   return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
 }
 
-export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick }) {
+// `steps`     — node key -> step number (the order the run executes them in);
+// `onRerun`   — when given, every executable node gets a "run again from here" button.
+export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
+                                        steps = {}, onRerun = null }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -156,9 +159,12 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     </g>`;
   }).join('');
 
+  const RERUNNABLE = new Set(['agent', 'script', 'approval']);
   const nodeHtml = nodes.map((node) => {
     const meta = KINDS[node.kind] || KINDS.agent;
     const run = runsByKey[node.key];
+    const step = steps[node.key];
+    const canRerun = Boolean(onRerun) && RERUNNABLE.has(node.kind || 'agent');
     const status = NODE_STATUS[run?.status] || NODE_STATUS.pending;
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
     const subtitle = node.kind === 'agent'
@@ -175,8 +181,11 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
         title="${esc(status.label)}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
       <div class="fd-node-head">
         <span class="fd-node-icon">${meta.icon}</span>
+        ${step ? `<span class="fd-node-step" title="step ${step} of the run">${step}</span>` : ''}
         <span class="fd-node-title">${esc(node.label || node.key)}</span>
         <span class="fd-node-st">${status.icon}</span>
+        ${canRerun ? `<button type="button" class="fd-rerun" data-rerun="${esc(node.key)}"
+            title="Run again from this node — it and everything that depends on it">${icon('rerun', 12)}</button>` : ''}
       </div>
       <div class="fd-node-sub">${esc(subtitle.length > 32 ? `${subtitle.slice(0, 32)}…` : subtitle)}</div>
       <div class="fd-node-foot">
@@ -255,6 +264,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       nodeEls.forEach((other) => other.classList.remove('picked'));
       el.classList.add('picked');
       onPick?.(el.dataset.node);
+    };
+  });
+
+  host.querySelectorAll('[data-rerun]').forEach((btn) => {
+    btn.onclick = (event) => {
+      event.stopPropagation();          // a rerun is not a "pick"
+      btn.blur();
+      onRerun?.(btn.dataset.rerun);
     };
   });
 

@@ -116,6 +116,11 @@ class FlowRunIn(BaseModel):
     isolate: bool = True
 
 
+class FlowRerunIn(BaseModel):
+    """Rerun a flow run from one node: that node and everything that depends on it."""
+    node_key: str = Field(min_length=1, max_length=80)
+
+
 class DecisionIn(BaseModel):
     decision: str = "approved"
     note: str = ""

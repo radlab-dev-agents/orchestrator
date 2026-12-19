@@ -599,6 +599,14 @@ details.tool .tools-body {
   background: var(--bg-hover); border: 1px solid var(--border); color: var(--text-dim);
   font-size: 14px; flex-shrink: 0;
 }
+/* The step number of the node in the run (the order, not the row order). */
+.tl-ico { position: relative; }
+.tl-step {
+  position: absolute; top: -6px; left: -6px; min-width: 15px; height: 15px; padding: 0 3px;
+  border-radius: 999px; background: var(--accent); color: #fff; font-size: 9.5px;
+  font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+  font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--bg-card);
+}
 .tl-item .key { font-weight: 600; font-size: 13px; }
 .tl-item .meta { font-size: 11.5px; color: var(--text-faint); margin-top: 2px; }
 .tl-item pre {
@@ -815,6 +823,25 @@ details.tool .tools-body {
 .fd-node:hover { border-color: var(--border-strong); }
 .fd-node.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .fd-node-head { display: flex; align-items: center; gap: 6px; }
+.fd-node-step {
+  flex-shrink: 0; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px;
+  background: var(--bg-hover); border: 1px solid var(--border); color: var(--text-dim);
+  font-size: 9.5px; font-weight: 700; display: inline-flex; align-items: center;
+  justify-content: center; font-variant-numeric: tabular-nums;
+}
+/* "run again from here" on a node of the run diagram — quiet until hovered, so the
+   picture stays readable. */
+.fd-rerun {
+  flex-shrink: 0; margin-left: 2px; padding: 2px; line-height: 0; border-radius: 4px;
+  background: transparent; border: 1px solid transparent; color: var(--text-faint);
+  cursor: pointer; opacity: 0; transition: opacity .12s, color .12s, border-color .12s;
+}
+.fd-node:hover .fd-rerun, .fd-rerun:focus-visible { opacity: 1; }
+.fd-rerun:hover { color: var(--accent); border-color: var(--border); background: var(--bg-hover); }
+.rerun-list {
+  margin: 8px 0 10px; padding-left: 20px; font-size: 12.5px; display: flex;
+  flex-direction: column; gap: 3px;
+}
 .fd-node-icon { display: inline-flex; align-items: center; color: var(--text-dim); }
 .fd-node-title {
   font-weight: 600; font-size: 12.5px; overflow: hidden;

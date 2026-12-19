@@ -46,6 +46,60 @@ export async function runsView(args, ctx) {
   if (refreshBtn) refreshBtn.onclick = () => runsView([], ctx);
 }
 
+// --- rerun helpers -----------------------------------------------------------
+// Which nodes run again when we start at `key`: the node itself and everything that
+// (directly or not) depends on it. Mirrors `flows/order.py` on the server — the
+// server is the authority, this only builds the confirmation text.
+function isExecutable(kind) {
+  return !['note'].includes(kind || 'agent');
+}
+
+function downstreamOf(graph, key, order = []) {
+  const nodes = (graph?.nodes || []).filter((node) => node.key);
+  const next = Object.fromEntries(nodes.map((node) => [node.key, []]));
+  (graph?.edges || []).filter(Boolean).forEach((edge) => {
+    if (next[edge.from] && next[edge.to] !== undefined) next[edge.from].push(edge.to);
+  });
+  const seen = new Set();
+  const stack = [key];
+  while (stack.length) {
+    const current = stack.pop();
+    if (seen.has(current)) continue;
+    seen.add(current);
+    (next[current] || []).forEach((nodeKey) => stack.push(nodeKey));
+  }
+  const kindOf = Object.fromEntries(nodes.map((node) => [node.key, node.kind]));
+  const index = Object.fromEntries(order.map((nodeKey, position) => [nodeKey, position]));
+  return nodes.map((node) => node.key)
+    .filter((nodeKey) => seen.has(nodeKey) && isExecutable(kindOf[nodeKey]))
+    // listed in the order they will actually run, like the server does it
+    .sort((a, b) => (index[a] ?? Number.MAX_SAFE_INTEGER) - (index[b] ?? Number.MAX_SAFE_INTEGER));
+}
+
+function askRerun(label, keys, labels = {}) {
+  return new Promise((resolve) => {
+    let decided = false;
+    const settle = (value) => {
+      if (decided) return;
+      decided = true;
+      resolve(value);
+    };
+    modal({
+      title: 'Run again from here?',
+      body: `<p>Start <b>${esc(label)}</b> again. These steps will run, in this order:</p>
+        <ol class="rerun-list">${keys.map((key) => `<li>${esc(labels[key] || key)}
+          <span class="mono faint">${esc(key)}</span></li>`).join('')}</ol>
+        <p class="tiny faint">Every step above stays as it is — its output is reused, so the
+        rerun costs only the part that actually depends on this node.</p>`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost', onClick: () => settle(false) },
+        { label: 'Rerun', kind: 'primary', onClick: () => settle(true) },
+      ],
+      onClose: () => settle(false),
+    });
+  });
+}
+
 async function detail(runId, ctx) {
   let socket = null;
 
@@ -53,7 +107,16 @@ async function detail(runId, ctx) {
     const data = await api.get(`/api/flow-runs/${runId}`);
     if (ctx.stale) return;            // the view changed in the meantime — leave the DOM alone
     const { flow_run: run, node_runs: nodes, flow } = data;
-    const graphNodes = (flow?.graph?.nodes || []);
+    const graph = flow?.graph || {};
+    const stepOf = data.steps || {};          // node key -> step number, from the server
+    const orderIndex = Object.fromEntries((data.execution_order || [])
+      .map((key, index) => [key, index]));
+    // The timeline follows the execution order, not `created_at`: a row is created
+    // when `_prepare` runs, which says nothing about when the node will run.
+    const orderedNodes = [...nodes].sort((a, b) =>
+      (orderIndex[a.node_key] ?? Number.MAX_SAFE_INTEGER)
+      - (orderIndex[b.node_key] ?? Number.MAX_SAFE_INTEGER));
+    const graphNodes = (graph.nodes || []);
     const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
     const agentCache = await api.get('/api/agents');
     if (ctx.stale) return;
@@ -89,7 +152,7 @@ async function detail(runId, ctx) {
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap" style="margin-bottom:8px">
           <b style="font-size:13px">Flow timeline</b>
-          <span class="tiny faint">click a node to jump to its entry on the timeline</span>
+          <span class="tiny faint">steps in execution order — click a node to jump to it</span>
           <div class="right row wrap" style="gap:10px">
             ${Object.entries({
               succeeded: icon('check', 12), running: icon('runs', 12),
@@ -105,16 +168,17 @@ async function detail(runId, ctx) {
       </div>
 
       <div class="timeline">
-        ${nodes.map((node) => {
+        ${orderedNodes.map((node) => {
           const definition = byKey[node.node_key] || {};
           const agent = definition.agent_id ? agentsById[definition.agent_id] : null;
           const outputs = node.outputs || {};
           const text = outputs.text || '';
           const structured = outputs.structured;
+          const step = stepOf[node.node_key];
           return `<div class="tl-item" data-tl="${esc(node.node_key)}">
             <div class="tl-ico">${
               node.kind === 'approval' ? icon('approval', 16) : node.kind === 'script' ? icon('script', 16) : (agent?.emoji ? esc(agent.emoji) : icon('agent', 16))
-            }</div>
+            }${step ? `<span class="tl-step" title="step ${step}">${step}</span>` : ''}</div>
             <div class="flex1">
               <div class="row wrap">
                 <span class="key">${esc(definition.label || node.node_key)}</span>
@@ -129,6 +193,9 @@ async function detail(runId, ctx) {
                     <button class="btn small danger" data-reject="${node.id}">Reject</button>` : ''}
                   ${['failed', 'cancelled', 'skipped'].includes(node.status)
                     ? `<button class="btn small" data-retry="${node.id}">Retry</button>` : ''}
+                  ${isExecutable(node.kind)
+                    ? `<button class="btn small ghost" data-rerun-node="${esc(node.node_key)}"
+                        title="Run again from this node: it and everything that depends on it">${icon('rerun', 12)} rerun from here</button>` : ''}
                 </div>
               </div>
               <div class="meta">
@@ -146,9 +213,10 @@ async function detail(runId, ctx) {
       </div>`;
 
     mountFlowDiagram(document.getElementById('fd-host'), {
-      graph: flow?.graph || {},
+      graph,
       nodeRuns: nodes,
       agents: agentCache,
+      steps: stepOf,
       onPick: (key) => {
         const row = ctx.view.querySelector(`.tl-item[data-tl="${key}"]`);
         if (!row) return;
@@ -156,7 +224,23 @@ async function detail(runId, ctx) {
         row.classList.add('hl');
         setTimeout(() => row.classList.remove('hl'), 1600);
       },
+      onRerun: (key) => rerunFrom(key),
     });
+
+    async function rerunFrom(key) {
+      const keys = downstreamOf(graph, key, data.execution_order || []);
+      if (!keys.length) return;
+      const label = byKey[key]?.label || key;
+      const labels = Object.fromEntries(graphNodes.map((node) => [node.key, node.label || node.key]));
+      if (!await askRerun(label, keys, labels)) return;
+      try {
+        const result = await api.post(`/api/flow-runs/${runId}/rerun`, { node_key: key });
+        toast(`Rerun started from ${label} — ${result.rerun.length} step(s) go again`, 'ok');
+        await load();
+      } catch (err) {
+        toast(err.message || 'Rerun failed', 'err');
+      }
+    }
 
     document.getElementById('back').onclick = () => ctx.navigate('#/runs');
     document.getElementById('reload-btn').onclick = () => load();
@@ -240,6 +324,9 @@ async function detail(runId, ctx) {
         toast('The node went back to the queue');
         setTimeout(load, 400);
       };
+    });
+    ctx.view.querySelectorAll('[data-rerun-node]').forEach((btn) => {
+      btn.onclick = () => rerunFrom(btn.dataset.rerunNode);
     });
 
     if (['running', 'pending'].includes(run.status)) {
