@@ -238,10 +238,21 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
   }
 
+  // ------------------------------------------------------------------ notatki
+  // A note is a sticky note („przyklejona karteczka"): it is never executed, so an
+  // edge that touches one is an **annotation** — a dashed line with no arrowhead and
+  // no condition. It carries no flow at all: the engine ignores it, you cannot loop
+  // through it, and the flow does not pass through a note.
+  const kindOf = (key) => (graph.nodes.find((n) => n.key === key) || {}).kind;
+  const isNote = (key) => kindOf(key) === 'note';
+  const isLink = (edge) => isNote(edge.from) || isNote(edge.to);
+  const flowEdges = () => graph.edges.filter((edge) => !isLink(edge));
+  const labelOf = (key) => (graph.nodes.find((n) => n.key === key) || {}).label || key;
+
   function levels() {
     const depth = {};
     const visiting = new Set();
-    const preds = (key) => graph.edges.filter((e) => e.to === key).map((e) => e.from);
+    const preds = (key) => flowEdges().filter((e) => e.to === key).map((e) => e.from);
     function visit(key) {
       if (depth[key] !== undefined) return depth[key];
       if (visiting.has(key)) return 0;                 // cycle — never loop forever
@@ -265,7 +276,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (from === to) return true;
     if (seen.has(from)) return false;
     seen.add(from);
-    return graph.edges.filter((e) => e.from === from)
+    return flowEdges().filter((e) => e.from === from)
       .some((e) => reachable(e.to, to, seen));
   }
 
@@ -297,10 +308,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const d = pathBetween(a, sideA, b, sideB);
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const isSel = selEdges.has(index);
-      const label = edge.condition && edge.condition !== 'always' ? edge.condition : '';
-      return `<g class="fc-edge ${isSel ? 'sel' : ''}" data-edge="${index}">
+      // A link to a note: dashed, no arrowhead (there is no direction), no label
+      // (there is no condition — nothing runs on it).
+      const link = isLink(edge);
+      const label = !link && edge.condition && edge.condition !== 'always' ? edge.condition : '';
+      return `<g class="fc-edge ${isSel ? 'sel' : ''}${link ? ' link' : ''}" data-edge="${index}">
         <path d="${d}" class="fc-edge-hit"/>
-        <path d="${d}" class="fc-edge-line" marker-end="url(#fc-arrow)"/>
+        <path d="${d}" class="fc-edge-line"
+              ${link ? '' : 'marker-end="url(#fc-arrow)"'}/>
         ${label ? `<text x="${mid.x}" y="${mid.y - 6}" text-anchor="middle" class="fc-edge-label">${
           esc(label.length > 34 ? `${label.slice(0, 34)}…` : label)}</text>` : ''}
       </g>`;
@@ -335,11 +350,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const isSel = selNodes.has(node.key);
     // A node of a collapsed group is not drawn — the tile of the group stands for it.
     const hidden = hiddenByCollapse(node.key);
-    return `<div class="fc-node ${isSel ? 'sel' : ''}${hidden ? ' is-hidden' : ''}" data-key="${node.key}"
+    const isNoteNode = node.kind === 'note';
+    return `<div class="fc-node ${isSel ? 'sel' : ''}${hidden ? ' is-hidden' : ''}${isNoteNode ? ' is-note' : ''}"
+              data-key="${node.key}" data-kind="${esc(node.kind || 'agent')}"
+              title="${isNoteNode ? 'A sticky note — it is never executed and the flow does not pass through it' : ''}"
               style="left:${p.x}px;top:${p.y}px;--c:${meta.color}">
       <div class="fc-node-head">
         <span class="fc-node-icon">${meta.icon}</span>
         <span class="fc-node-title">${esc(node.label || node.key)}</span>
+        ${isNoteNode ? '<span class="fc-badge note" title="Sticky note — not a step">not a step</span>' : ''}
         ${parallel ? '<span class="fc-badge par" title="This branch can run in parallel with others">⟂</span>' : ''}
         ${joinCount > 1 ? `<span class="fc-badge" title="This node has ${joinCount} inputs">Σ ${node.join === 'any' ? 'any' : 'all'}</span>` : ''}
       </div>
@@ -354,9 +373,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const groups = levels();
     const parallelKeys = new Set();
     Object.values(groups).forEach((group) => {
-      if (group.length > 1) group.forEach((n) => parallelKeys.add(n.key));
+      // a note is never executed — «may run in parallel» says nothing about it
+      const steps = group.filter((n) => n.kind !== 'note');
+      if (steps.length > 1) steps.forEach((n) => parallelKeys.add(n.key));
     });
-    const incomingCount = (key) => graph.edges.filter((e) => e.to === key).length;
+    // Only transitions count as inputs: a dashed link from a note holds nothing back.
+    const incomingCount = (key) => flowEdges().filter((e) => e.to === key).length;
 
     canvas.querySelectorAll('.fc-node').forEach((el) => el.remove());
     canvas.querySelectorAll('.fc-group').forEach((el) => el.remove());
@@ -521,17 +543,24 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (graph.edges.some((e) => e.from === from && e.to === to)) {
       toast('This connection already exists', 'err'); render(); return;
     }
-    if (reachable(to, from)) {
+    const link = isNote(from) || isNote(to);
+    if (!link && reachable(to, from)) {
       toast('This edge would create a cycle — a flow must stay acyclic', 'err');
       render();
       return;
     }
     graph.edges.push({
       from, to,
-      condition: 'on_success',
+      // a note is a sticky note — the line only says "this belongs together"
+      condition: link ? 'always' : 'on_success',
       from_port: fromSide,
       to_port: targetSide,
     });
+    if (link) {
+      toast(isNote(from)
+        ? `Dashed link — a note carries no flow, so “${labelOf(to)}” does not wait for it`
+        : `Dashed link — a note carries no flow, so it does not depend on “${labelOf(from)}”`);
+    }
     onChange?.();
     select({ type: 'edge', index: graph.edges.length - 1 });
   }
@@ -1012,21 +1041,64 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   // ------------------------------------------------------------------ menu kontekstowe
-  function addNodeAt(kind, point) {
-    return addNode(kind, null,
+  function addNodeAt(kind, point, agentId = null, commandId = null) {
+    return addNode(kind, agentId,
                    point ? snap(point.x - NODE_W / 2) : null,
-                   point ? snap(point.y - NODE_H / 2) : null);
+                   point ? snap(point.y - NODE_H / 2) : null,
+                   commandId);
+  }
+
+  /** One menu entry per predefined agent — the palette list, reachable from the canvas. */
+  function agentEntries(point) {
+    const items = [{ label: 'Empty agent node', icon: KINDS.agent.icon,
+                     onClick: () => addNodeAt('agent', point) }];
+    if (!(agents || []).length) return items;
+    items.push('-');
+    (agents || []).forEach((agent) => items.push({
+      label: `${agent.emoji || ''} ${agent.name}`.trim(),
+      hint: agent.engine || '',
+      onClick: () => addNodeAt('agent', point, agent.id),
+    }));
+    return items;
+  }
+
+  /** One menu entry per predefined command (it keeps its text, timeout and machine). */
+  function commandEntries(point) {
+    const items = [{ label: 'Empty script node', icon: KINDS.script.icon,
+                     onClick: () => addNodeAt('script', point) }];
+    if (!(commands || []).length) return items;
+    items.push('-');
+    (commands || []).forEach((commandDef) => items.push({
+      label: commandDef.name,
+      hint: commandDef.runner_id ? 'remote' : '',
+      onClick: () => addNodeAt('script', point, null, commandDef.id),
+    }));
+    return items;
+  }
+
+  /** One menu entry per group in the library — the same thing the palette drags in. */
+  function templateEntries(point) {
+    if (!templatesList.length) return null;
+    return templatesList.map((template) => ({
+      label: template.name,
+      hint: String(template.node_count ?? (template.nodes || []).length),
+      onClick: () => insertTemplate(template, point ? { x: snap(point.x), y: snap(point.y) } : null),
+    }));
   }
 
   function openCanvasMenu(event) {
     const point = toCanvas(event.clientX, event.clientY);
     const count = selNodes.size;
+    const groups = templateEntries(point);
     openMenu(event.clientX, event.clientY, [
       { header: 'Canvas' },
-      { label: 'Add agent node', icon: KINDS.agent.icon, onClick: () => addNodeAt('agent', point) },
+      { label: 'Add agent', icon: KINDS.agent.icon, submenu: agentEntries(point) },
       { label: 'Add approval', icon: KINDS.approval.icon, onClick: () => addNodeAt('approval', point) },
-      { label: 'Add script', icon: KINDS.script.icon, onClick: () => addNodeAt('script', point) },
+      { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
       { label: 'Add note', icon: KINDS.note.icon, onClick: () => addNodeAt('note', point) },
+      '-',
+      { label: groups ? 'Insert a group from the library' : 'The group library is empty',
+        icon: icon('flow', 13), submenu: groups || [], disabled: !groups },
       '-',
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group selected nodes…',
         hint: 'Ctrl+G', disabled: !count, onClick: groupSelectionInteractive },
@@ -1088,6 +1160,21 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (!selEdges.has(index)) select({ type: 'edge', index });
     const edge = graph.edges[index];
     if (!edge) return;
+    if (isLink(edge)) {                       // an annotation: nothing to configure
+      const noteKey = isNote(edge.from) ? edge.from : edge.to;
+      const otherKey = noteKey === edge.from ? edge.to : edge.from;
+      openMenu(event.clientX, event.clientY, [
+        { header: `${labelOf(noteKey)} ↔ ${labelOf(otherKey)}` },
+        { label: 'Annotation — a note carries no flow', disabled: true },
+        { label: 'Delete the link', danger: true, onClick: () => {
+          selEdges.clear();
+          selNodes.clear();
+          selEdges.add(index);
+          deleteSelection();
+        } },
+      ]);
+      return;
+    }
     const condition = edge.condition || 'always';
     const custom = !['always', 'on_success', 'on_failure'].includes(condition);
     const setCondition = (value) => {
@@ -1403,7 +1490,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       node.command = commandDef ? commandDef.command : 'git status --short';
       if (commandDef) node.command_id = commandDef.id;
     }
-    if (kind === 'note') node.note = 'A note for humans — the node is skipped during execution.';
+    if (kind === 'note') {
+      node.note = 'A sticky note for humans — it is never executed and the flow does not pass through it.';
+    }
     graph.nodes.push(node);
     onChange?.();
     render();
@@ -1725,6 +1814,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (!edge) { selected = null; return renderInspector(); }
       const from = graph.nodes.find((n) => n.key === edge.from);
       const to = graph.nodes.find((n) => n.key === edge.to);
+      if (isLink(edge)) {
+        const note = isNote(edge.from) ? from : to;
+        const other = note === from ? to : from;
+        inspector.innerHTML = `<h4>Annotation</h4>
+          <p class="fc-edge-desc"><b>${esc(note?.label || note?.key || '')}</b>
+            <span class="faint">↔</span> <b>${esc(other?.label || other?.key || '')}</b></p>
+          <p class="tiny faint">A note is a sticky note: it is never executed, so this
+          line is only a dashed hint that the two belong together — no direction, no
+          condition, and the flow does not pass through it. Connect the nodes directly
+          if you want a real dependency.</p>
+          <button class="btn small danger" id="fc-del-link" style="margin-top:10px">Delete the link</button>`;
+        inspector.querySelector('#fc-del-link').onclick = deleteSelected;
+        return;
+      }
       const custom = !['always', 'on_success', 'on_failure'].includes(edge.condition || 'always');
       inspector.innerHTML = `<h4>Transition</h4>
         <p class="fc-edge-desc"><b>${esc(from?.label || edge.from)}</b>

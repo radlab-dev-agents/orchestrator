@@ -9,8 +9,27 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Fixed
+
+- **A note no longer breaks the flow.** A note is a sticky note: it is never executed, so an
+  edge that touches one is now an **annotation** — drawn dashed, without an arrowhead and
+  without a condition — and it is invisible to the scheduling. Before, an agent with a note
+  drawn in front of it waited for a node run that never existed, decided that no incoming
+  edge was selected and was **skipped**; now it starts like any other root node. The flow
+  also no longer *passes through* a note (`agent → note → agent` does not connect the two
+  agents, see `flow_edges` in `flows/order.py`, used by the engine, the rerun plan, the
+  validation and the canvas), the run diagram shows a note as "note — not a step" instead of
+  "queued", and the note card carries a dashed frame and a "not a step" badge.
+
 ### Added
 
+- **Submenus in the context menu** (`openMenu` in `static/js/ui.js`) — an entry can carry a
+  flyout list (`submenu: [...]`), opened on hover or click, positioned to the right of its
+  parent and clamped to the window; the menu scrolls when the list is longer than the screen,
+  and **Esc closes the flyout first, then the menu**. The editor uses it to offer the
+  **predefined agents and commands** straight from the canvas right-click (`Add agent`,
+  `Add script`) instead of only a bare node, and the same way lists the **groups saved in the
+  library** (*Insert a group from the library*).
 - **Right-click menus in the flow editor** — the secondary button opens the menu of whatever
   is under the cursor: the canvas (add any node kind, group the selection, save it as a group,
   paste here, select all, auto layout, fit to view), a node (group, save as group, duplicate,

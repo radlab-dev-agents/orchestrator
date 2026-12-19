@@ -208,13 +208,28 @@ export function confirmAction(message, okLabel = 'Delete') {
 // --- context menu ------------------------------------------------------------
 // A right-click menu anywhere in the app. `items` is a list of
 //   {label, icon, hint, danger, disabled, onClick}  a clickable entry
+//   {label, submenu: [...items]}                    a flyout — the same shape, one level deeper
 //   {header: 'text'}                               a caption, not clickable
 //   '-'                                            a separator
-let menuEl = null;
+// A submenu opens on hover (and on click, for touch), so a long list — every agent,
+// every command, every group — fits behind one entry instead of flooding the menu.
+let menuEls = [];                 // [root, submenu, sub-submenu…]
 let menuCleanup = null;
 
-export function openMenu(x, y, items) {
-  closeMenu();
+function placeMenu(el, x, y, flip = false) {
+  const rect = el.getBoundingClientRect();
+  let left = flip ? x - rect.width : x;
+  if (left + rect.width > window.innerWidth - 8) left = window.innerWidth - rect.width - 8;
+  el.style.left = `${Math.max(6, left)}px`;
+  el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+}
+
+/** Closes every menu deeper than `depth` (depth 0 = the root menu stays). */
+function closeDeeperThan(depth) {
+  while (menuEls.length > depth) menuEls.pop()?.remove();
+}
+
+function buildMenu(items, depth) {
   const el = h('<div class="ctx-menu" role="menu"></div>');
   items.filter(Boolean).forEach((item) => {
     if (item === '-') {
@@ -225,26 +240,59 @@ export function openMenu(x, y, items) {
       el.insertAdjacentHTML('beforeend', `<div class="ctx-head">${esc(item.header)}</div>`);
       return;
     }
-    const btn = h(`<button type="button" class="ctx-item${item.danger ? ' danger' : ''}"
-        role="menuitem">
+    const arrow = item.submenu ? '<span class="ctx-arrow">›</span>' : '';
+    const btn = h(`<button type="button" class="ctx-item${item.danger ? ' danger' : ''}${
+      item.submenu ? ' has-submenu' : ''}" role="menuitem" aria-haspopup="${
+      item.submenu ? 'true' : 'false'}">
       <span class="ctx-ico">${item.icon || ''}</span>
       <span class="ctx-label">${esc(item.label)}</span>
       ${item.hint ? `<span class="ctx-hint">${esc(item.hint)}</span>` : ''}
+      ${arrow}
     </button>`);
-    if (item.disabled) btn.disabled = true;
-    else btn.onclick = (event) => { event.preventDefault(); closeMenu(); item.onClick?.(); };
+    if (item.disabled) {
+      btn.disabled = true;
+    } else if (item.submenu) {
+      const open = () => {
+        const showing = menuEls[depth + 1];
+        if (showing && showing.dataset.from === item.label) {
+          closeDeeperThan(depth + 2);           // keep it, drop anything deeper
+          return;
+        }
+        closeDeeperThan(depth + 1);
+        const sub = buildMenu(item.submenu, depth + 1);
+        sub.dataset.from = item.label;
+        document.body.appendChild(sub);
+        const box = btn.getBoundingClientRect();
+        placeMenu(sub, box.right - 4, box.top - 6);
+        menuEls.push(sub);
+      };
+      btn.onmouseenter = open;
+      btn.onclick = (event) => { event.preventDefault(); open(); };
+    } else {
+      btn.onclick = (event) => { event.preventDefault(); closeMenu(); item.onClick?.(); };
+      btn.onmouseenter = () => closeDeeperThan(depth + 1);
+    }
     el.appendChild(btn);
   });
-  document.body.appendChild(el);
-  // keep the menu inside the window — right-clicking near the edge must not clip it
-  const rect = el.getBoundingClientRect();
-  el.style.left = `${Math.max(6, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-  el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - rect.height - 8))}px`;
-  menuEl = el;
+  return el;
+}
 
-  const onDown = (event) => { if (!el.contains(event.target)) closeMenu(); };
+export function openMenu(x, y, items) {
+  closeMenu();
+  const el = buildMenu(items, 0);
+  document.body.appendChild(el);
+  placeMenu(el, x, y);
+  menuEls = [el];
+
+  const onDown = (event) => {
+    if (!menuEls.some((menu) => menu.contains(event.target))) closeMenu();
+  };
   const onKey = (event) => {
-    if (event.key === 'Escape') { event.stopPropagation(); closeMenu(); }
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      if (menuEls.length > 1) closeDeeperThan(1);       // Esc first closes the flyout
+      else closeMenu();
+    }
   };
   const onLeave = () => closeMenu();
   // the listener lands after this very pointerdown, so opening the menu with a right
@@ -263,11 +311,10 @@ export function openMenu(x, y, items) {
 }
 
 export function closeMenu() {
-  if (!menuEl) return;
   menuCleanup?.();
   menuCleanup = null;
-  menuEl.remove();
-  menuEl = null;
+  menuEls.forEach((menu) => menu.remove());
+  menuEls = [];
 }
 
 /** A one-field modal — a group name, an expression, a title. Resolves to the text or null. */

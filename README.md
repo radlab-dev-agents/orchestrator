@@ -176,13 +176,22 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   (`Σ any`, e.g. a race between two attempts).
 * **Edge conditions** — `always`, `when the previous one succeeded`, `when the previous one failed`,
   or your own expression (e.g. `nodes.review.output.verdict == 'changes'`).
+* **Notes are sticky notes** ("not a step" on the card) — never executed, and **the flow never
+  passes through one**. An edge that touches a note is drawn **dashed, without an arrowhead**:
+  it only says "these two belong together". So `agent → note → agent` does *not* connect the
+  two agents (draw the transition directly), a node with only a note in front of it starts
+  normally instead of being skipped, and you cannot loop through a note — the validation says
+  nothing, because nothing runs on that line.
 * **Auto layout**, zoom (`Ctrl`+wheel, buttons, "fit"), a direction switch
   (↕ vertical in a narrow panel, ↔ horizontal), **Ctrl/Cmd+S** saves, **Delete** removes the
   selection.
 * **Insert example** — a ready chain: plan → gate → implementation → tests → review.
 * **Right-click (secondary button)** — the menu belongs to whatever is under the cursor:
-  * on the **background**: add a node of any kind, **group the selection**, **save the
-    selection as a group**, **paste here**, select all, auto layout, fit to view;
+  * on the **background**: add a node of any kind — and **`Add agent` / `Add script` open
+    the list of your predefined agents and commands**, while *Insert a group from the
+    library* lists the saved groups, so the node you want is one click away instead of a
+    bare template — plus **group the selection**, **save the selection as a group**,
+    **paste here**, select all, auto layout, fit to view;
   * on a **node**: group / save as a group, duplicate, copy, disconnect all edges, delete;
   * on an **edge**: the transition condition (`always`, `after success`, `after failure`, an
     expression), **reverse direction** (refused if it would close a cycle), delete;

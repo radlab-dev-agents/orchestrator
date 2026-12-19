@@ -707,6 +707,13 @@ details.tool .tools-body {
   stroke: var(--edge-halo); stroke-width: 4px; font-family: var(--mono);
 }
 .fc-edges .fc-edge { pointer-events: all; }
+/* An edge that touches a note is an annotation, not a transition: dashed, and no
+   arrowhead is drawn at all — the line has no direction because nothing runs on it. */
+.fc-edge.link .fc-edge-line {
+  stroke: var(--kind-note); stroke-dasharray: 6 5; stroke-width: 1.4;
+}
+.fc-edge.link:hover .fc-edge-line { stroke: var(--text); }
+.fc-edge.link.sel .fc-edge-line { stroke: var(--accent); stroke-width: 2; }
 
 .fc-node {
   position: absolute; width: 210px; min-height: 66px; padding: 9px 11px;
@@ -771,6 +778,9 @@ details.tool .tools-body {
 /* --- right-click menu ------------------------------------------------------- */
 .ctx-menu {
   position: fixed; z-index: 120; min-width: 208px; max-width: 320px; padding: 5px;
+  /* a list of every agent (or command) can be long — it scrolls instead of leaving
+     the window */
+  max-height: calc(100vh - 12px); overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg-card); border: 1px solid var(--border-strong);
   border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .18), 0 2px 6px rgba(0, 0, 0, .08);
   display: flex; flex-direction: column; gap: 1px;
@@ -799,6 +809,11 @@ details.tool .tools-body {
   font-size: 10.5px; color: var(--text-faint); font-family: var(--mono);
   padding-left: 10px; flex-shrink: 0;
 }
+/* A flyout entry: the chevron says "there is a list behind me" (every agent, every
+   command, every group). The submenu is a second `.ctx-menu`, so it looks the same. */
+.ctx-arrow { color: var(--text-faint); font-size: 15px; line-height: 1; flex-shrink: 0; }
+.ctx-item.has-submenu:hover .ctx-arrow,
+.ctx-item.has-submenu:focus-visible .ctx-arrow { color: var(--text); }
 .fc-tpl { cursor: grab; }
 
 /* A group in the read-only run diagram — the frame only, no interaction. */
@@ -842,6 +857,15 @@ details.tool .tools-body {
   white-space: nowrap; font-family: var(--mono);
 }
 .fc-badge.par { color: var(--accent-text); border-color: rgba(37, 99, 235, .35); background: var(--accent-soft); }
+.fc-badge.note { color: var(--kind-note); border-style: dashed; }
+/* A note is a sticky note: dashed frame and no step number anywhere — it must never be
+   mistaken for something the run will execute. */
+.fc-node.is-note, .fd-node[data-kind="note"] {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--kind-note) 7%, var(--bg-card));
+}
+.fc-node.is-note .fc-node-title { font-style: italic; }
+.fd-node[data-kind="note"] .fd-node-status { color: var(--kind-note); }
 
 .fc-inspector {
   border-left: 1px solid var(--border); padding: 14px; overflow-y: auto;
@@ -888,6 +912,8 @@ details.tool .tools-body {
 .fd-edges { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
 .fd-edge-line { fill: none; stroke: var(--edge); stroke-width: 1.5; stroke-dasharray: 4 4; }
 .fd-edge.done .fd-edge-line { stroke: var(--edge-done); stroke-dasharray: none; stroke-width: 1.6; }
+/* a link to a note: dashed on purpose, never a "not traversed yet" transition */
+.fd-edge.link .fd-edge-line { stroke: var(--kind-note); stroke-dasharray: 3 5; stroke-width: 1.4; }
 .fd-edge.active .fd-edge-line {
   stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4;
   animation: signalFlow 0.85s linear infinite;

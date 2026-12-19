@@ -28,6 +28,8 @@ export const NODE_STATUS = {
   failed: { icon: icon('x', 12), color: 'var(--st-failed)', label: 'failed' },
   cancelled: { icon: icon('stop', 12), color: 'var(--st-cancelled)', label: 'cancelled' },
   skipped: { icon: icon('skip', 12), color: 'var(--st-skipped)', label: 'skipped' },
+  // A note is not part of the run: „queued" would suggest it is about to start.
+  annotation: { icon: icon('note', 12), color: 'var(--kind-note)', label: 'note — not a step' },
 };
 
 function esc(value) {
@@ -121,9 +123,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   const runsByKey = Object.fromEntries(nodeRuns.map((run) => [run.node_key, run]));
   const dir = direction || ((host.clientWidth || 700) < 780 ? 'tb' : 'lr');
 
+  // A note is a sticky note: an edge touching one is an annotation, not a transition,
+  // so it neither layers the picture nor waits for anything.
+  const kinds = Object.fromEntries(nodes.map((n) => [n.key, n.kind || 'agent']));
+  const isLink = (edge) => kinds[edge.from] === 'note' || kinds[edge.to] === 'note';
+  const transitions = edges.filter((edge) => !isLink(edge));
   const positions = hasPositions(nodes)
     ? Object.fromEntries(nodes.map((n) => [n.key, coord(n)]))
-    : layeredLayout(nodes, edges, dir);
+    : layeredLayout(nodes, transitions, dir);
 
   let maxX = 0;
   let maxY = 0;
@@ -150,6 +157,11 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const traversed = !active && fromRun?.status === 'succeeded';
     const label = edge.condition && edge.condition !== 'always' ? edge.condition : '';
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (isLink(edge)) {                        // annotation: dashed, no direction
+      return `<g class="fd-edge link">
+        <path d="${d}" class="fd-edge-line"/>
+      </g>`;
+    }
     const edgeClass = active ? 'active' : (traversed ? 'done' : '');
     const arrowId = active ? 'fd-arrow-active' : (traversed ? 'fd-arrow-done' : 'fd-arrow');
     return `<g class="fd-edge ${edgeClass}">
@@ -183,7 +195,9 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const run = runsByKey[node.key];
     const step = steps[node.key];
     const canRerun = Boolean(onRerun) && RERUNNABLE.has(node.kind || 'agent');
-    const status = NODE_STATUS[run?.status] || NODE_STATUS.pending;
+    const status = node.kind === 'note'
+      ? NODE_STATUS.annotation
+      : NODE_STATUS[run?.status] || NODE_STATUS.pending;
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
     const subtitle = node.kind === 'agent'
       ? (agent ? `${agent.emoji || '🤖'} ${agent.name}` : 'agent')
@@ -194,7 +208,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       ? `${Math.max(1, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000))} s`
       : '';
     const p = positions[node.key];
-    return `<div class="fd-node st-${esc(run?.status || 'pending')}" data-node="${esc(node.key)}"
+    return `<div class="fd-node st-${esc(node.kind === 'note' ? 'annotation' : run?.status || 'pending')}"
+        data-node="${esc(node.key)}" data-kind="${esc(node.kind || 'agent')}"
         style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"
         title="${esc(status.label)}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
       <div class="fd-node-head">
