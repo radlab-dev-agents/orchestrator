@@ -23,11 +23,35 @@ from .schemas import TriggerIn, TriggerUpdateIn
 router = APIRouter()          # CRUD — mounted under /api
 hook_router = APIRouter()     # the hook itself — mounted at the root (see __init__)
 
-def _out(row: Trigger) -> dict:
+_KINDS = ("cron", "webhook", "flow_run")
+_OUTCOMES = ("any", "succeeded", "failed")
+
+
+def _out(row: Trigger, names: dict[str, str] | None = None) -> dict:
     item = _rows(row)
     item.pop("secret_hash", None)          # never leave the hash in a response
     item["has_secret"] = bool(row.secret_hash)
+    if row.kind == "flow_run":
+        # what the UI needs to say «when the run of Plan finishes» instead of an id
+        item["source_flow_name"] = (names or {}).get(row.source_flow_id or "", "")
+        item["source_outcome"] = row.source_outcome or "any"
     return item
+
+
+async def _flow_names(db) -> dict[str, str]:
+    rows = (await db.execute(sa.select(Flow.id, Flow.name))).all()
+    return dict(rows)
+
+
+def _check_source(flow_id: str, source_flow_id: str | None, outcome: str) -> str:
+    """A `flow_run` trigger watches another flow — never itself, always a real one."""
+    if outcome not in _OUTCOMES:
+        raise HTTPException(400, f"outcome must be one of {', '.join(_OUTCOMES)}")
+    if not source_flow_id:
+        raise HTTPException(400, "pick the flow whose finished run starts this one")
+    if source_flow_id == flow_id:
+        raise HTTPException(400, "a flow cannot be triggered by its own run")
+    return source_flow_id
 
 
 @router.get("/flows/{flow_id}/triggers")
@@ -36,13 +60,14 @@ async def list_triggers(flow_id: str):
         rows = (await db.execute(
             sa.select(Trigger).where(Trigger.flow_id == flow_id)
             .order_by(Trigger.created_at))).scalars().all()
-        return [_out(r) for r in rows]
+        names = await _flow_names(db) if any(r.kind == "flow_run" for r in rows) else {}
+        return [_out(r, names) for r in rows]
 
 
 @router.post("/flows/{flow_id}/triggers")
 async def create_trigger(flow_id: str, body: TriggerIn):
-    if body.kind not in ("cron", "webhook"):
-        raise HTTPException(400, "kind must be 'cron' or 'webhook'")
+    if body.kind not in _KINDS:
+        raise HTTPException(400, f"kind must be one of {', '.join(_KINDS)}")
     if body.kind == "cron":
         try:
             parse_cron(body.schedule)
@@ -53,18 +78,26 @@ async def create_trigger(flow_id: str, body: TriggerIn):
     hint = ""
     if body.kind == "webhook":
         secret, secret_hash, hint = svc.new_secret()
+    source_flow_id = None
+    if body.kind == "flow_run":
+        source_flow_id = _check_source(flow_id, body.source_flow_id, body.source_outcome)
     async with session_scope() as db:
         if await db.get(Flow, flow_id) is None:
             raise HTTPException(404, "flow does not exist")
+        if source_flow_id and await db.get(Flow, source_flow_id) is None:
+            raise HTTPException(404, "the flow you want to wait for does not exist")
         row = Trigger(flow_id=flow_id, kind=body.kind, name=body.name,
                       schedule=body.schedule if body.kind == "cron" else "",
+                      source_flow_id=source_flow_id,
+                      source_outcome=(body.source_outcome if body.kind == "flow_run"
+                                      else "any"),
                       secret_hash=secret_hash, secret_hint=hint,
                       enabled=body.enabled, inputs=body.inputs)
         db.add(row)
         _log(db, "trigger.created", "trigger", row.id,
              {"kind": body.kind, "flow": flow_id})
         await db.flush()
-        item = _out(row)
+        item = _out(row, await _flow_names(db))
     if secret:
         item["secret"] = secret      # shown ONLY now — we never store it in plain text
         item["hook_path"] = f"/hooks/{item['id']}"
@@ -91,9 +124,18 @@ async def update_trigger(trigger_id: str, body: TriggerUpdateIn):
             row.enabled = body.enabled
         if body.inputs is not None:
             row.inputs = body.inputs
+        if body.source_flow_id is not None or body.source_outcome is not None:
+            if row.kind != "flow_run":
+                raise HTTPException(400, "only a flow_run trigger watches another flow")
+            source = body.source_flow_id or row.source_flow_id
+            outcome = body.source_outcome or row.source_outcome or "any"
+            row.source_flow_id = _check_source(row.flow_id, source, outcome)
+            if await db.get(Flow, row.source_flow_id) is None:
+                raise HTTPException(404, "the flow you want to wait for does not exist")
+            row.source_outcome = outcome
         _log(db, "trigger.updated", "trigger", trigger_id)
         await db.flush()
-        return _out(row)
+        return _out(row, await _flow_names(db))
 
 
 @router.delete("/triggers/{trigger_id}")

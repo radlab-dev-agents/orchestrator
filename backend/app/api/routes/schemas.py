@@ -144,9 +144,12 @@ class DecisionIn(BaseModel):
 
 
 class TriggerIn(BaseModel):
-    kind: str = "cron"                      # cron | webhook
+    kind: str = "cron"                      # cron | webhook | flow_run
     name: str = Field(default="", max_length=120)
     schedule: str = Field(default="", max_length=120)   # cron expression (kind=cron)
+    # kind=flow_run — start this flow when a run of `source_flow_id` finishes
+    source_flow_id: str | None = None
+    source_outcome: str = "any"             # any | succeeded | failed
     enabled: bool = True
     inputs: dict = Field(default_factory=dict)          # merged into the run
 
@@ -154,6 +157,8 @@ class TriggerIn(BaseModel):
 class TriggerUpdateIn(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     schedule: str | None = Field(default=None, max_length=120)
+    source_flow_id: str | None = None
+    source_outcome: str | None = None
     enabled: bool | None = None
     inputs: dict | None = None
 
