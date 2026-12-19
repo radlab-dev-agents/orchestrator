@@ -38,6 +38,27 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Reasoning effort — how hard the model thinks.** Every agent gets an **effort**
+  (`low` / `medium` / `high` / `xhigh` / `max`, or nothing — the CLI default) in its
+  form (`agents.effort`, `api/routes/schemas.py`), and a flow node can **pin its own
+  level** over the agent's — or pin the CLI default instead ("from the agent" is what
+  a fresh node starts on). The engines carry it: Claude Code gets `--effort <level>`
+  plus `CLAUDE_CODE_EFFORT_LEVEL` in the environment, so a build without the flag still
+  honours the level (`engines/claude.py`), Codex a global `-c model_reasoning_effort=…`
+  placed before `resume` (`engines/codex.py`). An unknown level is dropped rather than
+  refused (`engines/base.py: clean_effort`) — a backup from a newer installation may
+  carry a level this build does not know. The level travels in the worker payload and
+  in the backup export/import (`services/transfer.py`); the Agents list, the canvas
+  and the run diagram wear a ⚡ badge for it (`effort.js`, `flow-canvas.js`,
+  `flow-diagram.js`).
+- **The run timeline opens — a click shows the prompt or the command behind a step.**
+  Clicking a row in the timeline (or jumping to the node from the diagram) toggles a
+  preview under it (`views/runs.js`): the prompt a finished node actually sent, or the
+  template a queued one will render, next to the agent's system/skill prompt; a script
+  node's command with its origin (a library command or typed inline, this machine or a
+  remote one, the timeout); an approval's message; a note. Clicks on the row's own
+  controls — buttons, the transcript and chat links, the output `<details>` — pass
+  through.
 - **Chaining flows: "start this flow when a run of that flow finishes"** — a third trigger
   kind (`flow_run`) next to cron and the webhook. It watches a chosen flow (`source_flow_id`)
   and an outcome (`any` / `succeeded` / `failed`, a cancelled run counting as failed); when a
