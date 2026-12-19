@@ -11,6 +11,7 @@ import { envsView } from './views/envs.js';
 import { machinesView } from './views/machines.js';
 import { commandsView } from './views/commands.js';
 import { backupView } from './views/backup.js';
+import { plannedView } from './views/planned.js';
 
 const viewEl = document.getElementById('view');
 
@@ -51,6 +52,7 @@ const routes = {
   commands: commandsView,
   envs: envsView,
   backup: backupView,
+  planned: plannedView,
   settings: settingsView,
 };
 
