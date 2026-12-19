@@ -65,6 +65,34 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **"interrupted (application shutdown)" on a turn that keeps working** — the message was
+  the hard-coded label of *every* `CancelledError` reaching the job task, and a
+  cancellation only ever changed a row in the database: the CLI runs in its own session
+  (`start_new_session=True`) and a worker is a separate machine, so the agent kept
+  editing files after the transcript had been closed. Three defects behind it:
+  (1) `await` on the reader `gather` the timeout path had just cancelled raises
+  `CancelledError` — a `BaseException`, which `suppress(Exception)` never caught — so a
+  **timeout** escaped as a bogus cancellation and was reported as a shutdown (§
+  `_drain` in `runner.py`, same fix in `worker.py`); (2) nothing stopped the engine on
+  cancellation or on an exception in the middle of a turn — a turn that died on a
+  database error left `claude` running to completion, invisibly (§ `Runner._stop_work`,
+  plus `Task.cancelling()` to keep a *real* cancellation propagating);
+  (3) a remote turn could not be cancelled at all — the worker knows the `cancel` frame
+  but the server never sent it, and the worker only read its own `cancelled` flag after
+  the CLI had exited (§ `RunnerHub.cancel`, `Worker.cancel`). Now: only a genuine
+  shutdown says "interrupted (application shutdown)", any other cancellation says so
+  explicitly, and the engine process (local process group or remote job) is stopped
+  either way. 12 tests in `backend/tests/test_interruptions.py`.
+- **A tool result with `U+0000` killed the turn** — PostgreSQL refuses `\u0000` in
+  `jsonb` and in `text`, so one binary byte in a CLI line broke the batched INSERT into
+  `run_events` (`DataError: unsupported Unicode escape sequence`) and, because that
+  exception travelled up through the engine reader, the whole turn: the transcript
+  stopped mid-sentence while the agent kept working. `app/sanitize.py` drops NUL bytes
+  and replaces lone surrogates in every event payload, result text, stderr tail and
+  error message; `EventSink.flush` no longer raises — a failed batch is retried row by
+  row and only the row that still cannot be stored is dropped (the browser gets all
+  events over the WebSocket anyway).
+
 - **Migrations on PostgreSQL** — `./migrate.sh` died with `syntax error at or near
   "AUTOINCREMENT"`: the `schema_migrations` log table was created with the **SQLite DDL
   first**, and only afterwards did the code branch for PostgreSQL (drop it, recreate it
