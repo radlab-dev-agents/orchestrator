@@ -98,6 +98,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Flow editor — the description as a full-row textarea** — the flow description moves out
+  of the cramped meta row into a multi-line textarea spanning the whole row (a placeholder
+  invites a short summary of what the flow does), and typing into the **name** or the
+  description now raises the "● unsaved changes" badge too — before, only a canvas change
+  did, so a renamed flow could be closed without a hint of unsaved edits.
+
 - **Flow — the agent's prompt lands in the node** — picking an agent in a flow node (drag
   from the palette, or the *Agent* select in the inspector) copies the prompt from the agent's
   definition (`system_prompt`, falling back to `skill_prompt`) into **Polecenie**. A text the
