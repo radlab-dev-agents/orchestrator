@@ -54,6 +54,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Migrations on PostgreSQL** — `./migrate.sh` died with `syntax error at or near
+  "AUTOINCREMENT"`: the `schema_migrations` log table was created with the **SQLite DDL
+  first**, and only afterwards did the code branch for PostgreSQL (drop it, recreate it
+  with `BIGSERIAL`) — a branch that never got a chance to run, so on a fresh database the
+  whole migration aborted **before `create_all`** and not even the tables were created (at
+  startup the same crash was swallowed as a warning; new columns were never added). The log
+  table is now created once, per dialect — `INTEGER PRIMARY KEY AUTOINCREMENT` on SQLite,
+  `BIGSERIAL` + `TIMESTAMPTZ` on PostgreSQL — and the DROP-and-recreate hack is gone. Log
+  checksums are stable too (`hash()` is salted per process — the same statement logged twice
+  got two checksums; now `sha256`). `asyncpg` is pinned in `backend/requirements.txt`.
+  Verified against a real PostgreSQL 12: fresh database → 20 tables, re-run → no-op, a
+  dropped column → re-added and logged; regression tests in `backend/tests/test_migrate.py`.
 - **Streams: the 64 KiB line limit is gone — no cap at all** — the 1.4 stopgap (a
   16 MiB `STREAM_LIMIT` plus tolerating an over-limit line) still had a ceiling: a
   stream-json line longer than it **killed the turn on the server** (the local runner
@@ -65,13 +77,6 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   **restart `run-worker.sh` on every machine**). The server's WebSocket accepts
   frames up to 64 MiB (`ws_max_size` in `run.py`), and a regression test pushes a
   1 MiB line through a real subprocess (`backend/tests/test_lines.py`).
- a single
-  stream-json line over asyncio's default 64 KiB stream limit (a big tool result, a base64
-  image, a long reasoning item) made `proc.stdout.readline()` raise; the error propagated
-  through `gather()` and failed the whole turn even when the CLI exited 0. The subprocesses
-  now run with a 16 MiB stream limit (`STREAM_LIMIT`, `WORKER_VERSION` 1.4 — **restart
-  `run-worker.sh` on every machine**) and both readers tolerate an over-limit line instead
-  of dying on it.
 - **Flow editor: the node layout was thrown away on save** — the API stores the coordinates
   of a node as `position`, while the canvas dragged nodes around on flat `x`/`y` and sent
   those back; the server kept reading only `position`, so every save wrote `{0, 0}` and the

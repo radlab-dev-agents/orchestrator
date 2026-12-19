@@ -483,10 +483,14 @@ POST /api/transfer/import   {"document": …, "only": [...], "on_match": "update
 No code changes — just `DATABASE_URL`:
 
 ```bash
-pip install asyncpg
 export DATABASE_URL=postgresql+asyncpg://orchestrator:password@localhost:5432/orchestrator
 cd backend && python run.py
 ```
+
+`asyncpg` is pinned in `backend/requirements.txt`, so `./init.sh` already brings it in. The
+same migrator handles both databases — automatically on startup, or by hand with
+`./migrate.sh` (the `schema_migrations` log table is `AUTOINCREMENT` on SQLite, `BIGSERIAL`
+on PostgreSQL).
 
 Or use the ready compose file:
 

@@ -3,3 +3,4 @@ sqlalchemy
 greenlet
 aiosqlite
 cryptography
+asyncpg
