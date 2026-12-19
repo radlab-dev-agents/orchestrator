@@ -115,6 +115,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     env_sets: [], runner_id: null,
   };
   const attached = new Set((a.env_sets || []).map((e) => e.id));
+  const turnsUnlimited = a.max_turns === 0;
   const engineOptions = Object.entries(engines).map(([name, info]) =>
     `<option value="${name}" ${a.engine === name ? 'selected' : ''}>${esc(info.label)}${info.installed ? '' : ' (not installed)'}</option>`
   ).join('');
@@ -188,11 +189,12 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <textarea id="f-skill" style="min-height:70px">${esc(a.skill_prompt)}</textarea>
     </label>
     <div class="three">
-      <label class="field"><span class="lbl">Max tur</span>
-        <input type="number" id="f-maxturns" value="${a.max_turns || 40}" min="1" max="10000"
-               ${a.max_turns === 0 ? 'disabled' : ''}>
+      <label class="field"><span class="lbl">Max turns</span>
+        <input type="number" id="f-maxturns" value="${turnsUnlimited ? '' : (a.max_turns || 40)}"
+               placeholder="${turnsUnlimited ? '∞' : ''}" min="1" max="10000"
+               ${turnsUnlimited ? 'disabled' : ''}>
         <label class="tiny" style="display:flex;gap:6px;align-items:center;margin-top:6px">
-          <input type="checkbox" id="f-unlimited" ${a.max_turns === 0 ? 'checked' : ''} style="width:auto">
+          <input type="checkbox" id="f-unlimited" ${turnsUnlimited ? 'checked' : ''} style="width:auto">
           <span>unlimited</span>
         </label>
       </label>
