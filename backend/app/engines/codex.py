@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from .base import (
+    EFFORT_CODEX_KEY,
     NormalizedEvent,
     ParserState,
     TurnRequest,
@@ -176,6 +177,9 @@ class CodexEngine:
             argv.append("--skip-git-repo-check")
         if req.model:
             argv += ["-m", req.model]
+        # reasoning effort: a global `-c` override — it must stay before `resume`
+        if req.effort:
+            argv += ["-c", f"{EFFORT_CODEX_KEY}={req.effort}"]
 
         preset = req.permission_preset
         autonomous = preset == "autonomous" and req.allow_dangerous

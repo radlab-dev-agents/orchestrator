@@ -1,7 +1,9 @@
 """Input schemas (pydantic models) accepted by the REST API."""
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from ...engines.base import clean_effort
 
 
 # --------------------------------------------------------------------------- #
@@ -20,6 +22,7 @@ class AgentIn(BaseModel):
     color: str = "#6366f1"
     engine: str = "claude"
     model: str = ""
+    effort: str = ""                 # reasoning effort; "" = the CLI decides (see engines/base)
     system_prompt: str = ""
     skill_prompt: str = ""
     project_id: str | None = None
@@ -34,6 +37,14 @@ class AgentIn(BaseModel):
     env_set_ids: list[str] = Field(default_factory=list)
     runner_id: str | None = None      # NULL = the local machine
     approval_bridge: bool = False     # ask a human to approve tool calls (Claude + MCP)
+
+    @field_validator("effort")
+    @classmethod
+    def _known_effort(cls, value: str) -> str:
+        # "" = the CLI decides. An unknown level is dropped, not rejected — a
+        # client (or a backup from a newer installation) may send one this build
+        # does not know, and a flag the CLI refuses would fail every turn.
+        return clean_effort(value)
 
 
 class ApprovalIn(BaseModel):

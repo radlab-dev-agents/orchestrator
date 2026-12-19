@@ -18,6 +18,29 @@ PERMISSION_PRESETS: dict[str, dict[str, str]] = {
     "autonomous": {"label": "No questions (risky)", "desc": "No permission sandbox — requires ALLOW_YOLO=1."},
 }
 
+# Reasoning effort — how hard the model thinks ("effort level"). One level per agent,
+# stored in `agents.effort`; "" means "the CLI decides" (its own default for the model).
+# It is a column, so it travels through the whole stack (API, remote worker payload,
+# backup export/import) — only the argv it becomes differs per engine, and that is the
+# adapter's job:
+#   claude -> `--effort <level>` (v2.1.x+) plus CLAUDE_CODE_EFFORT_LEVEL in the env, so a
+#             build without the flag still honours the level
+#   codex  -> `-c model_reasoning_effort=<level>` (a global flag, before `resume`)
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
+EFFORT_CODEX_KEY = "model_reasoning_effort"
+
+
+def clean_effort(value: object, allowed: tuple[str, ...] = EFFORT_LEVELS) -> str:
+    """A level the adapters understand, or "" (the CLI decides).
+
+    Unknown values are dropped rather than refused: a backup from a newer
+    installation may carry a level this one does not know, and a flag the CLI
+    rejects would fail every turn — the CLI default at least runs.
+    """
+    level = str(value or "").strip().lower()
+    return level if level in allowed else ""
+
 
 @dataclass
 class TurnRequest:
@@ -32,6 +55,7 @@ class TurnRequest:
     new_session_id: str | None = None  # id that we assign on the first turn
     max_turns: int = 40
     max_budget_usd: float | None = None
+    effort: str = ""                 # reasoning effort: low|medium|high|xhigh|max ("" = the CLI decides)
     output_schema: dict | None = None
     engine_opts: dict[str, Any] = field(default_factory=dict)
     allow_dangerous: bool = False

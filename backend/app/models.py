@@ -69,6 +69,8 @@ class Agent(Base, TimestampMixin):
 
     engine: Mapped[str] = mapped_column(sa.String(20), default="claude")     # claude|codex|demo
     model: Mapped[str] = mapped_column(sa.String(120), default="")
+    # Reasoning effort ("" = the CLI decides): low|medium|high|xhigh|max — see engines/base.EFFORT_LEVELS
+    effort: Mapped[str] = mapped_column(sa.String(12), default="")
     system_prompt: Mapped[str] = mapped_column(sa.Text, default="")
     skill_prompt: Mapped[str] = mapped_column(sa.Text, default="")           # dodatkowy kontekst/zasady
 

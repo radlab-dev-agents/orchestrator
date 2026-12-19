@@ -356,6 +356,7 @@ class Worker:
                 new_session_id=None,
                 max_turns=payload.get("max_turns") or 40,
                 max_budget_usd=payload.get("max_budget_usd"),
+                effort=payload.get("effort") or "",
                 output_schema=schema if isinstance(schema, dict) else None,
                 engine_opts=opts,
                 allow_dangerous=os.environ.get("ALLOW_YOLO") == "1",

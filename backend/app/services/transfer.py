@@ -32,6 +32,7 @@ import re
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..engines.base import clean_effort
 from ..engines.registry import engine_names
 from ..models import (
     Agent,
@@ -62,7 +63,7 @@ SECTIONS = ("projects", "runners", "env_sets", "agents", "commands", "flows",
 # workspace — those stay local: a slug is a stable identifier, workspaces are
 # per-instance runtime state).
 AGENT_FIELDS = (
-    "name", "description", "emoji", "color", "engine", "model", "system_prompt",
+    "name", "description", "emoji", "color", "engine", "model", "effort", "system_prompt",
     "skill_prompt", "working_dir", "permission_preset", "engine_opts",
     "approval_bridge", "isolate_worktree", "max_turns", "max_budget_usd",
     "turn_timeout_s", "concurrency_limit", "is_archived",
@@ -413,6 +414,7 @@ async def _import_agents(db, item, on_match, id_map):
         "color": _text(item, "color", "#6366f1"),
         "engine": engine,
         "model": _text(item, "model"),
+        "effort": clean_effort(item.get("effort")),
         "system_prompt": _text(item, "system_prompt"),
         "skill_prompt": _text(item, "skill_prompt"),
         "working_dir": _text(item, "working_dir"),

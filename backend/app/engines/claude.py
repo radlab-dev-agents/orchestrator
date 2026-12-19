@@ -15,6 +15,7 @@ import json
 from typing import Any, ClassVar
 
 from .base import (
+    EFFORT_ENV,
     NormalizedEvent,
     ParserState,
     TurnRequest,
@@ -52,6 +53,9 @@ class ClaudeEngine:
 
         if req.model:
             argv += ["--model", req.model]
+
+        if req.effort:
+            argv += ["--effort", req.effort]
 
         # session: resuming takes priority over assigning an id
         if req.session_ref:
@@ -100,12 +104,17 @@ class ClaudeEngine:
 
     def build_env(self, req: TurnRequest) -> dict[str, str]:
         # A stable, non-interactive mode: no animations, no background updates.
-        return compose_env(req, {
+        env = {
             "CI": "1",
             "DISABLE_AUTOUPDATER": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "FORCE_COLOR": "0",
-        })
+        }
+        if req.effort:
+            # Belt and suspenders: `--effort` is the primary path, the env variable
+            # keeps the level on a build that does not know the flag yet.
+            env[EFFORT_ENV] = req.effort
+        return compose_env(req, env)
 
     # ---------------------------------------------------------------- parser
     def parse_line(self, line: str, state: ParserState) -> list[NormalizedEvent]:

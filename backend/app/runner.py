@@ -522,6 +522,7 @@ class Runner:
             new_session_id=None,
             max_turns=_max_turns(agent_snapshot.get("max_turns")),
             max_budget_usd=agent_snapshot["max_budget_usd"],
+            effort=agent_snapshot.get("effort") or "",
             output_schema=schema,
             engine_opts=opts,
             allow_dangerous=settings.allow_yolo,
@@ -724,6 +725,7 @@ class Runner:
             "session_ref": session.get("engine_session_id"),
             "max_turns": _max_turns(agent.get("max_turns")),
             "max_budget_usd": agent.get("max_budget_usd"),
+            "effort": agent.get("effort") or "",
             "output_schema": turn_schema if isinstance(turn_schema, dict) else
                              opts.get("output_schema"),
             "engine_opts": opts,
