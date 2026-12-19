@@ -219,7 +219,7 @@ async function editor(flowId, ctx) {
     const badge = ctx.view.querySelector('#fc-dirty');
     if (badge) badge.textContent = '● unsaved changes';
   };
-  ctx.view.querySelectorAll('#f-name, #f-desc').forEach((el) => el.addEventListener('input', markDirty));
+  ctx.view.querySelectorAll('#f-name, #f-desc, #f-project').forEach((el) => el.addEventListener('input', markDirty));
 
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
@@ -352,16 +352,25 @@ async function editor(flowId, ctx) {
     });
   };
 
-  document.addEventListener('keydown', (event) => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-      event.preventDefault();
-      save();
+  // Ctrl+S saves the whole flow — whatever is being edited right now: the name, the
+  // description or the project select (capture phase: before the canvas commits its
+  // own inspector fields), and the node the user is typing into.
+  const onCtrlS = (event) => {
+    if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) return;
+    event.preventDefault();
+    const active = document.activeElement;
+    if (active instanceof HTMLSelectElement) active.blur();
+    else if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+      active.dispatchEvent(new Event('change'));
     }
-  });
+    save();
+  };
+  document.addEventListener('keydown', onCtrlS, true);
 
   // Leaving the editor with unsaved changes would throw them away — the node layout the
   // user arranged above all — so the last state is written back as a silent draft.
   window.addEventListener('hashchange', () => {
+    document.removeEventListener('keydown', onCtrlS, true);
     canvas.destroy();
     if (dirty) save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
   }, { once: true });
