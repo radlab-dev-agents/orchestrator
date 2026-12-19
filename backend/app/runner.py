@@ -147,6 +147,20 @@ async def _drain(awaitable, *, cancel: bool = True) -> None:
         pass
 
 
+def _wants_isolation(session: dict, agent: dict) -> bool:
+    """Does this turn get its own git worktree instead of the shared directory?
+
+    The session owns the decision (it is created from the agent's setting and can be
+    changed per chat since `PATCH /api/sessions/{id}`), the agent is the fallback for
+    rows that never stored a value. `None` must not silently mean "isolate": a chat
+    switched to the shared directory has to stay there, and vice versa.
+    """
+    value = session.get("isolate_worktree")
+    if value is None:
+        value = agent.get("isolate_worktree")
+    return True if value is None else bool(value)
+
+
 def _max_turns(value) -> int:
     """0 = no limit (the CLI then gets no --max-turns); None = the default value."""
     if value is None:
@@ -693,7 +707,7 @@ class Runner:
                 if session.get("project_id"):
                     project = await s.get(Project, session["project_id"])
                     project_root = project.root_path if project else ""
-        isolate = bool(session.get("isolate_worktree", True))
+        isolate = _wants_isolation(session, agent)
 
         opts = dict(agent.get("engine_opts") or {})
         payload = {
@@ -819,8 +833,8 @@ class Runner:
 
     async def _resolve_cwd(self, session: dict, agent: dict,
                            turn_id: str) -> tuple[str | None, str | None, str]:
-        """Working directory of the turn. Defaults to an isolated worktree when the project is a git repo."""
-        isolate = session.get("isolate_worktree", True)
+        """Working directory of the turn — the shared project directory, or a worktree when asked."""
+        isolate = _wants_isolation(session, agent)
         base = (session.get("working_dir") or agent.get("working_dir") or "").strip()
         if not base:
             async with session_scope() as s:
@@ -844,6 +858,8 @@ class Runner:
             return existing, existing, ""
 
         if not isolate:
+            log.info("turn %s: working in %s (shared directory — isolation is off)",
+                     turn_id, base_path)
             return str(base_path), None, ""
         try:
             wt = await worktrees.create_worktree(str(base_path), turn_id)

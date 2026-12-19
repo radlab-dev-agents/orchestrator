@@ -13,7 +13,7 @@ from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
 from .common import _log, _rows
-from .schemas import MergeIn, SessionIn, TurnIn
+from .schemas import MergeIn, SessionIn, SessionPatchIn, TurnIn
 
 router = APIRouter()
 
@@ -46,6 +46,29 @@ async def create_session(body: SessionIn):
                               working_dir=body.working_dir or agent.working_dir or "")
         db.add(session)
         _log(db, "session.created", "session", session.id, {"agent": agent.name})
+        await db.flush()
+        return _rows(session)
+
+
+@router.patch("/sessions/{session_id}")
+async def update_session(session_id: str, body: SessionPatchIn):
+    """Change a chat's settings — including whether it works in a worktree.
+
+    `isolate_worktree` is read when the *next* turn resolves its working directory
+    (`Runner._resolve_cwd`), so flipping it on a running session takes effect
+    immediately for everything that has not started yet.
+    """
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        changes = {key: value for key, value in body.model_dump(exclude_unset=True).items()
+                   if value is not None}
+        if not changes:
+            return _rows(session)
+        for key, value in changes.items():
+            setattr(session, key, value)
+        _log(db, "session.updated", "session", session.id, changes)
         await db.flush()
         return _rows(session)
 

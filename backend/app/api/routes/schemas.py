@@ -81,8 +81,22 @@ class EnvVarIn(BaseModel):
 class SessionIn(BaseModel):
     agent_id: str
     title: str = "New chat"
+    # None = inherit the agent's setting (an explicit true/false wins). The old
+    # default of True here is why a chat could ignore an agent set to "shared dir":
+    # the browser always sent the checkbox, which was hard-coded to checked.
     isolate_worktree: bool | None = None
     working_dir: str = ""
+
+
+class SessionPatchIn(BaseModel):
+    """What a chat can change about itself after it was created.
+
+    Only the fields that are present are touched (`exclude_unset` in the route), so
+    a client that sends `{"title": "..."}` never resets the isolation setting.
+    """
+    title: str | None = None
+    isolate_worktree: bool | None = None
+    working_dir: str | None = None
 
 
 class TurnIn(BaseModel):

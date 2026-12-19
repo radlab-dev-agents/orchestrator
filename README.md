@@ -29,9 +29,12 @@ the agents do.
   projects, env sets, flows, triggers — sections pickable, counts shown) and import it back
   into this or another instance: entities match by id, then by name, every reference is
   remapped, nothing duplicates. Tab **Backup**.
-- **Work isolation** — every run happens in its own `git worktree`, so agents do not
-  destroy each other's work; at the end you see a diff to review and **merge the branch into
-  the repository** with one button (`git merge --no-ff`).
+- **Work isolation** — by default every run happens in its own `git worktree`, so agents do
+  not destroy each other's work; at the end you see a diff to review and **merge the branch
+  into the repository** with one button (`git merge --no-ff`). The switch is real in both
+  directions: turn it off on the agent (or per chat — the **worktree / shared directory**
+  button in the chat header) and the agent works directly in the project directory, on the
+  branch you have checked out.
 - **Per-tool approvals** — Claude Code asks you to approve a specific call
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
   goes back to the CLI through the MCP bridge. You can also "remember for this session".
