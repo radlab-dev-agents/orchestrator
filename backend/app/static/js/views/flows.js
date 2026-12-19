@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, h, md, modal, statusBadge, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { esc, h, icon, md, modal, statusBadge, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 const KINDS = {
@@ -37,7 +37,8 @@ export async function flowsView(args, ctx) {
           ${run ? `${statusBadge(run.status)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
         <div class="row">
-          <button class="btn small primary" data-open="${flow.id}">Edytor</button>
+          <button class="btn small primary" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
+          <button class="btn small" data-open="${flow.id}">Edytor</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
           <button class="btn small" data-triggers="${flow.id}">Triggers</button>
           <button class="btn small danger right" data-del="${flow.id}">Delete</button>
@@ -60,6 +61,9 @@ export async function flowsView(args, ctx) {
   ctx.view.querySelectorAll('[data-triggers]').forEach((b) => {
     b.onclick = () => triggersModal(b.dataset.triggers, ctx);
   });
+  ctx.view.querySelectorAll('[data-run-flow]').forEach((b) => {
+    b.onclick = () => runFlowModal(b.dataset.runFlow, flows, ctx);
+  });
   ctx.view.querySelectorAll('[data-run]').forEach((b) => {
     b.onclick = () => ctx.navigate(`#/runs/${b.dataset.run}`);
   });
@@ -70,6 +74,111 @@ export async function flowsView(args, ctx) {
       toast('Flow deleted', 'ok');
       flowsView([], ctx);
     };
+  });
+}
+
+/**
+ * The "Run flow" dialog — shared by the editor and the flow list, so a flow can also be
+ * started straight from its card, without opening the editor first. The dialog either
+ * starts a run now or saves an "after another flow finishes" trigger; both paths keep
+ * the same inputs, so a triggered run sees exactly what was typed here.
+ */
+function runFlowModal(flowId, allFlows, ctx) {
+  const others = allFlows.filter((f) => f.id !== flowId);   // a flow cannot start after itself
+  modal({
+    title: 'Run flow',
+    body: `<label class="field"><span class="lbl">Inputs (JSON) — available in templates as {{ inputs.… }}</span>
+        <textarea id="r-inputs" style="min-height:110px" placeholder=""></textarea></label>
+      <label class="field" style="display:flex;gap:9px;align-items:center">
+        <input type="checkbox" id="r-isolate" style="width:auto">
+        <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
+          default — a chain of runs then never piles up worktrees)</span></span></label>
+      <div class="field">
+        <span class="lbl">When should this flow start?</span>
+        <select id="r-when">
+          <option value="now">Now — start a run immediately</option>
+          <option value="after">When a run of another flow finishes…</option>
+        </select>
+      </div>
+      <div id="r-after" style="display:none">
+        <div class="row wrap" style="gap:8px">
+          <select id="r-src" style="flex:2;min-width:200px">
+            <option value="">— pick the flow it waits for —</option>
+            ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
+          </select>
+          <select id="r-outcome">
+            <option value="any">any finished run</option>
+            <option value="succeeded">only when it succeeded</option>
+            <option value="failed">only when it failed</option>
+          </select>
+        </div>
+        <p class="muted tiny" id="r-after-hint" style="margin-top:6px"></p>
+      </div>`,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'START', kind: 'primary',
+        onClick: async (overlay) => {
+          let inputs = {};
+          try {
+            inputs = JSON.parse(overlay.querySelector('#r-inputs').value || '{}');
+          } catch {
+            throw new Error('Inputs must be valid JSON');
+          }
+          if (overlay.querySelector('#r-when').value === 'after') {
+            // Not a run now — a trigger. It keeps the same inputs, so the run that
+            // starts later sees exactly what you typed here.
+            const sourceId = overlay.querySelector('#r-src').value;
+            if (!sourceId) throw new Error('Pick the flow whose finished run starts this one');
+            const trigger = await api.post(`/api/flows/${flowId}/triggers`, {
+              kind: 'flow_run', name: `after ${allFlows.find((f) => f.id === sourceId)?.name || ''}`,
+              inputs, source_flow_id: sourceId,
+              source_outcome: overlay.querySelector('#r-outcome').value,
+              isolate: overlay.querySelector('#r-isolate').checked,
+            });
+            toast(`Saved — this flow starts when a run of “${trigger.source_flow_name}” finishes`);
+            return;
+          }
+          const run = await api.post(`/api/flows/${flowId}/runs`, {
+            inputs, isolate: overlay.querySelector('#r-isolate').checked,
+          });
+          ctx.navigate(`#/runs/${run.id}`);
+        },
+      },
+    ],
+    onMount: (overlay) => {
+      const whenEl = overlay.querySelector('#r-when');
+      const afterEl = overlay.querySelector('#r-after');
+      const srcEl = overlay.querySelector('#r-src');
+      const hint = overlay.querySelector('#r-after-hint');
+      // Does the watched flow have something running right now? That is what decides
+      // between "it will start the moment this finishes" and "it waits for the next run".
+      const explain = async () => {
+        if (!srcEl.value) {
+          hint.innerHTML = 'Pick a flow — this flow then waits for the end of its run.';
+          return;
+        }
+        hint.innerHTML = 'checking…';
+        let active = [];
+        try {
+          active = (await api.get(`/api/flow-runs?flow_id=${srcEl.value}&limit=5`))
+            .filter((r) => ['pending', 'running', 'waiting'].includes(r.status));
+        } catch { /* the hint is a nicety — never block the dialog on it */ }
+        const name = esc(allFlows.find((f) => f.id === srcEl.value)?.name || 'that flow');
+        hint.innerHTML = active.length
+          ? `<b>${name}</b> is running now — this flow starts as soon as that run finishes.`
+          : `<b>${name}</b> has nothing running right now, so this flow simply <b>waits</b> `
+            + 'for its next finished run. Nothing breaks in the meantime — and you can '
+            + 'still start this flow by hand whenever you want.';
+      };
+      whenEl.onchange = () => {
+        const after = whenEl.value === 'after';
+        afterEl.style.display = after ? '' : 'none';
+        if (after) explain();
+      };
+      srcEl.onchange = explain;
+      explain();
+    },
   });
 }
 
@@ -409,102 +518,7 @@ async function editor(flowId, ctx) {
 
   document.getElementById('btn-run').onclick = async () => {
     await autosave();
-    const others = allFlows.filter((f) => f.id !== flowId);
-    modal({
-      title: 'Run flow',
-      body: `<label class="field"><span class="lbl">Inputs (JSON) — available in templates as {{ inputs.… }}</span>
-          <textarea id="r-inputs" style="min-height:110px" placeholder=""></textarea></label>
-        <label class="field" style="display:flex;gap:9px;align-items:center">
-          <input type="checkbox" id="r-isolate" style="width:auto">
-          <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
-            default — a chain of runs then never piles up worktrees)</span></span></label>
-        <div class="field">
-          <span class="lbl">When should this flow start?</span>
-          <select id="r-when">
-            <option value="now">Now — start a run immediately</option>
-            <option value="after">When a run of another flow finishes…</option>
-          </select>
-        </div>
-        <div id="r-after" style="display:none">
-          <div class="row wrap" style="gap:8px">
-            <select id="r-src" style="flex:2;min-width:200px">
-              <option value="">— pick the flow it waits for —</option>
-              ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
-            </select>
-            <select id="r-outcome">
-              <option value="any">any finished run</option>
-              <option value="succeeded">only when it succeeded</option>
-              <option value="failed">only when it failed</option>
-            </select>
-          </div>
-          <p class="muted tiny" id="r-after-hint" style="margin-top:6px"></p>
-        </div>`,
-      actions: [
-        { label: 'Cancel', kind: 'ghost' },
-        {
-          label: 'START', kind: 'primary',
-          onClick: async (overlay) => {
-            let inputs = {};
-            try {
-              inputs = JSON.parse(overlay.querySelector('#r-inputs').value || '{}');
-            } catch {
-              throw new Error('Inputs must be valid JSON');
-            }
-            if (overlay.querySelector('#r-when').value === 'after') {
-              // Not a run now — a trigger. It keeps the same inputs, so the run that
-              // starts later sees exactly what you typed here.
-              const sourceId = overlay.querySelector('#r-src').value;
-              if (!sourceId) throw new Error('Pick the flow whose finished run starts this one');
-              const trigger = await api.post(`/api/flows/${flowId}/triggers`, {
-                kind: 'flow_run', name: `after ${allFlows.find((f) => f.id === sourceId)?.name || ''}`,
-                inputs, source_flow_id: sourceId,
-                source_outcome: overlay.querySelector('#r-outcome').value,
-                isolate: overlay.querySelector('#r-isolate').checked,
-              });
-              toast(`Saved — this flow starts when a run of “${trigger.source_flow_name}” finishes`);
-              return;
-            }
-            const run = await api.post(`/api/flows/${flowId}/runs`, {
-              inputs, isolate: overlay.querySelector('#r-isolate').checked,
-            });
-            ctx.navigate(`#/runs/${run.id}`);
-          },
-        },
-      ],
-      onMount: (overlay) => {
-        const whenEl = overlay.querySelector('#r-when');
-        const afterEl = overlay.querySelector('#r-after');
-        const srcEl = overlay.querySelector('#r-src');
-        const hint = overlay.querySelector('#r-after-hint');
-        // Does the watched flow have something running right now? That is what decides
-        // between "it will start the moment this finishes" and "it waits for the next run".
-        const explain = async () => {
-          if (!srcEl.value) {
-            hint.innerHTML = 'Pick a flow — this flow then waits for the end of its run.';
-            return;
-          }
-          hint.innerHTML = 'checking…';
-          let active = [];
-          try {
-            active = (await api.get(`/api/flow-runs?flow_id=${srcEl.value}&limit=5`))
-              .filter((r) => ['pending', 'running', 'waiting'].includes(r.status));
-          } catch { /* the hint is a nicety — never block the dialog on it */ }
-          const name = esc(allFlows.find((f) => f.id === srcEl.value)?.name || 'that flow');
-          hint.innerHTML = active.length
-            ? `<b>${name}</b> is running now — this flow starts as soon as that run finishes.`
-            : `<b>${name}</b> has nothing running right now, so this flow simply <b>waits</b> `
-              + 'for its next finished run. Nothing breaks in the meantime — and you can '
-              + 'still start this flow by hand whenever you want.';
-        };
-        whenEl.onchange = () => {
-          const after = whenEl.value === 'after';
-          afterEl.style.display = after ? '' : 'none';
-          if (after) explain();
-        };
-        srcEl.onchange = explain;
-        explain();
-      },
-    });
+    runFlowModal(flowId, allFlows, ctx);
   };
 
   // Ctrl+S saves the whole flow — whatever is being edited right now: the name, the
