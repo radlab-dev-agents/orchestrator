@@ -16,6 +16,19 @@ const KINDS = {
   note: { icon: icon('note', 14), label: 'Note', color: 'var(--kind-note)' },
 };
 
+// The task text a fresh agent node starts with, used when the agent's own definition
+// carries no prompt.
+const DEFAULT_TASK_PROMPT = 'Do the task:\n\n{{ inputs.task }}\n\nBriefly describe what you did.';
+
+/**
+ * The prompt an agent definition carries: its role text, falling back to the extra
+ * context. This is what lands in the node's "Polecenie" when the agent is picked.
+ */
+function agentPrompt(agent) {
+  if (!agent) return '';
+  return (agent.system_prompt || '').trim() || (agent.skill_prompt || '').trim();
+}
+
 function snap(value) {
   return Math.max(0, Math.round(value / GRID) * GRID);
 }
@@ -538,9 +551,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     };
     if (kind === 'agent') {
       node.agent_id = agentId || agents?.[0]?.id || null;
-      node.prompt = agentId
-        ? 'Do the task:\n\n{{ inputs.task }}\n\nBriefly describe what you did.'
-        : '';
+      // An agent that carries a prompt in its definition hands it to the node.
+      node.prompt = agentPrompt(agentsById[node.agent_id]) || (agentId ? DEFAULT_TASK_PROMPT : '');
       node.output_schema = null;
       node.join = 'all';
     }
@@ -684,7 +696,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           <option value="">— select —</option>
           ${(agents || []).map((a) => `<option value="${a.id}" ${node.agent_id === a.id ? 'selected' : ''}>
             ${esc(a.emoji || '')} ${esc(a.name)}${a.runner_id ? ' (remote)' : ''}</option>`).join('')}
-        </select>`)}
+        </select>`, agentPrompt(agentsById[node.agent_id])
+          ? 'The agent\'s own prompt from its definition fills in "Polecenie".'
+          : 'This agent has no prompt — the node keeps its own text.')}
         ${field('Polecenie', `<textarea id="fc-prompt" style="min-height:130px">${esc(node.prompt || '')}</textarea>`,
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
@@ -746,12 +760,36 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       };
     };
     bind('#fc-label', 'label');
-    bind('#fc-agent', 'agent_id', (v) => v || null);
     bind('#fc-prompt', 'prompt');
     bind('#fc-message', 'message');
     bind('#fc-command', 'command');
     bind('#fc-note', 'note');
     bind('#fc-join', 'join');
+
+    // Agent node: picking an agent drops its own prompt into "Polecenie", so the node
+    // does not have to be filled in by hand. A prompt the user has written themselves
+    // is kept — only an untouched one (empty, the default, or the previous agent's)
+    // is replaced.
+    const agentSelect = inspector.querySelector('#fc-agent');
+    if (agentSelect) {
+      agentSelect.onchange = () => {
+        const nextId = agentSelect.value || null;
+        const previous = node.agent_id ? agentsById[node.agent_id] : null;
+        const next = nextId ? agentsById[nextId] : null;
+        const text = agentPrompt(next);
+        const current = (node.prompt || '').trim();
+        const untouched = !current
+          || current === DEFAULT_TASK_PROMPT
+          || (!!previous && current === agentPrompt(previous));
+        node.agent_id = nextId;
+        if (text) {
+          if (untouched) node.prompt = text;
+          else toast('Your own text in "Polecenie" was kept — clear it to take the agent\'s prompt', 'err');
+        }
+        onChange?.();
+        render();
+      };
+    }
 
     // Script node: pointing at a predefined command (text + timeout + machine
     // come from the definition); clearing the select detaches the node again.
