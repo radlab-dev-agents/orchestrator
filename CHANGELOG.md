@@ -11,6 +11,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Deleting runs** — the **Runs** list gets a delete button per row and the run detail
+  view a **Delete** button: `DELETE /api/flow-runs/{id}` removes the run with its node
+  runs, the chat sessions the engine created for the agent nodes, and their turns and
+  events (turns and events go through the foreign-key cascades; turns that belong to the
+  run but have no session are collected by `node_run_id`). A still-running run gets a
+  best-effort cancel of its active turns first, and the `flow:{id}` bus gets a
+  `flow.deleted` event.
+- **Flow sessions in Chats** — every node with a chat session (the agent nodes) in the run
+  timeline gets an **open in chats** button that jumps to `#/chat/<session-id>` with the
+  Chats sidebar switched to the **Flow sessions** tab, so the conversation behind the node
+  opens directly.
 - **Backup — the whole configuration as one JSON file** — tab **Backup** plus
   `GET/POST /api/transfer/…` (and `GET /api/transfer/sections` for the export form): export
   the definitions — projects, machines, env sets, agents, commands, flows, triggers — with
