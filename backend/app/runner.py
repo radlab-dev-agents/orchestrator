@@ -476,6 +476,11 @@ class Runner:
             seq = turn.seq
             turn_schema = turn.output_schema
 
+        # A flow node may pin its own effort on the turn ("" = the CLI default, a
+        # level pins it) — it wins over the agent's; NULL follows the agent.
+        if turn.effort is not None:
+            agent_snapshot["effort"] = turn.effort
+
         # --- remote machine: all the work happens on the worker ---
         if agent_snapshot.get("runner_id"):
             return await self._execute_remote(

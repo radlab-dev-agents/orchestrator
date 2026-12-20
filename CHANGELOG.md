@@ -68,6 +68,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Planned runs — every schedule and every "after another flow" chain in one
+  view.** The nav gains a **Planned** entry (`views/planned.js`): one list of every
+  trigger of every flow — the next firing times of a cron, the flow and outcome a
+  `flow_run` trigger follows, the enabled flag, the latest run and when it last
+  fired. Picking one opens a **read-only diagram of the scheduling network** — flow
+  nodes coloured by their latest run, arrows labelled with the outcome, the next
+  firing time on every cron node — drawn on the same canvas the run diagram uses,
+  which gains a `flow` node kind (`views/flow-diagram.js`, `--kind-flow` in
+  `style.css`). One dependency-free endpoint feeds it — `GET /api/planned-runs`
+  (`api/routes/planned.py`) — returning the trigger list, the graph between flows and
+  the latest run of every flow in it (`node_runs`); disabled triggers wait in the list
+  but drop out of the diagram. 5 tests in `backend/tests/test_planned_runs.py`.
 - **Run from the flow card.** Every card in the Flows list gains a **Run** (▶)
   button next to the editor's: the **Run flow** dialog — the inputs, the
   worktree switch and *now* or *after another flow finishes* — is no longer
@@ -86,7 +98,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   carry a level this build does not know. The level travels in the worker payload and
   in the backup export/import (`services/transfer.py`); the Agents list, the canvas
   and the run diagram wear a ⚡ badge for it (`effort.js`, `flow-canvas.js`,
-  `flow-diagram.js`).
+  `flow-diagram.js`). **The pin runs, it does not only show:** a node's choice is
+  written onto its turn — `turns.effort`, `NULL` when the node follows its agent,
+  `""` when it pins the CLI default, a level when it pins one
+  (`flows/engine.py: turn_effort`, the column added by the migrator) — and the
+  runner puts that on the request ahead of the agent's level, on the local path
+  and in the payload sent to a remote machine (`runner.py`). Before, the pin was
+  drawn on the node and quietly ignored at run time.
 - **The run timeline opens — a click shows the prompt or the command behind a step.**
   Clicking a row in the timeline (or jumping to the node from the diagram) toggles a
   preview under it (`views/runs.js`): the prompt a finished node actually sent, or the

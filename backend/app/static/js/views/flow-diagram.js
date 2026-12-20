@@ -18,6 +18,7 @@ const KINDS = {
   approval: { icon: icon('approval', 14), color: 'var(--kind-approval)', label: 'Approval' },
   script: { icon: icon('script', 14), color: 'var(--kind-script)', label: 'Script' },
   note: { icon: icon('note', 14), color: 'var(--kind-note)', label: 'Note' },
+  flow: { icon: icon('flow', 14), color: 'var(--kind-flow)', label: 'Flow' },
 };
 
 export const NODE_STATUS = {
@@ -204,7 +205,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       ? (agent ? `${agent.emoji || '🤖'} ${agent.name}` : 'agent')
       : node.kind === 'script' ? (node.command || 'command')
         : node.kind === 'approval' ? (node.message || 'a human approves')
-          : (node.note || 'note');
+          : node.kind === 'flow' ? (node.summary || 'scheduled flow')
+            : (node.note || 'note');
     // The effort this node runs with: what its own choice gives (the agent's level
     // when it inherits), or "" = the CLI decides — nothing to wear.
     const effort = node.kind === 'agent' ? nodeEffortLevel(node, agent) : '';

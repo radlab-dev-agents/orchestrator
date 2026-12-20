@@ -139,6 +139,10 @@ class Turn(Base, TimestampMixin):
     diff_stat: Mapped[str] = mapped_column(sa.Text, default="")
     diff_patch_path: Mapped[str | None] = mapped_column(sa.String(1024), nullable=True)
     node_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    # The effort pinned on the flow node this turn belongs to ("" = the CLI decides,
+    # a level pins it); NULL — a turn from a chat or a node that follows its agent —
+    # means the agent's own `effort` decides.
+    effort: Mapped[str | None] = mapped_column(sa.String(12), nullable=True)
     log_path: Mapped[str | None] = mapped_column(sa.String(1024), nullable=True)
     worktree_branch: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
     result_text: Mapped[str] = mapped_column(sa.Text, default="")

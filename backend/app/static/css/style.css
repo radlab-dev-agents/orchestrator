@@ -62,6 +62,7 @@
   --kind-approval: #b45309;
   --kind-script: #15803d;
   --kind-note: #a1a1aa;
+  --kind-flow: #7c3aed;
 
   /* run statuses */
   --st-pending: #a1a1aa;
@@ -139,6 +140,7 @@
   --kind-approval: #eab308;
   --kind-script: #22c55e;
   --kind-note: #52525b;
+  --kind-flow: #a78bfa;
 
   --st-pending: #52525b;
   --st-running: #3b82f6;

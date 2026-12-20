@@ -343,6 +343,14 @@ too**: the export keeps `source_flow_id` / `source_outcome`, and an import remap
 flow to the local one (by id, then by name) — so a `flow_run` trigger never lands pointing at a
 flow that does not exist.
 
+**Planned** turns the whole schedule into a picture: a nav entry next to **Runs** that
+lists every trigger of every flow — for a cron the upcoming firing times, for a `flow_run`
+trigger the flow it follows and the outcome it waits for — and picking one opens a
+**read-only diagram of the scheduled network**: flow nodes coloured by their latest run,
+arrows labelled with the outcome (*after Plan succeeded*), the next firing time on every
+cron node. It reads `GET /api/planned-runs` (`api/routes/planned.py`), which returns the
+trigger list, the graph between flows and the latest run of every flow in it.
+
 Endpoints:
 
 ```
@@ -350,6 +358,7 @@ GET|POST /api/flows/{flow_id}/triggers       list / create (kind: cron|webhook|f
 PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs/source) / remove
 POST /api/triggers/{id}/fire                 manual fire from the UI
 POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
+GET /api/planned-runs                        the Planned view — every trigger and the graph
 ```
 
 The whole feature is dependency-free (a ~150-line cron parser in
