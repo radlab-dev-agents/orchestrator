@@ -98,7 +98,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   carry a level this build does not know. The level travels in the worker payload and
   in the backup export/import (`services/transfer.py`); the Agents list, the canvas
   and the run diagram wear a ⚡ badge for it (`effort.js`, `flow-canvas.js`,
-  `flow-diagram.js`).
+  `flow-diagram.js`). **The pin runs, it does not only show:** a node's choice is
+  written onto its turn — `turns.effort`, `NULL` when the node follows its agent,
+  `""` when it pins the CLI default, a level when it pins one
+  (`flows/engine.py: turn_effort`, the column added by the migrator) — and the
+  runner puts that on the request ahead of the agent's level, on the local path
+  and in the payload sent to a remote machine (`runner.py`). Before, the pin was
+  drawn on the node and quietly ignored at run time.
 - **The run timeline opens — a click shows the prompt or the command behind a step.**
   Clicking a row in the timeline (or jumping to the node from the diagram) toggles a
   preview under it (`views/runs.js`): the prompt a finished node actually sent, or the
