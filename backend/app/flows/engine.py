@@ -40,6 +40,20 @@ TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
 WILDCARD_KINDS = NOT_RUNNABLE
 
 
+def turn_effort(node: dict) -> str | None:
+    """The effort pinned on the node's turn, or None — follow the agent definition.
+
+    A node's `effort` is the editor's choice (`views/effort.js`): absent or
+    `"__agent__"` follows the agent, a level pins it on the node, and `""` pins the
+    CLI default over the agent's level. The pinned value travels on the Turn so the
+    runner and the remote worker honour it without re-reading the graph.
+    """
+    value = node.get("effort")
+    if not isinstance(value, str) or value == "__agent__":
+        return None
+    return value
+
+
 class FlowSupervisor:
     """Keeps one asyncio task per active flow run."""
 
@@ -292,6 +306,7 @@ class FlowSupervisor:
             schema = node.get("output_schema")
             turn = Turn(session_id=session.id, seq=(last or 0) + 1, prompt=prompt,
                         status="queued", node_run_id=node_run_id,
+                        effort=turn_effort(node),
                         output_schema=schema if isinstance(schema, dict) else None)
             s.add(turn)
             await s.flush()
