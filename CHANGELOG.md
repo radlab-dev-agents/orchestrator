@@ -45,6 +45,25 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Typing in the canvas inspector no longer blows the stack.** `renderInspector` commits
+  the focused field before it replaces the panel (`commitFocusedField`,
+  `views/flow-canvas.js`) — and the handler of that field usually ends in a re-render of
+  its own, which committed the same field again (still in the DOM, still focused), whose
+  handler rendered again: *Maximum call stack size exceeded*, twice per edit. Every
+  `change` in the node panel hit it (a label, a prompt, a select) and so did the arrow of
+  a chain; the value was committed and drawn before the stack ran out, which is why it
+  read as a flicker rather than a failure. The commit now happens once.
+- **Planned's canvas could be left, but not back.** "← list" set `location.hash` to
+  `#/planned` — the hash the canvas was opened under — so no `hashchange` fired and
+  nothing was drawn (`views/planned.js`). The canvas is a route of its own now
+  (`#/planned/chains[/<chainId>]`), which also makes it a deep link; leaving with a
+  drawing that is not saved asks first, on the way out — the nav is caught before the
+  router replaces the view, since a question asked from a `hashchange` is one nobody can
+  answer.
+- **The network diagram framed nothing.** `GET /api/planned-runs` returned the chains
+  beside the graph while `flow-diagram.js` looks for them inside it (`graph.chains`), so
+  the frames the chains were drawn with never appeared. They are in the graph now
+  (`api/routes/planned.py`).
 - **Ctrl+C actually stops the server now.** The cron scheduler's sleep between ticks
   wrapped `asyncio.sleep` in `contextlib.suppress(asyncio.CancelledError)`
   (`services/triggers.py: scheduler_loop`) — so when the lifespan cancelled the task on
@@ -68,6 +87,28 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Planned can be drawn: chains of flows on the canvas.** **Planned → Draw chains**
+  opens the flow editor's canvas in a planned mode (`#/planned/chains`,
+  `views/planned.js`): the palette carries the *flows*, you drop one on another to
+  connect them, click an arrow to say what starts the flow it leads into — after the
+  previous one finished, on a cron, on a webhook — name the line and save. The canvas
+  (`views/flow-canvas.js`) grows a second subject: a **chain** is a frame around its
+  flows, with its name on the strip, an arrow per step and the trigger of every step
+  read back from the server, so the line is redrawn the way it was drawn (its ports
+  travel with the step). A new line, a duplicate, a rename, a switch and a delete all
+  live on the canvas; **Save** writes every line and leaves you on it — where the flows
+  were drawn is kept.
+  Behind it, `flow_chains` (`models.py`) and `api/routes/chains.py`: the flows in order,
+  each with the trigger that starts it, and **nothing new runs because of it** — every
+  arrow is an ordinary `Trigger`, the one the flow's Triggers modal lists and the
+  scheduler fires, so a step that already has one keeps it (and takes what the arrow now
+  says onto it: a cron where "after the previous flow" was, another outcome, a line
+  redrawn around a different flow before it) instead of growing a twin. Deleting a
+  drawing leaves its triggers — they are the schedule now. A backup carries the chains
+  (`services/transfer.py`: the section after `triggers`, both references remapped, a
+  step whose flow or trigger did not travel dropping out of the line). The network
+  diagram frames the lines it is given (`graph.chains`). 23 tests in
+  `backend/tests/test_chains.py`.
 - **Planned runs — every schedule and every "after another flow" chain in one
   view.** The nav gains a **Planned** entry (`views/planned.js`): one list of every
   trigger of every flow — the next firing times of a cron, the flow and outcome a

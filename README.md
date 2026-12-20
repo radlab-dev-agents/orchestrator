@@ -348,8 +348,27 @@ lists every trigger of every flow — for a cron the upcoming firing times, for 
 trigger the flow it follows and the outcome it waits for — and picking one opens a
 **read-only diagram of the scheduled network**: flow nodes coloured by their latest run,
 arrows labelled with the outcome (*after Plan succeeded*), the next firing time on every
-cron node. It reads `GET /api/planned-runs` (`api/routes/planned.py`), which returns the
-trigger list, the graph between flows and the latest run of every flow in it.
+cron node, and a frame around every line a chain was drawn with.
+
+### Drawing the schedule: chains
+
+**Planned → Draw chains** opens the canvas the flow editor uses, drawing *flows* instead of
+steps (`#/planned/chains`). Drag a flow from the palette onto the canvas, drop it **on
+another flow** to connect them, drop it on an empty spot to start a line of its own. Every
+arrow is a trigger: click it and say what starts the flow it leads into — *after the previous
+one finished* (any run, only a success, only a failure), *on a cron*, or *on a webhook*. The
+first flow of a line has nothing before it, so its arrow is the start of the whole line.
+Name the line in the bar (or on its strip), **Save** — the chain is stored as the flows in
+order, each with the trigger that starts it (`flow_chains`, `api/routes/chains.py`).
+
+Nothing new runs because of a chain: **every arrow is an ordinary trigger**, the same one the
+Triggers modal of that flow lists and the scheduler fires. That is what makes the canvas an
+editor rather than a second schedule — set an arrow to a cron and the trigger of that step
+becomes a cron (the Triggers modal says so, and the Planned list shows the next firing);
+delete the drawing and the triggers stay, because they are the schedule now. A chain can be
+renamed, switched off (it leaves the diagram, its triggers keep running) or deleted from the
+list; the drawing carries the ports its arrows were drawn through, so a line comes back the
+way it was drawn.
 
 Endpoints:
 
@@ -358,8 +377,16 @@ GET|POST /api/flows/{flow_id}/triggers       list / create (kind: cron|webhook|f
 PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs/source) / remove
 POST /api/triggers/{id}/fire                 manual fire from the UI
 POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
-GET /api/planned-runs                        the Planned view — every trigger and the graph
+GET /api/planned-runs                        the Planned view — every trigger, the chains
+                                             and the graph the diagram draws
+GET|POST /api/flow-chains                    list / draw a line of flows
+GET|PATCH|DELETE /api/flow-chains/{id}       read it / rename, switch, rewrite / delete the
+                                             drawing (its triggers stay)
 ```
+
+A **backup carries the chains** too: the export adds `flow_chains` after `triggers`, and an
+import remaps every step to the local flow and trigger — a step whose flow or trigger did not
+travel simply drops out of the line.
 
 The whole feature is dependency-free (a ~150-line cron parser in
 `backend/app/services/triggers.py`); the scheduler is a task in the application lifespan,
