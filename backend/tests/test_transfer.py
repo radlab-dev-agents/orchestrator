@@ -19,6 +19,7 @@ from app.models import (
     EnvSet,
     EnvVar,
     Flow,
+    FlowChain,
     GroupTemplate,
     Project,
     Runner,
@@ -55,8 +56,8 @@ GRAPH = {"nodes": [
 
 
 async def _seed(maker, *, engine_name: str = "claude", agent_name: str = "Builder") -> None:
-    """The canonical little instance: project, machine, env set, agent,
-    command, flow (referencing the agent and the command) and a trigger."""
+    """The canonical little instance: project, machine, env set, agent, command,
+    flow (referencing the agent and the command), a trigger and a chain of flows."""
     async with maker() as db:
         db.add_all([
             Project(id="p-1", name="Repo", root_path="/srv/repo", description="demo"),
@@ -78,6 +79,14 @@ async def _seed(maker, *, engine_name: str = "claude", agent_name: str = "Builde
                              nodes=GRAPH["nodes"], edges=GRAPH["edges"]))
         db.add(Trigger(id="t-1", flow_id="f-1", kind="cron", name="nightly",
                        schedule="0 2 * * *"))
+        db.add(Flow(id="f-2", name="CI second", graph=GRAPH))
+        await db.flush()
+        db.add(Trigger(id="t-2", flow_id="f-2", kind="flow_run", name="after CI",
+                       source_flow_id="f-1", source_outcome="failed"))
+        db.add(FlowChain(id="k-1", name="The line", steps=[
+            {"flow_id": "f-1", "trigger_id": "t-1"},
+            {"flow_id": "f-2", "trigger_id": "t-2"},
+        ]))
         await db.commit()
 
 
@@ -109,6 +118,10 @@ async def _snapshot(maker) -> dict:
                                   for n in ((await first(GroupTemplate)).nodes or []))
             if await first(GroupTemplate) else None,
             "trigger": tup(await first(Trigger), "id", "flow_id", "kind", "schedule"),
+            "chain": tup(await first(FlowChain), "id", "name", "enabled"),
+            "chain_steps": [(step.get("flow_id"), step.get("trigger_id"))
+                            for step in ((await first(FlowChain)).steps or [])]
+            if await first(FlowChain) else None,
         }
 
 
@@ -156,7 +169,7 @@ def test_import_into_a_fresh_instance(tmp_path):
 
     _document, report, snapshot = _run(scenario)
     assert report["ok"] is True
-    assert report["total"] == {"created": 8, "updated": 0, "skipped": 0, "failed": 0}
+    assert report["total"] == {"created": 11, "updated": 0, "skipped": 0, "failed": 0}
     # the ids survive — references need no remapping when the instance is empty
     assert snapshot["agent"] == ("a-1", "builder", "Builder", "p-1", "r-1")
     assert snapshot["env_links"] == ["e-1"]
@@ -167,6 +180,8 @@ def test_import_into_a_fresh_instance(tmp_path):
     assert snapshot["group"] == ("g-1", "Build+test", "a piece of CI")
     assert snapshot["group_nodes"] == [("build", "a-1", ""), ("test", "", "c-1")]
     assert snapshot["trigger"] == ("t-1", "f-1", "cron", "0 2 * * *")
+    assert snapshot["chain"] == ("k-1", "The line", True)
+    assert snapshot["chain_steps"] == [("f-1", "t-1"), ("f-2", "t-2")]
 
 
 # --- merging into an instance that already has the entities -------------------
@@ -201,7 +216,7 @@ def test_import_merges_by_name_and_remaps_references(tmp_path):
         return report, snapshot, projects, agents, flows, triggers
 
     report, snapshot, projects, agents, _flows, triggers = _run(scenario)
-    assert report["total"]["created"] == 3                  # machine, group, trigger
+    assert report["total"]["created"] == 6                  # machine, group, 2 triggers, chain
     assert report["total"]["updated"] == 5
     assert len(projects) == 1 and len(agents) == 1
     assert snapshot["agent"] == ("a-9", "builder", "Builder", "p-9", "r-1")
@@ -234,7 +249,7 @@ def test_skip_leaves_existing_entities_untouched(tmp_path):
         return skipped, snapshot, updated, after
 
     skipped, snapshot, updated, after = _run(scenario)
-    assert skipped["total"] == {"created": 0, "updated": 0, "skipped": 8, "failed": 0}
+    assert skipped["total"] == {"created": 0, "updated": 0, "skipped": 11, "failed": 0}
     assert skipped["sections"]["agents"] == {"created": 0, "updated": 0,
                                              "skipped": 1, "failed": 0, "errors": []}
     assert snapshot["agent"][2] == "Builder"                # the local name stays

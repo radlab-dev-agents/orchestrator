@@ -7,9 +7,15 @@ Requires a running application and the Playwright browser:
 
 It walks the user journey: create an agent -> streaming chat ->
 flow with an approval gate -> settings, plus a light-theme pass. Any JS/console error fails the test.
+
+The clean-up at the end deletes with raw SQL, against the database of the server that was
+tested — point it at the right one when the server is not the default instance:
+    SMOKE_DB=/tmp/orch2/orch.db python tests/ui_smoke.py http://127.0.0.1:8099
 """
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 import sys
 import time
@@ -18,11 +24,79 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
-DB_PATH = Path(__file__).resolve().parent.parent / "backend" / "data" / "orchestrator.db"
+DB_PATH = Path(os.environ.get("SMOKE_DB")
+               or Path(__file__).resolve().parent.parent / "backend" / "data"
+               / "orchestrator.db")
 SCREENS = Path(__file__).resolve().parent.parent / "docs" / "screens"
 SCREENS.mkdir(parents=True, exist_ok=True)
 
 errors: list[str] = []
+
+
+def drop_flow(page, flow_index: int, client_x: float, client_y: float) -> None:
+    """Drag a flow of the Planned palette onto the canvas.
+
+    The palette is a HTML5 drag source, and Chromium's synthetic mouse does not always
+    start one — the drag is dispatched by hand, with a real `DataTransfer`.
+    """
+    items = page.locator(".fc-agent[data-flow]")
+    flow_id = items.nth(flow_index).get_attribute("data-flow")
+    page.evaluate("""([flowId, x, y]) => {
+      const item = document.querySelector(`.fc-agent[data-flow="${flowId}"]`);
+      const stage = document.querySelector('#fc-stage');
+      const dt = new DataTransfer();
+      item.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+      stage.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true,
+        dataTransfer: dt, clientX: x, clientY: y }));
+      stage.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true,
+        dataTransfer: dt, clientX: x, clientY: y }));
+      item.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+    }""", [flow_id, client_x, client_y])
+    page.wait_for_timeout(500)
+
+
+def app_token() -> str:
+    """The API token of the server under test, where the page reads it from.
+
+    A server that enforces `APP_TOKEN` answers 401 to everything else, and the page
+    takes the token from `localStorage` (Settings writes it there). `SMOKE_TOKEN` wins;
+    without it the repo's own `.env` is read — the token of a server started from the
+    repository, which is the usual case. Empty when there is nothing to seed: the
+    server runs on loopback without a token, or the test only walks what is public.
+    """
+    token = os.environ.get("SMOKE_TOKEN", "").strip()
+    if not token:
+        env_file = Path(__file__).resolve().parent.parent / ".env"
+        if env_file.exists():
+            for line in env_file.read_text().splitlines():
+                if line.strip().startswith("APP_TOKEN="):
+                    token = line.split("=", 1)[1].strip().strip("\"'")
+    return token
+
+
+def cleanup_chain(name: str) -> None:
+    """Deletes the chain the Planned section drew — and the triggers of its steps.
+
+    A chain leaves its triggers behind on purpose (they are the schedule now); a chain
+    this test drew is not, so they go with it.
+    """
+    if not DB_PATH.exists():
+        return
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.cursor()
+        rows = cur.execute("SELECT id, steps FROM flow_chains WHERE name = ?",
+                           (name,)).fetchall()
+        for chain_id, steps in rows:
+            triggers = [step.get("trigger_id") for step in json.loads(steps or "[]")
+                        if step.get("trigger_id")]
+            if triggers:
+                marks = ",".join("?" * len(triggers))
+                cur.execute(f"DELETE FROM triggers WHERE id IN ({marks})", triggers)
+            cur.execute("DELETE FROM flow_chains WHERE id = ?", (chain_id,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def cleanup_created(since: float) -> None:
@@ -88,13 +162,21 @@ def main() -> int:
     started = time.time()
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox"])
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        token = app_token()
+        if token:
+            # a server that enforces APP_TOKEN answers 401 to everything else — and a
+            # 401 on the way in even sends the page to Settings. The token is in
+            # localStorage before the first request, so the walk starts authorised.
+            context.add_init_script(
+                "localStorage.setItem('orch_token', " + json.dumps(token) + ");")
+        page = context.new_page()
         page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}")
                 if msg.type == "error" else None)
         page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
 
         # --- 1. Agents -----------------------------------------------------
-        page.goto(BASE + "/", wait_until="domcontentloaded")
+        page.goto(BASE + "/#/agents", wait_until="domcontentloaded")
         page.wait_for_selector("#new-agent")
         page.wait_for_timeout(400)
         page.screenshot(path=str(SCREENS / "00-start.png"))
@@ -110,13 +192,17 @@ def main() -> int:
         page.click('.emoji-panel [data-emoji="🛠️"]')
         assert page.input_value("#f-emoji") == "🛠️"
 
-        # working directory picked in the browser
+        # working directory picked in the browser. The picker opens on the home
+        # directory, which need not hold anything — the repository is one of its
+        # shortcuts, and that is the directory worth picking.
         page.click("#cwd-open")
         page.wait_for_selector(".dir-row", timeout=10000)
         dir_path = page.input_value("#dir-path")
         assert dir_path.startswith("/"), f"the browser should show a path, got: {dir_path}"
         page.screenshot(path=str(SCREENS / "13-agent-cwd.png"))
-        page.click('.dir-row:has-text("orchestrator")')
+        shortcut = page.locator('#dir-shortcuts [data-goto]', has_text="Application repository")
+        assert shortcut.count() == 1, "the picker offers no shortcut to the repository"
+        shortcut.click()
         page.wait_for_timeout(400)
         page.click("#dir-pick")
         assert page.input_value("#f-cwd").endswith("orchestrator")
@@ -164,6 +250,9 @@ def main() -> int:
                 if attempt == 1:
                     raise
                 page.wait_for_timeout(500)
+        # the flow this test builds — the list holds the installation's own flows too,
+        # so the canvas section below opens *this* one by its route, not the first row
+        flow_hash = page.evaluate("() => location.hash")
         page.click("#btn-example")
         page.wait_for_timeout(300)
         page.click("#btn-validate")
@@ -233,9 +322,7 @@ def main() -> int:
         print(f"✓ run: a graph of {diagram_nodes} nodes + click -> timeline")
 
         # --- 6. Graphical flow editor (canvas) -----------------------------
-        page.goto(BASE + "/#/flows", wait_until="domcontentloaded")
-        page.wait_for_selector('[data-open]', timeout=15000)
-        page.click('[data-open]')
+        page.goto(BASE + "/" + flow_hash, wait_until="domcontentloaded")
         page.wait_for_selector(".fc-node", timeout=15000)
         base_nodes = page.locator(".fc-node").count()
         assert base_nodes >= 5, f"expected the example nodes, got {base_nodes}"
@@ -262,10 +349,11 @@ def main() -> int:
         after = page.locator('.fc-node[data-key="code"]').bounding_box()
         assert abs(after["x"] - before[0]) > 30, "dragging a node does not work"
 
-        # connecting with ports: the last node -> "review"
+        # connecting with ports: the last node -> "review" (the ports are named by the
+        # side of the card they sit on: `.fc-port[data-port="right"]`)
         last = page.evaluate("() => [...document.querySelectorAll('.fc-node')].pop().dataset.key")
-        src = page.locator(f'.fc-node[data-key="{last}"] .fc-port.out').bounding_box()
-        dst = page.locator('.fc-node[data-key="review"] .fc-port.in').bounding_box()
+        src = page.locator(f'.fc-node[data-key="{last}"] .fc-port[data-port="right"]').bounding_box()
+        dst = page.locator('.fc-node[data-key="review"] .fc-port[data-port="left"]').bounding_box()
         edges_before = page.locator(".fc-edge").count()
         page.mouse.move(src["x"] + src["width"] / 2, src["y"] + src["height"] / 2)
         page.mouse.down()
@@ -277,6 +365,64 @@ def main() -> int:
 
         page.screenshot(path=str(SCREENS / "09-canvas.png"))
         print("✓ canvas: adding, dragging, connecting with ports, inspector")
+
+        # --- 6b. Planned: drawing a chain of flows -------------------------
+        page.goto(BASE + "/#/planned", wait_until="domcontentloaded")
+        page.wait_for_selector("#btn-draw", timeout=15000)
+        page.wait_for_timeout(700)                    # the list loads asynchronously
+        assert page.locator(".chain-row, [data-trigger]").count() > 0, "the Planned list is empty"
+        page.click("#btn-draw")
+        page.wait_for_selector(".fc-agent[data-flow]", timeout=15000)
+        assert page.locator(".fc-node.is-flow").count() >= 1, "the canvas drew no flow"
+        page.screenshot(path=str(SCREENS / "19-planned-canvas.png"))
+
+        # A line of two flows the canvas does not carry yet — the flows already drawn
+        # belong to the lines that are, and dropping one of them says "already here".
+        chain_name = f"UI chain {int(time.time()) % 100000}"
+        drawn = set(page.evaluate("""() => [...document.querySelectorAll('.fc-node.is-flow .fc-node-key')]
+                                           .map((el) => el.textContent.trim())"""))
+        palette = page.locator(".fc-agent[data-flow]")
+        free = [index for index in range(palette.count())
+                if palette.nth(index).get_attribute("data-flow") not in drawn]
+        assert len(free) >= 2, "every flow of this installation is already drawn"
+        spot = page.evaluate("""() => {                       // a spot with no node under it
+          const box = document.querySelector('#fc-stage').getBoundingClientRect();
+          for (let y = box.bottom - 30; y > box.top + 20; y -= 15) {
+            for (let x = box.left + 20; x < box.right - 20; x += 15) {
+              const el = document.elementFromPoint(x, y);
+              if (el && !el.closest('.fc-node')) return [x, y];
+            }
+          }
+          return null;
+        }""")
+        assert spot, "no empty spot on the canvas"
+        drop_flow(page, free[0], spot[0], spot[1])            # a line of its own
+        head = page.locator(".fc-node.is-flow").last.bounding_box()
+        drop_flow(page, free[1], head["x"] + head["width"] * 0.7, head["y"] + head["height"] / 2)
+        page.fill("#fc-bar-name", chain_name)
+        page.locator("#fc-bar-name").dispatch_event("change")
+        page.wait_for_timeout(300)
+        assert page.locator(".fc-chain", has_text=chain_name).count() == 1, "the frame is not named"
+
+        page.click("#fc-bar-save")
+        page.wait_for_timeout(2000)
+        badge = page.evaluate("() => document.querySelector('#fc-bar-dirty').textContent")
+        assert "unsaved" not in badge, f"the bar still asks to be saved after a save: {badge!r}"
+
+        # back to the list ("← list" asks first if anything is still unsaved)
+        page.click("#btn-back")
+        page.wait_for_timeout(600)
+        if page.locator(".modal").count():
+            page.locator(".modal button", has_text="Leave").click()
+            page.wait_for_timeout(900)
+        assert page.locator("#view-title").inner_text() == "Planned", "“← list” did not go back"
+        assert page.locator(".chain-row", has_text=chain_name).count() == 1, \
+            "the drawn chain is not on the list"
+        page.screenshot(path=str(SCREENS / "20-planned-list.png"))
+        cleanup_chain(chain_name)
+        page.click("#refresh")
+        page.wait_for_timeout(900)
+        print("✓ planned: the canvas draws a chain, saves it, the list shows it")
 
         # --- 10. Remote machines: the secret is visible right away ---------
         page.goto(BASE + "/#/machines", wait_until="domcontentloaded")

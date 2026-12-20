@@ -359,6 +359,22 @@ class GroupTemplate(Base, TimestampMixin):
     edges: Mapped[list] = mapped_column(JSONType, default=list)   # [{from, to, …}]
 
 
+class FlowChain(Base, TimestampMixin):
+    """A named line of flows drawn in **Planned**: flow after flow, each step saying what
+    starts it — a cron, a webhook, or the finish of the flow before it.
+
+    Nothing new runs because of this row: a chain is a *drawing* over ordinary triggers.
+    It points at `steps`, each one a flow plus the trigger that starts its run, so a chain
+    can be re-drawn (a name change, a different outcome on one arrow, a step removed)
+    without ever asking whether a trigger is shared with a chain nobody drew.
+    """
+    __tablename__ = "flow_chains"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(160), default="Chain")
+    steps: Mapped[list] = mapped_column(JSONType, default=list)   # [{flow_id, trigger_id}]
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+
+
 class Trigger(Base, TimestampMixin):
     """Starts a flow run on a schedule (cron), from an outside event (webhook) or when a
     run of another flow finishes (`flow_run`).

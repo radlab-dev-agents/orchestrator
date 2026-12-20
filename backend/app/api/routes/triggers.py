@@ -44,14 +44,22 @@ async def _flow_names(db) -> dict[str, str]:
 
 
 def _check_source(flow_id: str, source_flow_id: str | None, outcome: str) -> str:
-    """A `flow_run` trigger watches another flow — never itself, always a real one."""
+    """A `flow_run` trigger watches another flow — never itself, always a real one.
+
+    Returns the flow it watches.
+    """
     if outcome not in _OUTCOMES:
         raise HTTPException(400, f"outcome must be one of {', '.join(_OUTCOMES)}")
-    if not source_flow_id:
-        raise HTTPException(400, "pick the flow whose finished run starts this one")
     if source_flow_id == flow_id:
         raise HTTPException(400, "a flow cannot be triggered by its own run")
     return source_flow_id
+
+
+def _check_new_source(flow_id: str, source_flow_id: str | None, outcome: str) -> str:
+    """The same, for a trigger being created: it has to name a flow to watch as well."""
+    if not source_flow_id:
+        raise HTTPException(400, "pick the flow whose finished run starts this one")
+    return _check_source(flow_id, source_flow_id, outcome)
 
 
 @router.get("/flows/{flow_id}/triggers")
@@ -80,7 +88,7 @@ async def create_trigger(flow_id: str, body: TriggerIn):
         secret, secret_hash, hint = svc.new_secret()
     source_flow_id = None
     if body.kind == "flow_run":
-        source_flow_id = _check_source(flow_id, body.source_flow_id, body.source_outcome)
+        source_flow_id = _check_new_source(flow_id, body.source_flow_id, body.source_outcome)
     async with session_scope() as db:
         if await db.get(Flow, flow_id) is None:
             raise HTTPException(404, "flow does not exist")
@@ -131,7 +139,7 @@ async def update_trigger(trigger_id: str, body: TriggerUpdateIn):
                 raise HTTPException(400, "only a flow_run trigger watches another flow")
             source = body.source_flow_id or row.source_flow_id
             outcome = body.source_outcome or row.source_outcome or "any"
-            row.source_flow_id = _check_source(row.flow_id, source, outcome)
+            row.source_flow_id = _check_new_source(row.flow_id, source, outcome)
             if await db.get(Flow, row.source_flow_id) is None:
                 raise HTTPException(404, "the flow you want to wait for does not exist")
             row.source_outcome = outcome
