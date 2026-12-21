@@ -153,6 +153,30 @@ def cleanup_created(since: float) -> None:
                 cur.execute(f"DELETE FROM turns WHERE session_id IN ({smarks})", session_ids)
                 cur.execute(f"DELETE FROM sessions WHERE id IN ({smarks})", session_ids)
             cur.execute(f"DELETE FROM agents WHERE id IN ({marks})", agent_ids)
+        # the project of the journey (created in step 0): detach whatever is
+        # left of it, drop its plan/trigger leftovers, then the row itself
+        cur.execute("SELECT id FROM projects WHERE name = 'UI Smoke'")
+        for (project_id,) in cur.fetchall():
+            cur.execute("UPDATE sessions SET project_id = NULL WHERE project_id = ?",
+                        (project_id,))
+            cur.execute("SELECT id, steps FROM flow_chains WHERE project_id = ?",
+                        (project_id,))
+            chains = cur.fetchall()
+            chain_ids = [row[0] for row in chains]
+            if chain_ids:
+                cmarks = ",".join("?" * len(chain_ids))
+                triggers = [step.get("trigger_id")
+                            for (_, steps) in chains
+                            for step in json.loads(steps or "[]")
+                            if step.get("trigger_id")]
+                if triggers:
+                    tmarks = ",".join("?" * len(triggers))
+                    cur.execute(f"DELETE FROM triggers WHERE id IN ({tmarks})", triggers)
+                cur.execute(f"DELETE FROM flow_chains WHERE id IN ({cmarks})", chain_ids)
+            cur.execute("DELETE FROM triggers WHERE flow_id IN "
+                        "(SELECT id FROM flows WHERE project_id = ?)", (project_id,))
+            cur.execute("DELETE FROM group_templates WHERE project_id = ?", (project_id,))
+            cur.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         conn.commit()
     finally:
         conn.close()
@@ -174,6 +198,21 @@ def main() -> int:
         page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}")
                 if msg.type == "error" else None)
         page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+
+        # --- 0. Project context -------------------------------------------
+        # Flows and plans live inside projects now: create one first, so the rest
+        # of the journey runs in a project context (the switcher keeps it for the
+        # whole session — creating the project switches it automatically).
+        page.goto(BASE + "/#/projects", wait_until="domcontentloaded")
+        page.wait_for_selector("#new-project", timeout=15000)
+        page.click("#new-project")
+        page.wait_for_selector("#p-name", timeout=10000)
+        page.fill("#p-name", "UI Smoke")
+        page.fill("#p-path", str(Path(__file__).resolve().parent.parent))
+        page.click(".modal footer .btn.primary")     # "Create & open"
+        page.wait_for_selector(".proj-hero", timeout=15000)
+        page.screenshot(path=str(SCREENS / "21-project.png"))
+        print("✓ project created — the context switched to it")
 
         # --- 1. Agents -----------------------------------------------------
         page.goto(BASE + "/#/agents", wait_until="domcontentloaded")
@@ -211,11 +250,9 @@ def main() -> int:
         page.check("#f-unlimited")
         assert page.is_disabled("#f-maxturns")
 
+        # no project select here anymore — agents are a global library; the
+        # session created below binds the agent to the current project context
         page.select_option("#f-engine", "demo")
-        project_options = page.eval_on_selector_all(
-            "#f-project option", "els => els.map(e => e.value).filter(Boolean)")
-        if project_options:
-            page.select_option("#f-project", project_options[0])
         page.fill("#f-system", "You are a concise assistant.")
         page.screenshot(path=str(SCREENS / "14-agent-limits.png"))
         page.click("button:has-text('Create agent')")
@@ -273,6 +310,24 @@ def main() -> int:
         page.wait_for_timeout(600)
         page.screenshot(path=str(SCREENS / "05-flow-done.png"), full_page=True)
         print("✓ the flow finished after approval")
+
+        # a second flow of this project — the Planned canvas draws a line out of
+        # two flows, and its palette only offers this project's flows
+        page.goto(BASE + "/#/flows", wait_until="domcontentloaded")
+        page.wait_for_selector("#new-flow", timeout=15000)
+        # same retry as the flow section above: the click may land while the
+        # list is re-rendering, and then nothing happens
+        for attempt in range(2):
+            page.click("#new-flow")
+            try:
+                page.wait_for_selector("#f-name", timeout=10000)
+                break
+            except Exception:
+                if attempt == 1:
+                    raise
+                page.wait_for_timeout(500)
+        page.wait_for_timeout(400)
+        print("✓ second flow of the project created")
 
         # --- 4. Settings ---------------------------------------------------
         page.goto(BASE + "/#/settings", wait_until="domcontentloaded")
@@ -370,10 +425,16 @@ def main() -> int:
         page.goto(BASE + "/#/planned", wait_until="domcontentloaded")
         page.wait_for_selector("#btn-new-plan", timeout=15000)
         page.wait_for_timeout(700)                    # the list loads asynchronously
-        assert page.locator(".chain-row, [data-trigger]").count() > 0, "the Planned list is empty"
+        # A fresh project has no chains and its flows carry no triggers yet — the
+        # list may legitimately be empty here; the real check is after the save
+        # below ("the drawn chain is on the list").
+        assert page.locator("#btn-new-plan").count() == 1, "the Planned view lost its header"
         page.goto(BASE + "/#/planned/chains", wait_until="domcontentloaded")
         page.wait_for_selector(".fc-agent[data-flow]", timeout=15000)
-        assert page.locator(".fc-node.is-flow").count() >= 1, "the canvas drew no flow"
+        # the palette holds this project's flows; a fresh project starts with an
+        # empty canvas (no chains yet) — the line is drawn below
+        assert page.locator(".fc-agent[data-flow]").count() >= 2, \
+            "the palette offers fewer than two flows of this project"
         page.screenshot(path=str(SCREENS / "19-planned-canvas.png"))
 
         # A line of two flows the canvas does not carry yet — the flows already drawn
