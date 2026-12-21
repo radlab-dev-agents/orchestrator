@@ -150,6 +150,8 @@ export async function chatView(args, ctx) {
         </div>
         <div class="right row">
           <span class="badge">${money(session.total_cost_usd)}</span>
+          <button class="btn small ghost" id="btn-rules"
+            title="Approval rules remembered for this session">rules</button>
           <button class="btn small danger" id="del-session">Delete</button>
         </div>
       </div>
@@ -509,6 +511,46 @@ export async function chatView(args, ctx) {
       await api.del(`/api/sessions/${sessionId}`);
       toast('Chat deleted', 'ok');
       ctx.navigate('#/chat');
+    };
+    paneEl.querySelector('#btn-rules').onclick = async () => {
+      let rows = [];
+      try {
+        rows = await api.get(`/api/approval-rules?session_id=${sessionId}`);
+      } catch (err) {
+        toast(err.message || 'Could not load the rules', 'err');
+        return;
+      }
+      const listHtml = () => rows.length ? rows.map((r) => `
+        <div class="row" style="gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line, #333)">
+          <span class="chip mono">${esc(r.tool_name)}</span>
+          <span class="tiny">${r.decision === 'deny' ? 'deny' : 'allow'} automatically</span>
+          <div class="right"><button class="btn small ghost" data-forget="${esc(r.id)}">forget</button></div>
+        </div>`).join('')
+        : `<p class="tiny faint">No rules yet — tick “remember for this session” on an
+           approval card and that tool is answered automatically from now on.</p>`;
+      const bindForget = (root) => {
+        root.querySelectorAll('[data-forget]').forEach((btn) => {
+          btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+              await api.del(`/api/approval-rules/${btn.dataset.forget}`);
+              rows = rows.filter((r) => r.id !== btn.dataset.forget);
+              root.querySelector('#rules-list').innerHTML = listHtml();
+              bindForget(root);
+              toast('Rule forgotten', 'ok');
+            } catch (err) {
+              toast(err.message || 'Could not remove the rule', 'err');
+              btn.disabled = false;
+            }
+          };
+        });
+      };
+      modal({
+        title: 'Approval rules of this session',
+        body: `<div id="rules-list">${listHtml()}</div>`,
+        actions: [{ label: 'Close', kind: 'ghost' }],
+        onMount: bindForget,
+      });
     };
     paneEl.querySelectorAll('[data-approve], [data-deny]').forEach((btn) => {
       btn.onclick = async () => {

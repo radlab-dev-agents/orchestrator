@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from ...config import settings
 from ...db import session_scope
-from ...models import Approval, ChatSession, Turn, utcnow
+from ...models import Approval, ApprovalRule, ChatSession, Turn, utcnow
 from ...realtime import bus
 from ...services import approvals as approvals_svc
 from .common import _log
@@ -129,3 +129,36 @@ async def list_approvals(turn_id: str | None = None, status: str | None = None,
             query = query.where(Approval.status == status)
         rows = (await db.execute(query)).scalars().all()
         return [_approval_out(r) for r in rows]
+
+
+# --------------------------------------------------------------------------- #
+#  "Remember for this session" rules — the management the chat never had
+# --------------------------------------------------------------------------- #
+@router.get("/approval-rules")
+async def list_approval_rules(session_id: str | None = None, limit: int = 200):
+    """Every remembered rule, with the session and agent it belongs to."""
+    async with session_scope() as db:
+        stmt = (sa.select(ApprovalRule, ChatSession.title)
+                .join(ChatSession, ChatSession.id == ApprovalRule.session_id)
+                .order_by(ApprovalRule.created_at.desc()).limit(limit))
+        if session_id:
+            stmt = stmt.where(ApprovalRule.session_id == session_id)
+        rows = (await db.execute(stmt)).all()
+        return [{"id": rule.id, "session_id": rule.session_id,
+                 "session_title": title, "tool_name": rule.tool_name,
+                 "decision": rule.decision,
+                 "created_at": rule.created_at.isoformat() if rule.created_at else None}
+                for rule, title in rows]
+
+
+@router.delete("/approval-rules/{rule_id}")
+async def delete_approval_rule(rule_id: str):
+    """Forget one rule without touching the session it was remembered in."""
+    async with session_scope() as db:
+        rule = await db.get(ApprovalRule, rule_id)
+        if rule is None:
+            raise HTTPException(404, "rule does not exist")
+        tool = rule.tool_name
+        _log(db, "approval.rule_deleted", "session", rule.session_id, {"tool": tool})
+        await db.delete(rule)
+    return {"ok": True}
