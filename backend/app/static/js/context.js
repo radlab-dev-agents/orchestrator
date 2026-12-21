@@ -1,0 +1,55 @@
+// The project context: which project the browser is currently working in.
+//
+// '' (empty) = the Global context — agents, scripts, environments and chats
+// without a project. A project id = the context flows/plans/runs/sessions are
+// created in. Stored in localStorage, mirrored in the top bar switcher, and
+// read by the views when they build their queries and create payloads.
+
+const KEY = 'orch_project_ctx';
+
+let projects = [];
+
+export function getProjects() { return projects; }
+
+export function setProjects(list) { projects = Array.isArray(list) ? list : []; }
+
+export function currentProjectId() {
+  try { return localStorage.getItem(KEY) || ''; } catch { return ''; }
+}
+
+export function currentProject() {
+  const id = currentProjectId();
+  return projects.find((p) => p.id === id) || null;
+}
+
+/** Switch the context. Fires `orch:ctx` so the switcher and the view reload. */
+export function setProjectId(id) {
+  const value = id || '';
+  const changed = value !== currentProjectId();
+  try {
+    if (value) localStorage.setItem(KEY, value);
+    else localStorage.removeItem(KEY);
+  } catch { /* private mode — the context then lives for this page only */ }
+  if (changed) window.dispatchEvent(new CustomEvent('orch:ctx', { detail: { project_id: value } }));
+}
+
+/** Query-string fragment for list endpoints: `project_id=<id|global>` or ''. */
+export function ctxQuery() {
+  const id = currentProjectId();
+  return id ? `project_id=${encodeURIComponent(id)}` : 'project_id=global';
+}
+
+/** The chip that marks an entity's scope — `📁 Project` or `🌐 global`. */
+export function scopeChip(projectId, { projects: list } = {}) {
+  if (!projectId) return '<span class="chip glob" title="global — usable in every project">🌐 global</span>';
+  const name = (list || projects).find((p) => p.id === projectId)?.name || 'project';
+  return `<span class="chip proj" title="belongs to a project">📁 ${esc(name)}</span>`;
+}
+
+// Tiny local esc — ui.js exports one too, but context.js must stay import-free
+// of the view layer so api/main can use it without a cycle.
+function esc(text) {
+  return String(text ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}

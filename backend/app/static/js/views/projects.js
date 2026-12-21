@@ -1,0 +1,365 @@
+import { api } from '../api.js';
+import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon } from '../ui.js';
+import { setProjectId, currentProjectId } from '../context.js';
+
+/**
+ * Projects — the unit of work. The list shows every project with its
+ * repositories, paths and counters; the detail page is the home of one project
+ * (sessions, flows, plans and runs live inside it). Creating a project also
+ * switches the context, so the next thing you make already belongs to it.
+ */
+export async function projectsView(args, ctx) {
+  const projectId = args[0];
+  if (projectId) return projectDetail(projectId, ctx);
+
+  ctx.setChrome('Projects', '<button class="btn primary" id="new-project">+ New project</button>');
+  const projects = await api.get('/api/projects');
+  if (ctx.stale) return;
+
+  const active = currentProjectId();
+  ctx.view.innerHTML = `
+    <div class="notice" style="margin-bottom:14px">
+      A project is the basis of work: <b>flows, runs and plans live only inside a project</b>,
+      and sessions are created in the project the switcher (top right) points at — or without
+      one, as a global chat. Agents, scripts and environments stay global libraries.
+    </div>
+    ${projects.length ? `<div class="grid">${projects.map((p) => {
+      const counts = p.counts || {};
+      const firstRepo = (p.repos || [])[0];
+      return `<div class="card" data-open="${esc(p.id)}" style="cursor:pointer">
+        <div class="row">
+          <b>${esc(p.name)}</b>
+          ${p.id === active ? '<span class="chip proj right">📁 in context</span>' : ''}
+        </div>
+        <p class="muted tiny" style="margin:6px 0 8px;min-height:30px">${esc(p.description || '—')}</p>
+        <div class="row wrap" style="gap:6px;margin-bottom:8px">
+          <span class="proj-path" title="${esc(p.root_path)}">${esc(p.root_path)}</span>
+          ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
+          ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
+        </div>
+        ${firstRepo && firstRepo.url ? `<div class="row" style="gap:6px;margin-bottom:6px">
+          <span class="tiny faint mono">🔗 ${esc(firstRepo.url)}</span>
+          ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
+          ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1} repo</span>` : ''}
+        </div>` : ''}
+        <div class="proj-stats">
+          <div><b>${counts.sessions ?? 0}</b>sessions</div>
+          <div><b>${counts.flows ?? 0}</b>flows</div>
+          <div><b>${counts.plans ?? 0}</b>plans</div>
+          <div><b>${counts.runs ?? 0}</b>runs</div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>
+          <button class="btn small ghost right" data-del="${esc(p.id)}">Delete</button>
+        </div>
+      </div>`;
+    }).join('')}</div>`
+      : emptyState('No projects yet',
+        'Create the first one — a directory with a git repository the agents work in.')}`;
+
+  const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
+  ctx.view.querySelectorAll('[data-open]').forEach((card) => {
+    card.onclick = (event) => {
+      if (event.target.closest('button')) return;
+      open(card.dataset.open);
+    };
+  });
+  ctx.view.querySelectorAll('[data-ctx]').forEach((btn) => {
+    btn.onclick = (event) => {
+      event.stopPropagation();
+      setProjectId(btn.dataset.ctx);
+      toast('Context switched', 'ok');
+    };
+  });
+  ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
+    btn.onclick = async (event) => {
+      event.stopPropagation();
+      const id = btn.dataset.del;
+      if (!await confirmAction(
+        'Delete this project? Its sessions become global chats; flows and plans '
+        + 'must be deleted or moved first.', 'Delete')) return;
+      try {
+        await api.del(`/api/projects/${id}`);
+        toast('Project deleted', 'ok');
+        window.dispatchEvent(new Event('orch:projects'));
+        if (currentProjectId() === id) setProjectId('');
+        projectsView([], ctx);
+      } catch (err) {
+        toast(err.message || 'Could not delete the project', 'err');
+      }
+    };
+  });
+  document.getElementById('new-project').onclick = () => projectFormModal(null, ctx);
+}
+
+// --------------------------------------------------------------------------- //
+//  Detail
+// --------------------------------------------------------------------------- //
+async function projectDetail(projectId, ctx) {
+  const project = await api.get(`/api/projects/${projectId}`);
+  if (ctx.stale) return;
+  const [flows, sessions, runs, chains] = await Promise.all([
+    api.get(`/api/flows?project_id=${encodeURIComponent(projectId)}`),
+    api.get(`/api/sessions?origin=chat&project_id=${encodeURIComponent(projectId)}&limit=8`),
+    api.get(`/api/flow-runs?project_id=${encodeURIComponent(projectId)}&limit=8`),
+    api.get(`/api/flow-chains?project_id=${encodeURIComponent(projectId)}`),
+  ]);
+  if (ctx.stale) return;
+  const counts = project.counts || {};
+  const repos = (project.repos || []).length
+    ? project.repos : [{ path: project.root_path, branch: '' }];
+  const isCtx = currentProjectId() === projectId;
+
+  ctx.setChrome(`Project: ${project.name}`, `
+    <button class="btn" id="p-ctx">${isCtx ? '✓ In context' : 'Use as context'}</button>
+    <button class="btn" id="p-edit">Edit</button>
+    <button class="btn primary" id="p-new-flow">+ New flow</button>`);
+
+  ctx.view.innerHTML = `
+    <div class="proj-hero">
+      <div class="proj-ico">📁</div>
+      <div class="flex1">
+        <h2>${esc(project.name)}</h2>
+        <div class="muted tiny" style="margin-top:2px">${esc(project.description || '—')}</div>
+        <div class="row wrap" style="gap:6px;margin-top:8px">
+          <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
+          ${project.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
+          ${project.exists ? '' : '<span class="chip warn">path missing</span>'}
+          ${project.default_cwd ? `<span class="chip">cwd: ${esc(project.default_cwd)}</span>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <div class="proj-tabs">
+      <div class="tab on">Overview</div>
+      <div class="tab">Sessions <span class="n">${counts.sessions ?? 0}</span></div>
+      <div class="tab">Flow Sessions <span class="n">${runs.length}</span></div>
+      <div class="tab">Flows <span class="n">${counts.flows ?? 0}</span></div>
+      <div class="tab">Plans <span class="n">${counts.plans ?? 0}</span></div>
+      <div class="tab">Runs <span class="n">${counts.runs ?? 0}</span></div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:14px;align-items:start" class="col2">
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div class="row" style="margin-bottom:8px"><b>Repositories</b>
+            <button class="btn small ghost right" id="p-repos">edit</button></div>
+          <table class="table"><tbody>
+            ${repos.map((r) => `<tr>
+              <td>${r.url ? `<b class="mono">${esc(r.url)}</b>` : '<b>local only</b>'}
+                <div class="tiny mono faint">${esc(r.path || project.root_path)}</div></td>
+              <td>${r.branch ? `<span class="chip">${esc(r.branch)}</span>` : ''}</td>
+            </tr>`).join('')}
+          </tbody></table>
+          ${(project.extra_paths || []).length ? `
+            <div class="tiny faint" style="margin-top:8px">extra paths</div>
+            <div class="row wrap" style="gap:6px;margin-top:4px">
+              ${project.extra_paths.map((p) => `<span class="proj-path">${esc(p)}</span>`).join('')}
+            </div>` : ''}
+        </div>
+
+        <div class="card">
+          <div class="row" style="margin-bottom:6px"><b>Flows</b>
+            <button class="btn small ghost right" id="p-all-flows">open in Flows →</button></div>
+          ${flows.length ? flows.slice(0, 6).map((f) => `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-flow="${esc(f.id)}">
+              ${icon('flow', 14)} <b class="tiny">${esc(f.name)}</b>
+              <span class="tiny faint right">${(f.graph?.nodes || []).length} nodes</span>
+            </div>`).join('') : '<div class="tiny faint">no flows yet</div>'}
+        </div>
+
+        <div class="card">
+          <div class="row" style="margin-bottom:6px"><b>Plans</b></div>
+          ${chains.length ? chains.slice(0, 5).map((c) => `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft)">
+              ${icon('clock', 14)} <b class="tiny">${esc(c.name)}</b>
+              <span class="tiny faint right">${(c.steps || []).length} steps</span>
+            </div>`).join('') : '<div class="tiny faint">no plans yet</div>'}
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <b>In this project</b>
+          <div class="row wrap" style="gap:8px;margin-top:10px">
+            <span class="chip">${counts.sessions ?? 0} sessions</span>
+            <span class="chip">${counts.flows ?? 0} flows</span>
+            <span class="chip">${counts.plans ?? 0} plans</span>
+            <span class="chip">${counts.runs ?? 0} runs</span>
+          </div>
+          <div class="tiny faint" style="margin-top:10px">
+            Agents, scripts and environments are global — this project uses them.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="margin-bottom:6px"><b>Recent sessions</b>
+            <button class="btn small ghost right" id="p-all-sessions">all →</button></div>
+          ${sessions.length ? sessions.map((s) => `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-session="${esc(s.id)}">
+              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.title)}</span>
+              <span class="tiny faint">${fmtTime(s.last_activity_at || s.created_at)}</span>
+            </div>`).join('') : '<div class="tiny faint">no sessions</div>'}
+        </div>
+
+        <div class="card">
+          <div class="row" style="margin-bottom:6px"><b>Recent runs</b>
+            <button class="btn small ghost right" id="p-all-runs">all →</button></div>
+          ${runs.length ? runs.map((r) => `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-run="${esc(r.id)}">
+              ${statusBadge(r.status)}
+              <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
+            </div>`).join('') : '<div class="tiny faint">no runs</div>'}
+        </div>
+      </div>
+    </div>`;
+
+  document.getElementById('p-ctx').onclick = () => {
+    setProjectId(projectId);
+    toast('Context switched', 'ok');
+    projectDetail(projectId, ctx);
+  };
+  document.getElementById('p-edit').onclick = () => projectFormModal(project, ctx, () => projectDetail(projectId, ctx));
+  document.getElementById('p-repos').onclick = () => reposModal(project, ctx, () => projectDetail(projectId, ctx));
+  document.getElementById('p-new-flow').onclick = async () => {
+    setProjectId(projectId);
+    const flow = await api.post('/api/flows', {
+      name: 'New flow', description: '', project_id: projectId, nodes: [], edges: [],
+    });
+    ctx.navigate(`#/flows/${flow.id}`);
+  };
+  document.getElementById('p-all-flows').onclick = () => { setProjectId(projectId); ctx.navigate('#/flows'); };
+  document.getElementById('p-all-sessions').onclick = () => { setProjectId(projectId); ctx.navigate('#/sessions'); };
+  document.getElementById('p-all-runs').onclick = () => { setProjectId(projectId); ctx.navigate('#/runs'); };
+  ctx.view.querySelectorAll('[data-flow]').forEach((el) => {
+    el.onclick = () => ctx.navigate(`#/flows/${el.dataset.flow}`);
+  });
+  ctx.view.querySelectorAll('[data-session]').forEach((el) => {
+    el.onclick = () => ctx.navigate(`#/sessions/${el.dataset.session}`);
+  });
+  ctx.view.querySelectorAll('[data-run]').forEach((el) => {
+    el.onclick = () => ctx.navigate(`#/runs/${el.dataset.run}`);
+  });
+}
+
+// --------------------------------------------------------------------------- //
+//  Forms
+// --------------------------------------------------------------------------- //
+function projectFormModal(project, ctx, onDone = null) {
+  const editing = !!project;
+  const repos = (project?.repos || [])[0] || {};
+  modal({
+    title: editing ? 'Edit project' : 'New project',
+    body: `
+      <label class="field"><span class="lbl">Name *</span>
+        <input type="text" id="p-name" value="${esc(project?.name || '')}" placeholder="My project"></label>
+      <label class="field"><span class="lbl">Description</span>
+        <input type="text" id="p-desc" value="${esc(project?.description || '')}" placeholder="What is this project about"></label>
+      <label class="field"><span class="lbl">Local path *</span>
+        <input type="text" id="p-path" class="mono" value="${esc(project?.root_path || '')}"
+               placeholder="/home/you/repos/my-project">
+        <span class="hint">A git repository works best — then runs work in isolated worktrees.</span></label>
+      <div class="row" style="gap:8px;align-items:flex-start">
+        <label class="field" style="flex:2"><span class="lbl">Repository URL</span>
+          <input type="text" id="p-url" class="mono" value="${esc(repos.url || '')}"
+                 placeholder="https://github.com/you/repo.git"></label>
+        <label class="field" style="flex:1"><span class="lbl">Branch</span>
+          <input type="text" id="p-branch" class="mono" value="${esc(repos.branch || '')}" placeholder="main"></label>
+      </div>
+      <label class="field"><span class="lbl">Default working directory</span>
+        <input type="text" id="p-cwd" class="mono" value="${esc(project?.default_cwd || '')}"
+               placeholder="empty = the local path above">
+        <span class="hint">Sessions created in this project start here.</span></label>
+      <label class="field"><span class="lbl">Extra paths (one per line)</span>
+        <textarea id="p-extra" rows="2" class="mono"
+                  placeholder="/var/data/fixtures">${esc((project?.extra_paths || []).join('\n'))}</textarea></label>`,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: editing ? 'Save' : 'Create & open', kind: 'primary',
+        onClick: async (overlay) => {
+          const name = overlay.querySelector('#p-name').value.trim();
+          const rootPath = overlay.querySelector('#p-path').value.trim();
+          if (!name || !rootPath) throw new Error('Name and path are required');
+          const url = overlay.querySelector('#p-url').value.trim();
+          const branch = overlay.querySelector('#p-branch').value.trim();
+          const payload = {
+            name,
+            description: overlay.querySelector('#p-desc').value.trim(),
+            root_path: rootPath,
+            default_cwd: overlay.querySelector('#p-cwd').value.trim(),
+            extra_paths: overlay.querySelector('#p-extra').value
+              .split('\n').map((s) => s.trim()).filter(Boolean),
+            repos: url ? [{ url, path: rootPath, branch }] : (project?.repos || []),
+          };
+          const saved = editing
+            ? await api.patch(`/api/projects/${project.id}`, payload)
+            : await api.post('/api/projects', payload);
+          toast(editing ? 'Project saved' : 'Project created', 'ok');
+          window.dispatchEvent(new Event('orch:projects'));
+          if (!editing) {
+            setProjectId(saved.id);
+            ctx.navigate(`#/projects/${saved.id}`);
+          } else if (onDone) onDone();
+        },
+      },
+    ],
+  });
+}
+
+function reposModal(project, ctx, onDone) {
+  const repos = (project.repos || []).slice();
+  if (!repos.length) repos.push({ url: '', path: project.root_path, branch: '' });
+  modal({
+    title: `Repositories — ${project.name}`,
+    body: `
+      <div id="repo-rows">${repos.map((r, i) => repoRow(r, i)).join('')}</div>
+      <button class="btn small" id="repo-add" style="margin-top:8px">+ Add repository</button>
+      <p class="tiny faint" style="margin-top:8px">
+        The first repository is the primary working tree (the local path above).</p>`,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Save', kind: 'primary',
+        onClick: async (overlay) => {
+          const rows = [...overlay.querySelectorAll('.repo-row')];
+          const next = rows.map((row) => ({
+            url: row.querySelector('.r-url').value.trim(),
+            path: row.querySelector('.r-path').value.trim(),
+            branch: row.querySelector('.r-branch').value.trim(),
+          })).filter((r) => r.url || r.path);
+          await api.patch(`/api/projects/${project.id}`, { repos: next });
+          toast('Repositories saved', 'ok');
+          window.dispatchEvent(new Event('orch:projects'));
+          if (onDone) onDone();
+        },
+      },
+    ],
+    onMount: (overlay) => {
+      const wire = () => {
+        overlay.querySelectorAll('[data-del-row]').forEach((btn) => {
+          btn.onclick = () => btn.closest('.repo-row').remove();
+        });
+      };
+      wire();
+      overlay.querySelector('#repo-add').onclick = () => {
+        const index = overlay.querySelectorAll('.repo-row').length;
+        overlay.querySelector('#repo-rows').insertAdjacentHTML('beforeend',
+          repoRow({ url: '', path: '', branch: '' }, index));
+        wire();
+      };
+    },
+  });
+}
+
+function repoRow(repo, i) {
+  return `<div class="repo-row card" style="padding:10px;margin-bottom:8px;display:flex;gap:8px;align-items:flex-end">
+    <label class="field" style="flex:2;margin:0"><span class="lbl">URL</span>
+      <input type="text" class="r-url mono" value="${esc(repo.url || '')}" placeholder="https://…"></label>
+    <label class="field" style="flex:2;margin:0"><span class="lbl">Local path</span>
+      <input type="text" class="r-path mono" value="${esc(repo.path || '')}" placeholder="/home/you/…"></label>
+    <label class="field" style="flex:1;margin:0"><span class="lbl">Branch</span>
+      <input type="text" class="r-branch mono" value="${esc(repo.branch || '')}" placeholder="main"></label>
+    <button class="btn small danger" data-del-row="${i}" title="Remove" style="margin-bottom:1px">×</button>
+  </div>`;
+}
