@@ -155,6 +155,14 @@ async def create_turn(session_id: str, body: TurnIn):
     return turn_row
 
 
+@router.get("/search")
+async def search(q: str = "", limit: int = 30, project_id: str | None = None):
+    """Full-text search over transcripts (prompt + answer of every turn)."""
+    from ...services.search import search_turns
+    async with session_scope() as db:
+        return await search_turns(db, q, limit=limit, project_id=project_id)
+
+
 @router.get("/turns/{turn_id}")
 async def get_turn(turn_id: str):
     async with session_scope() as db:

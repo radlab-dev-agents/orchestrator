@@ -77,6 +77,12 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if settings.is_sqlite:
+            # FTS5 companion for search_docs (services/search.py). The ORM never
+            # sees this table — it is written and queried through raw SQL.
+            await conn.exec_driver_sql(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5("
+                "text, turn_id UNINDEXED, tokenize='unicode61')")
     log.info("database ready: %s", settings.database_url.split("@")[-1])
 
 

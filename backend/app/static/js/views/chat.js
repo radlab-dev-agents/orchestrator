@@ -41,14 +41,57 @@ export async function chatView(args, ctx) {
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}</div>
     <div style="padding:8px 10px 2px">${scopeHtml}
       <span class="tiny faint" style="display:block;margin-top:4px">${
-        projectId ? 'sessions of this project' : 'chats without a project'}</span></div>` +
+        projectId ? 'sessions of this project' : 'chats without a project'}</span></div>
+    <div style="padding:4px 10px 6px">
+      <input type="search" id="chat-search" placeholder="Search transcripts…"
+        style="width:100%;box-sizing:border-box" autocomplete="off">
+    </div>
+    <div id="chat-search-hits"></div>
+    <div id="session-items">` +
     (sessions.length ? sessions.map((s) => {
     const agent = agentsById[s.agent_id] || {};
     return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}">
       <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span> ${esc(s.title || 'Chat')}</b>
       <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
     </div>`;
-  }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`);
+  }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`) + `</div>`;
+
+  // Full-text search over the transcripts (prompt + answer of every turn).
+  // Typing narrows the list below to matching turns; clearing it brings the
+  // session list back. Debounced — one request per pause, not per keystroke.
+  const searchIn = listEl.querySelector('#chat-search');
+  const hitsEl = listEl.querySelector('#chat-search-hits');
+  const itemsEl = listEl.querySelector('#session-items');
+  let searchTimer = null;
+  if (searchIn) {
+    searchIn.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(async () => {
+        const q = searchIn.value.trim();
+        if (!q) {
+          hitsEl.innerHTML = '';
+          itemsEl.style.display = '';
+          return;
+        }
+        try {
+          const rows = await api.get(`/api/search?q=${encodeURIComponent(q)}&limit=30`);
+          if (ctx.stale) return;
+          itemsEl.style.display = 'none';
+          hitsEl.innerHTML = rows.length ? rows.map((r) => `
+            <div class="item" data-hit-session="${esc(r.session_id)}">
+              <b>${esc(r.session_title || 'Chat')}</b>
+              <small>${esc(r.snippet || '')}</small>
+            </div>`).join('')
+            : `<div class="empty tiny" style="padding:16px">nothing matches “${esc(q)}”</div>`;
+          hitsEl.querySelectorAll('[data-hit-session]').forEach((item) => {
+            item.onclick = () => ctx.navigate(`#/sessions/${item.dataset.hitSession}`);
+          });
+        } catch (err) {
+          toast(err.message || 'Search failed', 'err');
+        }
+      }, 300);
+    });
+  }
 
   listEl.querySelectorAll('[data-origin]').forEach((btn) => {
     btn.onclick = () => {

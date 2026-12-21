@@ -174,6 +174,24 @@ class RunEvent(Base):
     raw_type: Mapped[str] = mapped_column(sa.String(60), default="")
 
 
+class SearchDoc(Base):
+    """One searchable text per turn (prompt + answer) — see `services/search.py`.
+
+    The integer `id` doubles as the rowid of the FTS5 companion table.
+    """
+    __tablename__ = "search_docs"
+    id: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=True)
+    turn_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("turns.id", ondelete="CASCADE"), unique=True, index=True)
+    session_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
+    agent_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    text: Mapped[str] = mapped_column(sa.Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class Approval(Base, TimestampMixin):
     __tablename__ = "approvals"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
