@@ -121,7 +121,8 @@ def _wanted_sections(only: list[str] | None) -> list[str]:
 
 async def _export_projects(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Project).order_by(Project.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "root_path", "description") for item in rows]
+    return [_rows(item, "id", "name", "root_path", "description",
+                  "repos", "extra_paths", "default_cwd") for item in rows]
 
 
 async def _export_runners(db: AsyncSession) -> list[dict]:
@@ -179,6 +180,7 @@ async def _export_node_groups(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(
         sa.select(GroupTemplate).order_by(GroupTemplate.name))).scalars().all()
     return [{"id": t.id, "name": t.name, "description": t.description,
+             "project_id": t.project_id,
              "nodes": copy.deepcopy(t.nodes or []),
              "edges": copy.deepcopy(t.edges or [])} for t in rows]
 
@@ -192,7 +194,8 @@ async def _export_triggers(db: AsyncSession) -> list[dict]:
 
 async def _export_flow_chains(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "description", "steps", "enabled") for item in rows]
+    return [_rows(item, "id", "name", "description", "steps", "enabled",
+                  "project_id") for item in rows]
 
 
 def _rows(obj, *fields: str) -> dict:
@@ -323,7 +326,11 @@ async def _import_projects(db, item, on_match, id_map):
     if not name:
         raise TransferError("a project needs a name")
     data = {"name": name, "root_path": _text(item, "root_path"),
-            "description": _text(item, "description")}
+            "description": _text(item, "description"),
+            # Files from before the project layer simply lack these keys.
+            "repos": item.get("repos") or [],
+            "extra_paths": item.get("extra_paths") or [],
+            "default_cwd": _text(item, "default_cwd")}
     row = await _find(db, Project, item)
     if row is not None:
         if on_match == "skip":
@@ -559,7 +566,10 @@ async def _import_node_groups(db, item, on_match, id_map):
         raise TransferError("a group needs a name")
     data = {"name": name, "description": _text(item, "description"),
             "nodes": _remap_nodes(item.get("nodes"), id_map),
-            "edges": copy.deepcopy(item.get("edges") or [])}
+            "edges": copy.deepcopy(item.get("edges") or []),
+            # NULL (global group) when the file predates the project layer.
+            "project_id": await _ref(db, id_map, "projects", Project,
+                                     item.get("project_id"))}
     row = await _find(db, GroupTemplate, item)
     if row is not None:
         if on_match == "skip":
@@ -635,8 +645,15 @@ async def _import_flow_chains(db, item, on_match, id_map):
                       "position": step.get("position")})
     if not steps:
         raise TransferError("a chain needs at least one flow")
+    project_id = await _ref(db, id_map, "projects", Project, item.get("project_id"))
+    if not project_id:
+        # A file from before the project layer: the chain belongs to the project
+        # of its first flow (plans always live inside a project now).
+        first = await db.get(Flow, steps[0]["flow_id"])
+        project_id = first.project_id if first else None
     data = {"name": name, "description": _text(item, "description"),
-            "steps": steps, "enabled": bool(item.get("enabled", True))}
+            "steps": steps, "enabled": bool(item.get("enabled", True)),
+            "project_id": project_id}
     row = await _find(db, FlowChain, item)
     if row is not None:
         if on_match == "skip":

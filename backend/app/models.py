@@ -33,11 +33,23 @@ class TimestampMixin:
 #  Projects and workspaces
 # --------------------------------------------------------------------------- #
 class Project(Base, TimestampMixin):
+    """A project is the unit of work: flows, runs and plans always live inside one.
+
+    It carries the repositories the agents commit to (`root_path` is the primary
+    working tree, `repos` the full list), extra paths agents may read, and the
+    default working directory sessions inherit when created in its context.
+    """
     __tablename__ = "projects"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(sa.String(120))
     root_path: Mapped[str] = mapped_column(sa.String(1024))
     description: Mapped[str] = mapped_column(sa.Text, default="")
+    # [{url, path, branch}] — the repositories registered with this project.
+    repos: Mapped[list] = mapped_column(JSONType, default=list)
+    # Additional directories agents of this project may work in (one per entry).
+    extra_paths: Mapped[list] = mapped_column(JSONType, default=list)
+    # cwd a session inherits in this project's context (falls back to root_path).
+    default_cwd: Mapped[str] = mapped_column(sa.String(1024), default="")
 
 
 class Workspace(Base, TimestampMixin):
@@ -357,6 +369,8 @@ class GroupTemplate(Base, TimestampMixin):
     description: Mapped[str] = mapped_column(sa.Text, default="")
     nodes: Mapped[list] = mapped_column(JSONType, default=list)   # [{key, kind, …}]
     edges: Mapped[list] = mapped_column(JSONType, default=list)   # [{from, to, …}]
+    # NULL = the global library; otherwise the project the group was saved in.
+    project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
 
 
 class FlowChain(Base, TimestampMixin):
@@ -377,6 +391,8 @@ class FlowChain(Base, TimestampMixin):
     description: Mapped[str] = mapped_column(sa.Text, default="")
     steps: Mapped[list] = mapped_column(JSONType, default=list)   # [{flow_id, trigger_id}]
     enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+    # A plan is drawn inside a project — enforced by the API (flows require one too).
+    project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
 
 
 class PlanRun(Base, TimestampMixin):

@@ -68,6 +68,46 @@ def _ensure_auth_for_exposed_host() -> None:
         "Generated one (saved to .env): %s", host, token)
 
 
+async def _backfill_project_scope() -> None:
+    """Flows and plans written before the project layer get a project.
+
+    The API refuses to create one without a project, so legacy rows (created
+    when flows were global) are assigned to the first project — or to a
+    "Default" project created for them. Chat sessions are left alone: a session
+    without a project is a valid global chat.
+    """
+    import sqlalchemy as sa
+
+    from .db import session_scope
+    from .models import Flow, FlowChain, Project
+
+    async with session_scope() as db:
+        flowless = (await db.execute(sa.select(Flow.id).where(Flow.project_id.is_(None)))
+                    ).scalars().all()
+        chainless = (await db.execute(sa.select(FlowChain.id)
+                                      .where(FlowChain.project_id.is_(None)))
+                     ).scalars().all()
+        if not flowless and not chainless:
+            return
+        project = (await db.execute(sa.select(Project).order_by(Project.created_at).limit(1))
+                   ).scalars().first()
+        if project is None:
+            project = Project(name="Default",
+                              root_path=str(Path.cwd()),
+                              description="Created automatically for flows/plans "
+                                          "that predate the project layer.")
+            db.add(project)
+            await db.flush()
+        if flowless:
+            await db.execute(sa.update(Flow).where(Flow.project_id.is_(None))
+                             .values(project_id=project.id))
+        if chainless:
+            await db.execute(sa.update(FlowChain).where(FlowChain.project_id.is_(None))
+                             .values(project_id=project.id))
+        log.info("project scope: assigned %d flow(s) and %d plan(s) to project %r",
+                 len(flowless), len(chainless), project.name)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _ensure_auth_for_exposed_host()
@@ -83,6 +123,10 @@ async def lifespan(app: FastAPI):
             log.info("migrate: %s", item)
     except Exception as exc:  # noqa: BLE001 — startup must never fail because of a migration
         log.warning("automatic migration failed: %s (run ./migrate.sh)", exc)
+    try:
+        await _backfill_project_scope()
+    except Exception as exc:  # noqa: BLE001 — never block startup on a data fix-up
+        log.warning("project scope backfill failed: %s", exc)
     await runner.start()
     await supervisor.start()
     await plan_supervisor.start()      # plans that were mid-flight when we stopped
