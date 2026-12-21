@@ -22,6 +22,12 @@ the agents do.
   conditions (`on_success`, `on_failure`, expressions), passing the **structured output**
   of one node into the prompt of the next, node retry, durable state (restarting the app
   resumes the flow).
+- **Plans** — a drawn chain of flows, executable as one unit: **▶ Run** walks the line flow
+  after flow, each arrow deciding whether the next one starts, the result of the flow that
+  finished handed to the next one as `inputs.upstream`, one git worktree for the whole plan
+  (and therefore one branch to merge), a cancel that stops the flow in flight and a restart
+  that resumes. A plan never fires the triggers of its own chain, so nothing runs twice; an
+  arrow that would close a loop between two flows is refused where it is drawn.
 - **Predefined commands** — a library of named shell commands (text, timeout and the
   machine it runs on: local or a remote one), reusable by flow script nodes — like agents,
   but for plain commands; edit the definition once and every flow picks it up.
@@ -350,25 +356,37 @@ trigger the flow it follows and the outcome it waits for — and picking one ope
 arrows labelled with the outcome (*after Plan succeeded*), the next firing time on every
 cron node, and a frame around every line a chain was drawn with.
 
-### Drawing the schedule: chains
+### Plans: a line of flows, drawn or listed
 
-**Planned → Draw chains** opens the canvas the flow editor uses, drawing *flows* instead of
-steps (`#/planned/chains`). Drag a flow from the palette onto the canvas, drop it **on
-another flow** to connect them, drop it on an empty spot to start a line of its own. Every
-arrow is a trigger: click it and say what starts the flow it leads into — *after the previous
-one finished* (any run, only a success, only a failure), *on a cron*, or *on a webhook*. The
-first flow of a line has nothing before it, so its arrow is the start of the whole line.
-Name the line in the bar (or on its strip), **Save** — the chain is stored as the flows in
-order, each with the trigger that starts it (`flow_chains`, `api/routes/chains.py`).
+The UI calls a chain a **plan** (the API, the tables and the code keep `flow_chain` — same
+row, older name). There are two ways to make one and they write the same thing.
 
-Nothing new runs because of a chain: **every arrow is an ordinary trigger**, the same one the
-Triggers modal of that flow lists and the scheduler fires. That is what makes the canvas an
+**Planned → + New plan** is the short way: name the plan, pick the flows top to bottom, say
+what lets each one start (*after any finish*, *after success*, *after a failure*) and what
+starts the head of the line (nothing — you press **Run** — a cron, or a webhook). No canvas
+involved: `POST /api/flow-chains` with the steps in order. A plan whose head is a webhook
+answers with its secret **once** (`webhook_secrets`, a map `trigger_id → secret`), because
+only the hash is stored — that is the one moment it can be copied.
+
+**Planned → Draw on canvas** opens the canvas the flow editor uses, drawing *flows* instead
+of steps (`#/planned/chains`). Drag a flow from the palette onto the canvas, drop it **on
+another flow** to connect them, drop it on an empty spot to start a new plan. Every arrow is
+a trigger: click it and say what starts the flow it leads into — *after the previous one
+finished* (any run, only a success, only a failure), *on a cron*, or *on a webhook*. The
+first flow of a plan has nothing before it, so its arrow is the start of the whole line.
+Name the line in the bar (or on its strip), **Save** — the plan is stored as the flows in
+order, each with the trigger that starts it (`flow_chains`, `api/routes/chains.py`). The
+strip of a saved plan also carries **▶ Run**, so a line can be started where it was drawn.
+
+The drawing schedules nothing by itself: **every arrow is an ordinary trigger**, the same one
+the Triggers modal of that flow lists and the scheduler fires. That is what makes the canvas an
 editor rather than a second schedule — set an arrow to a cron and the trigger of that step
 becomes a cron (the Triggers modal says so, and the Planned list shows the next firing);
-delete the drawing and the triggers stay, because they are the schedule now. A chain can be
+delete the drawing and the triggers stay, because they are the schedule now. A plan can be
 renamed, switched off (it leaves the diagram, its triggers keep running) or deleted from the
 list; the drawing carries the ports its arrows were drawn through, so a line comes back the
-way it was drawn.
+way it was drawn. What a chain can do *besides* being a schedule — run as one unit, from the
+top — is the next section.
 
 Endpoints:
 
@@ -379,7 +397,8 @@ POST /api/triggers/{id}/fire                 manual fire from the UI
 POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
 GET /api/planned-runs                        the Planned view — every trigger, the chains
                                              and the graph the diagram draws
-GET|POST /api/flow-chains                    list / draw a line of flows
+GET|POST /api/flow-chains                    list / make a plan (steps in order, each with
+                                             its `position` and the arrow before it)
 GET|PATCH|DELETE /api/flow-chains/{id}       read it / rename, switch, rewrite / delete the
                                              drawing (its triggers stay)
 ```
@@ -387,6 +406,81 @@ GET|PATCH|DELETE /api/flow-chains/{id}       read it / rename, switch, rewrite /
 A **backup carries the chains** too: the export adds `flow_chains` after `triggers`, and an
 import remaps every step to the local flow and trigger — a step whose flow or trigger did not
 travel simply drops out of the line.
+
+### Running a line: plan runs
+
+A chain used to be only a *drawing*: it existed as a pile of ordinary triggers, so executing
+the line meant waiting for its head to fire and then hoping every arrow did its job — with no
+single place saying *how far did it get*. **▶ Run** on a chain in Planned is the missing half:
+the whole line runs as one unit, flow after flow, and you watch it as one thing
+(`#/planned/runs/<id>`, live over `/ws/plan-runs/<id>`).
+
+What the executor (`backend/app/flows/plans.py`) promises:
+
+- **Order.** The flows run in the order of the line, one at a time; a step starts only after
+  the previous one reached a final state.
+- **Arrows.** The arrow into a step is its condition (`any` / `succeeded` / `failed` — the same
+  `source_outcome` its trigger carries). When the flow before it finished in a way the arrow
+  does not accept, the plan **stops** and the remaining steps are marked `skipped`, each saying
+  which arrow held it: *“Build” finished failed and the arrow into “Publish” only continues
+  on succeeded*.
+- **Data.** Every step gets the plan's own `inputs` (what you typed in the Run dialog) and,
+  from the second step on, `inputs.upstream` — the finished run of the previous flow:
+
+  ```jinja
+  Summarise: {{ inputs.upstream.result.nodes.review.structured.verdict }}
+  The review said: {{ inputs.upstream.result.nodes.review.text }}
+  ```
+
+  Same shape as the run detail shows, cut to 2 000 characters of text per node. A step also
+  keeps the `inputs` of its own trigger, so a line that was scheduled before still sees what
+  that trigger was configured to pass.
+- **One tree.** With *Isolate the whole plan in one git worktree* the line gets a **single**
+  worktree and every flow inside it works there — so the reviewing flow sees what the coding
+  flow changed, and the plan is **one branch to merge** (the plan view has *Show the diff* and
+  *Merge the branch*). Without it, everything happens in the project directory, as a plain run
+  does.
+- **Cancel.** Stopping a plan cancels the flow that is in flight (its turns included) and the
+  rest of the line never starts — nothing is left saying `running`.
+- **Durability.** The step rows are written when the plan starts (a snapshot: editing the
+  chain mid-run changes nothing about the run in flight) and the position lives in the
+  database. Restart the app and the plan resumes where it was; the flow run in flight is picked
+  up by the flow engine, the plan keeps waiting for it.
+
+The verdict of a whole plan: **failed** when it stopped on a failure or the last flow that ran
+did not succeed, **succeeded** when it got to the end — including the case where a middle flow
+failed and an *on failure* arrow deliberately carried the line on to a recovery flow (the step
+list still shows that failure).
+
+**Where you leave the flows is where they come back.** Every step of a plan stores a
+`position` — `{x, y}`, the same contract as a node of a flow — and the arrows store the sides
+they pass through. So the canvas draws a saved plan exactly where it was arranged instead of
+laying every line out again from the top left, in another browser or after a reload; a plan
+never opened on the canvas, or one made with **+ New plan**, simply has no positions and the
+canvas lays its line out itself (under everything else, left to right). Coordinates are
+geometry: they change nothing about what runs.
+
+**A plan run is not a second scheduler.** A chain that should fire on a cron keeps its
+triggers, and those triggers work exactly as before; Run is what you press when you want the
+line *now*, from the top. The two do not double each other: a flow run started by a plan
+carries `context.plan_run_id`, and the flow engine skips the triggers of **that plan's own
+chain** when such a run finishes (`services/triggers.plan_owned_triggers`) — while triggers
+outside the chain are still fired, so a plan's flows feed whatever else waits for them.
+
+```
+POST /api/flow-chains/{id}/run               run the line now ({inputs, isolate}); 409 when
+                                             the same chain is already in flight
+GET  /api/plan-runs[?chain_id=&limit=]       the plans that ran, newest first
+GET  /api/plan-runs/{id}                     one plan with its steps
+POST /api/plan-runs/{id}/cancel              stop the flow in flight, skip the rest
+GET  /api/plan-runs/{id}/diff                the plan's worktree as one patch
+POST /api/plan-runs/{id}/merge               merge that branch into the repository
+```
+
+Two flows pointing at each other are refused **where they are drawn** — in the Triggers modal
+and on the Planned canvas alike (`services/triggers.would_cycle`): an arrow that would close a
+loop is answered with the path (*One → Two → Three → One*), because such a pair used to be
+accepted and then started each other forever.
 
 The whole feature is dependency-free (a ~150-line cron parser in
 `backend/app/services/triggers.py`); the scheduler is a task in the application lifespan,

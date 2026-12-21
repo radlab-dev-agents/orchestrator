@@ -9,6 +9,84 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Added
+
+- **+ New plan — a plan without the canvas.** The Planned list has a builder: name the plan,
+  pick the flows top to bottom, say what lets each of them start (*after any finish*,
+  *after success*, *after a failure*) and what starts the head of the line (nothing — you
+  press Run — a cron, or a webhook). It writes the same chain the canvas does
+  (`POST /api/flow-chains`), so a plan can be composed in ten seconds and then adjusted by
+  dragging it around.
+- **The canvas remembers where you left the flows.** Every step of a chain stores a
+  `position` (`{x, y}`, the contract a node of a flow already has) and the sides its arrows
+  pass through, so a saved drawing comes back exactly as it was arranged — after a reload,
+  in another browser, on another day — instead of every line being laid out again in a row
+  from the top left. A step without a position (a plan made with **+ New plan**, a chain
+  drawn before this) is laid out by the canvas: right of its predecessor, or under
+  everything else. The arrows of a line are geometry now too: move a flow and the arrow
+  leaves through the side the two boxes face each other with.
+- **The secret of a webhook a plan creates is shown once.** A chain whose head starts on a
+  webhook answers with `webhook_secrets` (`trigger_id → secret`) in the request that made
+  it — the same one-time reveal the Triggers API does — and the UI puts it in a copy-me
+  dialog. Before this a webhook plan could be created but never called: only the hash was
+  stored and nobody had ever seen the secret.
+- **▶ Run the plan, where the plan is drawn.** The strip of a saved plan on the canvas
+  carries Run now, so a line can be started without going back to the list (it warns when
+  the drawing has unsaved changes: the stored plan runs, not the one on the screen).
+- **A chain of flows is now something you can *run*, not only draw.** **▶ Run** in Planned
+  executes the whole line as one unit: `POST /api/flow-chains/{id}/run` snapshots the chain
+  into step rows (`plan_runs`, `plan_step_runs` — new tables, created by the same
+  non-destructive migration) and an executor walks them one at a time
+  (`backend/app/flows/plans.py`). So *flow → flow → …* finally has a single thing to watch,
+  to cancel and to read afterwards, instead of a pile of runs whose only connection was a
+  trigger. The plan view (`#/planned/runs/<id>`) lists every step with its status, its flow
+  run and the arrow that let it start, and updates live over `/ws/plan-runs/{id}`; the
+  *Plans* card in Planned lists every run of every chain with its progress (`3 / 5`).
+- **The arrow decides, and the plan says when it did not.** The condition of a step is the
+  `source_outcome` its trigger already carries (`any` / `succeeded` / `failed`). When the flow
+  before it finished another way, the plan stops and marks the remaining steps `skipped` with
+  the sentence that explains it (*“Build” finished failed and the arrow into “Publish” only
+  continues on succeeded*). An `on failure` arrow still carries the line on to a recovery
+  flow, and the plan is then reported as succeeded — the failure is in the step list.
+- **The output of one flow reaches the next.** Every step receives the plan's `inputs` plus
+  `inputs.upstream`: the status and the whole `result` of the run that just finished, so a
+  prompt can read `{{ inputs.upstream.result.nodes.review.structured.verdict }}`. The same
+  payload rides in the run context, so a run detail can say where it came from
+  (`context.plan_run_id`, `context.plan_step`). Text is cut to 2 000 characters per node.
+- **One worktree for the whole plan.** *Isolate the whole plan in one git worktree* gives the
+  line a single tree, created on the first step and passed to the rest — the second flow sees
+  what the first one changed — and the whole plan is one branch: `GET
+  /api/plan-runs/{id}/diff` and `POST /api/plan-runs/{id}/merge`, buttons *Show the diff* and
+  *Merge the branch* in the plan view.
+- **Cancelling a plan stops the flow in flight.** `POST /api/plan-runs/{id}/cancel` cancels the
+  turns of the running step and never starts the rest of the line; the remaining steps are
+  marked `cancelled` in the same tick, so nothing sits at `running` forever.
+- **A plan survives a restart.** The step rows are written when the plan starts (a snapshot:
+  editing the chain mid-run changes nothing in flight) and the position lives in the database.
+  `lifespan` relaunches whatever was in flight; the flow engine resumes the flow run the plan
+  was waiting for, and the plan simply keeps waiting for it.
+
+### Changed
+
+- **The UI says *plan*, everywhere.** The card that used to be *Chains* is **Plans**, the
+  card of executions is **Plan runs**, and the buttons follow (*+ New plan*, *Delete the
+  plan*, *Draw the plan*). The API, the tables and the code keep `flow_chain`: same row,
+  older name, so every URL, script and patch keeps working.
+- **A plan never fires the triggers of its own chain.** A flow run started by a plan carries
+  `context.plan_run_id`, and `services/triggers.fire_flow_run_triggers` skips the triggers that
+  belong to that plan's chain — the executor already knows which flow comes next. Triggers
+  outside the chain are still fired, so a plan's flows keep feeding whatever else waits for
+  them.
+- **Running the same chain twice at once is refused** (409, with the id of the run already in
+  flight): two runs of one line would fight over the same worktree and the same files.
+- **Two flows waiting for each other are refused where they are drawn.** An arrow that would
+  close a loop between flows — in the Triggers modal or on the Planned canvas
+  (`services/triggers.would_cycle`) — is answered with a 400 and the path (*One → Two → Three
+  → One*). Such a pair used to be accepted and then started each other forever.
+- **A `flow_run` trigger with nothing to wait for reads “by hand”** instead of *“after a
+  deleted flow”* — in the Planned list, in the chain line, in the flow's Triggers modal and in
+  the trigger detail.
+
 ### Changed
 
 - **Isolation is opt-in for flows — no worktree unless you ask.** The **Run** dialog no longer
