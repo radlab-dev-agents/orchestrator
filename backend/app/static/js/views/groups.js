@@ -24,7 +24,7 @@ function when(value) {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 /** The member nodes as small chips — enough to recognise the group without the canvas. */
@@ -32,7 +32,7 @@ function members(template) {
   const nodes = template.nodes || [];
   const shown = nodes.slice(0, 6);
   const rest = nodes.length - shown.length;
-  return `<div class="row wrap" style="gap:4px;margin-bottom:10px">${shown.map((node) => `
+  return `<div class="row wrap card-tags" style="margin:10px 0 8px">${shown.map((node) => `
     <span class="chip" title="${esc(node.kind || 'agent')}">
       ${KIND_ICON[node.kind] || ''} ${esc((node.label || node.key || '').slice(0, 24))}
     </span>`).join('')}
@@ -43,8 +43,8 @@ function members(template) {
 function groupCard(template, projectName = null) {
   const kinds = (template.kinds || []).join(' · ') || 'agent';
   const scope = template.project_id
-    ? `<span class="chip proj" title="Belongs to a project">📁 ${esc(projectName || 'project')}</span>`
-    : '<span class="chip glob" title="Shared library — visible to every project">🌐 global</span>';
+    ? `<span class="chip proj" title="Belongs to a project">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName || 'project')}</span></span>`
+    : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
   return `<div class="card" data-group="${esc(template.id)}">
     <div class="row">
       <div class="agent-avatar">${icon('flow', 18)}</div>
@@ -54,14 +54,14 @@ function groupCard(template, projectName = null) {
       </div>
     </div>
     ${members(template)}
-    <div class="row wrap" style="margin-bottom:10px">
+    <div class="row wrap card-tags" style="margin-bottom:10px">
       ${scope}
       <span class="chip">${template.node_count} node(s)</span>
       <span class="chip">${template.edge_count} edge(s)</span>
       <span class="chip">${esc(kinds)}</span>
       <span class="chip" title="Created">${esc(when(template.created_at))}</span>
     </div>
-    <div class="row">
+    <div class="row card-foot">
       <button class="btn small" data-act="rename">Rename</button>
       <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
       <button class="btn small danger right" data-act="delete">Delete</button>
@@ -129,7 +129,7 @@ export async function groupsView(_args, ctx) {
       A group is a piece of a flow you build once and drop into any other flow.
       You make one in the editor: select a few nodes (Ctrl+click or Shift+drag) →
       right-click → <b>Save selection as a group</b>. A group saved in a project
-      belongs to it (🌐 global groups are the shared library). From here you can
+      belongs to it (global groups form the shared library). From here you can
       <b>rename</b> it or <b>delete</b> it. Deleting removes it from this shelf only —
       flows that already use those nodes keep them, because an inserted group is
       copied, not linked.

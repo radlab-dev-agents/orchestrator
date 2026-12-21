@@ -31,19 +31,19 @@ export async function projectsView(args, ctx) {
       return `<div class="card" data-open="${esc(p.id)}" style="cursor:pointer">
         <div class="row">
           <b>${esc(p.name)}</b>
-          ${p.id === active ? '<span class="chip proj right">📁 in context</span>' : ''}
+          ${p.id === active ? `<span class="chip proj right">${icon('folder', 11)}<span class="chip-lbl">in context</span></span>` : ''}
         </div>
-        <p class="muted tiny" style="margin:6px 0 8px;min-height:30px">${esc(p.description || '—')}</p>
-        <div class="row wrap" style="gap:6px;margin-bottom:8px">
+        <p class="muted tiny" style="margin:6px 0 8px;min-height:18px">${esc(p.description || 'no description')}</p>
+        <div class="row wrap card-tags" style="margin-bottom:8px">
           <span class="proj-path" title="${esc(p.root_path)}">${esc(p.root_path)}</span>
           ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
           ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
         </div>
-        ${firstRepo && firstRepo.url ? `<div class="row" style="gap:6px;margin-bottom:6px">
-          <span class="tiny faint mono">🔗 ${esc(firstRepo.url)}</span>
+        ${firstRepo && firstRepo.url ? `<div class="row card-tags" style="margin-bottom:10px;min-width:0">
+          <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
           ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
           ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1} repo</span>` : ''}
-        </div>` : ''}
+        </div>` : '<div style="margin-bottom:10px"></div>'}
         <div class="proj-stats">
           <div><b>${counts.sessions ?? 0}</b>sessions</div>
           <div><b>${counts.flows ?? 0}</b>flows</div>
@@ -52,7 +52,9 @@ export async function projectsView(args, ctx) {
           <div><b>${counts.agents ?? 0}</b>agents</div>
         </div>
         <div class="row" style="margin-top:10px">
-          <button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>
+          ${p.id === active
+            ? `<button class="btn small" disabled>${icon('check', 12)} In context</button>`
+            : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
           <button class="btn small ghost right" data-del="${esc(p.id)}">Delete</button>
         </div>
       </div>`;
@@ -116,18 +118,19 @@ async function projectDetail(projectId, ctx) {
     ? project.repos : [{ path: project.root_path, branch: '' }];
   const isCtx = currentProjectId() === projectId;
 
+  const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
   ctx.setChrome(`Project: ${project.name}`, `
-    <button class="btn" id="p-ctx">${isCtx ? '✓ In context' : 'Use as context'}</button>
+    <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} In context` : 'Use as context'}</button>
     <button class="btn" id="p-edit">Edit</button>
     <button class="btn primary" id="p-new-flow">+ New flow</button>`);
 
   ctx.view.innerHTML = `
     <div class="proj-hero">
-      <div class="proj-ico">📁</div>
+      <div class="proj-ico">${icon('folder', 22)}</div>
       <div class="flex1">
         <h2>${esc(project.name)}</h2>
-        <div class="muted tiny" style="margin-top:2px">${esc(project.description || '—')}</div>
-        <div class="row wrap" style="gap:6px;margin-top:8px">
+        ${project.description ? `<div class="muted tiny" style="margin-top:2px">${esc(project.description)}</div>` : ''}
+        <div class="row wrap card-tags" style="margin-top:8px">
           <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
           ${project.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
           ${project.exists ? '' : '<span class="chip warn">path missing</span>'}
@@ -146,21 +149,21 @@ async function projectDetail(projectId, ctx) {
       <div class="tab" data-tab="runs">Runs <span class="n">${counts.runs ?? 0}</span></div>
     </div>
 
-    <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:14px;align-items:start" class="col2">
-      <div style="display:flex;flex-direction:column;gap:14px">
+    <div class="proj-grid2">
+      <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
         <div class="card">
           <div class="row" style="margin-bottom:8px"><b>Repositories</b>
-            <button class="btn small ghost right" id="p-repos">edit</button></div>
+            <button class="btn small ghost right" id="p-repos">Edit</button></div>
           <table class="table"><tbody>
             ${repos.map((r) => `<tr>
               <td>${r.url ? `<b class="mono">${esc(r.url)}</b>` : '<b>local only</b>'}
                 <div class="tiny mono faint">${esc(r.path || project.root_path)}</div></td>
-              <td>${r.branch ? `<span class="chip">${esc(r.branch)}</span>` : ''}</td>
+              <td class="right">${r.branch ? `<span class="chip">${esc(r.branch)}</span>` : ''}</td>
             </tr>`).join('')}
           </tbody></table>
           ${(project.extra_paths || []).length ? `
             <div class="tiny faint" style="margin-top:8px">extra paths</div>
-            <div class="row wrap" style="gap:6px;margin-top:4px">
+            <div class="row wrap card-tags" style="margin-top:4px">
               ${project.extra_paths.map((p) => `<span class="proj-path">${esc(p)}</span>`).join('')}
             </div>` : ''}
         </div>
@@ -169,7 +172,7 @@ async function projectDetail(projectId, ctx) {
           <div class="row" style="margin-bottom:6px"><b>Flows</b>
             <button class="btn small ghost right" id="p-all-flows">open in Flows →</button></div>
           ${flows.length ? flows.slice(0, 6).map((f) => `
-            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-flow="${esc(f.id)}">
+            <div class="proj-list-row" data-flow="${esc(f.id)}">
               ${icon('flow', 14)} <b class="tiny">${esc(f.name)}</b>
               <span class="tiny faint right">${(f.graph?.nodes || []).length} nodes</span>
             </div>`).join('') : '<div class="tiny faint">no flows yet</div>'}
@@ -178,17 +181,17 @@ async function projectDetail(projectId, ctx) {
         <div class="card">
           <div class="row" style="margin-bottom:6px"><b>Plans</b></div>
           ${chains.length ? chains.slice(0, 5).map((c) => `
-            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft)">
+            <div class="proj-list-row" style="cursor:default">
               ${icon('clock', 14)} <b class="tiny">${esc(c.name)}</b>
               <span class="tiny faint right">${(c.steps || []).length} steps</span>
             </div>`).join('') : '<div class="tiny faint">no plans yet</div>'}
         </div>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
         <div class="card">
           <b>In this project</b>
-          <div class="row wrap" style="gap:8px;margin-top:10px">
+          <div class="row wrap card-tags" style="margin-top:10px">
             <span class="chip">${counts.sessions ?? 0} sessions</span>
             <span class="chip">${counts.flows ?? 0} flows</span>
             <span class="chip">${counts.plans ?? 0} plans</span>
@@ -196,7 +199,7 @@ async function projectDetail(projectId, ctx) {
             <span class="chip">${counts.agents ?? 0} agents</span>
           </div>
           <div class="tiny faint" style="margin-top:10px">
-            This project uses its own agents and commands plus every global one (🌐).
+            This project uses its own agents and commands plus every global one.
           </div>
         </div>
 
@@ -204,8 +207,8 @@ async function projectDetail(projectId, ctx) {
           <div class="row" style="margin-bottom:6px"><b>Agents of this project</b>
             <button class="btn small ghost right" id="p-all-agents">all →</button></div>
           ${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
-            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-agent="${esc(a.id)}">
-              <span class="tiny">${a.emoji ? esc(a.emoji) : '🤖'}</span>
+            <div class="proj-list-row" data-agent="${esc(a.id)}">
+              <span class="tiny">${a.emoji ? esc(a.emoji) : icon('agent', 13)}</span>
               <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(a.name)}</b></span>
               <span class="tiny faint">${esc(a.engine)}</span>
             </div>`).join('') : '<div class="tiny faint">no agents bound to this project</div>'}
@@ -218,7 +221,7 @@ async function projectDetail(projectId, ctx) {
           <div class="row" style="margin-bottom:6px"><b>Recent sessions</b>
             <button class="btn small ghost right" id="p-all-sessions">all →</button></div>
           ${sessions.length ? sessions.map((s) => `
-            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-session="${esc(s.id)}">
+            <div class="proj-list-row" data-session="${esc(s.id)}">
               <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.title)}</span>
               <span class="tiny faint">${fmtTime(s.last_activity_at || s.created_at)}</span>
             </div>`).join('') : '<div class="tiny faint">no sessions</div>'}
@@ -228,8 +231,9 @@ async function projectDetail(projectId, ctx) {
           <div class="row" style="margin-bottom:6px"><b>Recent runs</b>
             <button class="btn small ghost right" id="p-all-runs">all →</button></div>
           ${runs.length ? runs.map((r) => `
-            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-run="${esc(r.id)}">
+            <div class="proj-list-row" data-run="${esc(r.id)}">
               ${statusBadge(r.status)}
+              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(flowsById[r.flow_id]?.name || 'flow')}</span>
               <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
             </div>`).join('') : '<div class="tiny faint">no runs</div>'}
         </div>

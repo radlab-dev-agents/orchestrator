@@ -19,8 +19,8 @@ export async function runsView(args, ctx) {
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
   const scopeChip = projectId
-    ? `<span class="chip proj">📁 ${esc(projectName(projectId))}</span>`
-    : '<span class="chip glob">🌐 all projects</span>';
+    ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
+    : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">all projects</span></span>`;
 
   ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
     ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
@@ -30,7 +30,7 @@ export async function runsView(args, ctx) {
       <tbody>${runs.map((run) => `
         <tr data-run="${run.id}" style="cursor:pointer">
           <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
-            ${projectId ? '' : `<span class="chip proj" style="margin-left:6px">📁 ${esc(projectName(flowsById[run.flow_id]?.project_id))}</span>`}
+            ${projectId ? '' : `<span class="chip proj" style="margin-left:6px">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flowsById[run.flow_id]?.project_id))}</span></span>`}
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}</td>
@@ -225,7 +225,7 @@ async function detail(runId, ctx) {
             ${ctxInfo.plan_run_id
               ? '<button class="btn small ghost" id="plan-run-btn" title="The plan this run is one step of">↑ plan</button>'
               : ''}
-            <button class="btn small ghost" id="reload-btn">refresh</button>
+            <button class="btn small ghost" id="reload-btn">Refresh</button>
           </div>
         </div>
         ${run.error ? `<div class="notice err" style="margin-top:10px">${esc(run.error)}</div>` : ''}

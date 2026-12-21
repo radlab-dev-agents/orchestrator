@@ -23,19 +23,17 @@ function commandCard(cmd, runners, projects) {
       <div class="agent-avatar">${icon('script', 18)}</div>
       <div class="flex1">
         <b>${esc(cmd.name)}</b>
-        <div class="tiny faint">${esc(cmd.description || 'no description')}</div>
+        <div class="tiny faint" style="min-height:30px">${esc(cmd.description || 'no description')}</div>
       </div>
       ${machineBadge(cmd, runners)}
     </div>
-    <div class="mono tiny" style="display:block;margin:10px 0;padding:8px 10px;
-         border:1px solid var(--line);border-radius:8px;background:var(--pre-bg);
-         white-space:pre-wrap;word-break:break-all">${esc(cmd.command)}</div>
-    <div class="row wrap" style="margin-bottom:10px">
+    <div class="mono tiny cmd-code">${esc(cmd.command)}</div>
+    <div class="row wrap card-tags" style="margin-bottom:10px">
       ${scopeChip(cmd.project_id, { projects })}
       <span class="chip">timeout ${cmd.timeout_s}s</span>
       <span class="chip">${cmd.flows} flow node(s)</span>
     </div>
-    <div class="row">
+    <div class="row card-foot">
       <button class="btn small" data-act="edit">Edit</button>
       <button class="btn small danger right" data-act="delete">Delete</button>
     </div>
@@ -63,8 +61,8 @@ export async function commandsView(_args, ctx) {
       the source of truth, so editing it here updates every flow that uses it.
       The text supports templates: <span class="mono">{{ inputs.task }}</span>.
       ${projectId
-        ? `Scope: 📁 commands of <b>${esc(projectName)}</b> and every 🌐 global one.`
-        : 'Scope: you are in <b>Global</b> context — only 🌐 global commands are listed; a project\'s 📁 command shows up when that project is the context.'}
+        ? `Scope: commands of <b>${esc(projectName)}</b> and every global command.`
+        : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}
     </div>
     ${commands.length
       ? `<div class="grid">${commands.map((c) => commandCard(c, runners, projects)).join('')}</div>`
@@ -107,9 +105,9 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
         </label>
         <label class="field"><span class="lbl">Where this command runs</span>
           <select id="c-runner">
-            <option value="" ${!cmd?.runner_id ? 'selected' : ''}>💻 This machine (local)</option>
+            <option value="" ${!cmd?.runner_id ? 'selected' : ''}>This machine (local)</option>
             ${machines.map((r) => `<option value="${r.id}" ${cmd?.runner_id === r.id ? 'selected' : ''}>` +
-              `🖥️ ${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+              `${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
           </select>
           <span class="hint">A remote machine needs <span class="mono">run-worker.sh</span>
             to be running (Machines tab).</span>
@@ -117,8 +115,8 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
       </div>
       <label class="field"><span class="lbl">Scope</span>
         <select id="c-project">
-          <option value="" ${scopeDefault ? '' : 'selected'}>🌐 Global — usable in every project</option>
-          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
+          <option value="" ${scopeDefault ? '' : 'selected'}>Global — usable in every project</option>
+          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select>
         <span class="hint">A <b>global</b> command can be attached to any flow. One bound to a
           <b>project</b> is visible only while that project is the context.</span>

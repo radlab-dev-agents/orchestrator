@@ -31,99 +31,102 @@ export async function settingsView(_args, ctx) {
   const mode = themeMode();
 
   ctx.view.innerHTML = `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;align-items:start">
-
-      <div class="card">
-        <b>CLI engines</b>
-        <p class="tiny faint" style="margin:4px 0 12px">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
-        ${engines.engines.map((engine) => `
-          <div style="border-top:1px solid var(--border-soft);padding:10px 0">
-            <div class="row">
-              <b>${esc(engine.label)}</b>
-              ${engine.installed
-                ? '<span class="badge ok dot">installed</span>'
-                : '<span class="badge err dot">missing</span>'}
-              <span class="tiny faint mono right">${esc(engine.version || '')}</span>
-            </div>
-            ${engine.binary ? `<div class="tiny mono faint" style="margin-top:3px">${esc(engine.binary)}</div>` : ''}
-            ${engine.notes.map((note) => `<div class="tiny faint" style="margin-top:5px">• ${esc(note)}</div>`).join('')}
-            ${engine.auth_hint ? `<div class="notice warn tiny" style="margin-top:6px">${esc(engine.auth_hint)}</div>` : ''}
-            <div class="row wrap" style="margin-top:6px">
-              ${Object.entries(engine.caps || {}).filter(([, value]) => value)
-                .map(([cap]) => `<span class="chip">${esc(cap)}</span>`).join('')}
-            </div>
-          </div>`).join('')}
-      </div>
-
-      <div class="card">
-        <b>Appearance</b>
-        <p class="tiny faint" style="margin:4px 0 10px">
-          The choice is stored in this browser. "Auto" follows the system setting and
-          switches together with it.
-        </p>
-        <div class="appearance">
-          ${APPEARANCE.map(([key, icon, label, hint]) => `
-            <div class="opt ${key === mode ? 'sel' : ''}" data-theme-mode="${key}" role="button" tabindex="0">
-              <span class="ico">${icon}</span>
-              <span><b>${label}</b><small>${hint}</small></span>
+    <div class="settings-grid">
+      <div class="settings-col">
+        <div class="card">
+          <b>CLI engines</b>
+          <p class="tiny faint" style="margin:4px 0 12px">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
+          ${engines.engines.map((engine) => `
+            <div style="border-top:1px solid var(--border-soft);padding:10px 0">
+              <div class="row">
+                <b>${esc(engine.label)}</b>
+                ${engine.installed
+                  ? '<span class="badge ok dot">installed</span>'
+                  : '<span class="badge err dot">missing</span>'}
+                <span class="tiny faint mono right">${esc(engine.version || '')}</span>
+              </div>
+              ${engine.binary ? `<div class="tiny mono faint" style="margin-top:3px">${esc(engine.binary)}</div>` : ''}
+              ${engine.notes.map((note) => `<div class="tiny faint" style="margin-top:5px">• ${esc(note)}</div>`).join('')}
+              ${engine.auth_hint ? `<div class="notice warn tiny" style="margin-top:6px">${esc(engine.auth_hint)}</div>` : ''}
+              <div class="row wrap card-tags" style="margin-top:7px">
+                ${Object.entries(engine.caps || {}).filter(([, value]) => value)
+                  .map(([cap]) => `<span class="chip">${esc(cap)}</span>`).join('')}
+              </div>
             </div>`).join('')}
         </div>
-      </div>
 
-      <div class="card">
-        <b>Environment</b>
-        <dl class="kv" style="margin-top:10px">
-          <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
-          <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
-          <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
-          <dt>Concurrent turn limit</dt><dd>${info.max_concurrent_turns}</dd>
-          <dt>"No questions" preset</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
-          <dt>Version</dt><dd>${esc(info.version)}</dd>
-        </dl>
-        <hr>
-        <b>App access</b>
-        <p class="tiny faint" style="margin:4px 0 8px">
-          You set the token in <span class="mono">.env</span> as <span class="mono">APP_TOKEN</span>.
-          Here you enter it on the browser side (localStorage).
-        </p>
-        <div class="row">
-          <input type="password" id="token" placeholder="app token" value="${esc(token())}">
-          <button class="btn" id="save-token">Save</button>
-          <button class="btn ghost" id="clear-token">Clear</button>
+        <div class="card">
+          <b>Event log</b>
+          <div style="max-height:360px;overflow:auto;margin-top:10px">
+            ${audit.length ? `<table class="table"><tbody>
+              ${audit.map((row) => `<tr>
+                <td class="tiny faint" style="width:80px;white-space:nowrap">${fmtTime(row.ts)}</td>
+                <td class="tiny">${esc(row.action)}</td>
+                <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
+              </tr>`).join('')}
+            </tbody></table>` : '<div class="tiny faint">no entries</div>'}
+          </div>
         </div>
-        ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:8px">The server requires a token (APP_TOKEN is set).</div>' : ''}
       </div>
 
-      <div class="card">
-        <div class="row" style="margin-bottom:10px"><b>Projects</b>
-          <a href="#/projects" class="btn small right">open the Projects view</a></div>
-        <p class="tiny faint" style="margin-top:0">
-          Projects are units of work: sessions, flows and plans live inside them.
-          Creating and editing them moved to its own view.
-        </p>
-        ${projects.length ? `<table class="table"><tbody>
-          ${projects.map((p) => `<tr>
-            <td><b>${esc(p.name)}</b>
-              <div class="tiny mono faint">${esc(p.root_path)}</div>
-              <div class="row" style="gap:6px;margin-top:3px">
-                ${p.is_git ? '<span class="badge ok">git</span>' : '<span class="badge err">no git — no worktree isolation</span>'}
-                ${p.exists ? '' : '<span class="badge err">directory does not exist</span>'}
-              </div>
-            </td>
-          </tr>`).join('')}
-        </tbody></table>` : '<div class="tiny faint">no projects</div>'}
-      </div>
+      <div class="settings-col">
+        <div class="card">
+          <b>Appearance</b>
+          <p class="tiny faint" style="margin:4px 0 10px">
+            The choice is stored in this browser. "Auto" follows the system setting and
+            switches together with it.
+          </p>
+          <div class="appearance">
+            ${APPEARANCE.map(([key, ico, label, hint]) => `
+              <div class="opt ${key === mode ? 'sel' : ''}" data-theme-mode="${key}" role="button" tabindex="0">
+                <span class="ico">${ico}</span>
+                <span><b>${label}</b><small>${hint}</small></span>
+              </div>`).join('')}
+          </div>
+        </div>
 
-      <div class="card">
-        <b>Event log</b>
-        <div style="max-height:420px;overflow:auto;margin-top:10px">
-          ${audit.length ? `<table class="table"><tbody>
-            ${audit.map((row) => `<tr>
-              <td class="tiny faint" style="width:80px">${fmtTime(row.ts)}</td>
-              <td class="tiny">${esc(row.action)}</td>
-              <td class="tiny mono faint">${esc((row.entity_id || '').slice(0, 8))}</td>
+        <div class="card">
+          <b>Environment</b>
+          <dl class="kv" style="margin-top:10px">
+            <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
+            <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
+            <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
+            <dt>Concurrent turn limit</dt><dd>${info.max_concurrent_turns}</dd>
+            <dt>"No questions" preset</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
+            <dt>Version</dt><dd>${esc(info.version)}</dd>
+          </dl>
+          <hr>
+          <b>App access</b>
+          <p class="tiny faint" style="margin:4px 0 8px">
+            You set the token in <span class="mono">.env</span> as <span class="mono">APP_TOKEN</span>.
+            Here you enter it on the browser side (localStorage).
+          </p>
+          <div class="row">
+            <input type="password" id="token" placeholder="app token" value="${esc(token())}">
+            <button class="btn" id="save-token">Save</button>
+            <button class="btn ghost" id="clear-token">Clear</button>
+          </div>
+          ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:8px">The server requires a token (APP_TOKEN is set).</div>' : ''}
+        </div>
+
+        <div class="card">
+          <div class="row" style="margin-bottom:10px"><b>Projects</b>
+            <a href="#/projects" class="btn small right">open the Projects view</a></div>
+          <p class="tiny faint" style="margin-top:0">
+            Projects are units of work: sessions, flows and plans live inside them.
+            Creating and editing them moved to its own view.
+          </p>
+          ${projects.length ? `<table class="table"><tbody>
+            ${projects.map((p) => `<tr>
+              <td><b>${esc(p.name)}</b>
+                <div class="tiny mono faint" style="margin-top:2px;overflow-wrap:anywhere">${esc(p.root_path)}</div>
+                <div class="row wrap card-tags" style="margin-top:5px">
+                  ${p.is_git ? '<span class="badge ok">git</span>' : '<span class="badge err">no git — no worktree isolation</span>'}
+                  ${p.exists ? '' : '<span class="badge err">directory does not exist</span>'}
+                </div>
+              </td>
             </tr>`).join('')}
-          </tbody></table>` : '<div class="tiny faint">no entries</div>'}
+          </tbody></table>` : '<div class="tiny faint">no projects</div>'}
         </div>
       </div>
     </div>`;

@@ -47,12 +47,12 @@ export async function flowsView(args, ctx) {
         <div class="row"><b>${esc(flow.name)}</b>
           <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
         <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
-        <div class="row wrap" style="margin-bottom:10px">
-          ${inProject ? '' : `<span class="chip proj">📁 ${esc(projectName(flow.project_id))}</span>`}
+        <div class="row wrap card-tags" style="margin-bottom:10px">
+          ${inProject ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flow.project_id))}</span></span>`}
           ${run ? `${statusBadge(run.status)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
-        <div class="row">
-          <button class="btn small primary" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
+        <div class="row card-foot">
+          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
           <button class="btn small" data-open="${flow.id}">Edit</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
           <button class="btn small" data-triggers="${flow.id}">Triggers</button>
@@ -223,7 +223,7 @@ async function triggersModal(flowId, ctx) {
   if (ctx.stale) return;
   const others = flows.filter((f) => f.id !== flowId);      // a flow cannot wait for itself
   const listHtml = triggers.length ? triggers.map((t) => `
-    <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--line)">
+    <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--border-soft)">
       <span class="badge">${t.kind === 'flow_run' ? 'after flow' : esc(t.kind)}</span>
       <b>${esc(t.name || t.id.slice(0, 8))}</b>
       <span class="muted tiny">${describeTrigger(t)}</span>

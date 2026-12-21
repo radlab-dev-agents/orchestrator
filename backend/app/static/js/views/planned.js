@@ -476,14 +476,14 @@ export async function plannedView(args, ctx) {
         <div class="row" style="gap:8px">
           <span class="chain-ico">${icon('flow', 14)}</span>
           <b class="chain-title" ${projectId ? `data-draw="${esc(chain.id)}" style="cursor:pointer"` : ''}>${esc(chain.name)}</b>
-          ${projectId ? '' : `<span class="chip proj">📁 ${esc(projectName(chain.project_id))}</span>`}
+          ${projectId ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(chain.project_id))}</span></span>`}
           <span class="chain-line tiny">${chainLine(chain)}</span>
           ${chain.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}
           ${planProgress(chain)}
           ${projectId ? `
           <span class="right" style="display:flex;gap:6px">
             <button class="btn small primary" data-run="${esc(chain.id)}"
-              title="Run this line now: its flows, top to bottom">▶ Run</button>
+              title="Run this line now: its flows, top to bottom">${icon('play', 11)} Run</button>
             <button class="btn small" data-draw="${esc(chain.id)}">Draw</button>
             <button class="btn small ghost" data-rename="${esc(chain.id)}">Rename</button>
             <button class="btn small ghost" data-toggle="${esc(chain.id)}" data-on="${chain.enabled}">
@@ -685,7 +685,7 @@ async function editor(ctx, chainId = null) {
         : 'Drag a flow onto the canvas. Drop it <b>on another flow</b> (or drag from a dot '
           + 'to a dot) to connect them — the arrow says what starts the second one. '
           + 'Drop it on an empty spot to start a new plan. Click the strip of a plan to '
-          + 'rename it or <b>▶ Run</b> it, and <b>Save</b> to keep the whole drawing.'}
+          + 'rename it or <b>Run</b> it, and <b>Save</b> to keep the whole drawing.'}
     </div>
     <div class="fc-shell planned" id="fc-host"></div>`;
 

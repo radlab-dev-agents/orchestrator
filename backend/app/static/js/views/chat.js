@@ -35,23 +35,22 @@ export async function chatView(args, ctx) {
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
   const scopeHtml = projectId
-    ? `<span class="chip proj">📁 ${esc(projectName(projectId))}</span>`
-    : '<span class="chip glob">🌐 global</span>';
+    ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
+    : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}</div>
     <div style="padding:8px 10px 2px">${scopeHtml}
       <span class="tiny faint" style="display:block;margin-top:4px">${
         projectId ? 'sessions of this project' : 'chats without a project'}</span></div>
-    <div style="padding:4px 10px 6px">
-      <input type="search" id="chat-search" placeholder="Search transcripts…"
-        style="width:100%;box-sizing:border-box" autocomplete="off">
+    <div style="padding:6px 10px 8px">
+      <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>
     <div id="chat-search-hits"></div>
     <div id="session-items">` +
     (sessions.length ? sessions.map((s) => {
     const agent = agentsById[s.agent_id] || {};
     return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}">
-      <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span> ${esc(s.title || 'Chat')}</b>
+      <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
       <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
     </div>`;
   }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`) + `</div>`;
@@ -151,7 +150,7 @@ export async function chatView(args, ctx) {
         <div class="right row">
           <span class="badge">${money(session.total_cost_usd)}</span>
           <button class="btn small ghost" id="btn-rules"
-            title="Approval rules remembered for this session">rules</button>
+            title="Approval rules remembered for this session">Rules</button>
           <button class="btn small danger" id="del-session">Delete</button>
         </div>
       </div>
@@ -369,7 +368,7 @@ export async function chatView(args, ctx) {
           ${approvalsHtml(turn)}
           <div class="turn-flow">
             ${flowHtml}
-            ${isActive && !anyText ? (waitingHtml || '<div class="thinking">agent pracuje…</div>') : ''}
+            ${isActive && !anyText ? (waitingHtml || '<div class="thinking">agent is working…</div>') : ''}
           </div>
           ${changes.length ? `<div class="tiny faint" style="margin-top:8px">file changes: ${changes.length}</div>` : ''}
           <div class="msg-foot row wrap">
@@ -379,15 +378,15 @@ export async function chatView(args, ctx) {
             ${turn.started_at ? `<span class="chip">${fmtDuration(turn.started_at, turn.finished_at)}</span>` : ''}
             ${turn.engine_version ? `<span class="chip mono">${esc(turn.engine_version)}</span>` : ''}
             <div class="right row" style="gap:6px">
-              ${turn.diff_stat ? `<button class="btn small ghost" data-act="diff" data-turn="${turn.id}">diff</button>` : ''}
-              <button class="btn small ghost" data-act="log" data-turn="${turn.id}">log</button>
+              ${turn.diff_stat ? `<button class="btn small ghost" data-act="diff" data-turn="${turn.id}">Diff</button>` : ''}
+              <button class="btn small ghost" data-act="log" data-turn="${turn.id}">Log</button>
               ${!isActive && turn.worktree_branch && turn.worktree_branch !== '(detached)'
-                ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">merge into repo</button>` : ''}
+                ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">Merge into repo</button>` : ''}
               ${!isActive && (turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'timeout')
-                ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">retry</button>` : ''}
+                ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">Retry</button>` : ''}
               ${!isActive && turn.status === 'succeeded'
                 ? `<button class="btn small ghost" data-act="retry" data-turn="${turn.id}"
-                    title="Run the same prompt again as a new attempt">run again</button>` : ''}
+                    title="Run the same prompt again as a new attempt">Run again</button>` : ''}
               ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
             </div>
           </div>
@@ -521,7 +520,7 @@ export async function chatView(args, ctx) {
         return;
       }
       const listHtml = () => rows.length ? rows.map((r) => `
-        <div class="row" style="gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line, #333)">
+        <div class="row" style="gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border-soft)">
           <span class="chip mono">${esc(r.tool_name)}</span>
           <span class="tiny">${r.decision === 'deny' ? 'deny' : 'allow'} automatically</span>
           <div class="right"><button class="btn small ghost" data-forget="${esc(r.id)}">forget</button></div>
@@ -706,8 +705,7 @@ function newSessionModal(agents, ctx) {
   const defaultDir = project ? (project.default_cwd || project.root_path) : '';
   const body = `
     <label class="field"><span class="lbl">Agent</span>
-      <select id="s-agent">${active.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} · ${esc(a.engine)}${a.project_id ? ` · 📁 ${esc(project?.name || 'project')}` : ' · 🌐'}</option>`).join('')}</select>
-      <span class="hint">🌐 = a global agent, 📁 = an agent of this project.</span>
+      <select id="s-agent">${active.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} · ${esc(a.engine)}${a.project_id ? ` · ${esc(project?.name || 'project')}` : ' · global'}</option>`).join('')}</select>
     </label>
     <label class="field"><span class="lbl">Session title</span>
       <input type="text" id="s-title" value="New chat">
@@ -716,9 +714,9 @@ function newSessionModal(agents, ctx) {
       <span class="lbl">Project</span>
       <div class="row" style="gap:8px">
         ${projectId
-          ? `<span class="chip proj">📁 ${esc(project?.name || 'project')}</span>
+          ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(project?.name || 'project')}</span></span>
              <span class="tiny faint">created in the current context</span>`
-          : `<span class="chip glob">🌐 no project — a global chat</span>`}
+          : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">no project — a global chat</span></span>`}
       </div>
     </div>
     <label class="field"><span class="lbl">Working directory</span>

@@ -15,7 +15,7 @@ function card(runner) {
     `<span class="chip ${e.installed ? 'ok' : 'dim'}" title="${esc(e.version || '')}">${esc(e.name)}${e.installed ? '' : ' ✗'}</span>`
   ).join(' ');
   const busy = runner.online
-    ? `<span class="chip">${runner.busy}/${runner.max_concurrency} tur</span>` : '';
+    ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : '';
   return `<div class="card machine" data-runner="${runner.id}">
     <div class="row">
       <div class="agent-avatar">${icon('machine', 18)}</div>
@@ -25,7 +25,7 @@ function card(runner) {
       </div>
       ${statusPill(runner)}
     </div>
-    <div class="row wrap" style="margin:10px 0">
+    <div class="row wrap card-tags" style="margin:10px 0">
       ${engines || '<span class="chip dim">no engines reported</span>'}
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
@@ -36,8 +36,7 @@ function card(runner) {
         ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
         : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
     </p>
-    <div class="row">
-      <button class="btn small" data-rename="${runner.id}">Rename</button>
+    <div class="row card-foot">
       ${runner.status !== 'revoked'
         ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
       <button class="btn small danger right" data-del="${runner.id}">Delete</button>
@@ -156,7 +155,7 @@ function showSecret(created, ctx) {
   modal({
     title: 'Save this secret now',
     wide: true,
-    body: `<div class="notice" style="border-color:#b45309">
+    body: `<div class="notice warn" style="margin-bottom:12px">
         This is the only moment you see the client secret. Only its hash stays in the database —
         after closing this window (including the <b>Esc</b> key or a click on the backdrop) it cannot
         be recovered. Your only option then is to revoke the secret and create a new one.

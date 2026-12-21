@@ -19,7 +19,7 @@ const PRESets = {
   readonly: { label: 'Read only', desc: 'The agent reads the repo, it does not change files.' },
   'safe-edit': { label: 'Edit in directory', desc: 'Writes inside the workspace, commands from an allowlist.' },
   network: { label: 'Edit + network', desc: 'As above, plus network access (npm install etc.).' },
-  autonomous: { label: 'No questions ⚠️', desc: 'No permission sandbox. Requires ALLOW_YOLO=1 in .env.' },
+  autonomous: { label: 'No questions', warn: true, desc: 'No permission sandbox. Requires ALLOW_YOLO=1 in .env.' },
 };
 
 export async function agentsView(_args, ctx) {
@@ -52,12 +52,12 @@ export async function agentsView(_args, ctx) {
       <p class="muted" style="font-size:12.5px;min-height:34px;margin:8px 0">
         ${esc(agent.description || 'no description')}
       </p>
-      <div class="row wrap" style="margin-bottom:10px">
+      <div class="row wrap card-tags" style="margin-bottom:10px">
         ${scopeChip(agent.project_id, { projects })}
         <span class="badge accent">${esc(engine.label || agent.engine)}</span>
         ${agent.model ? `<span class="badge mono">${esc(agent.model)}</span>` : ''}
-        ${agent.effort ? `<span class="badge effort" title="Reasoning effort">⚡ ${esc(agent.effort)}</span>` : ''}
-        <span class="badge">${esc(preset.label)}</span>
+        ${agent.effort ? `<span class="badge effort" title="Reasoning effort">${icon('bolt', 11)} ${esc(agent.effort)}</span>` : ''}
+        <span class="badge${preset.warn ? ' warn' : ''}">${preset.warn ? icon('warning', 11) : ''} ${esc(preset.label)}</span>
         ${agent.runner_id
           ? `<span class="badge ${(runners.find((r) => r.id === agent.runner_id) || {}).online ? 'ok' : 'warn'} dot">${icon('machine', 11)} ${esc((runners.find((r) => r.id === agent.runner_id) || {}).name || 'remote')}</span>`
           : ''}
@@ -66,7 +66,7 @@ export async function agentsView(_args, ctx) {
           : ''}
         <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'session' : 'sessions'}</span>
       </div>
-      <div class="row wrap">
+      <div class="row wrap card-foot">
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
@@ -81,8 +81,8 @@ export async function agentsView(_args, ctx) {
       An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
       Every session and every flow run creates its own session inside that agent.
       ${projectId
-        ? `Showing the agents of <b>${esc(projectName)}</b> (📁) and every <b>global</b> (🌐) one — a project's own agent lives only in its context.`
-        : 'You are in <b>Global</b> context — only global (🌐) agents are listed here; a project\'s agent (📁) shows up when that project is the context (top right).'}
+        ? `Showing the agents of <b>${esc(projectName)}</b> and every <b>global</b> agent — a project's own agent lives only in its context.`
+        : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}
     </div>
     ${agents.filter((a) => !a.is_archived).length
       ? `<div class="grid">${cards}</div>`
@@ -160,12 +160,12 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
 
   const body = `<div class="two">
       <label class="field"><span class="lbl">Name</span>
-        <input type="text" id="f-name" value="${esc(a.name)}" placeholder="np. Implementer">
+        <input type="text" id="f-name" value="${esc(a.name)}" placeholder="e.g. Implementer">
       </label>
       <label class="field"><span class="lbl">Emoji</span>
         <div class="row" style="gap:6px">
           <input type="text" id="f-emoji" value="${esc(a.emoji)}" maxlength="4" style="flex:1">
-          <button type="button" class="btn small ghost" id="emoji-open" title="Pick from the list">📋</button>
+          <button type="button" class="btn small ghost" id="emoji-open" title="Pick from the list">${icon('grid', 14)} Pick</button>
         </div>
         <div class="emoji-panel" id="emoji-panel" hidden>
           ${EMOJIS.map((e) => `<button type="button" class="emoji" data-emoji="${e}">${e}</button>`).join('')}
@@ -177,8 +177,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     </label>
     <label class="field"><span class="lbl">Scope</span>
       <select id="f-project">
-        <option value="" ${scopeDefault ? '' : 'selected'}>🌐 Global — usable in every project</option>
-        ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
+        <option value="" ${scopeDefault ? '' : 'selected'}>Global — usable in every project</option>
+        ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
       </select>
       <span class="hint">A <b>global</b> agent appears in every project. An agent bound to a
         <b>project</b> is visible and usable only while that project is the context
@@ -215,7 +215,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     <label class="field"><span class="lbl">Working directory</span>
       <div class="row" style="gap:6px">
         <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" style="flex:1">
-        <button type="button" class="btn small ghost" id="cwd-open" title="Browse directories">📁 Choose…</button>
+        <button type="button" class="btn small ghost" id="cwd-open" title="Browse directories">${icon('folder', 13)} Choose…</button>
       </div>
       <span class="hint">Absolute path — where this agent's global chats work. A session
         created inside a project uses the project's directory instead.</span>
@@ -224,7 +224,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
           <button type="button" class="btn small ghost" id="dir-up" title="Parent directory">↑</button>
           <input type="text" id="dir-path" class="mono" style="flex:1;font-size:12px" placeholder="/">
           <button type="button" class="btn small ghost" id="dir-go">Go</button>
-          <button type="button" class="btn small ghost" id="dir-hidden" title="Show hidden directories">👁</button>
+          <button type="button" class="btn small ghost" id="dir-hidden" title="Show hidden directories">${icon('eye', 13)}</button>
         </div>
         <div class="dir-shortcuts" id="dir-shortcuts"></div>
         <div class="dir-list" id="dir-list"></div>
@@ -281,7 +281,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <select id="f-runner">
         <option value="" ${a.runner_id ? '' : 'selected'}>This machine (local)</option>
         ${runners.filter((r) => r.status !== 'revoked').map((r) =>
-          `<option value="${r.id}" ${a.runner_id === r.id ? 'selected' : ''}>🖥️ ${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+          `<option value="${r.id}" ${a.runner_id === r.id ? 'selected' : ''}>${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
       </select>
       <span class="hint">A remote machine requires <span class="mono">run-worker.sh</span> to be running
         (Machines tab). A flow works regardless of where each agent lives — you can
@@ -398,7 +398,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
           });
           listEl.innerHTML = data.entries.length
             ? data.entries.map((entry) => `<div class="dir-row" data-dir="${esc(entry.path)}">
-                <span>${entry.is_git ? '📦' : '📁'}</span>
+                <span class="chat-item-ico">${entry.is_git ? icon('git', 13) : icon('folder', 13)}</span>
                 <span class="flex1 mono">${esc(entry.name)}</span>
                 ${entry.is_git ? '<span class="badge ok dot tiny">git</span>' : ''}
               </div>`).join('')

@@ -104,7 +104,7 @@ async def engine_version(name: str) -> str:
     if name in _version_cache:
         return _version_cache[name]
     if name == "demo":
-        _version_cache[name] = "wbudowany"
+        _version_cache[name] = "built-in"
         return _version_cache[name]
     if name == "custom":
         _version_cache[name] = "per-agent"

@@ -7,7 +7,7 @@ import { esc, icon, modal, toast, confirmAction } from '../ui.js';
 function varRow(v) {
   const badges = [
     v.is_secret ? '<span class="chip">secret</span>' : '<span class="chip">plain</span>',
-    v.reserved ? '<span class="chip warn" title="Key used by the orchestrator itself — the agent does not need it">⚠ reserved</span>' : '',
+    v.reserved ? `<span class="chip warn" title="Key used by the orchestrator itself — the agent does not need it">${icon('warning', 11)} reserved</span>` : '',
   ].join(' ');
   const value = v.is_secret
     ? `<span class="mono dim">${esc(v.preview)}</span>`
@@ -16,7 +16,7 @@ function varRow(v) {
     <td class="mono">${esc(v.key)}</td>
     <td>${value}</td>
     <td>${badges}</td>
-    <td class="right"><button class="btn ghost sm" data-del-var="${v.id}" title="Delete variable">✕</button></td>
+    <td class="right" style="width:44px"><button class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete variable" aria-label="Delete variable">${icon('x', 13)}</button></td>
   </tr>`;
 }
 

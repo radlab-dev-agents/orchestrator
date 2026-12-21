@@ -1,5 +1,5 @@
 import { api, closeAllSockets } from './api.js';
-import { esc, toast } from './ui.js';
+import { esc, icon, toast } from './ui.js';
 import { initTheme, toggleTheme } from './theme.js';
 import { getProjects, setProjects, currentProjectId, setProjectId } from './context.js';
 import { agentsView } from './views/agents.js';
@@ -78,19 +78,21 @@ function renderCtxSwitch() {
   if (!btn || !menu) return;
   const project = currentProjectId();
   const name = getProjects().find((p) => p.id === project)?.name;
-  btn.textContent = project ? `📁 ${name || 'project'}` : '🌐 Global';
+  btn.innerHTML = project
+    ? `<span class="ico">${icon('folder', 14)}</span><span class="ctx-name">${esc(name || 'project')}</span><span class="chev">${icon('chevronDown', 12)}</span>`
+    : `<span class="ico">${icon('globe', 14)}</span><span class="ctx-name">Global</span><span class="chev">${icon('chevronDown', 12)}</span>`;
   btn.classList.toggle('on-project', !!project);
   menu.innerHTML = `<div class="ctx-menu-head">Work context</div>
     <button class="ctx-item ${project ? '' : 'sel'}" data-pid="">
-      🌐 Global
+      <span class="ctx-item-title">${icon('globe', 13)} Global</span>
       <small>agents · scripts · sessions without a project</small>
     </button>
     ${getProjects().map((p) => `
     <button class="ctx-item ${p.id === project ? 'sel' : ''}" data-pid="${esc(p.id)}">
-      📁 ${esc(p.name)}
+      <span class="ctx-item-title">${icon('folder', 13)} ${esc(p.name)}</span>
       <small>${esc(p.root_path)}</small>
     </button>`).join('')}
-    <button class="ctx-item sep" data-manage="1">⚙️ Manage projects…</button>`;
+    <button class="ctx-item sep" data-manage="1"><span class="ctx-item-title">${icon('settings', 13)} Manage projects…</span></button>`;
   menu.querySelectorAll('[data-pid]').forEach((item) => {
     item.onclick = () => {
       menu.hidden = true;
@@ -115,6 +117,7 @@ function wireCtxSwitch() {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') menu.hidden = true;
   });
+  window.addEventListener('hashchange', () => { menu.hidden = true; });
   window.addEventListener('orch:ctx', () => {
     renderCtxSwitch();
     route();            // every view refetches under the new context
