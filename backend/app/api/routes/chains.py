@@ -186,6 +186,42 @@ async def create_chain(body: FlowChainIn):
         return _with_secrets(await _chain_out(db, chain), secrets)
 
 
+def _step_trigger_ids(raw_steps: list | None) -> set[str]:
+    """All trigger ids referenced by a chain's stored step list."""
+    return {step["trigger_id"] for step in (raw_steps or [])
+            if isinstance(step, dict) and step.get("trigger_id")}
+
+
+async def _referenced_trigger_ids(db, *, exclude_chain_id: str | None = None) -> set[str]:
+    """Trigger ids still referenced by any chain (optionally excluding one)."""
+    query = sa.select(FlowChain.id, FlowChain.steps)
+    if exclude_chain_id is not None:
+        query = query.where(FlowChain.id != exclude_chain_id)
+    used: set[str] = set()
+    for _cid, raw_steps in (await db.execute(query)).all():
+        used.update(_step_trigger_ids(raw_steps))
+    return used
+
+
+async def _delete_orphan_triggers(db, trigger_ids: set[str], *,
+                                  exclude_chain_id: str | None = None,
+                                  reason_chain_id: str = "") -> int:
+    """Deletes triggers from `trigger_ids` that no other chain references."""
+    if not trigger_ids:
+        return 0
+    still_used = await _referenced_trigger_ids(db, exclude_chain_id=exclude_chain_id)
+    deleted = 0
+    for trigger_id in sorted(trigger_ids - still_used):
+        trigger = await db.get(Trigger, trigger_id)
+        if trigger is None:
+            continue
+        await db.delete(trigger)
+        _log(db, "trigger.deleted", "trigger", trigger_id,
+             {"chain": reason_chain_id} if reason_chain_id else {})
+        deleted += 1
+    return deleted
+
+
 @router.patch("/flow-chains/{chain_id}")
 async def update_chain(chain_id: str, body: FlowChainPatchIn):
     """The name, the switch, or the steps — whatever the canvas sent (a rename sends the name)."""
@@ -200,8 +236,14 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
         if body.steps is not None:
             if not body.steps:
                 raise HTTPException(400, "a chain needs at least one flow")
-            _, secrets = await _write_steps(db, chain, _clean_steps(body.steps),
-                                            await _flow_names(db))
+            old_trigger_ids = _step_trigger_ids(chain.steps)
+            new_steps, secrets = await _write_steps(db, chain, _clean_steps(body.steps),
+                                                    await _flow_names(db))
+            removed_trigger_ids = old_trigger_ids - _step_trigger_ids(new_steps)
+            if removed_trigger_ids:
+                await _delete_orphan_triggers(db, removed_trigger_ids,
+                                              exclude_chain_id=chain_id,
+                                              reason_chain_id=chain_id)
         else:
             secrets = {}
         _log(db, "chain.updated", "chain", chain_id)
@@ -211,22 +253,29 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
 
 @router.delete("/flow-chains/{chain_id}")
 async def delete_chain(chain_id: str):
-    """The drawing goes; its triggers stay, and so does the history of what it ran.
+    """Deletes the plan and its unshared triggers; keeps the history of what it ran.
 
-    A plan run that already executed the line keeps its row (the steps are a snapshot);
-    only the link to the drawing is cut — spelled out here instead of left to the
-    foreign key's `ON DELETE SET NULL`, because SQLite enforces that only with
-    `PRAGMA foreign_keys=ON` and this must hold on every connection.
+    Triggers still referenced by another plan stay untouched so deleting one plan
+    never breaks another. A plan run that already executed the line keeps its row
+    (the steps are a snapshot); only the link to the plan is cut — spelled out here
+    instead of left to the foreign key's `ON DELETE SET NULL`, because SQLite
+    enforces that only with `PRAGMA foreign_keys=ON` and this must hold on every
+    connection.
     """
     async with session_scope() as db:
         chain = await db.get(FlowChain, chain_id)
         if chain is None:
             raise HTTPException(404, "chain does not exist")
+        trigger_ids = _step_trigger_ids(chain.steps)
         await db.execute(sa.update(PlanRun).where(PlanRun.chain_id == chain_id)
                          .values(chain_id=None))
         await db.delete(chain)
-        _log(db, "chain.deleted", "chain", chain_id)
-    return {"ok": True}
+        await db.flush()
+        deleted_triggers = await _delete_orphan_triggers(
+            db, trigger_ids, exclude_chain_id=chain_id, reason_chain_id=chain_id)
+        _log(db, "chain.deleted", "chain", chain_id,
+             {"deleted_triggers": deleted_triggers})
+    return {"ok": True, "deleted_triggers": deleted_triggers}
 
 
 # --------------------------------------------------------------------------- #
@@ -310,6 +359,7 @@ async def _kept_trigger(db, step: ChainStepIn, source_flow_id: str | None,
     # A name the chain wrote for itself follows the arrow; a name of its own stays.
     if trigger.name == was:
         trigger.name = _suggested_name(names, step.flow_id, kind, trigger.source_flow_id)
+    await db.flush()   # visible to cycle checks of subsequent steps when reordering a line
     return trigger.id, secret
 
 

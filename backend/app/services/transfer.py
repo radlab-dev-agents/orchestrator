@@ -631,7 +631,8 @@ async def _import_flow_chains(db, item, on_match, id_map):
             continue
         trigger_id = await _ref(db, id_map, "triggers", Trigger, step.get("trigger_id"))
         steps.append({"flow_id": flow_id, "trigger_id": trigger_id,
-                      "from_port": step.get("from_port"), "to_port": step.get("to_port")})
+                      "from_port": step.get("from_port"), "to_port": step.get("to_port"),
+                      "position": step.get("position")})
     if not steps:
         raise TransferError("a chain needs at least one flow")
     data = {"name": name, "steps": steps, "enabled": bool(item.get("enabled", True))}

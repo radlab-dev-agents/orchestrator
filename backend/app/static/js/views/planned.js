@@ -5,16 +5,17 @@ import { mountFlowDiagram } from './flow-diagram.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 // Planned runs — every trigger across all flows in one place, and the *chains* drawn
-// over them. Three views, one route:
+// over them. Four views, one route:
 //
 //   * the list (`#/planned`) — every trigger with its flow, kind, next firing and
-//     latest run, plus every chain: a named line of flows, each step with the trigger
-//     that starts it. "Draw chains" opens the canvas of the flow editor, in planned
-//     mode.
-//   * the canvas (`#/planned/chains[/<chainId>]`) — the same canvas, drawing *flows*
-//     instead of steps: drag flow after flow, drop one on another to connect, click
-//     the arrow to say what starts it, name the line, save — the chain stores which
-//     flow and which trigger each step points at, and every arrow is that trigger.
+//     latest run, plus every chain (plan): a named line of flows, each step with the
+//     trigger that starts it. "+ New plan" opens the block canvas for a new plan;
+//     "Draw on canvas" opens the overview canvas with all plans.
+//   * the canvas (`#/planned/chains`, `#/planned/chains/new`, `#/planned/chains/<id>`)
+//     — the same canvas as the flow editor, drawing *flows* instead of steps: drag flow
+//     after flow, drop one on another or drag dots to connect, click the arrow to say
+//     what starts it, name the line, save — the chain stores which flow and which
+//     trigger each step points at, and every arrow is that trigger.
 //   * the network (`#/planned/{triggerId}`) — the read-only diagram of the whole
 //     schedule: the flows as nodes, the arrows as the triggers that start them, the
 //     chains as frames around their lines.
@@ -38,6 +39,21 @@ function stopListTimer() {
     clearInterval(listTimer);
     listTimer = null;
   }
+}
+
+/** Confirmation copy for deleting a trigger — flags plans that reference it. */
+function triggerDeleteConfirm(item, chains) {
+  const label = item.name || KIND_LABEL[item.kind] || item.kind || 'trigger';
+  const flowName = item.flow_name || 'flow';
+  const usedBy = (chains || [])
+    .filter((chain) => (chain.steps || []).some((step) => step.trigger_id === item.id))
+    .map((chain) => `“${chain.name}”`);
+  if (usedBy.length) {
+    return `Delete trigger “${label}” for “${flowName}”? It is used by `
+      + `${usedBy.length === 1 ? 'plan' : 'plans'} ${usedBy.join(', ')} — `
+      + 'the step will stay in the plan without this trigger until saved again.';
+  }
+  return `Delete trigger “${label}” for “${flowName}”?`;
 }
 
 /** When will it run next — the same wording as the trigger list in the flow editor. */
@@ -385,200 +401,6 @@ async function planRunView(planRunId, ctx) {
 }
 
 
-// --- a new plan, without the canvas -----------------------------------------------
-// A plan is a line of flows; the canvas is one way to draw it, this is the other. The
-// dialog writes the same chain the canvas does (`POST /api/flow-chains`): the flows in
-// order, the arrow into every step, and what starts the head of the line.
-const CONDITIONS = [
-  ['any', 'after any finish'],
-  ['succeeded', 'after success'],
-  ['failed', 'after a failure'],
-];
-
-/**
- * What a plan's head means — the difference matters: only **Run** executes the line as one
- * *plan run*; a cron or a webhook fires the trigger of the first flow and the arrows of the
- * line carry it on as ordinary runs of the flows (`Runs`), which is the schedule the flow
- * editor already knows.
- */
-function headHint(head) {
-  if (head === 'cron') {
-    return 'The cron fires the first flow; every arrow then carries the line on, step by '
-      + 'step (the runs show up in Runs). Press Run to execute the whole line as one plan.';
-  }
-  if (head === 'webhook') {
-    return 'A call to the hook fires the first flow; the arrows carry the line on. The '
-      + 'secret is shown once, after the plan is created.';
-  }
-  return 'Nothing starts it by itself: the line runs when you press Run.';
-}
-
-function newPlanDialog(flows) {
-  return new Promise((resolve) => {
-    let decided = false;
-    const settle = (value) => {
-      if (decided) return;
-      decided = true;
-      resolve(value);
-    };
-    const state = {
-      name: '',
-      head: 'manual',                  // manual | cron | webhook
-      schedule: '0 3 * * *',
-      isolate: false,
-      steps: [{ flow_id: (flows[0] || {}).id || '', condition: 'any' }],
-    };
-
-    const stepsHtml = () => state.steps.map((step, index) => `
-      <div class="row" style="gap:6px;align-items:center;margin-bottom:6px">
-        <span class="tiny faint" style="width:16px">${index + 1}</span>
-        <select data-flow="${index}" style="flex:1;min-width:140px">
-          ${flows.map((flow) => `<option value="${esc(flow.id)}" ${
-            flow.id === step.flow_id ? 'selected' : ''}>${esc(flow.name)}</option>`).join('')}
-        </select>
-        ${index
-          ? `<select data-cond="${index}" title="what lets this flow start">
-              ${CONDITIONS.map(([value, label]) => `<option value="${value}" ${
-                step.condition === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}
-            </select>`
-          : '<span class="tiny faint" style="width:132px">starts the plan</span>'}
-        <button class="btn small ghost" data-up="${index}" ${index ? '' : 'disabled'}
-          title="Move up">↑</button>
-        <button class="btn small ghost" data-down="${index}"
-          ${index < state.steps.length - 1 ? '' : 'disabled'} title="Move down">↓</button>
-        <button class="btn small danger" data-remove="${index}"
-          ${state.steps.length > 1 ? '' : 'disabled'} title="Remove this flow">✕</button>
-      </div>`).join('');
-
-    const bodyHtml = () => `
-      <label class="field"><span class="lbl">Plan name</span>
-        <input type="text" id="np-name" value="${esc(state.name)}"
-               placeholder="Nightly release"></label>
-      <label class="field"><span class="lbl">What starts it</span>
-        <select id="np-head">
-          <option value="manual" ${state.head === 'manual' ? 'selected' : ''}>nothing — you press Run</option>
-          <option value="cron" ${state.head === 'cron' ? 'selected' : ''}>a cron schedule</option>
-          <option value="webhook" ${state.head === 'webhook' ? 'selected' : ''}>a webhook</option>
-        </select></label>
-      <p class="hint" id="np-head-hint" style="margin:2px 0 10px">${headHint(state.head)}</p>
-      <div id="np-cron" style="${state.head === 'cron' ? '' : 'display:none'}">
-        <label class="field"><span class="lbl">Cron</span>
-          <input type="text" id="np-schedule" value="${esc(state.schedule)}"
-                 placeholder="0 3 * * *" class="mono"></label>
-        <span class="hint" style="display:block;margin-top:4px">minute hour day month weekday
-          — e.g. <code>0 3 * * 1-5</code></span>
-      </div>
-      ${state.head === 'webhook'
-        ? '<p class="hint">The secret is shown once, when the plan is created.</p>' : ''}
-      <div class="field" style="margin-top:4px">
-        <span class="lbl">Flows, top to bottom</span>
-        <div id="np-steps">${stepsHtml()}</div>
-        <button class="btn small" id="np-add">+ Add flow</button>
-        <span class="hint">The arrow into each flow decides whether the plan moves on to it.</span>
-      </div>
-      <label class="row" style="gap:8px;align-items:center;margin-top:10px">
-        <input type="checkbox" id="np-isolate">
-        <span class="tiny">Give every run of this plan its own git worktree
-          <span class="faint">— one tree for the whole line, so the second flow sees what
-          the first one changed.</span></span>
-      </label>`;
-
-    modal({
-      title: 'New plan',
-      wide: true,
-      body: bodyHtml(),
-      actions: [
-        { label: 'Cancel', kind: 'ghost', onClick: () => settle(null) },
-        {
-          label: 'Create the plan',
-          kind: 'primary',
-          onClick: (root) => {
-            const name = (root.querySelector('#np-name')?.value || '').trim();
-            if (!name) {
-              toast('Give the plan a name', 'err');
-              return false;
-            }
-            const head = root.querySelector('#np-head')?.value || 'manual';
-            const schedule = (root.querySelector('#np-schedule')?.value || '').trim();
-            if (head === 'cron' && !schedule) {
-              toast('A cron plan needs a schedule', 'err');
-              return false;
-            }
-            const ids = state.steps.map((step) => step.flow_id);
-            if (new Set(ids).size !== ids.length) {
-              toast('Every flow may appear once in a plan', 'err');
-              return false;
-            }
-            settle({
-              name,
-              isolate: Boolean(root.querySelector('#np-isolate')?.checked),
-              steps: state.steps.map((step, index) => (index === 0
-                ? { flow_id: step.flow_id,
-                    ...(head === 'cron' ? { kind: 'cron', schedule }
-                      : head === 'webhook' ? { kind: 'webhook' } : {}) }
-                : { flow_id: step.flow_id, source_outcome: step.condition })),
-            });
-          },
-        },
-      ],
-      onClose: () => settle(null),
-      onMount: (root) => {
-        const bind = () => {
-          root.querySelectorAll('[data-flow]').forEach((el) => {
-            el.onchange = () => {
-              state.steps[Number(el.dataset.flow)].flow_id = el.value;
-            };
-          });
-          root.querySelectorAll('[data-cond]').forEach((el) => {
-            el.onchange = () => {
-              state.steps[Number(el.dataset.cond)].condition = el.value;
-            };
-          });
-          root.querySelectorAll('[data-remove]').forEach((el) => {
-            el.onclick = () => {
-              state.steps.splice(Number(el.dataset.remove), 1);
-              if (!state.steps.length) state.steps.push({ flow_id: flows[0]?.id || '', condition: 'any' });
-              redrawSteps();
-            };
-          });
-          root.querySelectorAll('[data-up]').forEach((el) => {
-            el.onclick = () => {
-              const at = Number(el.dataset.up);
-              [state.steps[at - 1], state.steps[at]] = [state.steps[at], state.steps[at - 1]];
-              redrawSteps();
-            };
-          });
-          root.querySelectorAll('[data-down]').forEach((el) => {
-            el.onclick = () => {
-              const at = Number(el.dataset.down);
-              [state.steps[at + 1], state.steps[at]] = [state.steps[at], state.steps[at + 1]];
-              redrawSteps();
-            };
-          });
-        };
-        const redrawSteps = () => {
-          root.querySelector('#np-steps').innerHTML = stepsHtml();
-          bind();
-        };
-        bind();
-        root.querySelector('#np-add').onclick = () => {
-          state.steps.push({ flow_id: flows[0]?.id || '', condition: 'succeeded' });
-          redrawSteps();
-        };
-        root.querySelector('#np-head').onchange = (event) => {
-          state.head = event.target.value;
-          const cron = root.querySelector('#np-cron');
-          if (cron) cron.style.display = state.head === 'cron' ? '' : 'none';
-          const hint = root.querySelector('#np-head-hint');
-          if (hint) hint.textContent = headHint(state.head);
-        };
-        root.querySelector('#np-name').focus();
-      },
-    });
-  });
-}
-
-
 /**
  * The secrets of the webhooks a save just made — shown once, because only their hashes
  * are stored. The Triggers modal does the same for a trigger it creates.
@@ -662,8 +484,8 @@ export async function plannedView(args, ctx) {
       <div class="row" style="margin-bottom:6px"><b>Plans</b>
         <button class="btn small primary right" id="btn-new-plan-2">+ New plan</button></div>
       ${emptyState('No plans yet',
-        'A plan is a line of flows: flow → flow → … Press “+ New plan” to compose one from '
-        + 'the flows you have, or draw one on the canvas.')}
+        'A plan is a line of flows: flow → flow → … Press “+ New plan” to draw one with '
+        + 'blocks on the canvas.')}
     </div>`}
     ${plansCard(planRuns)}
     <div class="card">
@@ -671,9 +493,9 @@ export async function plannedView(args, ctx) {
         <span class="badge right">${items.length}</span></div>
       ${items.length ? `
       <table class="table">
-        <thead><tr><th>Flow</th><th>Trigger</th><th>Next</th><th>Enabled</th><th>Last run</th><th>Last fired</th></tr></thead>
+        <thead><tr><th>Flow</th><th>Trigger</th><th>Next</th><th>Enabled</th><th>Last run</th><th>Last fired</th><th></th></tr></thead>
         <tbody>${items.map((item) => `
-          <tr data-trigger="${item.id}" style="cursor:pointer">
+          <tr data-trigger="${esc(item.id)}" style="cursor:pointer">
             <td><b>${esc(item.flow_name || 'flow')}</b></td>
             <td><span class="badge">${KIND_LABEL[item.kind] || esc(item.kind)}</span>
                 <span class="tiny faint" style="margin-left:6px">${esc(item.name || '')}</span></td>
@@ -681,6 +503,10 @@ export async function plannedView(args, ctx) {
             <td>${item.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}</td>
             <td>${item.last_run ? statusBadge(item.last_run.status) : '<span class="tiny faint">—</span>'}</td>
             <td class="tiny">${item.last_fired_at ? fmtTime(item.last_fired_at) : '<span class="faint">never</span>'}</td>
+            <td style="text-align:right;white-space:nowrap">
+              <button class="btn small danger" data-del-trigger="${esc(item.id)}"
+                title="Delete this trigger">Delete</button>
+            </td>
           </tr>`).join('')}</tbody>
       </table>` : emptyState('No planned runs yet',
         'Add a trigger to a flow — a cron schedule, a webhook, or “after another flow” — '
@@ -690,32 +516,8 @@ export async function plannedView(args, ctx) {
   const reload = () => plannedView([], ctx);
   document.getElementById('refresh').onclick = reload;
   document.getElementById('btn-draw').onclick = () => ctx.navigate('#/planned/chains');
-  const newPlan = async () => {
-    let flows = [];
-    try {
-      flows = await api.get('/api/flows');
-    } catch (err) {
-      toast(err.message || 'Could not read the flows', 'err');
-      return;
-    }
-    if (!flows.length) {
-      toast('There are no flows to plan yet — add them in the Flows tab', 'err');
-      return;
-    }
-    const answer = await newPlanDialog(flows);
-    if (!answer) return;
-    try {
-      const created = await api.post('/api/flow-chains', answer);
-      toast(`Plan “${created.name}” created — ${(created.steps || []).length} `
-        + `${(created.steps || []).length === 1 ? 'flow' : 'flows'}`, 'ok');
-      showWebhookSecrets(created);
-      reload();
-    } catch (err) {
-      toast(err.message || 'Could not create the plan', 'err');
-    }
-  };
   document.querySelectorAll('#btn-new-plan, #btn-new-plan-2').forEach((el) => {
-    el.onclick = newPlan;
+    el.onclick = () => ctx.navigate('#/planned/chains/new');
   });
   ctx.view.querySelectorAll('[data-draw]').forEach((el) => {
     el.onclick = () => ctx.navigate(`#/planned/chains/${el.dataset.draw}`);
@@ -763,23 +565,43 @@ export async function plannedView(args, ctx) {
     el.onclick = async () => {
       const on = el.dataset.on === 'true';
       await api.patch(`/api/flow-chains/${el.dataset.toggle}`, { enabled: !on });
-      toast(on ? 'Plan switched off — its triggers stay' : 'Plan switched on', 'ok');
+      toast(on ? 'Plan switched off' : 'Plan switched on', 'ok');
       reload();
     };
   });
   ctx.view.querySelectorAll('[data-del]').forEach((el) => {
     el.onclick = async () => {
       const chain = chains.find((c) => c.id === el.dataset.del);
-      if (!await confirmAction(`Delete the plan “${chain?.name || ''}”? The triggers that `
-        + 'started its flows stay — they are the schedule now. The drawing only goes away.',
+      if (!await confirmAction(`Delete the plan “${chain?.name || ''}”? Its triggers will `
+        + 'also be deleted (past plan run history stays).',
       'Delete the plan')) return;
-      await api.del(`/api/flow-chains/${el.dataset.del}`);
-      toast('Plan deleted — its triggers stay', 'ok');
+      const deleted = await api.del(`/api/flow-chains/${el.dataset.del}`);
+      const n = deleted?.deleted_triggers || 0;
+      toast(n ? `Plan deleted — ${n} ${n === 1 ? 'trigger' : 'triggers'} removed`
+        : 'Plan deleted', 'ok');
       reload();
     };
   });
+  ctx.view.querySelectorAll('[data-del-trigger]').forEach((el) => {
+    el.onclick = async (event) => {
+      event.stopPropagation();
+      const item = items.find((t) => t.id === el.dataset.delTrigger);
+      if (!item) return;
+      if (!await confirmAction(triggerDeleteConfirm(item, chains), 'Delete trigger')) return;
+      try {
+        await api.del(`/api/triggers/${item.id}`);
+        toast('Trigger deleted', 'ok');
+        reload();
+      } catch (err) {
+        toast(err.message || 'Could not delete the trigger', 'err');
+      }
+    };
+  });
   ctx.view.querySelectorAll('[data-trigger]').forEach((row) => {
-    row.onclick = () => ctx.navigate(`#/planned/${row.dataset.trigger}`);
+    row.onclick = (event) => {
+      if (event.target.closest?.('button, a')) return;
+      ctx.navigate(`#/planned/${row.dataset.trigger}`);
+    };
   });
 
   // Something is running right now — keep the list honest without a refresh click.
@@ -807,16 +629,40 @@ async function editor(ctx, chainId = null) {
     ctx.navigate('#/planned');
     return;
   }
-  ctx.setChrome('Planned — canvas', `
+  const isNew = chainId === 'new';
+  const singleId = chainId && !isNew ? chainId : null;
+  const singlePlan = isNew || Boolean(singleId);
+  let targetChain = null;
+  if (singleId) {
+    targetChain = stored.find((c) => c.id === singleId) || null;
+    if (!targetChain) {
+      toast('This plan no longer exists', 'err');
+      ctx.navigate('#/planned');
+      return;
+    }
+  }
+  let currentId = singleId;
+  let saving = false;
+  const initialChains = isNew ? [] : (targetChain ? [targetChain] : stored);
+  const origLenById = new Map(stored.map((c) => [c.id, (c.steps || []).length]));
+
+  const title = isNew ? 'Planned — new plan'
+    : targetChain ? `Planned · ${targetChain.name}` : 'Planned — canvas';
+  ctx.setChrome(title, `
     <button class="btn" id="btn-back">← list</button>
+    ${singlePlan ? '<button class="btn ghost" id="btn-all-plans">All plans</button>' : ''}
     <button class="btn primary" id="btn-save-chains">Save</button>`);
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:12px">
-      Drag a flow onto the canvas. Drop it <b>on another flow</b> to connect them — the
-      arrow says what starts the second one (after the first finishes, on a cron, on a
-      webhook). Drop it on an empty spot to start a new plan. Click the strip of a plan
-      to rename it or <b>▶ Run</b> it, and <b>Save</b> to keep the whole drawing —
-      every flow stays where you left it.
+      ${singlePlan
+        ? 'Drag flows from the left onto the canvas (or double-click a flow to add it). '
+          + 'Drop one <b>on another flow</b> or drag from a dot to a dot to connect them — '
+          + 'click an arrow to set its trigger (after success, failure, any, cron, or webhook). '
+          + 'Press <b>Save</b> (or Ctrl+S) to keep the plan and its connections.'
+        : 'Drag a flow onto the canvas. Drop it <b>on another flow</b> (or drag from a dot '
+          + 'to a dot) to connect them — the arrow says what starts the second one. '
+          + 'Drop it on an empty spot to start a new plan. Click the strip of a plan to '
+          + 'rename it or <b>▶ Run</b> it, and <b>Save</b> to keep the whole drawing.'}
     </div>
     <div class="fc-shell planned" id="fc-host"></div>`;
 
@@ -824,25 +670,30 @@ async function editor(ctx, chainId = null) {
     host: ctx.view.querySelector('#fc-host'),
     graph: { nodes: [], edges: [], groups: [] },
     flows,
-    chains: stored,          // the lines already drawn — the canvas redraws them
+    chains: initialChains,
+    singleChain: singlePlan,
+    onNewPlan: singlePlan ? () => leave('#/planned/chains/new') : null,
     onChange: () => {
       const badge = ctx.view.querySelector('#fc-bar-dirty');
       if (badge) badge.textContent = '● unsaved changes';
     },
-    // The name of a line lives on the canvas (its strip, its inspector) — the bar only
-    // shows and sets it, so a rename is local until the save.
     onRenameChain: () => {},
     onNewChain: () => {},
-    // The canvas already took the frame off; only the stored drawing goes with it —
-    // the triggers that started its flows are the schedule now, and the list reads
-    // them again when it is drawn next.
     onDeleteChain: async (id) => {
-      if (String(id).startsWith('new:')) return;      // never stored — nothing to delete
-      await api.del(`/api/flow-chains/${id}`);
-      toast('Plan deleted — its triggers stay', 'ok');
+      if (String(id).startsWith('new:')) return;
+      const deleted = await api.del(`/api/flow-chains/${id}`);
+      const n = deleted?.deleted_triggers || 0;
+      toast(n ? `Plan deleted — ${n} ${n === 1 ? 'trigger' : 'triggers'} removed`
+        : 'Plan deleted', 'ok');
+      origLenById.delete(id);
+      if (singlePlan) {
+        queueMicrotask(() => {
+          canvas.clearBarDirty();
+          quiet();
+          ctx.navigate('#/planned');
+        });
+      }
     },
-    // A plan can be started right where it was drawn: the stored line runs (a drawing
-    // that is not saved yet is not part of it, and the dialog says so).
     onRunChain: async (chain, state) => {
       if (state?.dirty && !await confirmAction(
         `Run “${chain.name}” as it was last saved? The changes you just drew are `
@@ -861,57 +712,144 @@ async function editor(ctx, chainId = null) {
         toast(err.message || 'Could not start the plan', 'err');
       }
     },
-    onSaveChain: async (list) => {
-      const saved = [];
-      for (const chain of list) {
-        const fresh = String(chain.id).startsWith('new:');
-        const body = {
-          name: chain.name || 'Plan',
-          enabled: chain.enabled !== false,
-          steps: (chain.steps || []).map((step) => ({
-            flow_id: step.flow_id,
-            trigger_id: step.trigger_id || null,
-            // What the arrow says — on a line that is already stored too: the trigger
-            // of the step is edited the way the arrow was set (a cron where there was
-            // "after the previous flow", another outcome, another flow before it).
-            kind: step.trigger?.kind || 'flow_run',
-            schedule: step.trigger?.schedule || '',
-            source_outcome: step.trigger?.source_outcome || 'any',
-            from_port: step.from_port || null,
-            to_port: step.to_port || null,
-            // Where the flow sits on the canvas — the drawing comes back where it was.
-            position: step.position || null,
-          })),
-        };
-        try {
-          const savedChain = fresh
-            ? await api.post('/api/flow-chains', body)
-            : await api.patch(`/api/flow-chains/${chain.id}`, body);
-          saved.push(savedChain);
-        } catch (err) {
-          toast(err.message || 'Could not save the plan', 'err');
-          return null;
-        }
+    onSaveChain: async (list, removedIds = [], meta = {}) => {
+      if (saving) return null;
+      if (singlePlan && meta.looseNodes?.length) {
+        toast('Connect every flow block with an arrow (or remove extra blocks) before saving',
+              'err');
+        return null;
       }
-      // The canvas redraws itself from what came back — the ids are real now, every
-      // arrow points at a real trigger, and the bar stops asking to be saved. Where
-      // the flows were drawn is kept: a save is a stop on the way, not the end.
-      canvas.setChains(saved.length ? saved : stored);
-      canvas.clearBarDirty();
-      showWebhookSecrets(...saved.filter((chain) => chain.webhook_secrets));
-      toast(`Saved ${saved.length} ${saved.length === 1 ? 'plan' : 'plans'}`, 'ok');
-      return saved;
+      const toDelete = [...new Set(removedIds.filter((id) => !String(id).startsWith('new:')))];
+      if (!list.length) {
+        if (toDelete.length) {
+          saving = true;
+          try {
+            for (const id of toDelete) {
+              await api.del(`/api/flow-chains/${id}`);
+              origLenById.delete(id);
+            }
+          } catch (err) {
+            toast(err.message || 'Could not delete the plan', 'err');
+            return null;
+          } finally {
+            saving = false;
+          }
+          canvas.clearRemovedChainIds();
+          canvas.setChains([]);
+          canvas.clearBarDirty();
+          toast('Plan deleted', 'ok');
+          if (singlePlan) {
+            quiet();
+            ctx.navigate('#/planned');
+          }
+          return [];
+        }
+        toast('Drag at least one flow onto the canvas before saving', 'err');
+        return null;
+      }
+
+      saving = true;
+      const saveButtons = [
+        document.getElementById('btn-save-chains'),
+        ctx.view.querySelector('#fc-bar-save'),
+      ].filter(Boolean);
+      saveButtons.forEach((b) => { b.disabled = true; });
+      try {
+        // Order saves so chains that claim triggers (POSTs and growing PATCHes) persist
+        // before chains that drop triggers (shrinking PATCHes) and DELETEs run last.
+        // That prevents a trigger moved across plans during a split/merge from being
+        // deleted as an orphan mid-save.
+        const orderRank = (chain) => {
+          if (String(chain.id).startsWith('new:')) return -100000;
+          const prev = origLenById.get(chain.id) ?? (chain.steps || []).length;
+          return prev - (chain.steps || []).length;   // growing = negative (earlier)
+        };
+        const ordered = [...list].sort((a, b) => orderRank(a) - orderRank(b));
+        const savedByOldId = new Map();
+        const savedList = [];
+
+        for (const chain of ordered) {
+          const fresh = String(chain.id).startsWith('new:');
+          const body = {
+            name: (chain.name || '').trim() || 'Plan',
+            enabled: chain.enabled !== false,
+            steps: (chain.steps || []).map((step) => ({
+              flow_id: step.flow_id,
+              trigger_id: step.trigger_id || null,
+              kind: step.trigger?.kind || 'flow_run',
+              schedule: step.trigger?.schedule || '',
+              source_outcome: step.trigger?.source_outcome || 'any',
+              from_port: step.from_port || null,
+              to_port: step.to_port || null,
+              position: step.position || null,
+            })),
+          };
+          try {
+            const savedChain = fresh
+              ? await api.post('/api/flow-chains', body)
+              : await api.patch(`/api/flow-chains/${chain.id}`, body);
+            meta.applySavedChain?.(chain.id, savedChain);
+            origLenById.set(savedChain.id, (savedChain.steps || []).length);
+            savedByOldId.set(chain.id, savedChain);
+            savedList.push(savedChain);
+          } catch (err) {
+            toast(err.message || 'Could not save the plan', 'err');
+            return null;
+          }
+        }
+
+        const survivingIds = new Set(savedList.map((c) => c.id));
+        for (const id of toDelete) {
+          if (survivingIds.has(id)) continue;
+          try {
+            await api.del(`/api/flow-chains/${id}`);
+            origLenById.delete(id);
+          } catch (err) {
+            toast(err.message || 'Could not delete the removed plan', 'err');
+            return null;
+          }
+        }
+
+        const saved = list.map((chain) => savedByOldId.get(chain.id)).filter(Boolean);
+        canvas.clearRemovedChainIds();
+        canvas.setChains(saved);
+        canvas.clearBarDirty();
+        showWebhookSecrets(...saved.filter((chain) => chain.webhook_secrets));
+        toast(`Saved ${saved.length} ${saved.length === 1 ? 'plan' : 'plans'}`, 'ok');
+
+        if (singlePlan && !currentId && saved[0]) {
+          currentId = saved[0].id;
+          history.replaceState(null, '', `#/planned/chains/${currentId}`);
+          const h = document.getElementById('view-title');
+          if (h) h.textContent = `Planned · ${saved[0].name}`;
+        } else if (singlePlan && saved[0]) {
+          const h = document.getElementById('view-title');
+          if (h) h.textContent = `Planned · ${saved[0].name}`;
+        }
+        return saved;
+      } finally {
+        saving = false;
+        saveButtons.forEach((b) => { b.disabled = false; });
+      }
     },
   });
 
-  // --- leaving ----------------------------------------------------------------------
-  // A drawing that is not saved would be thrown away, so every way out asks first.
+  // --- leaving & Ctrl/Cmd+S ---------------------------------------------------------
   const LEAVING = 'Leave the canvas with unsaved changes? The drawing you arranged is '
     + 'not stored yet.';
   const nav = document.getElementById('nav');
+  const onKeyDown = (event) => {
+    if (document.querySelector('#modal-root .overlay')) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      canvas.saveChains();
+    }
+  };
   const quiet = () => {
-    canvas.destroy();                       // its keys stop listening with the view
+    canvas.destroy();
     nav.removeEventListener('click', guardNav, true);
+    document.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('hashchange', quiet);
   };
   function guardNav(event) {
     const link = event.target.closest?.('a[href^="#"]');
@@ -926,16 +864,15 @@ async function editor(ctx, chainId = null) {
     ctx.navigate(hash);
   };
   nav.addEventListener('click', guardNav, true);
-  // The browser's own back button is not a click on a link: the router replaces the
-  // view before anything could ask, so all that is left is to let the canvas go.
+  document.addEventListener('keydown', onKeyDown);
   window.addEventListener('hashchange', quiet, { once: true });
 
-  // "← list": the canvas is a route of its own, so this is a real navigation back.
   document.getElementById('btn-back').onclick = () => leave('#/planned');
+  const allBtn = document.getElementById('btn-all-plans');
+  if (allBtn) allBtn.onclick = () => leave('#/planned/chains');
   document.getElementById('btn-save-chains').onclick = () => canvas.saveChains();
 
-  // The list asked for one line: select it and bring its frame into view.
-  if (chainId) canvas.selectChain(chainId);
+  if (singleId) canvas.selectChain(singleId);
 }
 
 // --- detail: the trigger's card plus the scheduled network around it --------------
@@ -949,8 +886,9 @@ async function detail(triggerId, ctx) {
     return;
   }
 
-  ctx.setChrome(`Planned · ${item.flow_name || 'flow'}`,
-    '<button class="btn" id="back">← list</button>');
+  ctx.setChrome(`Planned · ${item.flow_name || 'flow'}`, `
+    <button class="btn" id="back">← list</button>
+    <button class="btn danger" id="btn-del-trigger">Delete</button>`);
 
   const nextTimes = (item.next_times || []).slice(0, 3);
   ctx.view.innerHTML = `
@@ -994,6 +932,17 @@ async function detail(triggerId, ctx) {
     </div>`;
 
   document.getElementById('back').onclick = () => ctx.navigate('#/planned');
+  document.getElementById('btn-del-trigger').onclick = async () => {
+    if (!await confirmAction(triggerDeleteConfirm(item, data.chains || []),
+      'Delete trigger')) return;
+    try {
+      await api.del(`/api/triggers/${item.id}`);
+      toast('Trigger deleted', 'ok');
+      ctx.navigate('#/planned');
+    } catch (err) {
+      toast(err.message || 'Could not delete the trigger', 'err');
+    }
+  };
   const diagram = mountFlowDiagram(document.getElementById('fd-host'), {
     graph: data.graph, nodeRuns: data.node_runs || [], onPick: () => {},
   });

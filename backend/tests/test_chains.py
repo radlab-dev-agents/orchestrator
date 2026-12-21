@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.api.routes import chains as chains_mod
+from app.api.routes import triggers as triggers_mod
 from app.api.routes.planned import _planned_payload
 from app.api.routes.schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn
 from app.db import Base
@@ -54,6 +55,7 @@ def db(tmp_path, monkeypatch):
 
     asyncio.run(prepare())
     monkeypatch.setattr(chains_mod, "session_scope", scope)
+    monkeypatch.setattr(triggers_mod, "session_scope", scope)
     yield factory
     asyncio.run(engine.dispose())
 
@@ -558,21 +560,111 @@ def test_a_rewritten_line_redraws_the_arrows(db):
     assert tail["source_outcome"] == "succeeded"
 
 
-def test_delete_the_drawing_and_the_triggers_stay(db):
+def test_delete_plan_deletes_its_triggers(db):
     factory = db
     first, second = _flows(["First", "Second"])
     chain = _create(factory, "Line", [{"flow_id": first}, {"flow_id": second}])
     triggers = {step["trigger"]["id"] for step in chain["steps"]}
 
-    asyncio.run(chains_mod.delete_chain(chain["id"]))
+    result = asyncio.run(chains_mod.delete_chain(chain["id"]))
+    assert result == {"ok": True, "deleted_triggers": 2}
     assert asyncio.run(chains_mod.list_chains()) == []
     with pytest.raises(HTTPException) as exc:
         _chain(factory, chain["id"])
     assert exc.value.status_code == 404
 
-    remaining = [trigger for trigger in _triggers_of(factory, second)
-                 if trigger["id"] in triggers]
-    assert len(remaining) == 1                   # the schedule outlives the drawing
+    assert [t for t in _triggers_of(factory, first) if t["id"] in triggers] == []
+    assert [t for t in _triggers_of(factory, second) if t["id"] in triggers] == []
+
+
+def test_delete_plan_preserves_triggers_shared_with_another_plan(db):
+    factory = db
+    first, second = _flows(["First", "Second"])
+    chain_a = _create(factory, "A", [{"flow_id": first}, {"flow_id": second}])
+    shared_id = chain_a["steps"][0]["trigger"]["id"]
+    only_a_id = chain_a["steps"][1]["trigger"]["id"]
+    _create(factory, "B", [{"flow_id": first, "trigger_id": shared_id}])
+
+    result = asyncio.run(chains_mod.delete_chain(chain_a["id"]))
+    assert result == {"ok": True, "deleted_triggers": 1}
+
+    assert [t["id"] for t in _triggers_of(factory, first)] == [shared_id]
+    assert [t for t in _triggers_of(factory, second) if t["id"] == only_a_id] == []
+
+
+def test_update_chain_deletes_orphaned_removed_step_trigger(db):
+    factory = db
+    first, second, third = _flows(["First", "Second", "Third"])
+    chain = _create(factory, "Line", [
+        {"flow_id": first},
+        {"flow_id": second, "source_outcome": "succeeded"},
+        {"flow_id": third, "source_outcome": "failed"},
+    ])
+    head_id = chain["steps"][0]["trigger_id"]
+    middle_id = chain["steps"][1]["trigger_id"]
+    tail_id = chain["steps"][2]["trigger_id"]
+
+    rewritten = asyncio.run(chains_mod.update_chain(chain["id"], FlowChainPatchIn(steps=[
+        ChainStepIn(flow_id=first, trigger_id=head_id),
+        ChainStepIn(flow_id=third, trigger_id=tail_id, kind="flow_run",
+                    source_outcome="succeeded"),
+    ])))
+    assert [step["trigger_id"] for step in rewritten["steps"]] == [head_id, tail_id]
+    assert [t for t in _triggers_of(factory, second) if t["id"] == middle_id] == []
+
+
+def test_reorder_chain_steps_without_cycle_error(db):
+    factory = db
+    first, second = _flows(["First", "Second"])
+    chain = _create(factory, "Line", [
+        {"flow_id": first},
+        {"flow_id": second, "source_outcome": "succeeded"},
+    ])
+    t_first = chain["steps"][0]["trigger_id"]
+    t_second = chain["steps"][1]["trigger_id"]
+
+    swapped = asyncio.run(chains_mod.update_chain(chain["id"], FlowChainPatchIn(steps=[
+        ChainStepIn(flow_id=second, trigger_id=t_second, kind="flow_run",
+                    source_outcome="any"),
+        ChainStepIn(flow_id=first, trigger_id=t_first, kind="flow_run",
+                    source_outcome="failed"),
+    ])))
+    assert [step["flow_id"] for step in swapped["steps"]] == [second, first]
+    assert [step["trigger_id"] for step in swapped["steps"]] == [t_second, t_first]
+    assert swapped["steps"][0]["trigger"]["source_flow_id"] is None
+    assert swapped["steps"][1]["trigger"]["source_flow_id"] == second
+    assert swapped["steps"][1]["trigger"]["source_outcome"] == "failed"
+
+
+def test_delete_trigger_clears_reference_on_plan(db):
+    factory = db
+    first, second = _flows(["First", "Second"])
+    chain = _create(factory, "Line", [
+        {"flow_id": first},
+        {"flow_id": second, "source_outcome": "succeeded"},
+    ])
+    tail_id = chain["steps"][1]["trigger_id"]
+
+    result = asyncio.run(triggers_mod.delete_trigger(tail_id))
+    assert result == {"ok": True}
+    assert _triggers_of(factory, second) == []
+
+    # The plan remains intact with trigger_id cleared, and re-saving recreates a trigger cleanly.
+    reloaded = _chain(factory, chain["id"])
+    assert reloaded["steps"][1]["trigger_id"] is None
+    assert reloaded["steps"][1]["trigger"] is None
+
+    resaved = asyncio.run(chains_mod.update_chain(chain["id"], FlowChainPatchIn(steps=[
+        ChainStepIn(flow_id=first, trigger_id=reloaded["steps"][0]["trigger_id"]),
+        ChainStepIn(flow_id=second, trigger_id=None, kind="flow_run",
+                    source_outcome="succeeded"),
+    ])))
+    assert resaved["steps"][1]["trigger_id"] is not None
+    assert resaved["steps"][1]["trigger"]["source_flow_id"] == first
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(triggers_mod.delete_trigger(tail_id))
+    assert exc.value.status_code == 404
 
 
 # --------------------------------------------------------------------------- #

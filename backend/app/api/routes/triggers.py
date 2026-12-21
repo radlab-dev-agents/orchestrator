@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Request
 
 from ...db import session_scope
-from ...models import Flow, Trigger, utcnow
+from ...models import Flow, FlowChain, Trigger, utcnow
 from ...services import triggers as svc
 from ...services.triggers import CronError, parse_cron
 from .common import _log, _rows
@@ -177,6 +177,19 @@ async def delete_trigger(trigger_id: str):
         row = await db.get(Trigger, trigger_id)
         if row is None:
             raise HTTPException(404, "trigger does not exist")
+        # Clear any dangling trigger_id references on plans so they stay valid and
+        # editable after a trigger is deleted from Planned -> Triggers.
+        chains = (await db.execute(sa.select(FlowChain))).scalars().all()
+        for chain in chains:
+            steps = chain.steps or []
+            if any(isinstance(step, dict) and step.get("trigger_id") == trigger_id
+                   for step in steps):
+                chain.steps = [
+                    {**step, "trigger_id": None}
+                    if isinstance(step, dict) and step.get("trigger_id") == trigger_id
+                    else step
+                    for step in steps
+                ]
         await db.delete(row)
         _log(db, "trigger.deleted", "trigger", trigger_id)
     return {"ok": True}
