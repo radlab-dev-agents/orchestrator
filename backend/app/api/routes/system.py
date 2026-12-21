@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
-from ...config import settings
+from ...config import app_version, settings
 from ...db import session_scope
 from ...engines.registry import discover, engine_names, presets
 from ...models import AuditLog
@@ -78,7 +78,7 @@ def _is_writable(path: Path) -> bool:
 async def system_info():
     return {
         "app": "Agent Orchestrator",
-        "version": "0.1.0",
+        "version": app_version(),
         "database": settings.database_url.split("@")[-1],
         "is_sqlite": settings.is_sqlite,
         "data_dir": str(settings.data_dir),
