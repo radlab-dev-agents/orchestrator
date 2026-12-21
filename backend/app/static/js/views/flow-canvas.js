@@ -78,7 +78,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    templates = [], onSaveGroup = null, onRenameGroup = null,
                                    onDeleteGroup = null, flows = [], chains = [],
                                    onNewChain = null, onSaveChain = null,
-                                   onDeleteChain = null, onRenameChain = null }) {
+                                   onDeleteChain = null, onRenameChain = null,
+                                   onRunChain = null }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -113,7 +114,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           </div>`).join('')
           : '<p class="tiny faint">No flows yet — add them in the Flows tab.</p>'}
       </div>
-      <h4>Chains</h4>
+      <h4>Plans</h4>
       <div class="fc-agents" id="fc-chains"></div>` : `
       <h4>Add node</h4>
       <div class="fc-pal-items">
@@ -220,6 +221,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       steps: (chain.steps || []).map((step) => ({
         flow_id: step.flow_id, trigger_id: step.trigger_id || null,
         from_port: step.from_port || null, to_port: step.to_port || null,
+        // Where the step was drawn — the canvas puts the flow back there instead of
+        // laying the line out again on every load (`ensureChainNodes`).
+        position: storedPosition(step.position),
         node_key: null,
         // What the arrow says comes with the step — the server resolved it, so the
         // canvas can show it (and change it) before the next save.
@@ -300,6 +304,22 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return dy >= 0 ? 'bottom' : 'top';
   }
 
+  /**
+   * The sides two nodes face each other with — the arrow of a line passes through them.
+   *
+   * A chain arrow is geometry, not a choice: move the second flow under the first and
+   * the arrow goes top → bottom on its own, exactly like a link drawn by hand in the
+   * flow editor. (`from_port`/`to_port` are stored anyway, so a save keeps the drawing.)
+   */
+  function chainSides(from, to) {
+    const a = pos(from);
+    const b = pos(to);
+    return {
+      from_port: facingSide(from, { x: b.x + NODE_W / 2, y: b.y + NODE_H / 2 }),
+      to_port: facingSide(to, { x: a.x + NODE_W / 2, y: a.y + NODE_H / 2 }),
+    };
+  }
+
   /** A cubic curve that leaves `a` through its side and enters `b` through its own. */
   function pathBetween(a, sideA, b, sideB) {
     const [ax, ay] = SIDE_VEC[sideA] || SIDE_VEC.right;
@@ -361,6 +381,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : defaultSide(false);
       let a = portPoint(from, sideA);
       let b = portPoint(to, sideB);
+      // An arrow of a line (Planned) passes through the sides the two flows face each
+      // other with — a plan redrawn after a drag looks right without being re-routed.
+      const arrow = plannedMode ? chainArrow(index) : null;
+      if (arrow) {
+        const sides = chainSides(from, to);
+        sideA = sides.from_port;
+        sideB = sides.to_port;
+        a = portPoint(from, sideA);
+        b = portPoint(to, sideB);
+      }
       // An endpoint that sits inside a collapsed group attaches to the group's tile —
       // the picture stays readable while the members are hidden.
       const collapsedFrom = hiddenByCollapse(edge.from);
@@ -381,7 +411,6 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       // A link to a note: dashed, no arrowhead (there is no direction), no label
       // (there is no condition — nothing runs on it).
       const link = isLink(edge);
-      const arrow = plannedMode ? chainArrow(index) : null;
       // A chain arrow says what starts its flow — the trigger it carries, or the
       // outcome it waits for; a plain edge says its condition.
       const label = link ? ''
@@ -1239,8 +1268,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const index = graph.chains.findIndex((c) => c.id === id);
     if (index < 0) return;
     const label = name || graph.chains[index].name || '';
-    if (!await confirmAction(`Delete the chain “${label}”? The triggers that started its `
-      + 'flows stay — they are the schedule now. The drawing only goes away.', 'Delete the chain')) {
+    if (!await confirmAction(`Delete the plan “${label}”? The triggers that started its `
+      + 'flows stay — they are the schedule now. The drawing only goes away.', 'Delete the plan')) {
       return;
     }
     graph.chains.splice(index, 1);
@@ -1480,6 +1509,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
    * A saved chain arrives as steps only — a node is dropped for every flow it names
    * (the one the step points at), laid out in a row, so the line can be drawn.
    */
+  /**
+   * A step's saved `{x, y}` — or null when it has none (a line drawn before positions
+   * were stored, or one made by the New plan dialog): such a step is laid out by the
+   * canvas, everything else keeps the place it was left in.
+   */
+  function storedPosition(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const x = Number(raw.x);
+    const y = Number(raw.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x, y };
+  }
+
   function ensureChainNodes() {
     graph.chains.forEach((chain) => {
       const steps = chain.steps || [];
@@ -1498,25 +1540,45 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         step.node_key = node.key;
         return node;
       });
-      // The line as one row, left to right — the way it will run.
-      const bottom = graph.nodes.reduce(
-        (max, node) => Math.max(max, pos(node).y + NODE_H), 0);
+      // Where the flows sit: a saved drawing comes back exactly where it was left (each
+      // step carries its own `position`), and only the steps that never had one — a new
+      // line, a flow dropped in since, a chain made in the New plan dialog — are laid
+      // out here: in a row under everything already drawn, or right beside the step
+      // before them.
       let column = 0;
       nodes.forEach((node, index) => {
         if (!node) return;
+        const stored = storedPosition(steps[index]?.position);
+        if (stored) {
+          node.x = snap(stored.x);
+          node.y = snap(stored.y);
+          return;
+        }
+        const previous = index > 0 ? nodes[index - 1] : null;
+        if (previous && previous !== node) {
+          node.x = snap(pos(previous).x + NODE_W + 80);
+          node.y = snap(pos(previous).y);
+          steps[index].position = { x: node.x, y: node.y };
+          return;
+        }
+        const bottom = graph.nodes.reduce(
+          (max, other) => Math.max(max, pos(other).y + NODE_H), 0);
         node.x = snap(60 + column * (NODE_W + 80));
         node.y = snap(bottom + 60);
         column += 1;
-        if (index > 0) { steps[index].from_port = 'right'; steps[index].to_port = 'left'; }
+        steps[index].position = { x: node.x, y: node.y };
       });
       // The arrows of the line, in step order — the drawing the chain came back with.
+      // The sides an arrow leaves and enters through are geometry, so they follow the
+      // nodes: `openChainArrows` keeps the stored reference in step with the drawing.
       const keys = nodes.map((node) => node?.key);
       chain.edges = [];
       for (let i = 1; i < keys.length; i += 1) {
         if (!keys[i - 1] || !keys[i]) continue;
         chain.edges.push(graph.edges.length);
         graph.edges.push({ from: keys[i - 1], to: keys[i], condition: 'always',
-                           from_port: 'right', to_port: 'left' });
+                           from_port: steps[i]?.from_port || 'right',
+                           to_port: steps[i]?.to_port || 'left' });
       }
     });
   }
@@ -1544,7 +1606,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   async function renameChain(chain) {
-    const name = await promptText({ title: 'Rename the chain', label: 'Chain name',
+    const name = await promptText({ title: 'Rename the plan', label: 'Plan name',
                                     value: chain.name, okLabel: 'Rename' });
     if (!name || name === chain.name) return;
     chain.name = name;
@@ -1568,7 +1630,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     box.querySelectorAll('[data-chain-pick]').forEach((item) => {
       item.onclick = () => {
         const chain = graph.chains.find((c) => String(c.id) === item.dataset.chainPick);
-        if (!chain) { toast('This chain is not on the canvas', 'err'); return; }
+        if (!chain) { toast('This plan is not on the canvas', 'err'); return; }
         select({ type: 'chain', id: chain.id });
         rememberChain(chain);
         // the frame can sit off-screen (a line drawn far from the others) — bring it
@@ -1666,11 +1728,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       ? graph.chains.find((c) => c.id === selected.id) : null;
     openMenu(event.clientX, event.clientY, [
       { header: 'Planned' },
-      { label: 'New chain…', hint: 'a line of flows',
+      { label: 'New plan…', hint: 'a line of flows, one after another',
         onClick: () => newChainPrompt(point) },
       selectedChain
         ? { label: `Rename “${selectedChain.name}”…`, onClick: () => renameChain(selectedChain) }
-        : { label: 'Rename a chain…', disabled: true },
+        : { label: 'Rename a plan…', disabled: true },
       '-',
       { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
       { label: 'Fit to view', onClick: () => fitZoom() },
@@ -1691,16 +1753,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         render();
       } },
       '-',
-      { label: 'Delete the chain (keep its triggers)', danger: true,
+      { label: 'Delete the plan (keep its triggers)', danger: true,
         onClick: () => deleteChain(chain.id, chain.name) },
     ]);
   }
 
-  /** "New chain" — asks the name, then drops the first flow of the line for you. */
+  /** "New plan" — asks the name, then drops the first flow of the line for you. */
   async function newChainPrompt(point) {
     const name = await promptText({
-      title: 'New chain',
-      label: 'Chain name',
+      title: 'New plan',
+      label: 'Plan name',
       value: '',
       placeholder: 'Nightly release',
       hint: 'A line of flows — drag more flows onto the canvas and drop them '
@@ -2069,11 +2131,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const bar = document.createElement('div');
     bar.className = 'fc-bar';
     bar.innerHTML = `
-      <label class="field fc-bar-name"><span class="lbl">Chain name</span>
-        <input type="text" id="fc-bar-name" value="" placeholder="Nightly release"></label>
+      <label class="field fc-bar-name"><span class="lbl">Plan name</span>
+        <input type="text" id="fc-bar-name" value="" placeholder="the plan you selected"></label>
       <span class="fc-dirty" id="fc-bar-dirty"></span>
       <span class="right" style="display:flex;gap:8px">
-        <button class="btn small ghost" id="fc-bar-new">+ New chain</button>
+        <button class="btn small ghost" id="fc-bar-new">+ New plan</button>
         <button class="btn small primary" id="fc-bar-save">Save</button>
       </span>`;
     // The bar sits *inside* the host, above the shell — the shell is a grid with three
@@ -2104,7 +2166,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   /**
-   * The line the bar belongs to, remembered: "New chain" selects nothing yet, and
+   * The line the bar belongs to, remembered: "New plan" selects nothing yet, and
    * the bar must not fall back to an unrelated line while the name is being typed.
    */
   let lastChain = null;
@@ -2115,7 +2177,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   /**
    * The line the bar is about: the selected one, else the only one, else the last one
-   * touched. The last case matters — "New chain" and a flow dropped on an empty spot
+   * touched. The last case matters — "New plan" and a flow dropped on an empty spot
    * select nothing, and a name typed for a line the bar *shows* has to land on that
    * line and not nowhere.
    */
@@ -2151,6 +2213,35 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   /** The save button of the bar — the view wires `onSaveChain` to the API. */
+  /**
+   * The steps of a line as the API stores them: where every node now sits and the sides
+   * its arrows pass through — read back from the canvas, so a line that was dragged or
+   * re-routed is saved the way it looks (and comes back that way).
+   */
+  function chainStepsOut(chain) {
+    const members = chainStepNodes(chain);
+    return (chain.steps || []).map((step, index) => {
+      const node = members[index] || graph.nodes.find((n) => n.flow_id === step.flow_id);
+      const previous = index > 0 ? members[index - 1] : null;
+      const into = previous && node ? chainSides(previous, node) : null;
+      return {
+        ...step,
+        position: node ? { x: Math.round(pos(node).x), y: Math.round(pos(node).y) }
+          : storedPosition(step.position),
+        from_port: into ? into.from_port : (step.from_port || null),
+        to_port: into ? into.to_port : (step.to_port || null),
+      };
+    });
+  }
+
+  function chainsOut() {
+    return graph.chains.map((chain) => ({
+      id: chain.id, name: chain.name, enabled: chain.enabled,
+      edges: [...(chain.edges || [])],
+      steps: chainStepsOut(chain),
+    }));
+  }
+
   function saveChains() {
     barDirty = false;
     const input = host.querySelector('#fc-bar-name');
@@ -2160,11 +2251,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }
     const dirty = host.querySelector('#fc-bar-dirty');
     if (dirty) dirty.textContent = '';
-    return onSaveChain?.(graph.chains.map((chain) => ({
-      id: chain.id, name: chain.name, enabled: chain.enabled,
-      edges: [...(chain.edges || [])],
-      steps: (chain.steps || []).map((step) => ({ ...step })),
-    })));
+    return onSaveChain?.(chainsOut());
   }
 
   /** The flow the point sits on, if any — a drop lands "on" what is under the cursor. */
@@ -2686,9 +2773,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <h4>Nothing selected</h4>
         <p class="tiny faint">Drag a flow from the left column onto the canvas — drop it
         <b>on another flow</b> to connect them with an arrow, or on an empty spot to
-        start a new chain.</p>
+        start a new plan.</p>
         <p class="tiny faint">Click an arrow to set what starts the flow it leads into;
-        click the strip of a chain to rename it or delete the line.</p>` : `
+        click the strip of a plan to rename it or delete the line.</p>` : `
         <h4>Nothing selected</h4>
         <p class="tiny faint">Click a node to edit its properties, or an edge to change
         the transition condition.</p>
@@ -2706,7 +2793,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const chain = graph.chains.find((c) => c.id === selected.id);
       if (!chain) { selected = null; return renderInspector(); }
       const members = chainStepNodes(chain);
-      inspector.innerHTML = `<h4>Chain</h4>
+      inspector.innerHTML = `<h4>Plan</h4>
         ${field('Name', `<input type="text" id="fc-chain-name" value="${esc(chain.name)}">`)}
         <p class="fc-arrow-kind">
           ${members.length} ${members.length === 1 ? 'flow' : 'flows'}
@@ -2734,9 +2821,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             : 'Saved — every arrow points at a real trigger; edit one to change what starts its flow.'}
         </p>
         <div class="fc-insp-actions">
+          ${chain.id.startsWith('new:') ? '' : `
+          <button class="btn small primary" id="fc-chain-run"
+            title="Run the whole line now, flow after flow">▶ Run the plan</button>`}
           <button class="btn small" id="fc-chain-rename">Rename…</button>
           <button class="btn small ghost" id="fc-chain-dup">Duplicate</button>
-          <button class="btn small danger" id="fc-chain-del">Delete the chain</button>
+          <button class="btn small danger" id="fc-chain-del">Delete the plan</button>
         </div>`;
       const nameIn = inspector.querySelector('#fc-chain-name');
       // Typing a name re-renders the frame (and with it the inspector) — keep the
@@ -2756,6 +2846,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           again.setSelectionRange(again.value.length, again.value.length);
         }
       };
+      const runBtn = inspector.querySelector('#fc-chain-run');
+      if (runBtn) runBtn.onclick = () => onRunChain?.(chain, { dirty: barDirty });
       inspector.querySelector('#fc-chain-rename').onclick = () => renameChain(chain);
       inspector.querySelector('#fc-chain-dup').onclick = () => duplicateChain(chain);
       inspector.querySelector('#fc-chain-del').onclick = () => deleteChain(chain.id, chain.name);
@@ -3180,11 +3272,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       render();
     },
     // The lines of flows, as the canvas holds them (the save step sends these).
-    getChains: () => graph.chains.map((chain) => ({
-      id: chain.id, name: chain.name, enabled: chain.enabled,
-      edges: [...(chain.edges || [])],
-      steps: (chain.steps || []).map((step) => ({ ...step })),
-    })),
+    getChains: () => chainsOut(),
     /**
      * The lines the server holds: the canvas redraws itself from them — every step gets
      * a node, every arrow between two steps an edge — and every step keeps the trigger

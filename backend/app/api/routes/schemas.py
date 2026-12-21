@@ -199,6 +199,9 @@ class ChainStepIn(BaseModel):
     # The canvas sides the arrow leaves and enters (geometry only, as on a flow edge).
     from_port: str | None = None
     to_port: str | None = None
+    # Where the step sits on the Planned canvas — `{x, y}`, exactly like a flow node's
+    # `position`. Pure geometry: it never changes what runs, only what comes back.
+    position: dict | None = None
 
 
 class FlowChainIn(BaseModel):
@@ -212,6 +215,17 @@ class FlowChainPatchIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     enabled: bool | None = None
     steps: list[ChainStepIn] | None = None
+
+
+class PlanRunIn(BaseModel):
+    """Start a chain as one run: its flows, top to bottom.
+
+    `inputs` reach every step (and `inputs.upstream` carries the result of the flow
+    before); `isolate` gives the whole line a single git worktree, so the second flow
+    sees what the first one changed and the plan is one branch to merge.
+    """
+    inputs: dict = Field(default_factory=dict)
+    isolate: bool = False
 
 
 class TransferImportIn(BaseModel):

@@ -188,6 +188,7 @@ const OUTCOME_LABEL = { any: 'any finished run', succeeded: 'only when it succee
 /** How a trigger reads in a sentence — the same wording in the list and the run dialog. */
 function describeTrigger(t) {
   if (t.kind === 'flow_run') {
+    if (!t.source_flow_id) return 'when you start it by hand';
     return `when a run of “${t.source_flow_name || 'a deleted flow'}” finishes `
       + `(${OUTCOME_LABEL[t.source_outcome] || 'any finished run'})`;
   }

@@ -20,7 +20,7 @@ from datetime import datetime
 
 import sqlalchemy as sa
 
-from ...models import Flow, FlowChain, FlowRun, Trigger, utcnow
+from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger, utcnow
 from ...services import triggers as svc
 from ...services.triggers import CronError, parse_cron
 from .common import _rows
@@ -84,7 +84,9 @@ def _summary_of(flow_id: str, per_flow: dict[str, list[Trigger]], flow_names: di
     enabled trigger that has something to say."""
     for trigger in per_flow.get(flow_id, []):
         if trigger.kind == "flow_run":
-            source = flow_names.get(trigger.source_flow_id or "", "?")
+            if not trigger.source_flow_id:
+                return "by hand"          # nothing to wait for — a line you start yourself
+            source = flow_names.get(trigger.source_flow_id, "a deleted flow")
             return f"after {source} {trigger.source_outcome or 'any'}"
         if trigger.kind == "cron":
             try:
@@ -136,10 +138,49 @@ async def _chain_steps(db, raw_steps: list, names: dict[str, str] | None = None)
             "missing": flow is None,
             "from_port": step.get("from_port"),
             "to_port": step.get("to_port"),
+            "position": step.get("position"),
             "trigger_id": trigger.id if trigger else None,
             "trigger": _out(trigger, names) if trigger else None,
         })
     return views
+
+
+def _plan_summary(plan: PlanRun, current: str = "") -> dict:
+    """One plan run the way the Planned list shows it — a line, not the whole history."""
+    return {
+        "id": plan.id,
+        "chain_id": plan.chain_id,
+        "chain_name": plan.chain_name,
+        "status": plan.status,
+        "position": plan.position,
+        "total": plan.total,
+        "current": current,            # the flow of the step it is on (or stopped at)
+        "error": plan.error,
+        "isolated": plan.isolated,
+        "started_at": plan.started_at.isoformat() if plan.started_at else None,
+        "finished_at": plan.finished_at.isoformat() if plan.finished_at else None,
+        "created_at": plan.created_at.isoformat() if plan.created_at else None,
+    }
+
+
+async def read_plan_summaries(db, plans: list[PlanRun]) -> list[dict]:
+    """The plans with the name of the flow they are on — one read for the whole list."""
+    if not plans:
+        return []
+    ids = [plan.id for plan in plans]
+    steps = (await db.execute(
+        sa.select(PlanStepRun).where(PlanStepRun.plan_run_id.in_(ids))
+        .order_by(PlanStepRun.plan_run_id, PlanStepRun.position))).scalars().all()
+    by_plan: dict[str, list[PlanStepRun]] = {}
+    for step in steps:
+        by_plan.setdefault(step.plan_run_id, []).append(step)
+    out: list[dict] = []
+    for plan in plans:
+        rows = by_plan.get(plan.id, [])
+        running = next((step for step in rows if step.status == "running"), None)
+        current = (running or (rows[plan.position] if plan.position < len(rows) else None))
+        out.append(_plan_summary(plan, current.flow_name if current else ""))
+    return out
 
 
 def _chain_row(chain: FlowChain, steps: list[dict]) -> dict:
@@ -151,7 +192,8 @@ def _chain_row(chain: FlowChain, steps: list[dict]) -> dict:
 
 
 async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
-                           runs: list[FlowRun], chains: list[FlowChain]) -> dict:
+                           runs: list[FlowRun], chains: list[FlowChain],
+                           plan_runs: list[PlanRun] | None = None) -> dict:
     """The payload of `GET /api/planned-runs` — split out of the route so the drawing
     rules (which flow joins the graph, what an arrow says) can be tested on their own."""
     flow_names = {flow_id: flow.name for flow_id, flow in flows.items()}
@@ -170,11 +212,22 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
     items.sort(key=lambda item: (not item["enabled"], str(item["flow_name"]).lower()))
 
     # --- chains: the drawings, each step with its flow and its trigger ---------------
+    # …and the last plan run of the line, so the list can say "3 of 5, running" instead
+    # of pretending a chain is only a drawing.
+    summaries = await read_plan_summaries(db, list(plan_runs or []))
+    by_chain: dict[str | None, list[dict]] = {}
+    for summary in summaries:
+        by_chain.setdefault(summary["chain_id"], []).append(summary)
     chain_items = []
     for chain in chains:
         steps = await _chain_steps(db, chain.steps or [], flow_names)
+        mine = by_chain.get(chain.id, [])
+        active = next((plan for plan in mine
+                       if plan["status"] in ("pending", "running")), None)
         chain_items.append({"id": chain.id, "name": chain.name, "enabled": chain.enabled,
-                            "steps": steps})
+                            "steps": steps,
+                            "last_plan_run": mine[0] if mine else None,
+                            "active_plan_run": active})
 
     # --- the graph: the flows of the chains plus the flows the triggers touch -------
     # A disabled trigger waits in the list only: it does not add nodes or edges until
@@ -239,6 +292,8 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
                           "finished_at": run.finished_at.isoformat() if run.finished_at else None})
 
     return {"items": items, "chains": chain_items,
+            # the plans that ran — newest first, capped by the route that reads them
+            "plan_runs": summaries,
             # The graph is what the read-only diagram draws: the flow nodes, the arrows
             # between them and the lines to frame — `chains` travels inside it because
             # that is where `flow-diagram.js` looks for the frames.

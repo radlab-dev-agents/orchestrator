@@ -17,7 +17,10 @@ export async function runsView(args, ctx) {
       <thead><tr><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
         <tr data-run="${run.id}" style="cursor:pointer">
-          <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b></td>
+          <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
+            ${run.context?.plan_run_id
+              ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
+              : ''}</td>
           <td>${statusBadge(run.status)}</td>
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
@@ -193,7 +196,9 @@ async function detail(runId, ctx) {
           ${ctxInfo.trigger ? `<span class="chip" title="This run was not started by hand">${
             ctxInfo.trigger.kind === 'flow_run'
               ? `after a run of “${esc(ctxInfo.upstream?.flow_name || 'another flow')}”`
-              : `started by a ${esc(ctxInfo.trigger.kind)} trigger`}</span>` : ''}
+              : ctxInfo.trigger.kind === 'plan'
+                ? `step ${Number(ctxInfo.plan_step?.position ?? 0) + 1} of a plan`
+                : `started by a ${esc(ctxInfo.trigger.kind)} trigger`}</span>` : ''}
           ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
           <div class="right row">
             ${ctxInfo.diff_stat ? `<button class="btn small" id="diff-btn">diff</button>` : ''}
@@ -201,6 +206,9 @@ async function detail(runId, ctx) {
               ? `<button class="btn small" id="merge-run" title="Merge the worktree of this run into the repository">merge into repo</button>` : ''}
             ${ctxInfo.upstream?.flow_run_id
               ? '<button class="btn small ghost" id="upstream-run" title="The run whose finish started this one">↑ upstream run</button>'
+              : ''}
+            ${ctxInfo.plan_run_id
+              ? '<button class="btn small ghost" id="plan-run-btn" title="The plan this run is one step of">↑ plan</button>'
               : ''}
             <button class="btn small ghost" id="reload-btn">refresh</button>
           </div>
@@ -328,6 +336,10 @@ async function detail(runId, ctx) {
     const upstreamBtn = document.getElementById('upstream-run');
     if (upstreamBtn) {
       upstreamBtn.onclick = () => ctx.navigate(`#/runs/${ctxInfo.upstream.flow_run_id}`);
+    }
+    const planBtn = document.getElementById('plan-run-btn');
+    if (planBtn) {
+      planBtn.onclick = () => ctx.navigate(`#/planned/runs/${ctxInfo.plan_run_id}`);
     }
 
     const mergeBtn = document.getElementById('merge-run');

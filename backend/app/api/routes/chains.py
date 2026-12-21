@@ -14,21 +14,49 @@ The routes take no FastAPI dependencies — like the rest of the API they open t
 """
 from __future__ import annotations
 
+import contextlib
+from pathlib import Path
+
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...models import Flow, FlowChain, FlowRun, Trigger, new_id
+from ...flows import plans
+from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger, new_id
+from ...realtime import bus
+from ...services import worktrees
 from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
-from .common import _log
+from .common import _log, _rows
 from .planned import _chain_row, _chain_steps, _planned_payload
-from .schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn
-from .triggers import _check_source
+from .schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn, PlanRunIn
+from .triggers import _check_no_cycle, _check_source
 
 router = APIRouter()
 
 _PORTS = ("top", "right", "bottom", "left")
 _KINDS = ("cron", "webhook", "flow_run")
+# Where a step may sit on the canvas. The clamp is generous (nobody drags a plan a
+# hundred thousand pixels away) but it keeps a hand-written API call from storing
+# something the canvas cannot draw.
+_COORD = 100_000.0
+
+
+def _position(raw) -> dict | None:
+    """`{x, y}` as the canvas sends it, or `None` when it says nothing usable.
+
+    Geometry only — the same contract as a flow node's `position`: a step that comes
+    back where it was drawn, and a step drawn before this existed (or created from the
+    New plan dialog) simply has none, so the canvas lays its line out itself.
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        x = float(raw.get("x"))
+        y = float(raw.get("y"))
+    except (TypeError, ValueError):
+        return None
+    clamp = lambda value: round(max(-_COORD, min(_COORD, value)), 1)   # noqa: E731
+    return {"x": clamp(x), "y": clamp(y)}
 
 
 # --------------------------------------------------------------------------- #
@@ -71,16 +99,19 @@ def _clean_steps(body_steps: list[ChainStepIn]) -> list[ChainStepIn]:
             "name": step.name.strip()[:120],
             "schedule": step.schedule.strip() if step.kind == "cron" else "",
             "source_outcome": outcome,
+            "position": _position(step.position),
         }))
     return cleaned
 
 
 def _steps_of(steps: list[ChainStepIn]) -> list[dict]:
-    """`[{flow_id, trigger_id, from_port, to_port}]` — the references a chain stores and
-    nothing more: the flow of the step, the trigger that starts it and the canvas sides
-    its two arrows pass through (geometry only, exactly like a flow edge)."""
+    """`[{flow_id, trigger_id, from_port, to_port, position}]` — the references a chain
+    stores and nothing more: the flow of the step, the trigger that starts it, the canvas
+    sides its two arrows pass through and where the step sits (geometry only, exactly
+    like the `position` of a flow node)."""
     return [{"flow_id": step.flow_id, "trigger_id": step.trigger_id,
-             "from_port": step.from_port, "to_port": step.to_port} for step in steps]
+             "from_port": step.from_port, "to_port": step.to_port,
+             "position": step.position} for step in steps]
 
 
 async def _flow_names(db) -> dict[str, str]:
@@ -98,6 +129,18 @@ async def _chain_out(db, chain: FlowChain) -> dict:
     keeps its place, so a damaged chain can be repaired instead of vanishing.)
     """
     return _chain_row(chain, await _chain_steps(db, chain.steps or []))
+
+
+def _with_secrets(out: dict, secrets: dict[str, str]) -> dict:
+    """The chain as the canvas reads it, plus the webhook secrets made by this save.
+
+    A secret is shown exactly once — here, in the answer to the request that generated
+    it — because only its hash is stored. `webhook_secrets` is a map `trigger_id → the
+    plaintext`, so the view can say *which* arrow of the line to call with it.
+    """
+    if secrets:
+        out["webhook_secrets"] = secrets
+    return out
 
 
 async def _chains_out(db) -> list[dict]:
@@ -136,11 +179,11 @@ async def create_chain(body: FlowChainIn):
                           enabled=body.enabled)
         db.add(chain)
         await db.flush()
-        await _write_steps(db, chain, steps, await _flow_names(db))
+        _, secrets = await _write_steps(db, chain, steps, await _flow_names(db))
         _log(db, "chain.created", "chain", chain.id,
              {"name": chain.name, "steps": len(steps)})
         await db.flush()
-        return await _chain_out(db, chain)
+        return _with_secrets(await _chain_out(db, chain), secrets)
 
 
 @router.patch("/flow-chains/{chain_id}")
@@ -157,19 +200,30 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
         if body.steps is not None:
             if not body.steps:
                 raise HTTPException(400, "a chain needs at least one flow")
-            await _write_steps(db, chain, _clean_steps(body.steps), await _flow_names(db))
+            _, secrets = await _write_steps(db, chain, _clean_steps(body.steps),
+                                            await _flow_names(db))
+        else:
+            secrets = {}
         _log(db, "chain.updated", "chain", chain_id)
         await db.flush()
-        return await _chain_out(db, chain)
+        return _with_secrets(await _chain_out(db, chain), secrets)
 
 
 @router.delete("/flow-chains/{chain_id}")
 async def delete_chain(chain_id: str):
-    """The drawing goes; the triggers it started stay — they are the schedule now."""
+    """The drawing goes; its triggers stay, and so does the history of what it ran.
+
+    A plan run that already executed the line keeps its row (the steps are a snapshot);
+    only the link to the drawing is cut — spelled out here instead of left to the
+    foreign key's `ON DELETE SET NULL`, because SQLite enforces that only with
+    `PRAGMA foreign_keys=ON` and this must hold on every connection.
+    """
     async with session_scope() as db:
         chain = await db.get(FlowChain, chain_id)
         if chain is None:
             raise HTTPException(404, "chain does not exist")
+        await db.execute(sa.update(PlanRun).where(PlanRun.chain_id == chain_id)
+                         .values(chain_id=None))
         await db.delete(chain)
         _log(db, "chain.deleted", "chain", chain_id)
     return {"ok": True}
@@ -179,7 +233,7 @@ async def delete_chain(chain_id: str):
 #  Writing the steps: every arrow ends in a trigger
 # --------------------------------------------------------------------------- #
 async def _write_steps(db, chain: FlowChain, steps: list[ChainStepIn],
-                       names: dict[str, str]) -> list[dict]:
+                       names: dict[str, str]) -> tuple[list[dict], dict[str, str]]:
     """Resolve every step into a trigger and store the references on the chain.
 
     A step that names a trigger keeps it (it has to start the flow of its step) and
@@ -190,25 +244,31 @@ async def _write_steps(db, chain: FlowChain, steps: list[ChainStepIn],
     """
     resolved: list[ChainStepIn] = []
     source_id: str | None = None
+    # The plaintext of every webhook secret this save generated: it is shown once, in
+    # the answer, and never stored — like a trigger made in the Triggers modal.
+    secrets: dict[str, str] = {}
     for position, step in enumerate(steps):
         if await db.get(Flow, step.flow_id) is None:
             raise HTTPException(404, f"the flow “{names.get(step.flow_id, step.flow_id)}” "
                                      f"does not exist")
+        secret = ""
         if step.trigger_id:
-            trigger_id = await _kept_trigger(db, step, source_id, names)
+            trigger_id, secret = await _kept_trigger(db, step, source_id, names)
         elif position == 0:
-            trigger_id = await _made_trigger(db, chain, step, names, position)
+            trigger_id, secret = await _made_trigger(db, chain, step, names, position)
         else:
-            trigger_id = await _made_trigger(db, chain, step, names, position,
-                                             source_flow_id=source_id)
+            trigger_id, secret = await _made_trigger(db, chain, step, names, position,
+                                                     source_flow_id=source_id)
         resolved.append(step.model_copy(update={"trigger_id": trigger_id}))
+        if secret:
+            secrets[trigger_id] = secret
         source_id = step.flow_id
     chain.steps = _steps_of(resolved)
-    return chain.steps
+    return chain.steps, secrets
 
 
 async def _kept_trigger(db, step: ChainStepIn, source_flow_id: str | None,
-                        names: dict[str, str]) -> str:
+                        names: dict[str, str]) -> tuple[str, str]:
     """The trigger the step names — it has to exist and start the flow of its step.
 
     The arrow of the canvas *is* that trigger, so what the step says about it lands on
@@ -229,28 +289,32 @@ async def _kept_trigger(db, step: ChainStepIn, source_flow_id: str | None,
             409, f"the trigger “{trigger.name or trigger.id[:8]}” starts a different flow — "
                  f"the step and the trigger disagree")
     if step.kind is None:
-        return trigger.id
+        return trigger.id, ""
 
     was = _suggested_name(names, step.flow_id, trigger.kind, trigger.source_flow_id)
     kind = step.kind                      # checked against `_KINDS` in `_clean_steps`
     outcome = (step.source_outcome or "any") if kind == "flow_run" else "any"
+    # A `flow_run` watches the flow before it — checked the way the Triggers modal
+    # checks it (never itself, a known outcome, no loop closed with the arrows already
+    # drawn elsewhere). A cron and a webhook watch nothing.
+    watched = (_check_source(step.flow_id, source_flow_id, outcome)
+               if kind == "flow_run" and source_flow_id else None)
+    await _check_no_cycle(db, step.flow_id, watched, ignore_trigger_id=trigger.id)
     trigger.kind = kind
     trigger.schedule = step.schedule if kind == "cron" else ""
     trigger.source_outcome = outcome
-    # A `flow_run` watches the flow before it — checked the way the Triggers modal
-    # checks it (never itself, a known outcome). A cron and a webhook watch nothing.
-    trigger.source_flow_id = (_check_source(step.flow_id, source_flow_id, outcome)
-                              if kind == "flow_run" and source_flow_id else None)
+    trigger.source_flow_id = watched
+    secret = ""
     if kind == "webhook" and not trigger.secret_hash:
-        _secret, trigger.secret_hash, trigger.secret_hint = new_secret()
+        secret, trigger.secret_hash, trigger.secret_hint = new_secret()
     # A name the chain wrote for itself follows the arrow; a name of its own stays.
     if trigger.name == was:
         trigger.name = _suggested_name(names, step.flow_id, kind, trigger.source_flow_id)
-    return trigger.id
+    return trigger.id, secret
 
 
 async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str, str],
-                        position: int, source_flow_id: str | None = None) -> str:
+                        position: int, source_flow_id: str | None = None) -> tuple[str, str]:
     """A trigger the chain creates for its step.
 
     A step starts on the kind it names: a cron, a webhook, or nothing at all — a flow
@@ -265,9 +329,11 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     # nothing, whatever the line before it.
     watched = (_check_source(step.flow_id, source_flow_id, step.source_outcome or "any")
                if kind == "flow_run" and source_flow_id else None)
+    await _check_no_cycle(db, step.flow_id, watched)
     secret_hash, secret_hint = "", ""
+    secret = ""
     if kind == "webhook":
-        _secret, secret_hash, secret_hint = new_secret()
+        secret, secret_hash, secret_hint = new_secret()
     name = step.name or _suggested_name(names, step.flow_id, kind, watched)
     trigger = Trigger(
         id=new_id(), flow_id=step.flow_id, kind=kind, name=name,
@@ -281,7 +347,7 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     await db.flush()
     _log(db, "trigger.created", "trigger", trigger.id,
          {"kind": kind, "flow": step.flow_id, "chain": chain.id, "position": position})
-    return trigger.id
+    return trigger.id, secret
 
 
 def _suggested_name(names: dict[str, str], flow_id: str, kind: str,
@@ -317,14 +383,165 @@ async def list_planned_runs():
         runs = (await db.execute(sa.select(FlowRun))).scalars().all()
         chains = (await db.execute(
             sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
-        return await _planned_payload(db, flows, triggers, runs, chains)
+        plan_runs = (await db.execute(
+            sa.select(PlanRun).order_by(PlanRun.created_at.desc()).limit(40))).scalars().all()
+        return await _planned_payload(db, flows, triggers, runs, chains, list(plan_runs))
+
+
+# --------------------------------------------------------------------------- #
+#  Plan runs: the drawing, executed top to bottom as one unit
+# --------------------------------------------------------------------------- #
+async def _plan_out(db, plan: PlanRun) -> dict:
+    """A plan run with its steps resolved — what the Planned view draws.
+
+    The step rows are a snapshot: a flow deleted after the plan started keeps its place
+    (`missing`), exactly like a step of a chain whose flow is gone.
+    """
+    steps = (await db.execute(
+        sa.select(PlanStepRun).where(PlanStepRun.plan_run_id == plan.id)
+        .order_by(PlanStepRun.position))).scalars().all()
+    known = {flow_id for (flow_id,) in (await db.execute(sa.select(Flow.id))).all()}
+    ctx = plan.context or {}
+    return {
+        **_rows(plan, ("id", "chain_id", "chain_name", "status", "error", "inputs",
+                       "position", "total", "isolated", "started_at", "finished_at",
+                       "created_at", "updated_at")),
+        "steps": [{
+            **_rows(step, ("position", "flow_id", "flow_name", "status", "condition",
+                           "flow_run_id", "error", "started_at", "finished_at")),
+            "missing": step.flow_id not in known,
+            "trigger_id": step.trigger_id,
+        } for step in steps],
+        "worktree": {key: ctx.get(key) for key in ("worktree_path", "worktree_branch",
+                                                   "base_root", "worktree_error")
+                     if ctx.get(key)},
+    }
+
+
+@router.post("/flow-chains/{chain_id}/run")
+async def run_chain(chain_id: str, body: PlanRunIn | None = None):
+    """Run the chain now: flow → flow → …, one after another, as a single unit.
+
+    This is the *manual* half of Planned (the triggers are the scheduled half). The
+    chain is snapshotted into step rows and an executor walks them — see
+    `flows/plans.py` for the rules. A chain already in flight is not started twice:
+    two runs of the same line would fight over the same worktree and the same files.
+    """
+    payload = body or PlanRunIn()
+    async with session_scope() as db:
+        chain = await db.get(FlowChain, chain_id)
+        if chain is None:
+            raise HTTPException(404, "chain does not exist")
+        if not chain.steps:
+            raise HTTPException(400, "this chain has no flows to run")
+        active = (await db.execute(sa.select(PlanRun).where(
+            PlanRun.chain_id == chain_id,
+            PlanRun.status.in_(("pending", "running"))))).scalars().first()
+        if active is not None:
+            raise HTTPException(
+                409, f"this chain is already running ({active.id[:8]}) — wait for it or "
+                     f"cancel it in Planned")
+        plan = await plans.create_plan_run(db, chain, inputs=payload.inputs,
+                                           isolate=payload.isolate, source="ui")
+        _log(db, "plan.started", "plan_run", plan.id,
+             {"chain": chain.id, "steps": plan.total, "isolated": plan.isolated})
+        plan_id, total, name = plan.id, plan.total, chain.name
+    plans.supervisor.launch(plan_id)
+    with contextlib.suppress(Exception):
+        await bus.publish("global", {"kind": "plan.started", "plan_run_id": plan_id,
+                                     "chain_id": chain_id})
+    return {"ok": True, "plan_run_id": plan_id, "chain": name, "steps": total}
+
+
+@router.get("/plan-runs")
+async def list_plan_runs(chain_id: str | None = None, limit: int = 40):
+    """The plans that ran — newest first, optionally only one chain's."""
+    limit = max(1, min(int(limit or 40), 200))
+    async with session_scope() as db:
+        query = sa.select(PlanRun).order_by(PlanRun.created_at.desc()).limit(limit)
+        if chain_id:
+            query = query.where(PlanRun.chain_id == chain_id)
+        rows = (await db.execute(query)).scalars().all()
+        return [await _plan_out(db, row) for row in rows]
+
+
+@router.get("/plan-runs/{plan_run_id}")
+async def get_plan_run(plan_run_id: str):
+    async with session_scope() as db:
+        plan = await db.get(PlanRun, plan_run_id)
+        if plan is None:
+            raise HTTPException(404, "plan run does not exist")
+        return await _plan_out(db, plan)
+
+
+@router.post("/plan-runs/{plan_run_id}/cancel")
+async def cancel_plan_run(plan_run_id: str):
+    """Stops the line: the flow in flight is cancelled, the rest never starts."""
+    try:
+        result = await plans.cancel_plan_run(plan_run_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    async with session_scope() as db:
+        _log(db, "plan.cancelled", "plan_run", plan_run_id)
+    return result
+
+
+@router.get("/plan-runs/{plan_run_id}/diff")
+async def plan_run_diff(plan_run_id: str):
+    """The whole plan's diff — one worktree, so one patch for all of its flows."""
+    async with session_scope() as db:
+        plan = await db.get(PlanRun, plan_run_id)
+        if plan is None:
+            raise HTTPException(404, "plan run does not exist")
+        ctx = plan.context or {}
+        path, branch, base = (ctx.get("worktree_path"), ctx.get("worktree_branch"),
+                              ctx.get("base_root"))
+    if not path or not Path(path).is_dir():
+        return {"stat": "", "patch": "", "worktree": None, "branch": branch}
+    stat = await worktrees.diff_stat(path)
+    patch = await worktrees.diff_patch(path)
+    return {"stat": stat, "patch": patch, "worktree": path, "branch": branch,
+            "repo": base}
+
+
+@router.post("/plan-runs/{plan_run_id}/merge")
+async def merge_plan_run(plan_run_id: str):
+    """Merges the plan's branch into the repository — once, for the whole line."""
+    async with session_scope() as db:
+        plan = await db.get(PlanRun, plan_run_id)
+        if plan is None:
+            raise HTTPException(404, "plan run does not exist")
+        ctx = plan.context or {}
+        path, branch, base = (ctx.get("worktree_path"), ctx.get("worktree_branch"),
+                              ctx.get("base_root"))
+    if not branch or branch == "(detached)" or not base:
+        raise HTTPException(400, "this plan has no worktree to merge")
+    message = f"Orchestrator: plan “{plan.chain_name or plan_run_id[:8]}”"
+    committed = None
+    if path and Path(path).is_dir():
+        committed = await worktrees.commit_all(path, message)
+    try:
+        output = await worktrees.merge_branch(base, branch, message)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        _log(db, "plan.merged", "plan_run", plan_run_id,
+             {"branch": branch, "commit": committed})
+    return {"ok": True, "branch": branch, "repo": base, "commit": committed,
+            "output": output[:2000]}
 
 
 __all__ = [
+    "cancel_plan_run",
     "create_chain",
     "delete_chain",
     "get_chain",
+    "get_plan_run",
     "list_chains",
     "list_planned_runs",
+    "list_plan_runs",
+    "merge_plan_run",
+    "plan_run_diff",
+    "run_chain",
     "update_chain",
 ]

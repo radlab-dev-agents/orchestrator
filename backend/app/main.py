@@ -20,6 +20,7 @@ from .api import routes, ws
 from .config import settings
 from .db import dispose_db, init_db
 from .flows.engine import supervisor
+from .flows.plans import supervisor as plan_supervisor
 from .runner import runner
 from .services.triggers import scheduler_loop
 
@@ -84,6 +85,7 @@ async def lifespan(app: FastAPI):
         log.warning("automatic migration failed: %s (run ./migrate.sh)", exc)
     await runner.start()
     await supervisor.start()
+    await plan_supervisor.start()      # plans that were mid-flight when we stopped
     log.info("application ready: http://%s:%s", settings.host, settings.port)
     try:
         yield
@@ -92,6 +94,7 @@ async def lifespan(app: FastAPI):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        await plan_supervisor.stop()       # stop waiting for flows before they stop
         await supervisor.stop()
         await runner.stop()
         await dispose_db()
