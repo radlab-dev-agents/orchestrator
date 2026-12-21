@@ -1,4 +1,10 @@
-"""Chat sessions and turns (the queue feeds the runner)."""
+"""Chat sessions and turns (the queue feeds the runner).
+
+A session belongs to a project (`project_id`) or is a global chat without one —
+the browser's project context decides which one a new session becomes (the UI
+always sends `project_id` explicitly; API clients may omit it and inherit the
+agent's legacy project, or send null for a chat without a project).
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -23,29 +29,50 @@ router = APIRouter()
 # --------------------------------------------------------------------------- #
 @router.get("/sessions")
 async def list_sessions(agent_id: str | None = None, limit: int = 100,
-                        origin: str = "chat"):
+                        origin: str = "chat", project_id: str | None = None):
+    """`project_id` — a project id, or the literal `global` for chats without a
+    project; absent = every session (the old behaviour)."""
     async with session_scope() as db:
         stmt = sa.select(ChatSession).order_by(ChatSession.updated_at.desc()).limit(limit)
         if origin and origin != "all":
             stmt = stmt.where(ChatSession.origin == origin)
         if agent_id:
             stmt = stmt.where(ChatSession.agent_id == agent_id)
+        if project_id == "global":
+            stmt = stmt.where(ChatSession.project_id.is_(None))
+        elif project_id:
+            stmt = stmt.where(ChatSession.project_id == project_id)
         rows = (await db.execute(stmt)).scalars().all()
         return [_rows(s) for s in rows]
 
 
 @router.post("/sessions")
 async def create_session(body: SessionIn):
+    """Create a session. The project comes from the body when the key is present
+    (an explicit null = a global chat); when the key is omitted the agent's
+    legacy project is inherited. In a project the working directory defaults to
+    the project's default cwd.
+    """
     async with session_scope() as db:
         agent = await db.get(Agent, body.agent_id)
         if not agent:
             raise HTTPException(404, "agent does not exist")
+        if "project_id" in body.model_fields_set:
+            project_id = body.project_id
+        else:
+            project_id = agent.project_id        # legacy clients inherit the agent's project
+        project = await db.get(Project, project_id) if project_id else None
+        if project_id and project is None:
+            raise HTTPException(422, "the project does not exist")
         isolate = agent.isolate_worktree if body.isolate_worktree is None else body.isolate_worktree
-        session = ChatSession(agent_id=agent.id, project_id=agent.project_id,
-                              title=body.title, isolate_worktree=isolate,
-                              working_dir=body.working_dir or agent.working_dir or "")
+        default_dir = (project.default_cwd or project.root_path) if project else ""
+        session = ChatSession(
+            agent_id=agent.id, project_id=project.id if project else None,
+            title=body.title, isolate_worktree=isolate,
+            working_dir=body.working_dir or default_dir or agent.working_dir or "")
         db.add(session)
-        _log(db, "session.created", "session", session.id, {"agent": agent.name})
+        _log(db, "session.created", "session", session.id,
+             {"agent": agent.name, "project": project.name if project else None})
         await db.flush()
         return _rows(session)
 

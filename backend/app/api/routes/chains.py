@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
 from ...flows import plans
-from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger, new_id
+from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
 from ...services import worktrees
 from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
@@ -32,6 +32,17 @@ from .schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn, PlanRunIn
 from .triggers import _check_no_cycle, _check_source
 
 router = APIRouter()
+
+
+async def _require_project(db, body_project: str | None) -> str:
+    """A plan (chain) is drawn inside a project — same rule as a flow."""
+    project_id = (body_project or "").strip()
+    if not project_id:
+        raise HTTPException(422, "plans require a project — create the plan "
+                                 "inside a project (project_id)")
+    if await db.get(Project, project_id) is None:
+        raise HTTPException(422, "the project does not exist")
+    return project_id
 
 _PORTS = ("top", "right", "bottom", "left")
 _KINDS = ("cron", "webhook", "flow_run")
@@ -143,8 +154,11 @@ def _with_secrets(out: dict, secrets: dict[str, str]) -> dict:
     return out
 
 
-async def _chains_out(db) -> list[dict]:
-    rows = (await db.execute(sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
+async def _chains_out(db, project_id: str | None = None) -> list[dict]:
+    stmt = sa.select(FlowChain).order_by(FlowChain.created_at)
+    if project_id:
+        stmt = stmt.where(FlowChain.project_id == project_id)
+    rows = (await db.execute(stmt)).scalars().all()
     out: list[dict] = []
     for row in rows:
         out.append(_chain_row(row, await _chain_steps(db, row.steps or [])))
@@ -155,9 +169,10 @@ async def _chains_out(db) -> list[dict]:
 #  The endpoints
 # --------------------------------------------------------------------------- #
 @router.get("/flow-chains")
-async def list_chains():
+async def list_chains(project_id: str | None = None):
+    """Every plan (the cross-project index) or the plans of one project."""
     async with session_scope() as db:
-        return await _chains_out(db)
+        return await _chains_out(db, project_id)
 
 
 @router.get("/flow-chains/{chain_id}")
@@ -175,13 +190,33 @@ async def create_chain(body: FlowChainIn):
     if not steps:
         raise HTTPException(400, "a chain needs at least one flow")
     async with session_scope() as db:
+        # The flows are checked first — a step pointing at a deleted flow is a
+        # 404 no matter what the project says (the old behaviour, kept).
+        names = await _flow_names(db)
+        missing = next((step for step in steps if step.flow_id not in names), None)
+        if missing is not None:
+            raise HTTPException(404, f"the flow “{names.get(missing.flow_id, missing.flow_id)}” "
+                                     f"does not exist")
+        # The project: what the body says, else the project of the line's flows —
+        # a plan always lives inside a project either way.
+        project_id = (body.project_id or "").strip() or None
+        if project_id:
+            if await db.get(Project, project_id) is None:
+                raise HTTPException(422, "the project does not exist")
+        else:
+            head = await db.get(Flow, steps[0].flow_id)
+            project_id = head.project_id if head else None
+            if not project_id:
+                raise HTTPException(422, "plans require a project — the flows of this "
+                                         "line have no project (project_id)")
         chain = FlowChain(id=new_id(), name=body.name.strip()[:160] or "Chain",
-                          description=body.description, enabled=body.enabled)
+                          description=body.description, enabled=body.enabled,
+                          project_id=project_id)
         db.add(chain)
         await db.flush()
         _, secrets = await _write_steps(db, chain, steps, await _flow_names(db))
         _log(db, "chain.created", "chain", chain.id,
-             {"name": chain.name, "steps": len(steps)})
+             {"name": chain.name, "steps": len(steps), "project": project_id})
         await db.flush()
         return _with_secrets(await _chain_out(db, chain), secrets)
 
@@ -419,7 +454,7 @@ def _suggested_name(names: dict[str, str], flow_id: str, kind: str,
 #  The whole schedule for the Planned view
 # --------------------------------------------------------------------------- #
 @router.get("/planned-runs")
-async def list_planned_runs():
+async def list_planned_runs(project_id: str | None = None):
     """Everything **Planned** draws, in one read: every trigger (the list), the chains
     (the lines drawn over them) and the flows that take part in either (the graph).
 
@@ -427,16 +462,27 @@ async def list_planned_runs():
     nodes are the flows of the chains plus every flow a trigger touches, the edges the
     arrows of the chains (each labelled with the trigger that starts the target) and
     the `flow_run` triggers no chain names.
+
+    `project_id` narrows the whole payload to one project (the project context in
+    the browser); without it the view gets the cross-project index.
     """
     async with session_scope() as db:
         flows = {flow.id: flow
                  for flow in (await db.execute(sa.select(Flow))).scalars().all()}
-        triggers = (await db.execute(sa.select(Trigger))).scalars().all()
-        runs = (await db.execute(sa.select(FlowRun))).scalars().all()
-        chains = (await db.execute(
-            sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
-        plan_runs = (await db.execute(
-            sa.select(PlanRun).order_by(PlanRun.created_at.desc()).limit(40))).scalars().all()
+        triggers = list((await db.execute(sa.select(Trigger))).scalars().all())
+        runs = list((await db.execute(sa.select(FlowRun))).scalars().all())
+        chains = list((await db.execute(
+            sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all())
+        plan_runs = list((await db.execute(
+            sa.select(PlanRun).order_by(PlanRun.created_at.desc()).limit(40))).scalars().all())
+        if project_id:
+            flows = {fid: flow for fid, flow in flows.items()
+                     if flow.project_id == project_id}
+            triggers = [t for t in triggers if t.flow_id in flows]
+            runs = [r for r in runs if r.flow_id in flows]
+            chain_ids = {c.id for c in chains if c.project_id == project_id}
+            chains = [c for c in chains if c.id in chain_ids]
+            plan_runs = [p for p in plan_runs if p.chain_id in chain_ids]
         return await _planned_payload(db, flows, triggers, runs, chains, list(plan_runs))
 
 
