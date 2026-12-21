@@ -8,7 +8,26 @@ import { setProjectId, currentProjectId } from '../context.js';
  * (sessions, flows, plans and runs live inside it). Creating a project also
  * switches the context, so the next thing you make already belongs to it.
  */
+let pollTimer = null;
+
+function stopPoll() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function runStatusChip(counts = {}) {
+  const activeRuns = Number(counts.active_runs || 0);
+  if (activeRuns > 0) {
+    const label = activeRuns > 1 ? `running (${activeRuns})` : 'running';
+    return `<span class="chip running" title="${activeRuns} active run${activeRuns === 1 ? '' : 's'} in this project">${icon('runs', 11)}<span class="chip-lbl">${label}</span></span>`;
+  }
+  return `<span class="chip idle" title="No active runs in this project">${icon('clock', 11)}<span class="chip-lbl">not running</span></span>`;
+}
+
 export async function projectsView(args, ctx) {
+  stopPoll();
   const projectId = args[0];
   if (projectId) return projectDetail(projectId, ctx);
 
@@ -35,6 +54,7 @@ export async function projectsView(args, ctx) {
           <div class="proj-row-title">
             <b>${esc(p.name)}</b>
             ${isActive ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}
+            ${runStatusChip(counts)}
             ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
             ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
           </div>
@@ -99,6 +119,14 @@ export async function projectsView(args, ctx) {
     };
   });
   document.getElementById('new-project').onclick = () => projectFormModal(null, ctx);
+
+  if (projects.some((p) => (p.counts?.active_runs || 0) > 0)) {
+    pollTimer = setInterval(() => {
+      if (ctx.stale) { stopPoll(); return; }
+      if (document.querySelector('#modal-root .overlay')) return;
+      projectsView([], ctx);
+    }, 5000);
+  }
 }
 
 // --------------------------------------------------------------------------- //
@@ -136,6 +164,7 @@ async function projectDetail(projectId, ctx) {
         ${project.description ? `<div class="muted tiny" style="margin-top:2px">${esc(project.description)}</div>` : ''}
         <div class="row wrap card-tags" style="margin-top:8px">
           <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
+          ${runStatusChip(counts)}
           ${project.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
           ${project.exists ? '' : '<span class="chip warn">path missing</span>'}
           ${project.default_cwd ? `<span class="chip">cwd: ${esc(project.default_cwd)}</span>` : ''}

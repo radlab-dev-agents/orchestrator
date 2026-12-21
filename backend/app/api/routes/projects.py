@@ -39,11 +39,16 @@ async def _counts(project_id: str) -> dict:
                                   .where(FlowChain.project_id == project_id))).scalar() or 0
         runs = (await db.execute(sa.select(sa.func.count()).select_from(FlowRun)
                                  .where(FlowRun.project_id == project_id))).scalar() or 0
+        active_runs = (await db.execute(
+            sa.select(sa.func.count()).select_from(FlowRun)
+            .where(FlowRun.project_id == project_id,
+                   FlowRun.status.in_(("pending", "running", "waiting"))))).scalar() or 0
         agents = (await db.execute(sa.select(sa.func.count()).select_from(Agent)
                                    .where(Agent.project_id == project_id,
                                           Agent.is_archived.is_(False)))).scalar() or 0
         return {"sessions": sessions, "chats": chats, "flow_sessions": flow_sessions,
-                "flows": flows, "plans": plans, "runs": runs, "agents": agents}
+                "flows": flows, "plans": plans, "runs": runs,
+                "active_runs": active_runs, "agents": agents}
 
 
 async def _enrich(item: dict) -> dict:

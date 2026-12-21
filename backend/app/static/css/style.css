@@ -1253,6 +1253,18 @@ details.tool .tools-body {
 /* ---------- scope chips (project vs global) ---------- */
 .chip.proj { border: 1px solid rgba(37, 99, 235, .35); background: var(--accent-soft); color: var(--accent-text); }
 .chip.glob { border: 1px solid var(--border); background: var(--bg-hover); color: var(--text-dim); }
+.chip.running {
+  border: 1px solid color-mix(in srgb, var(--green) 42%, transparent);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+  color: var(--green);
+  font-weight: 500;
+}
+.chip.running .svg-ico { animation: fdPulse 1.4s ease-in-out infinite; }
+.chip.idle {
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-faint);
+}
 
 /* ---------- projects view ---------- */
 .proj-list {
