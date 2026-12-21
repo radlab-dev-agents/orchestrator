@@ -667,6 +667,32 @@ def test_delete_trigger_clears_reference_on_plan(db):
     assert exc.value.status_code == 404
 
 
+def test_plan_description_create_update_and_planned_payload(db):
+    factory = db
+    first, second = _flows(["First", "Second"])
+    chain = asyncio.run(chains_mod.create_chain(FlowChainIn(
+        name="Release",
+        description="Nightly build and deploy",
+        steps=[ChainStepIn(flow_id=first), ChainStepIn(flow_id=second)],
+    )))
+    assert chain["description"] == "Nightly build and deploy"
+    assert _chain(factory, chain["id"])["description"] == "Nightly build and deploy"
+    assert _planned_of(factory)["chains"][0]["description"] == "Nightly build and deploy"
+
+    # A rename without description leaves it intact.
+    renamed = asyncio.run(chains_mod.update_chain(
+        chain["id"], FlowChainPatchIn(name="Release v2")))
+    assert renamed["description"] == "Nightly build and deploy"
+
+    # Updating (and clearing) description persists.
+    updated = asyncio.run(chains_mod.update_chain(
+        chain["id"], FlowChainPatchIn(description="Updated note")))
+    assert updated["description"] == "Updated note"
+    cleared = asyncio.run(chains_mod.update_chain(
+        chain["id"], FlowChainPatchIn(description="")))
+    assert cleared["description"] == ""
+
+
 # --------------------------------------------------------------------------- #
 #  The graph the Planned view draws
 # --------------------------------------------------------------------------- #

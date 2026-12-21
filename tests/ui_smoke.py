@@ -368,10 +368,10 @@ def main() -> int:
 
         # --- 6b. Planned: drawing a chain of flows -------------------------
         page.goto(BASE + "/#/planned", wait_until="domcontentloaded")
-        page.wait_for_selector("#btn-draw", timeout=15000)
+        page.wait_for_selector("#btn-new-plan", timeout=15000)
         page.wait_for_timeout(700)                    # the list loads asynchronously
         assert page.locator(".chain-row, [data-trigger]").count() > 0, "the Planned list is empty"
-        page.click("#btn-draw")
+        page.goto(BASE + "/#/planned/chains", wait_until="domcontentloaded")
         page.wait_for_selector(".fc-agent[data-flow]", timeout=15000)
         assert page.locator(".fc-node.is-flow").count() >= 1, "the canvas drew no flow"
         page.screenshot(path=str(SCREENS / "19-planned-canvas.png"))

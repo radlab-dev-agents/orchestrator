@@ -176,7 +176,7 @@ async def create_chain(body: FlowChainIn):
         raise HTTPException(400, "a chain needs at least one flow")
     async with session_scope() as db:
         chain = FlowChain(id=new_id(), name=body.name.strip()[:160] or "Chain",
-                          enabled=body.enabled)
+                          description=body.description, enabled=body.enabled)
         db.add(chain)
         await db.flush()
         _, secrets = await _write_steps(db, chain, steps, await _flow_names(db))
@@ -231,6 +231,8 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
             raise HTTPException(404, "chain does not exist")
         if body.name:
             chain.name = body.name.strip()[:160] or chain.name
+        if body.description is not None:
+            chain.description = body.description
         if body.enabled is not None:
             chain.enabled = body.enabled
         if body.steps is not None:

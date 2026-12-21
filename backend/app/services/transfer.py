@@ -192,7 +192,7 @@ async def _export_triggers(db: AsyncSession) -> list[dict]:
 
 async def _export_flow_chains(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "steps", "enabled") for item in rows]
+    return [_rows(item, "id", "name", "description", "steps", "enabled") for item in rows]
 
 
 def _rows(obj, *fields: str) -> dict:
@@ -635,7 +635,8 @@ async def _import_flow_chains(db, item, on_match, id_map):
                       "position": step.get("position")})
     if not steps:
         raise TransferError("a chain needs at least one flow")
-    data = {"name": name, "steps": steps, "enabled": bool(item.get("enabled", True))}
+    data = {"name": name, "description": _text(item, "description"),
+            "steps": steps, "enabled": bool(item.get("enabled", True))}
     row = await _find(db, FlowChain, item)
     if row is not None:
         if on_match == "skip":

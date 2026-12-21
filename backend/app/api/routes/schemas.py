@@ -207,12 +207,14 @@ class ChainStepIn(BaseModel):
 class FlowChainIn(BaseModel):
     """A chain as the Planned canvas sends it: the flows in order, each with its trigger."""
     name: str = Field(min_length=1, max_length=160)
+    description: str = ""
     steps: list[ChainStepIn] = Field(min_length=1, max_length=50)
     enabled: bool = True
 
 
 class FlowChainPatchIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
     enabled: bool | None = None
     steps: list[ChainStepIn] | None = None
 

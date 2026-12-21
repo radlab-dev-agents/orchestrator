@@ -95,8 +95,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   // Stored chains removed or merged away on the canvas — deleted on the server only
   // after surviving chains are saved, so any moved triggers stay alive.
   const removedChainIds = new Set();
-  // A plan name typed before the first flow is dropped onto an empty canvas.
+  // A plan name / description typed before the first flow is dropped onto an empty canvas.
   let pendingChainName = '';
+  let pendingChainDescription = '';
   // Selection is a set of nodes plus a set of edges (Ctrl+click, Shift+drag marquee);
   // `selected` stays the single item the inspector talks about — the last one touched.
   let selected = null;          // {type: 'node'|'edge'|'chain', key|index|id}
@@ -225,7 +226,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     chainList = list || [];
     removedChainIds.clear();
     graph.chains = chainList.map((chain) => ({
-      id: chain.id, name: chain.name, enabled: chain.enabled !== false,
+      id: chain.id, name: chain.name, description: chain.description || '',
+      enabled: chain.enabled !== false,
       steps: (chain.steps || []).map((step) => ({
         flow_id: step.flow_id, trigger_id: step.trigger_id || null,
         from_port: step.from_port || null, to_port: step.to_port || null,
@@ -243,7 +245,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     graph.edges = [];
     graph.groups = [];
     lastChain = graph.chains.length === 1 ? graph.chains[0] : null;
-    if (graph.chains.length) pendingChainName = '';
+    if (graph.chains.length) {
+      pendingChainName = '';
+      pendingChainDescription = '';
+    }
     clearSelection();
     ensureChainNodes();
     renderChainList();
@@ -724,6 +729,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       targetChain = {
         id: `new:${slug(pendingChainName || fromNode.label || 'plan', 'plan')}_${Date.now()}`,
         name: pendingChainName.trim() || suggestChainName([fromNode, toNode]),
+        description: pendingChainDescription,
         steps: [
           makeStep(fromNode),
           makeStep(toNode, { kind: 'flow_run', source_outcome: 'any' }, fromSide, targetSide),
@@ -732,6 +738,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         edges: [],
       };
       pendingChainName = '';
+      pendingChainDescription = '';
       graph.chains.push(targetChain);
     } else if (chainA && !chainB) {
       if (chainA.steps.some((step) => step.flow_id === toNode.flow_id)) {
@@ -1567,6 +1574,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const fresh = {
       id: `new:${slug(chain.name || 'chain', 'chain')}_${Date.now()}`,
       name: `${chain.name} (copy)`,
+      description: chain.description || '',
       steps,
       enabled: chain.enabled,
       edges: [],
@@ -1602,10 +1610,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const chain = {
       id: `new:${slug(name || nodes[0].label || 'chain', 'chain')}_${Date.now()}`,
       name: String(name || '').trim() || suggestChainName(nodes),
+      description: pendingChainDescription,
       steps: nodes.map((node) => makeStep(node)),
       enabled: true,
       edges: [],
     };
+    pendingChainDescription = '';
     graph.chains.push(chain);
     rememberChain(chain);
     rebuildChainEdges();
@@ -1626,11 +1636,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       chain = {
         id: `new:${slug(pendingChainName || fromNode.label || 'chain', 'chain')}_${Date.now()}`,
         name: pendingChainName.trim() || suggestChainName([fromNode, toNode]),
+        description: pendingChainDescription,
         steps: [makeStep(fromNode), makeStep(toNode, { kind: 'flow_run', source_outcome: 'any' })],
         enabled: true,
         edges: [],
       };
       pendingChainName = '';
+      pendingChainDescription = '';
       graph.chains.push(chain);
     } else {
       const idx = chain.steps.findIndex((step) => step.node_key === fromNode.key);
@@ -2339,8 +2351,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const bar = document.createElement('div');
     bar.className = 'fc-bar';
     bar.innerHTML = `
-      <label class="field fc-bar-name"><span class="lbl">Plan name</span>
-        <input type="text" id="fc-bar-name" value="" placeholder="New plan"></label>
+      <div class="fc-bar-fields">
+        <label class="field fc-bar-name"><span class="lbl">Plan name</span>
+          <input type="text" id="fc-bar-name" value="" placeholder="New plan"></label>
+        <label class="field fc-bar-desc"><span class="lbl">Description</span>
+          <textarea id="fc-bar-desc" rows="1" placeholder="What this plan does"></textarea></label>
+      </div>
       <span class="fc-dirty" id="fc-bar-dirty"></span>
       <span class="right" style="display:flex;gap:8px">
         ${singleChain && !onNewPlan ? '' : '<button class="btn small ghost" id="fc-bar-new">+ New plan</button>'}
@@ -2353,8 +2369,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const newBtn = bar.querySelector('#fc-bar-new');
     if (newBtn) newBtn.onclick = () => (onNewPlan ? onNewPlan() : newChainPrompt(null));
     bar.querySelector('#fc-bar-save').onclick = () => saveChains();
-    // The bar's name field: the name of the line being drawn — typed once, kept
-    // even if typed before the first flow block is dropped onto an empty canvas.
+    // The bar's name & description fields: typed once, kept even before the first
+    // flow block is dropped onto an empty canvas.
     const nameIn = bar.querySelector('#fc-bar-name');
     nameIn.oninput = () => {
       const chain = barChain();
@@ -2379,6 +2395,27 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         render();
       } else {
         pendingChainName = nameIn.value.trim();
+      }
+    };
+    const descIn = bar.querySelector('#fc-bar-desc');
+    descIn.oninput = () => {
+      const chain = barChain();
+      if (chain) {
+        chain.description = descIn.value;
+        const inspDesc = inspector.querySelector('#fc-chain-desc');
+        if (inspDesc && document.activeElement !== inspDesc) inspDesc.value = chain.description;
+        chainChange?.();
+      } else {
+        pendingChainDescription = descIn.value;
+      }
+    };
+    descIn.onchange = () => {
+      const chain = barChain();
+      if (chain) {
+        chain.description = descIn.value;
+        chainChange?.();
+      } else {
+        pendingChainDescription = descIn.value;
       }
     };
     // Ctrl/Cmd+S saves the lines — the same key the flow editor listens on.
@@ -2429,14 +2466,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     onChange?.();
   };
 
-  /** The name field of the bar follows the line it is about (`barChain`). */
+  /** The name & description fields of the bar follow the line it is about (`barChain`). */
   function syncBar() {
     if (!plannedMode) return;
-    const input = host.querySelector('#fc-bar-name');
-    if (!input || document.activeElement === input) return;
     const chain = barChain();
-    const value = chain ? chain.name : pendingChainName;
-    if (input.value !== value) input.value = value;
+    const input = host.querySelector('#fc-bar-name');
+    if (input && document.activeElement !== input) {
+      const value = chain ? chain.name : pendingChainName;
+      if (input.value !== value) input.value = value;
+    }
+    const desc = host.querySelector('#fc-bar-desc');
+    if (desc && document.activeElement !== desc) {
+      const value = chain ? (chain.description || '') : pendingChainDescription;
+      if (desc.value !== value) desc.value = value;
+    }
   }
 
   /**
@@ -2462,7 +2505,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   function chainsOut() {
     return graph.chains.map((chain) => ({
-      id: chain.id, name: chain.name, enabled: chain.enabled,
+      id: chain.id, name: chain.name, description: chain.description || '',
+      enabled: chain.enabled,
       edges: [...(chain.edges || [])],
       steps: chainStepsOut(chain),
     }));
@@ -2484,6 +2528,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (target) target.name = input.value.trim();
       else pendingChainName = input.value.trim();
     }
+    const descInput = host.querySelector('#fc-bar-desc');
+    if (descInput) {
+      const target = barChain();
+      if (target) target.description = descInput.value;
+      else pendingChainDescription = descInput.value;
+    }
     // Keep `barDirty` until `onSaveChain` actually succeeds and clears it — if a
     // request fails (bad cron, cycle, network), unsaved work stays flagged.
     return onSaveChain?.(chainsOut(), [...removedChainIds], {
@@ -2494,6 +2544,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         if (!local) return;
         local.id = savedChain.id;
         local.name = savedChain.name;
+        local.description = savedChain.description || '';
         local.enabled = savedChain.enabled !== false;
         (local.steps || []).forEach((step, idx) => {
           const remote = (savedChain.steps || [])[idx];
@@ -3183,6 +3234,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         ? headTrig.kind : 'flow_run';
       inspector.innerHTML = `<h4>Plan</h4>
         ${field('Name', `<input type="text" id="fc-chain-name" value="${esc(chain.name)}">`)}
+        ${field('Description', `<textarea id="fc-chain-desc" rows="2" placeholder="What this plan does">${esc(chain.description || '')}</textarea>`)}
         ${headStep ? `
         ${field('Starts on', `<select id="fc-head-kind">
           <option value="flow_run" ${headKind === 'flow_run' ? 'selected' : ''}>manual — you press Run</option>
@@ -3254,6 +3306,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           again.setSelectionRange(again.value.length, again.value.length);
         }
       };
+      const descIn = inspector.querySelector('#fc-chain-desc');
+      if (descIn) {
+        descIn.oninput = () => {
+          chain.description = descIn.value;
+          const barDesc = host.querySelector('#fc-bar-desc');
+          if (barDesc && document.activeElement !== barDesc) barDesc.value = chain.description;
+          chainChange?.();
+        };
+        descIn.onchange = () => {
+          chain.description = descIn.value;
+          chainChange?.();
+        };
+      }
       const headKindSel = inspector.querySelector('#fc-head-kind');
       const headCronIn = inspector.querySelector('#fc-head-cron-in');
       if (headKindSel && headStep) {

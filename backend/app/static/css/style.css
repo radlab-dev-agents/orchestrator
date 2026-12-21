@@ -820,7 +820,17 @@ details.tool .tools-body {
   border: 1px solid var(--border); border-bottom: 0; border-radius: 8px 8px 0 0;
   background: var(--bg-soft);
 }
-.fc-bar-name { flex: 1; max-width: 420px; margin-bottom: 0; }
+.fc-bar-fields {
+  flex: 1; min-width: 0; display: grid;
+  grid-template-columns: minmax(180px, 340px) minmax(200px, 1fr);
+  gap: 12px; align-items: start;
+}
+.fc-bar-name, .fc-bar-desc { margin-bottom: 0; min-width: 0; }
+.fc-bar-name input, .fc-bar-desc textarea { display: block; }
+.fc-bar-desc textarea {
+  font-family: inherit; font-size: 13.5px; line-height: 1.4;
+  height: 31px; min-height: 31px; padding: 5px 10px; resize: vertical;
+}
 .fc-bar .fc-dirty { padding-bottom: 7px; }
 .fc-shell.planned { height: calc(100vh - 250px); }
 /* The steps of the selected chain, in the inspector: one row per flow, the number of

@@ -9,8 +9,7 @@ import { createFlowCanvas } from './flow-canvas.js';
 //
 //   * the list (`#/planned`) — every trigger with its flow, kind, next firing and
 //     latest run, plus every chain (plan): a named line of flows, each step with the
-//     trigger that starts it. "+ New plan" opens the block canvas for a new plan;
-//     "Draw on canvas" opens the overview canvas with all plans.
+//     trigger that starts it. "+ New plan" opens the block canvas for a new plan.
 //   * the canvas (`#/planned/chains`, `#/planned/chains/new`, `#/planned/chains/<id>`)
 //     — the same canvas as the flow editor, drawing *flows* instead of steps: drag flow
 //     after flow, drop one on another or drag dots to connect, click the arrow to say
@@ -442,7 +441,6 @@ export async function plannedView(args, ctx) {
 
   ctx.setChrome('Planned', `
     <button class="btn primary" id="btn-new-plan">+ New plan</button>
-    <button class="btn" id="btn-draw" title="Draw plans on the canvas: drag flows, connect them">Draw on canvas</button>
     <button class="btn ghost" id="refresh">Refresh</button>`);
   const data = await api.get('/api/planned-runs');
   if (ctx.stale) return;
@@ -459,25 +457,30 @@ export async function plannedView(args, ctx) {
       <p class="tiny faint" style="margin:0 0 8px">
         Lines of flows, flow after flow — every arrow is the trigger that starts the flow
         it leads into. <b>Run</b> executes the whole line now (watch it in <i>Plan runs</i>
-        below); the triggers keep doing the scheduled half. <b>Draw on canvas</b> to move
-        the flows around — where you leave them is where they come back.
+        below); the triggers keep doing the scheduled half. Click a plan or <b>Draw</b> to
+        edit it on the canvas — where you leave the flows is where they come back.
       </p>
       ${chains.map((chain) => `
-      <div class="row chain-row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--border-soft)">
-        <span class="chain-ico">${icon('flow', 14)}</span>
-        <b class="chain-title" data-draw="${esc(chain.id)}" style="cursor:pointer">${esc(chain.name)}</b>
-        <span class="chain-line tiny">${chainLine(chain)}</span>
-        ${chain.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}
-        ${planProgress(chain)}
-        <span class="right" style="display:flex;gap:6px">
-          <button class="btn small primary" data-run="${esc(chain.id)}"
-            title="Run this line now: its flows, top to bottom">▶ Run</button>
-          <button class="btn small" data-draw="${esc(chain.id)}">Draw</button>
-          <button class="btn small ghost" data-rename="${esc(chain.id)}">Rename</button>
-          <button class="btn small ghost" data-toggle="${esc(chain.id)}" data-on="${chain.enabled}">
-            ${chain.enabled ? 'Switch off' : 'Switch on'}</button>
-          <button class="btn small danger" data-del="${esc(chain.id)}">Delete</button>
-        </span>
+      <div class="chain-row" style="padding:8px 0;border-bottom:1px solid var(--border-soft)">
+        <div class="row" style="gap:8px">
+          <span class="chain-ico">${icon('flow', 14)}</span>
+          <b class="chain-title" data-draw="${esc(chain.id)}" style="cursor:pointer">${esc(chain.name)}</b>
+          <span class="chain-line tiny">${chainLine(chain)}</span>
+          ${chain.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}
+          ${planProgress(chain)}
+          <span class="right" style="display:flex;gap:6px">
+            <button class="btn small primary" data-run="${esc(chain.id)}"
+              title="Run this line now: its flows, top to bottom">▶ Run</button>
+            <button class="btn small" data-draw="${esc(chain.id)}">Draw</button>
+            <button class="btn small ghost" data-rename="${esc(chain.id)}">Rename</button>
+            <button class="btn small ghost" data-toggle="${esc(chain.id)}" data-on="${chain.enabled}">
+              ${chain.enabled ? 'Switch off' : 'Switch on'}</button>
+            <button class="btn small danger" data-del="${esc(chain.id)}">Delete</button>
+          </span>
+        </div>
+        ${chain.description
+          ? `<div class="tiny faint" style="margin:4px 0 0 22px;white-space:pre-line">${esc(chain.description)}</div>`
+          : ''}
       </div>`).join('')}
     </div>` : `
     <div class="card" style="margin-bottom:14px">
@@ -515,7 +518,6 @@ export async function plannedView(args, ctx) {
 
   const reload = () => plannedView([], ctx);
   document.getElementById('refresh').onclick = reload;
-  document.getElementById('btn-draw').onclick = () => ctx.navigate('#/planned/chains');
   document.querySelectorAll('#btn-new-plan, #btn-new-plan-2').forEach((el) => {
     el.onclick = () => ctx.navigate('#/planned/chains/new');
   });
@@ -772,6 +774,7 @@ async function editor(ctx, chainId = null) {
           const fresh = String(chain.id).startsWith('new:');
           const body = {
             name: (chain.name || '').trim() || 'Plan',
+            description: chain.description ?? '',
             enabled: chain.enabled !== false,
             steps: (chain.steps || []).map((step) => ({
               flow_id: step.flow_id,

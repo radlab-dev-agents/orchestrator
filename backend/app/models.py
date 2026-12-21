@@ -374,6 +374,7 @@ class FlowChain(Base, TimestampMixin):
     __tablename__ = "flow_chains"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(sa.String(160), default="Chain")
+    description: Mapped[str] = mapped_column(sa.Text, default="")
     steps: Mapped[list] = mapped_column(JSONType, default=list)   # [{flow_id, trigger_id}]
     enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)
 
