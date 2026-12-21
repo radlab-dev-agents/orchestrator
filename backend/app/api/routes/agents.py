@@ -57,6 +57,10 @@ async def list_agents(project_id: str | None = None):
 async def create_agent(body: AgentIn):
     if body.engine not in engine_names():
         raise HTTPException(400, f"unknown engine: {body.engine}")
+    if body.engine == "custom" and not str(
+            (body.engine_opts or {}).get("command") or "").strip():
+        raise HTTPException(422, "the custom engine needs a command — "
+                                "fill \"Command\" in the agent form")
     async with session_scope() as db:
         slug = _slugify(body.name)
         taken = (await db.execute(sa.select(Agent).where(Agent.slug == slug))).scalars().first()
@@ -108,6 +112,10 @@ async def update_agent(agent_id: str, body: AgentIn):
             setattr(agent, key, value)
         if env_ids is not None:
             await _apply_env_sets(db, agent.id, env_ids)
+        if agent.engine == "custom" and not str(
+                (agent.engine_opts or {}).get("command") or "").strip():
+            raise HTTPException(422, "the custom engine needs a command — "
+                                    "fill \"Command\" in the agent form")
         _log(db, "agent.updated", "agent", agent.id)
         await db.flush()
         return _rows(agent)
