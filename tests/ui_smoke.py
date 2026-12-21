@@ -112,7 +112,7 @@ def cleanup_created(since: float) -> None:
     conn = sqlite3.connect(DB_PATH)
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id FROM agents WHERE name = 'UI Agent'")
+        cur.execute("SELECT id FROM agents WHERE name IN ('UI Agent', 'UI Helper')")
         agent_ids = [row[0] for row in cur.fetchall()]
         cur.execute("SELECT id FROM flows WHERE created_at >= ?", (since_iso,))
         flow_ids = [row[0] for row in cur.fetchall()]
@@ -250,15 +250,30 @@ def main() -> int:
         page.check("#f-unlimited")
         assert page.is_disabled("#f-maxturns")
 
-        # no project select here anymore — agents are a global library; the
-        # session created below binds the agent to the current project context
+        # scope: this one stays global — the select offers every project too
+        page.select_option("#f-project", "")
         page.select_option("#f-engine", "demo")
         page.fill("#f-system", "You are a concise assistant.")
         page.screenshot(path=str(SCREENS / "14-agent-limits.png"))
         page.click("button:has-text('Create agent')")
         page.wait_for_selector("text=UI Agent", timeout=15000)
         page.screenshot(path=str(SCREENS / "01-agents.png"))
-        print("✓ agent created")
+        print("✓ agent created (global scope)")
+
+        # a second agent, bound to the current project (the Scope default) —
+        # the flow example needs two agents visible inside this project, and
+        # both scopes get a chip on the card
+        page.click("#new-agent")
+        page.wait_for_selector("#f-name", timeout=10000)
+        page.fill("#f-name", "UI Helper")
+        page.select_option("#f-engine", "demo")
+        page.click("button:has-text('Create agent')")
+        page.wait_for_selector('.card:has-text("UI Helper")', timeout=15000)
+        glob_card = page.locator(".card", has_text="UI Agent").first
+        proj_card = page.locator(".card", has_text="UI Helper").first
+        assert glob_card.locator(".chip.glob").count() == 1, "the global agent has no 🌐 chip"
+        assert proj_card.locator(".chip.proj").count() == 1, "the project agent has no 📁 chip"
+        print("✓ second agent created (project scope, both chips visible)")
 
         # --- 2. Streaming chat --------------------------------------------
         card = page.locator(".card", has_text="UI Agent").first

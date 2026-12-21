@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState } from '../ui.js';
-import { currentProjectId } from '../context.js';
+import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
 
 // Single characters only (no ZWJ sequences) — such emoji render everywhere,
@@ -24,13 +24,17 @@ const PRESets = {
 
 export async function agentsView(_args, ctx) {
   ctx.setChrome('Agents', `<button class="btn primary" id="new-agent">+ New agent</button>`);
+  // The context decides what is on the list: in a project — its own agents
+  // plus the global library; in Global — only the global ones.
   const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
-    api.get('/api/agents'), api.get('/api/projects'), api.get('/api/system/engines'),
-    api.get('/api/env-sets'), api.get('/api/runners'),
+    api.get(`/api/agents?${ctxQuery()}`), api.get('/api/projects'),
+    api.get('/api/system/engines'), api.get('/api/env-sets'), api.get('/api/runners'),
   ]);
   if (ctx.stale) return;
   const engines = {};
   (engineInfo.engines || []).forEach((e) => { engines[e.name] = e; });
+  const projectId = currentProjectId();
+  const projectName = currentProject()?.name || 'project';
 
   const cards = agents.filter((a) => !a.is_archived).map((agent) => {
     const engine = engines[agent.engine] || {};
@@ -43,6 +47,7 @@ export async function agentsView(_args, ctx) {
           <b>${esc(agent.name)}</b>
           <div class="tiny faint mono">${esc(agent.slug)}</div>
         </div>
+        ${scopeChip(agent.project_id, { projects })}
         ${ready ? '<span class="badge ok dot">ready</span>' : '<span class="badge err dot">no CLI</span>'}
       </div>
       <p class="muted" style="font-size:12.5px;min-height:34px;margin:8px 0">
@@ -73,8 +78,10 @@ export async function agentsView(_args, ctx) {
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
       An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
-      Every session and every flow run creates its own session inside that agent. Agents are
-      <b>global</b> — a project's sessions bind them to that project's directory.
+      Every session and every flow run creates its own session inside that agent.
+      ${projectId
+        ? `Showing the agents of <b>${esc(projectName)}</b> (📁) and every <b>global</b> (🌐) one — a project's own agent lives only in its context.`
+        : 'You are in <b>Global</b> context — only global (🌐) agents are listed here; a project\'s agent (📁) shows up when that project is the context (top right).'}
     </div>
     ${agents.filter((a) => !a.is_archived).length
       ? `<div class="grid">${cards}</div>`
@@ -118,7 +125,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
   const isNew = !agent;
   const a = agent || {
     name: '', description: '', emoji: '🤖', engine: 'claude', model: '', effort: '',
-    // Agents are a global library — sessions (not agents) bind to projects.
+    // project_id: null = global; the form's Scope select picks the project
+    // (defaults to the current context for a new agent).
     system_prompt: '', skill_prompt: '', project_id: null, working_dir: '',
     permission_preset: 'safe-edit', isolate_worktree: true, max_turns: 40,
     max_budget_usd: null, turn_timeout_s: 1800, concurrency_limit: 1, engine_opts: {},
@@ -126,6 +134,9 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
   };
   const attached = new Set((a.env_sets || []).map((e) => e.id));
   const turnsUnlimited = a.max_turns === 0;
+  // A new agent joins the context you are working in (the switcher, top
+  // right); an existing one keeps the scope it was saved with.
+  const scopeDefault = isNew ? currentProjectId() : (a.project_id || '');
   const engineOptions = Object.entries(engines).map(([name, info]) =>
     `<option value="${name}" ${a.engine === name ? 'selected' : ''}>${esc(info.label)}${info.installed ? '' : ' (not installed)'}</option>`
   ).join('');
@@ -146,6 +157,15 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     </div>
     <label class="field"><span class="lbl">Description</span>
       <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
+    </label>
+    <label class="field"><span class="lbl">Scope</span>
+      <select id="f-project">
+        <option value="" ${scopeDefault ? '' : 'selected'}>🌐 Global — usable in every project</option>
+        ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
+      </select>
+      <span class="hint">A <b>global</b> agent appears in every project. An agent bound to a
+        <b>project</b> is visible and usable only while that project is the context
+        (the switcher in the top right corner).</span>
     </label>
     <div class="two">
       <label class="field"><span class="lbl">Engine</span>
@@ -266,8 +286,9 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             engine: overlay.querySelector('#f-engine').value,
             model: overlay.querySelector('#f-model').value.trim(),
             effort: overlay.querySelector('#f-effort').value,
-            // No project_id: agents stay in the global library. (An agent that
-            // still carries a legacy project keeps it — the key is simply absent.)
+            // Scope: null = global (every project), an id = the one project
+            // this agent belongs to and is visible in.
+            project_id: overlay.querySelector('#f-project').value || null,
             working_dir: overlay.querySelector('#f-cwd').value.trim(),
             permission_preset: overlay.querySelector('input[name="preset"]:checked').value,
             system_prompt: overlay.querySelector('#f-system').value,

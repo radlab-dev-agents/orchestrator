@@ -350,13 +350,16 @@ async function triggersModal(flowId, ctx) {
 }
 
 async function editor(flowId, ctx) {
-  const [flow, agents, projects, runs, commands, allFlows] = await Promise.all([
-    api.get(`/api/flows/${flowId}`), api.get('/api/agents'),
-    api.get('/api/projects'), api.get(`/api/flow-runs?flow_id=${flowId}`),
-    api.get('/api/commands'), api.get('/api/flows'),
-  ]);
-  // The palette shows this project's groups plus the global library.
+  const flow = await api.get(`/api/flows/${flowId}`);
+  // The palette shows this project's library plus the global one — agents and
+  // commands bound to another project never appear here (same rule as groups).
   const flowProject = flow.project_id || '';
+  const scope = flowProject ? `?project_id=${encodeURIComponent(flowProject)}` : '';
+  const [agents, projects, runs, commands, allFlows] = await Promise.all([
+    api.get(`/api/agents${scope}`), api.get('/api/projects'),
+    api.get(`/api/flow-runs?flow_id=${flowId}`), api.get(`/api/commands${scope}`),
+    api.get('/api/flows'),
+  ]);
   const groupLibrary = await api.get(flowProject
     ? `/api/node-groups?project_id=${encodeURIComponent(flowProject)}` : '/api/node-groups');
   if (ctx.stale) return;

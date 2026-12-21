@@ -576,17 +576,23 @@ function prettyInput(input) {
 }
 
 function newSessionModal(agents, ctx) {
-  const active = agents.filter((a) => !a.is_archived);
-  if (!active.length) {
-    toast('Create an agent first.', 'err');
-    return;
-  }
   const project = currentProject();
   const projectId = currentProjectId();
+  // Only agents usable in this context: the global library plus the ones
+  // bound to the current project — a project's agent never leaks elsewhere.
+  const active = agents.filter((a) => !a.is_archived
+    && (!a.project_id || a.project_id === projectId));
+  if (!active.length) {
+    toast(projectId
+      ? 'No agents in this project — create one (or use a global agent) first.'
+      : 'Create an agent first.', 'err');
+    return;
+  }
   const defaultDir = project ? (project.default_cwd || project.root_path) : '';
   const body = `
     <label class="field"><span class="lbl">Agent</span>
-      <select id="s-agent">${active.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} · ${esc(a.engine)}</option>`).join('')}</select>
+      <select id="s-agent">${active.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} · ${esc(a.engine)}${a.project_id ? ` · 📁 ${esc(project?.name || 'project')}` : ' · 🌐'}</option>`).join('')}</select>
+      <span class="hint">🌐 = a global agent, 📁 = an agent of this project.</span>
     </label>
     <label class="field"><span class="lbl">Session title</span>
       <input type="text" id="s-title" value="New chat">
