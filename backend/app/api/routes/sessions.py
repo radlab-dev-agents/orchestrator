@@ -64,6 +64,11 @@ async def create_session(body: SessionIn):
         project = await db.get(Project, project_id) if project_id else None
         if project_id and project is None:
             raise HTTPException(422, "the project does not exist")
+        # Scope of the agent: one bound to a project works only inside it —
+        # a global chat or another project's session may not pick it up.
+        if agent.project_id and (project is None or project.id != agent.project_id):
+            raise HTTPException(400, "this agent belongs to another project — "
+                                    "use a global agent or the agent's own project")
         isolate = agent.isolate_worktree if body.isolate_worktree is None else body.isolate_worktree
         default_dir = (project.default_cwd or project.root_path) if project else ""
         session = ChatSession(

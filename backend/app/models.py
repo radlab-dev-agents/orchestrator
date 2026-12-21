@@ -354,6 +354,10 @@ class CommandDef(Base, TimestampMixin):
     timeout_s: Mapped[int] = mapped_column(sa.Integer, default=900)
     runner_id: Mapped[str | None] = mapped_column(
         sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine
+    # Scope: NULL = a global command usable in every project, otherwise visible
+    # and usable only inside that project (same rule as Agent.project_id).
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
 
 
 class GroupTemplate(Base, TimestampMixin):

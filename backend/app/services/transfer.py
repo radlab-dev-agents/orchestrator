@@ -168,7 +168,7 @@ async def _export_agents(db: AsyncSession) -> list[dict]:
 async def _export_commands(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(CommandDef).order_by(CommandDef.created_at))).scalars().all()
     return [_rows(item, "id", "name", "description", "command", "timeout_s",
-                  "runner_id") for item in rows]
+                  "runner_id", "project_id") for item in rows]
 
 
 async def _export_flows(db: AsyncSession) -> list[dict]:
@@ -501,6 +501,7 @@ async def _import_commands(db, item, on_match, id_map):
     data = {"name": name, "description": _text(item, "description"),
             "command": command,
             "timeout_s": min(86400, max(1, _number(item, "timeout_s", 900)))}
+    project_id = await _ref(db, id_map, "projects", Project, item.get("project_id"))
     row = await _find(db, CommandDef, item)
     if row is not None:
         if on_match == "skip":
@@ -508,10 +509,12 @@ async def _import_commands(db, item, on_match, id_map):
         for key, value in data.items():
             setattr(row, key, value)
         row.runner_id = await _ref(db, id_map, "runners", Runner, item.get("runner_id"))
+        row.project_id = project_id
         return "updated", row.id
     row = CommandDef(id=item.get("id") or new_id(),
                      runner_id=await _ref(db, id_map, "runners", Runner,
-                                          item.get("runner_id")), **data)
+                                          item.get("runner_id")),
+                     project_id=project_id, **data)
     db.add(row)
     await db.flush()
     return "created", row.id

@@ -230,22 +230,30 @@ async def validate_flow(flow_id: str):
             if not state.get(key):
                 dfs(key, [])
 
-        agent_ids = {a.id for a in (await db.execute(sa.select(Agent))).scalars().all()}
-        command_ids = {c.id for c in (await db.execute(
+        agents = {a.id: a for a in (await db.execute(sa.select(Agent))).scalars().all()}
+        commands = {c.id: c for c in (await db.execute(
             sa.select(CommandDef))).scalars().all()}
         for key, node in nodes.items():
             if node["kind"] == "agent":
                 if not node.get("agent_id"):
                     problems.append(f"node '{key}': no agent assigned")
-                elif node["agent_id"] not in agent_ids:
+                elif node["agent_id"] not in agents:
                     problems.append(f"node '{key}': the referenced agent does not exist")
+                elif (flow.project_id and agents[node["agent_id"]].project_id
+                      and agents[node["agent_id"]].project_id != flow.project_id):
+                    # an agent bound to a project is usable only inside it
+                    problems.append(f"node '{key}': the agent belongs to another project")
                 if not (node.get("prompt") or "").strip():
                     problems.append(f"node '{key}': empty prompt template")
             if node["kind"] == "script":
                 if node.get("command_id"):
-                    if node["command_id"] not in command_ids:
+                    if node["command_id"] not in commands:
                         problems.append(
                             f"node '{key}': the referenced command does not exist")
+                    elif (flow.project_id and commands[node["command_id"]].project_id
+                          and commands[node["command_id"]].project_id != flow.project_id):
+                        problems.append(
+                            f"node '{key}': the command belongs to another project")
                 elif not (node.get("command") or "").strip():
                     problems.append(f"node '{key}': no command")
 

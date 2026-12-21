@@ -90,6 +90,7 @@ class CommandIn(BaseModel):
     command: str = Field(min_length=1, max_length=20000)
     timeout_s: int = Field(default=900, ge=1, le=86400)
     runner_id: str | None = None      # NULL = the local machine
+    project_id: str | None = None     # NULL = global (usable in every project)
 
 
 class EnvSetIn(BaseModel):
