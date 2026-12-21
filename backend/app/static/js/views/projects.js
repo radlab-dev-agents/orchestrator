@@ -25,37 +25,41 @@ export async function projectsView(args, ctx) {
       or <b>bound to one project</b> — visible only while that project is the context.
       Environments stay a global library.
     </div>
-    ${projects.length ? `<div class="grid">${projects.map((p) => {
+    ${projects.length ? `<div class="proj-list">${projects.map((p) => {
       const counts = p.counts || {};
       const firstRepo = (p.repos || [])[0];
-      return `<div class="card" data-open="${esc(p.id)}" style="cursor:pointer">
-        <div class="row">
-          <b>${esc(p.name)}</b>
-          ${p.id === active ? `<span class="chip proj right">${icon('folder', 11)}<span class="chip-lbl">in context</span></span>` : ''}
+      const isActive = p.id === active;
+      return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}">
+        <div class="proj-row-ico">${icon('folder', 16)}</div>
+        <div class="proj-row-main">
+          <div class="proj-row-title">
+            <b>${esc(p.name)}</b>
+            ${isActive ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}
+            ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
+            ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
+          </div>
+          ${p.description ? `<div class="proj-row-desc muted tiny">${esc(p.description)}</div>` : ''}
+          <div class="proj-row-meta">
+            <span class="proj-path" title="${esc(p.root_path)}">${esc(p.root_path)}</span>
+            ${firstRepo && firstRepo.url ? `<span class="proj-row-repo">
+              <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
+              ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
+              ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1}</span>` : ''}
+            </span>` : ''}
+          </div>
         </div>
-        <p class="muted tiny" style="margin:6px 0 8px;min-height:18px">${esc(p.description || 'no description')}</p>
-        <div class="row wrap card-tags" style="margin-bottom:8px">
-          <span class="proj-path" title="${esc(p.root_path)}">${esc(p.root_path)}</span>
-          ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
-          ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
+        <div class="proj-row-stats">
+          <div><b>${counts.sessions ?? 0}</b><span>sessions</span></div>
+          <div><b>${counts.flows ?? 0}</b><span>flows</span></div>
+          <div><b>${counts.plans ?? 0}</b><span>plans</span></div>
+          <div><b>${counts.runs ?? 0}</b><span>runs</span></div>
+          <div><b>${counts.agents ?? 0}</b><span>agents</span></div>
         </div>
-        ${firstRepo && firstRepo.url ? `<div class="row card-tags" style="margin-bottom:10px;min-width:0">
-          <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
-          ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
-          ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1} repo</span>` : ''}
-        </div>` : '<div style="margin-bottom:10px"></div>'}
-        <div class="proj-stats">
-          <div><b>${counts.sessions ?? 0}</b>sessions</div>
-          <div><b>${counts.flows ?? 0}</b>flows</div>
-          <div><b>${counts.plans ?? 0}</b>plans</div>
-          <div><b>${counts.runs ?? 0}</b>runs</div>
-          <div><b>${counts.agents ?? 0}</b>agents</div>
-        </div>
-        <div class="row" style="margin-top:10px">
-          ${p.id === active
-            ? `<button class="btn small" disabled>${icon('check', 12)} In context</button>`
+        <div class="proj-row-actions">
+          ${isActive
+            ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
             : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
-          <button class="btn small ghost right" data-del="${esc(p.id)}">Delete</button>
+          <button class="btn small ghost danger-ghost" data-del="${esc(p.id)}" title="Delete project">Delete</button>
         </div>
       </div>`;
     }).join('')}</div>`

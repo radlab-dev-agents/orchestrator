@@ -315,6 +315,7 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
 .btn.danger:hover:not(:disabled) { border-color: var(--red-border); background: rgba(239, 68, 68, .08); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--text-dim); }
 .btn.ghost:hover { background: var(--bg-hover); color: var(--text); }
+.btn.ghost.danger-ghost:hover:not(:disabled) { color: var(--red); background: rgba(239, 68, 68, .08); }
 .btn.small, .btn.sm { padding: 4px 9px; font-size: 12px; border-radius: 5px; min-height: 26px; line-height: 1.2; }
 .btn.ico-only { min-width: 28px; padding: 0 7px; justify-content: center; }
 .btn.wide { width: 100%; justify-content: center; }
@@ -1254,9 +1255,52 @@ details.tool .tools-body {
 .chip.glob { border: 1px solid var(--border); background: var(--bg-hover); color: var(--text-dim); }
 
 /* ---------- projects view ---------- */
-.proj-stats { display: flex; gap: 14px; padding-top: 10px; margin-top: auto; border-top: 1px dashed var(--border-soft); font-size: 12px; color: var(--text-dim); }
-.proj-stats b { display: block; font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
-.proj-path { font-family: var(--mono); font-size: 11.5px; color: var(--text-dim); background: var(--bg-hover); border-radius: 5px; padding: 2px 7px; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.proj-list {
+  display: flex; flex-direction: column;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); overflow: hidden;
+}
+.proj-row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 13px 16px; border-top: 1px solid var(--border-soft);
+  cursor: pointer; transition: background .1s;
+}
+.proj-row:first-child { border-top: 0; }
+.proj-row:hover { background: var(--bg-hover); }
+.proj-row.active { box-shadow: inset 2px 0 0 var(--accent); }
+.proj-row-ico {
+  width: 34px; height: 34px; border-radius: 6px; flex-shrink: 0;
+  display: grid; place-items: center;
+  background: var(--bg-hover); border: 1px solid var(--border); color: var(--text-dim);
+}
+.proj-row.active .proj-row-ico {
+  color: var(--accent-text); background: var(--accent-soft); border-color: rgba(37, 99, 235, .28);
+}
+.proj-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.proj-row-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.proj-row-title b { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+.proj-row-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-row-meta { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; min-width: 0; }
+.proj-row-repo { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.proj-row-stats {
+  display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+  padding: 0 12px; border-left: 1px solid var(--border-soft);
+  font-variant-numeric: tabular-nums;
+}
+.proj-row-stats > div { min-width: 52px; text-align: center; }
+.proj-row-stats b { display: block; font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.2; }
+.proj-row-stats span { display: block; font-size: 10.5px; color: var(--text-faint); margin-top: 1px; }
+.proj-row-actions {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  justify-content: flex-end; min-width: 172px;
+}
+@media (max-width: 1120px) {
+  .proj-row { flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+  .proj-row-main { flex: 1 1 calc(100% - 56px); }
+  .proj-row-stats { border-left: 0; padding: 0 0 0 46px; }
+  .proj-row-actions { min-width: 0; margin-left: auto; }
+}
+.proj-path { font-family: var(--mono); font-size: 11px; color: var(--text-dim); background: var(--bg-hover); border-radius: 4px; padding: 1px 6px; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .proj-hero { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 6px; }
 .proj-hero .proj-ico {
   width: 44px; height: 44px; border-radius: 8px; display: grid; place-items: center;
