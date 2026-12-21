@@ -14,8 +14,10 @@ Semantics (deliberately minimal, yet sufficient):
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import signal
@@ -38,6 +40,28 @@ log = logging.getLogger("orchestrator.flows")
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
 # Kinds that get no node run at all — a note is only drawn (same set as order.py).
 WILDCARD_KINDS = NOT_RUNNABLE
+# How deep sub-flow calls may nest (a sub-flow inside a sub-flow …). The cap is
+# enforced when a child run is spawned, so a graph that slips past validation
+# still cannot recurse into the ground.
+MAX_SUBFLOW_DEPTH = 3
+
+
+def render_mapping(mapping: dict, context: dict[str, Any]) -> dict:
+    """Render every string leaf of a node's `inputs` mapping (D3).
+
+    `templates.render` is string-only; a sub-flow's inputs are a JSON object
+    whose values may be templates (`{"order": "{{ nodes.a.output.id }}"}`).
+    Non-string leaves (numbers, booleans, lists) pass through untouched.
+    """
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return render(value, context, strict=False)
+        if isinstance(value, dict):
+            return {k: walk(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        return value
+    return {k: walk(v) for k, v in mapping.items()}
 
 
 def turn_effort(node: dict) -> str | None:
@@ -112,6 +136,15 @@ class FlowSupervisor:
                     if flow_run is None:
                         return
                     if flow_run.status not in ("pending", "running"):
+                        if flow_run.status == "cancelled":
+                            # A user cancel takes the whole tree down: the child
+                            # runs this run spawned would otherwise keep going.
+                            # (A shutdown never lands here — `stop()` cancels this
+                            # task first, so children are left to resume later.)
+                            try:
+                                await self._cancel_tree(flow_run_id)
+                            except Exception:
+                                log.exception("cancel tree failed for %s", flow_run_id)
                         return
                     flow = await s.get(Flow, flow_run.flow_id)
                     graph = (flow.graph or {}) if flow else {}
@@ -197,10 +230,28 @@ class FlowSupervisor:
             context = build_context(flow_run.inputs or {}, states,
                                     {"id": flow_run.id, "status": flow_run.status})
             for key, state in states.items():
-                if state["status"] != "pending":
-                    continue
                 node = nodes.get(key)
                 if node is None:
+                    continue
+                # Restart recovery for the two kinds that own a child run: the
+                # node row still says "running" but the task died with the old
+                # process — reattach to the child instead of waiting forever.
+                if (state["status"] == "running"
+                        and node.get("kind") in ("subflow", "foreach")
+                        and (flow_run_id, key) not in self._node_tasks):
+                    node = dict(node)
+                    node["_context"] = context
+                    node["_flow_run_id"] = flow_run_id
+                    node["_node_run_id"] = state["node_run_id"]
+                    node["_reattach"] = True
+                    task = asyncio.create_task(self._run_node(node))
+                    slot = (flow_run_id, key)
+                    self._node_tasks[slot] = task
+                    task.add_done_callback(
+                        lambda _t, s=slot: self._node_tasks.pop(s, None))
+                    started = True
+                    continue
+                if state["status"] != "pending":
                     continue
                 incoming = incoming_edges(nodes, edges, key)
                 ready, skip, error = _readiness(incoming, states, context,
@@ -258,6 +309,10 @@ class FlowSupervisor:
                 await self._run_agent_node(node)
             elif kind == "script":
                 await self._run_script_node(node)
+            elif kind == "subflow":
+                await self._run_subflow_node(node)
+            elif kind == "foreach":
+                await self._run_foreach_node(node)
             else:
                 await self._set_node(node_run_id, flow_run_id, "succeeded",
                                      outputs={"text": f"skipped unknown node kind: {kind}"})
@@ -374,6 +429,348 @@ class FlowSupervisor:
             error="" if ok else (result.get("error") or "script failed"))
 
     # ----------------------------------------------------------------- helpers
+    # ------------------------------------------------------- sub-flow / fan-out
+    async def _cancel_tree(self, flow_run_id: str) -> None:
+        """User cancel: take down every child run this run spawned, recursively.
+
+        Marked cancelled in the database (so every awaiter wakes up on its own)
+        and their turns are cancelled through the runner. A shutdown never calls
+        this — children of a stopped process must survive to resume it.
+        """
+        if self._stopping:
+            return
+        queue = [flow_run_id]
+        child_ids: list[str] = []
+        while queue:
+            parent = queue.pop()
+            async with session_scope() as s:
+                kids = (await s.execute(sa.select(FlowRun).where(
+                    FlowRun.parent_run_id == parent))).scalars().all()
+                for kid in kids:
+                    if kid.status not in TERMINAL:
+                        kid.status = "cancelled"
+                        kid.finished_at = utcnow()
+                    child_ids.append(kid.id)
+                    queue.append(kid.id)
+        from ..runner import runner  # local import: avoids a cycle
+        for run_id in child_ids:
+            async with session_scope() as s:
+                turns = (await s.execute(sa.select(Turn).join(
+                    NodeRun, NodeRun.turn_id == Turn.id).where(
+                    NodeRun.flow_run_id == run_id,
+                    Turn.status.in_(("queued", "running",
+                                     "waiting_approval"))))).scalars().all()
+            for turn in turns:
+                with contextlib.suppress(Exception):
+                    await runner.request_cancel(turn.id)
+
+    async def _subflow_depth(self, run_id: str) -> int:
+        """How many sub-flow ancestors this run has (a top-level run is 0)."""
+        depth, cursor = 0, run_id
+        while depth <= MAX_SUBFLOW_DEPTH + 1:
+            async with session_scope() as s:
+                run = await s.get(FlowRun, cursor)
+                parent = run.parent_run_id if run else None
+            if not parent:
+                return depth
+            depth += 1
+            cursor = parent
+        return depth
+
+    async def _spawn_child_run(self, parent_run_id: str, node_key: str,
+                               flow_id: str, inputs: dict) -> str:
+        """Create the child FlowRun for a sub-flow / fan-out node.
+
+        The child inherits the parent's worktree context (all nodes of one tree
+        share the working copy — otherwise downstream agents would not see the
+        changes) and its `parent_run_id`/`parent_node_id` point back, which is
+        what restart recovery and the user cancel tree walk over.
+        """
+        async with session_scope() as s:
+            parent = await s.get(FlowRun, parent_run_id)
+            if parent is None:
+                raise RuntimeError("the parent run disappeared")
+            if await s.get(Flow, flow_id) is None:
+                raise RuntimeError(f"the sub-flow {flow_id} does not exist")
+            pctx = parent.context or {}
+            child_ctx = {k: pctx[k] for k in
+                         ("worktree_path", "worktree_branch", "base_root",
+                          "base_commit")
+                         if k in pctx}
+            child = FlowRun(flow_id=flow_id, project_id=parent.project_id,
+                            status="running", inputs=inputs or {},
+                            context=child_ctx, started_at=utcnow(),
+                            parent_run_id=parent_run_id,
+                            parent_node_id=node_key)
+            s.add(child)
+            await s.flush()
+            return child.id
+
+    async def _drop_stale_children(self, parent_run_id: str, node_key: str,
+                                   keep_ids: set[str]) -> None:
+        """Stop child runs of a *previous* attempt (a rerun leaves them behind)."""
+        async with session_scope() as s:
+            kids = (await s.execute(sa.select(FlowRun).where(
+                FlowRun.parent_run_id == parent_run_id,
+                FlowRun.parent_node_id == node_key))).scalars().all()
+            stale = [k for k in kids
+                     if k.id not in keep_ids and k.status not in TERMINAL]
+            for kid in stale:
+                kid.status = "cancelled"
+                kid.finished_at = utcnow()
+            turn_ids: list[str] = []
+            for kid in stale:
+                turns = (await s.execute(sa.select(Turn).join(
+                    NodeRun, NodeRun.turn_id == Turn.id).where(
+                    NodeRun.flow_run_id == kid.id,
+                    Turn.status.in_(("queued", "running",
+                                     "waiting_approval"))))).scalars().all()
+                turn_ids += [t.id for t in turns]
+        if turn_ids:
+            from ..runner import runner  # local import: avoids a cycle
+            for turn_id in turn_ids:
+                with contextlib.suppress(Exception):
+                    await runner.request_cancel(turn_id)
+
+    async def _await_flow_run(self, child_id: str) -> tuple[str, dict]:
+        """Wait for a child FlowRun the way `_await_turn` waits for a turn.
+
+        Returns `(status, payload)` — never raises, so the caller decides whether
+        a cancelled child means "node cancelled" and a failed one "node failed".
+        """
+        while True:
+            async with session_scope() as s:
+                child = await s.get(FlowRun, child_id)
+                if child is None:
+                    return "failed", {"error": "the sub-flow run disappeared"}
+                status = child.status
+                if status in TERMINAL:
+                    result = (child.context or {}).get("result") or {}
+                    if not isinstance(result, dict):
+                        result = {"value": result}
+                    return status, {**result, "error": child.error or ""}
+            await asyncio.sleep(0.8)
+
+    async def _ensure_child_loop(self, child_id: str, status: str) -> None:
+        """Make sure the child run's own supervisor loop is alive (reattach)."""
+        if status in TERMINAL:
+            return
+        task = self._tasks.get(child_id)
+        if task is None or task.done():
+            self.launch(child_id)
+
+    @staticmethod
+    def _node_outcome(status: str, payload: dict, label: str) -> tuple[str, str, dict]:
+        """Map a child run's fate onto the node row: (status, error, outputs)."""
+        outputs = {**payload}
+        if status == "succeeded":
+            return "succeeded", "", outputs
+        if status == "cancelled":
+            return "cancelled", f"{label} was cancelled", outputs
+        return "failed", payload.get("error") or f"{label} {status}", outputs
+
+    async def _run_subflow_node(self, node: dict) -> None:
+        """Run another flow as this node and wait for it (restart-safe)."""
+        flow_run_id = node["_flow_run_id"]
+        node_run_id = node["_node_run_id"]
+        key = node["key"]
+        reattach = bool(node.get("_reattach"))
+        flow_id = str(node.get("flow_id") or "")
+        if not flow_id:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error="sub-flow node has no flow selected")
+            return
+        if await self._subflow_depth(flow_run_id) >= MAX_SUBFLOW_DEPTH:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error=f"sub-flow nesting deeper than "
+                                       f"{MAX_SUBFLOW_DEPTH}")
+            return
+        raw_inputs = node.get("inputs") or {}
+        if not isinstance(raw_inputs, dict):
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error="sub-flow inputs must be a mapping")
+            return
+        try:
+            inputs = render_mapping(raw_inputs, node["_context"])
+        except TemplateRenderError as exc:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error=str(exc))
+            return
+
+        async with session_scope() as s:
+            node_run = await s.get(NodeRun, node_run_id)
+            recorded = ((node_run.outputs or {}).get("child_run_id")
+                        if node_run else None)
+        child_id = str(recorded or "") if reattach else ""
+        await self._drop_stale_children(flow_run_id, key,
+                                        {child_id} if child_id else set())
+        if not child_id:
+            child_id = await self._spawn_child_run(flow_run_id, key, flow_id,
+                                                   inputs)
+            async with session_scope() as s:
+                node_run = await s.get(NodeRun, node_run_id)
+                if node_run:
+                    node_run.outputs = {**(node_run.outputs or {}),
+                                        "child_run_id": child_id}
+        async with session_scope() as s:
+            child = await s.get(FlowRun, child_id)
+        if child is None:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error="the sub-flow run disappeared")
+            return
+        await self._ensure_child_loop(child_id, child.status)
+        status, payload = await self._await_flow_run(child_id)
+        final, error, outputs = self._node_outcome(status, payload, "sub-flow")
+        await self._set_node(node_run_id, flow_run_id, final,
+                             outputs={"child_run_id": child_id,
+                                      "text": f"sub-flow {status}",
+                                      "structured": outputs},
+                             error=error)
+
+    def _foreach_items(self, node: dict, context: dict) -> list:
+        """The list a fan-out node iterates over (literal or `{{ … }}` expr)."""
+        raw = node.get("items")
+        if isinstance(raw, list):
+            return raw
+        expr = str(raw or "").strip()
+        if not expr:
+            raise ValueError("no items expression")
+        template = expr if "{{" in expr else "{{ " + expr + " }}"
+        rendered = render(template, context, strict=False)
+        try:
+            value = json.loads(rendered)
+        except ValueError:
+            # Jinja prints Python literals (`['a', 'b']`), not JSON — accept
+            # both; `literal_eval` only evaluates literals, never code.
+            try:
+                value = ast.literal_eval(rendered)
+            except (ValueError, SyntaxError):
+                raise ValueError(
+                    f"items expression did not produce a list: "
+                    f"{rendered[:120]}") from None
+        if not isinstance(value, list):
+            raise ValueError("items expression must produce a list")
+        return value
+
+    async def _run_foreach_node(self, node: dict) -> None:
+        """Fan a sub-flow out over a list — one child run per item (D3)."""
+        flow_run_id = node["_flow_run_id"]
+        node_run_id = node["_node_run_id"]
+        key = node["key"]
+        reattach = bool(node.get("_reattach"))
+        flow_id = str(node.get("flow_id") or "")
+        if not flow_id:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error="fan-out node has no flow selected")
+            return
+        if await self._subflow_depth(flow_run_id) >= MAX_SUBFLOW_DEPTH:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error=f"sub-flow nesting deeper than "
+                                       f"{MAX_SUBFLOW_DEPTH}")
+            return
+        try:
+            items = self._foreach_items(node, node["_context"])
+        except (TemplateRenderError, ValueError) as exc:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error=str(exc))
+            return
+        try:
+            raw_inputs = node.get("inputs") or {}
+            if not isinstance(raw_inputs, dict):
+                raise ValueError("fan-out inputs must be a mapping")
+        except ValueError as exc:
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error=str(exc))
+            return
+        try:
+            max_parallel = int(node.get("max_parallel") or 1)
+        except (TypeError, ValueError):
+            max_parallel = 1
+        max_parallel = max(1, min(max_parallel, 10))
+
+        async with session_scope() as s:
+            node_run = await s.get(NodeRun, node_run_id)
+            recorded = ((node_run.outputs or {}).get("children")
+                        if node_run else None) or []
+        recorded = [c for c in recorded if isinstance(c, dict)]
+        recorded_ids = {c.get("id") for c in recorded if c.get("id")}
+        await self._drop_stale_children(flow_run_id, key,
+                                        recorded_ids if reattach else set())
+        by_index = {c.get("index"): c.get("id") for c in recorded
+                    if c.get("id")}
+        sem = asyncio.Semaphore(max_parallel)
+
+        async def ensure_child(index: int, item: object) -> str:
+            existing = by_index.get(index)
+            if existing:
+                return existing
+            inputs = render_mapping(raw_inputs,
+                                    {**node["_context"], "item": item,
+                                     "index": index})
+            child_id = await self._spawn_child_run(flow_run_id, key,
+                                                   flow_id, inputs)
+            async with session_scope() as s:
+                nr = await s.get(NodeRun, node_run_id)
+                if nr:
+                    kids = (nr.outputs or {}).get("children") or []
+                    if not any(c.get("id") == child_id for c in kids):
+                        nr.outputs = {**(nr.outputs or {}),
+                                      "children": [*kids,
+                                                   {"id": child_id,
+                                                    "index": index}]}
+            self.launch(child_id)
+            return child_id
+
+        async def run_one(index: int, child_id: str | None,
+                          item: object = None) -> tuple[int, str, str, dict]:
+            # The semaphore covers spawn *and* the whole child run — that is
+            # what makes `max_parallel` mean "children running at once".
+            async with sem:
+                if child_id is None:
+                    child_id = await ensure_child(index, item)
+                async with session_scope() as s:
+                    child = await s.get(FlowRun, child_id)
+                if child is None:
+                    return (index, child_id or "", "failed",
+                            {"error": "child run disappeared"})
+                await self._ensure_child_loop(child_id, child.status)
+                status, payload = await self._await_flow_run(child_id)
+                return index, child_id, status, payload
+
+        try:
+            # Children recorded for indexes the items expression no longer
+            # produces (the expression changed between restarts) are still
+            # awaited — a node must never finish while a child runs.
+            extra_ids = [cid for idx, cid in by_index.items()
+                         if idx not in range(len(items)) and cid]
+            outcomes = await asyncio.gather(
+                *[run_one(i, None, item) for i, item in enumerate(items)],
+                *[run_one(-1, cid) for cid in extra_ids])
+        except Exception as exc:  # noqa: BLE001 — a spawn/render failure fails the node
+            await self._set_node(node_run_id, flow_run_id, "failed",
+                                 error=f"{type(exc).__name__}: {exc}")
+            return
+
+        statuses = [st for _, _, st, _ in outcomes]
+        results = [{"index": i, "flow_run_id": cid, "status": st, **payload}
+                   for i, cid, st, payload in outcomes]
+        ok = sum(1 for st in statuses if st == "succeeded")
+        structured = {"count": len(statuses), "ok": ok == len(statuses)
+                      and bool(statuses), "results": results}
+        text = f"{ok}/{len(statuses)} children succeeded"
+        if any(st == "cancelled" for st in statuses):
+            final, error = "cancelled", "a fan-out child was cancelled"
+        elif any(st != "succeeded" for st in statuses):
+            final = "failed"
+            error = "; ".join(str(p.get("error") or f"child {st}")
+                              for _, _, st, p in outcomes
+                              if st != "succeeded")[:4000]
+        else:
+            final, error = "succeeded", ""
+        await self._set_node(node_run_id, flow_run_id, final,
+                             outputs={"text": text, "structured": structured},
+                             error=error)
+
     async def _await_turn(self, turn_id: str, timeout: float | None = None) -> str:
         waited = 0.0
         while True:

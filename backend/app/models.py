@@ -241,6 +241,12 @@ class FlowRun(Base, TimestampMixin):
     inputs: Mapped[dict] = mapped_column(JSONType, default=dict)
     context: Mapped[dict] = mapped_column(JSONType, default=dict)
     error: Mapped[str] = mapped_column(sa.Text, default="")
+    # Sub-flow (D3): who spawned this run. Nullable on purpose — a top-level run
+    # has no parent, and the pair is a plain pointer, not a foreign key: deleting
+    # the parent's drawing must not delete the history of what it executed.
+    parent_run_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
+    parent_node_id: Mapped[str | None] = mapped_column(sa.String(80), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 

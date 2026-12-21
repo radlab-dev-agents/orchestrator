@@ -30,6 +30,10 @@ const ICONS = {
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   skip: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/>',
   rerun: '<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
+  // A flow called from inside another flow: a box handing off to a smaller box.
+  subflow: '<rect x="3" y="4" width="12" height="10" rx="2"/><rect x="9" y="10" width="12" height="10" rx="2"/><path d="M7 14v3a2 2 0 0 0 2 2h1"/>',
+  // Fan-out: one line splitting into several (the repeat of a list).
+  repeat: '<path d="M4 12h4"/><path d="M8 12c4 0 5-6 8-6M8 12h8M8 12c4 0 5 6 8 6"/><circle cx="18" cy="6" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="18" cy="18" r="1.6"/>',
 };
 
 export function icon(name, size = 15, cls = '') {

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -257,6 +258,48 @@ async def validate_flow(flow_id: str):
                 elif not (node.get("command") or "").strip():
                     problems.append(f"node '{key}': no command")
 
+        # Sub-flow calls are not graph edges, so recursion would only show up as
+        # a hung run — walk the sub-flow references of every flow and refuse a
+        # target that leads back here.
+        all_flows = (await db.execute(sa.select(Flow))).scalars().all()
+        flow_ids = {f.id for f in all_flows}
+        sub_targets: dict[str, list[str]] = {}
+        for other in all_flows:
+            for n in ((other.graph or {}).get("nodes") or []):
+                if n.get("kind") == "subflow" and n.get("flow_id"):
+                    sub_targets.setdefault(other.id, []).append(
+                        str(n["flow_id"]))
+
+        def leads_back(start: str) -> bool:
+            seen, stack = {start}, [start]
+            while stack:
+                cur = stack.pop()
+                if cur == flow.id:
+                    return True
+                for nxt in sub_targets.get(cur, []):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            return False
+
+        for key, node in nodes.items():
+            if node.get("kind") != "subflow":
+                continue
+            target = str(node.get("flow_id") or "")
+            if node.get("inputs") is not None and not isinstance(
+                    node.get("inputs"), dict):
+                problems.append(f"node '{key}': inputs must be a mapping")
+            if not target:
+                problems.append(f"node '{key}': no sub-flow selected")
+            elif target == flow.id:
+                problems.append(f"node '{key}': the sub-flow is this flow itself")
+            elif target not in flow_ids:
+                problems.append(f"node '{key}': the referenced flow does not exist")
+            elif leads_back(target):
+                problems.append(
+                    f"node '{key}': the sub-flow leads back to this flow "
+                    f"(recursion)")
+
         ctx = build_context({}, {}, {"id": "test"})
         for key, node in nodes.items():
             prompt = node.get("prompt") or ""
@@ -272,6 +315,38 @@ async def validate_flow(flow_id: str):
                     problems.append(
                         f"node '{key}': the template references a non-existent "
                         f"node '{referenced}'")
+
+        # Fan-out: the items expression must render to a JSON list with the
+        # test context (a typo would otherwise only fail at run time), and
+        # max_parallel is bounded 1-10 (the engine clamps too - the graph
+        # should say so before anyone presses Run).
+        for key, node in nodes.items():
+            if node.get("kind") != "foreach":
+                continue
+            raw_items = node.get("items")
+            if isinstance(raw_items, list):
+                pass                      # a literal list needs no rendering
+            else:
+                expr = str(raw_items or "").strip()
+                if not expr:
+                    problems.append(f"node '{key}': no items expression")
+                else:
+                    template = expr if "{{" in expr else "{{ " + expr + " }}"
+                    try:
+                        rendered = render(template, ctx, strict=False)
+                        parsed = json.loads(rendered)
+                        if not isinstance(parsed, list):
+                            problems.append(
+                                f"node '{key}': items expression must produce "
+                                f"a list")
+                    except Exception as exc:  # noqa: BLE001
+                        problems.append(f"node '{key}': items expression: {exc}")
+            mp = node.get("max_parallel", 1)
+            if not isinstance(mp, int) or isinstance(mp, bool) or not 1 <= mp <= 10:
+                problems.append(f"node '{key}': max_parallel must be between 1 and 10")
+            if node.get("inputs") is not None and not isinstance(
+                    node.get("inputs"), dict):
+                problems.append(f"node '{key}': inputs must be a mapping")
         return {"ok": not problems, "problems": problems}
 
 
