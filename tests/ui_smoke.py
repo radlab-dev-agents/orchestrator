@@ -214,6 +214,26 @@ def main() -> int:
         page.screenshot(path=str(SCREENS / "21-project.png"))
         print("✓ project created — the context switched to it")
 
+        # the tabs of the project detail jump to the matching views, always
+        # inside this project's context (regression: they used to be dead)
+        proj_hash = page.evaluate("() => location.hash")
+        page.click('.proj-tabs [data-tab="sessions"]')
+        page.wait_for_function("() => location.hash === '#/sessions'", timeout=10000)
+        page.wait_for_selector(".chat-list .tabs button.on", timeout=10000)
+        assert page.locator(".chat-list .tabs button.on").inner_text().strip() == "Sessions", \
+            "the Sessions tab did not open the Sessions list"
+        page.goto(BASE + "/" + proj_hash, wait_until="domcontentloaded")
+        page.wait_for_selector(".proj-tabs", timeout=15000)
+        page.click('.proj-tabs [data-tab="flow-sessions"]')
+        page.wait_for_function("() => location.hash === '#/sessions'", timeout=10000)
+        page.wait_for_selector(".chat-list .tabs button.on", timeout=10000)
+        assert page.locator(".chat-list .tabs button.on").inner_text().strip() == "Flow Sessions", \
+            "the Flow Sessions tab did not switch the session kind"
+        page.evaluate("localStorage.setItem('orch_chat_origin', 'chat')")
+        page.goto(BASE + "/" + proj_hash, wait_until="domcontentloaded")
+        page.wait_for_selector(".proj-hero", timeout=15000)
+        print("✓ the project tabs navigate (Sessions / Flow Sessions)")
+
         # --- 1. Agents -----------------------------------------------------
         page.goto(BASE + "/#/agents", wait_until="domcontentloaded")
         page.wait_for_selector("#new-agent")

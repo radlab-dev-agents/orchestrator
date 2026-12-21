@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...models import ChatSession, Flow, FlowChain, FlowRun, Project
+from ...models import Agent, ChatSession, Flow, FlowChain, FlowRun, Project
 from ...services import worktrees
 from .common import _log, _rows
 from .schemas import ProjectIn, ProjectPatchIn
@@ -26,13 +26,24 @@ async def _counts(project_id: str) -> dict:
     async with session_scope() as db:
         sessions = (await db.execute(sa.select(sa.func.count()).select_from(ChatSession)
                                      .where(ChatSession.project_id == project_id))).scalar() or 0
+        chats = (await db.execute(sa.select(sa.func.count()).select_from(ChatSession)
+                                  .where(ChatSession.project_id == project_id,
+                                         ChatSession.origin == "chat"))).scalar() or 0
+        flow_sessions = (await db.execute(
+            sa.select(sa.func.count()).select_from(ChatSession)
+            .where(ChatSession.project_id == project_id,
+                   ChatSession.origin == "flow"))).scalar() or 0
         flows = (await db.execute(sa.select(sa.func.count()).select_from(Flow)
                                   .where(Flow.project_id == project_id))).scalar() or 0
         plans = (await db.execute(sa.select(sa.func.count()).select_from(FlowChain)
                                   .where(FlowChain.project_id == project_id))).scalar() or 0
         runs = (await db.execute(sa.select(sa.func.count()).select_from(FlowRun)
                                  .where(FlowRun.project_id == project_id))).scalar() or 0
-        return {"sessions": sessions, "flows": flows, "plans": plans, "runs": runs}
+        agents = (await db.execute(sa.select(sa.func.count()).select_from(Agent)
+                                   .where(Agent.project_id == project_id,
+                                          Agent.is_archived.is_(False)))).scalar() or 0
+        return {"sessions": sessions, "chats": chats, "flow_sessions": flow_sessions,
+                "flows": flows, "plans": plans, "runs": runs, "agents": agents}
 
 
 async def _enrich(item: dict) -> dict:

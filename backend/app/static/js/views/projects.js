@@ -21,7 +21,9 @@ export async function projectsView(args, ctx) {
     <div class="notice" style="margin-bottom:14px">
       A project is the basis of work: <b>flows, runs and plans live only inside a project</b>,
       and sessions are created in the project the switcher (top right) points at — or without
-      one, as a global chat. Agents, scripts and environments stay global libraries.
+      one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
+      or <b>bound to one project</b> — visible only while that project is the context.
+      Environments stay a global library.
     </div>
     ${projects.length ? `<div class="grid">${projects.map((p) => {
       const counts = p.counts || {};
@@ -47,6 +49,7 @@ export async function projectsView(args, ctx) {
           <div><b>${counts.flows ?? 0}</b>flows</div>
           <div><b>${counts.plans ?? 0}</b>plans</div>
           <div><b>${counts.runs ?? 0}</b>runs</div>
+          <div><b>${counts.agents ?? 0}</b>agents</div>
         </div>
         <div class="row" style="margin-top:10px">
           <button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>
@@ -98,14 +101,17 @@ export async function projectsView(args, ctx) {
 async function projectDetail(projectId, ctx) {
   const project = await api.get(`/api/projects/${projectId}`);
   if (ctx.stale) return;
-  const [flows, sessions, runs, chains] = await Promise.all([
+  const [flows, sessions, runs, chains, scopedAgents] = await Promise.all([
     api.get(`/api/flows?project_id=${encodeURIComponent(projectId)}`),
     api.get(`/api/sessions?origin=chat&project_id=${encodeURIComponent(projectId)}&limit=8`),
     api.get(`/api/flow-runs?project_id=${encodeURIComponent(projectId)}&limit=8`),
     api.get(`/api/flow-chains?project_id=${encodeURIComponent(projectId)}`),
+    // the global library plus this project's own agents
+    api.get(`/api/agents?project_id=${encodeURIComponent(projectId)}`),
   ]);
   if (ctx.stale) return;
   const counts = project.counts || {};
+  const ownAgents = scopedAgents.filter((a) => !a.is_archived && a.project_id === projectId);
   const repos = (project.repos || []).length
     ? project.repos : [{ path: project.root_path, branch: '' }];
   const isCtx = currentProjectId() === projectId;
@@ -130,13 +136,14 @@ async function projectDetail(projectId, ctx) {
       </div>
     </div>
 
-    <div class="proj-tabs">
-      <div class="tab on">Overview</div>
-      <div class="tab">Sessions <span class="n">${counts.sessions ?? 0}</span></div>
-      <div class="tab">Flow Sessions <span class="n">${runs.length}</span></div>
-      <div class="tab">Flows <span class="n">${counts.flows ?? 0}</span></div>
-      <div class="tab">Plans <span class="n">${counts.plans ?? 0}</span></div>
-      <div class="tab">Runs <span class="n">${counts.runs ?? 0}</span></div>
+    <div class="proj-tabs" id="proj-tabs">
+      <div class="tab on" data-tab="overview">Overview</div>
+      <div class="tab" data-tab="sessions">Sessions <span class="n">${counts.chats ?? counts.sessions ?? 0}</span></div>
+      <div class="tab" data-tab="flow-sessions">Flow Sessions <span class="n">${counts.flow_sessions ?? 0}</span></div>
+      <div class="tab" data-tab="agents">Agents <span class="n">${ownAgents.length}</span></div>
+      <div class="tab" data-tab="flows">Flows <span class="n">${counts.flows ?? 0}</span></div>
+      <div class="tab" data-tab="plans">Plans <span class="n">${counts.plans ?? 0}</span></div>
+      <div class="tab" data-tab="runs">Runs <span class="n">${counts.runs ?? 0}</span></div>
     </div>
 
     <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:14px;align-items:start" class="col2">
@@ -186,9 +193,24 @@ async function projectDetail(projectId, ctx) {
             <span class="chip">${counts.flows ?? 0} flows</span>
             <span class="chip">${counts.plans ?? 0} plans</span>
             <span class="chip">${counts.runs ?? 0} runs</span>
+            <span class="chip">${counts.agents ?? 0} agents</span>
           </div>
           <div class="tiny faint" style="margin-top:10px">
-            Agents, scripts and environments are global — this project uses them.
+            This project uses its own agents and commands plus every global one (🌐).
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="margin-bottom:6px"><b>Agents of this project</b>
+            <button class="btn small ghost right" id="p-all-agents">all →</button></div>
+          ${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-soft);cursor:pointer" data-agent="${esc(a.id)}">
+              <span class="tiny">${a.emoji ? esc(a.emoji) : '🤖'}</span>
+              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(a.name)}</b></span>
+              <span class="tiny faint">${esc(a.engine)}</span>
+            </div>`).join('') : '<div class="tiny faint">no agents bound to this project</div>'}
+          <div class="tiny faint" style="margin-top:8px">
+            ${scopedAgents.length - ownAgents.length} global agent(s) available here as well.
           </div>
         </div>
 
@@ -231,6 +253,38 @@ async function projectDetail(projectId, ctx) {
   document.getElementById('p-all-flows').onclick = () => { setProjectId(projectId); ctx.navigate('#/flows'); };
   document.getElementById('p-all-sessions').onclick = () => { setProjectId(projectId); ctx.navigate('#/sessions'); };
   document.getElementById('p-all-runs').onclick = () => { setProjectId(projectId); ctx.navigate('#/runs'); };
+  document.getElementById('p-all-agents').onclick = () => { setProjectId(projectId); ctx.navigate('#/agents'); };
+  ctx.view.querySelectorAll('[data-agent]').forEach((el) => {
+    el.onclick = () => { setProjectId(projectId); ctx.navigate('#/agents'); };
+  });
+
+  // The tabs jump to the matching view — always inside this project's context,
+  // so every list opens pre-filtered (Sessions / Flow Sessions switch the
+  // session kind the same way the tabs inside Sessions do).
+  const TABS = {
+    'flow-sessions': () => {
+      localStorage.setItem('orch_chat_origin', 'flow');
+      ctx.navigate('#/sessions');
+    },
+    sessions: () => {
+      localStorage.setItem('orch_chat_origin', 'chat');
+      ctx.navigate('#/sessions');
+    },
+    agents: () => ctx.navigate('#/agents'),
+    flows: () => ctx.navigate('#/flows'),
+    plans: () => ctx.navigate('#/planned'),
+    runs: () => ctx.navigate('#/runs'),
+    overview: () => projectDetail(projectId, ctx),
+  };
+  ctx.view.querySelectorAll('#proj-tabs [data-tab]').forEach((tab) => {
+    tab.onclick = () => {
+      const key = tab.dataset.tab;
+      if (key === 'overview') { TABS.overview(); return; }
+      setProjectId(projectId);   // every tab opens inside this project
+      TABS[key]();
+    };
+  });
+
   ctx.view.querySelectorAll('[data-flow]').forEach((el) => {
     el.onclick = () => ctx.navigate(`#/flows/${el.dataset.flow}`);
   });

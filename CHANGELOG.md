@@ -11,6 +11,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **The tabs of a project open its views.** The project detail page (Projects → a project)
+  has working tabs — Sessions, Flow Sessions, Agents, Flows, Plans, Runs. Each one switches
+  the context to that project and lands on the matching list pre-filtered (the two session
+  tabs also pick the right kind inside Sessions), so a project's work is one click away
+  instead of dead labels. The detail page lists the project's own agents too.
+- **Agents and commands are scoped: global or per project.** An agent (and a predefined
+  command) is either 🌐 **global** — visible and usable in every project — or 📁 **bound to
+  one project** — listed only while that project is the context (the switcher in the top
+  right). The list endpoints take `?project_id=<id|global>`, cards and forms carry the scope
+  (the Scope select defaults to the current context), and the guards agree everywhere: a
+  session refuses an agent of another project, a flow's *validate* flags cross-project
+  agent/command nodes and the run fails such a node instead of executing it, while the flow
+  editor's palette offers the global library plus the flow's own project.
 - **+ New plan — a plan without the canvas.** The Planned list has a builder: name the plan,
   pick the flows top to bottom, say what lets each of them start (*after any finish*,
   *after success*, *after a failure*) and what starts the head of the line (nothing — you
