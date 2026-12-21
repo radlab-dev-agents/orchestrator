@@ -938,7 +938,10 @@ details.tool .tools-body {
   font-size: 11px; color: var(--text-dim); margin-top: 3px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.fc-node-key { font-size: 9.5px; color: var(--text-faint); margin-top: 3px; }
+.fc-node-key {
+  font-size: 9.5px; color: var(--text-faint); margin-top: 3px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .fc-port {
   position: absolute; width: 9px; height: 9px;
   border-radius: 50%; background: var(--bg-card); border: 1.5px solid var(--text-faint);

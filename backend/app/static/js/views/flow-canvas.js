@@ -299,22 +299,33 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return direction === 'tb' ? (isSource ? 'bottom' : 'top') : (isSource ? 'right' : 'left');
   }
 
+  /** Actual rendered dimensions of a node card (falls back to defaults before paint). */
+  function nodeSize(node) {
+    const el = node ? canvas.querySelector(`.fc-node[data-key="${CSS.escape(node.key)}"]`) : null;
+    return {
+      w: el?.offsetWidth || NODE_W,
+      h: el?.offsetHeight || NODE_H,
+    };
+  }
+
   function portPoint(node, side) {
     const p = pos(node);
+    const { w, h } = nodeSize(node);
     switch (side) {
-      case 'top': return { x: p.x + NODE_W / 2, y: p.y };
-      case 'bottom': return { x: p.x + NODE_W / 2, y: p.y + NODE_H };
-      case 'left': return { x: p.x, y: p.y + NODE_H / 2 };
-      default: return { x: p.x + NODE_W, y: p.y + NODE_H / 2 };
+      case 'top': return { x: p.x + w / 2, y: p.y };
+      case 'bottom': return { x: p.x + w / 2, y: p.y + h };
+      case 'left': return { x: p.x, y: p.y + h / 2 };
+      default: return { x: p.x + w, y: p.y + h / 2 };
     }
   }
 
   /** The side of a node the point faces — used when a link is dropped on the body. */
   function facingSide(node, point) {
     const p = pos(node);
-    const dx = point.x - (p.x + NODE_W / 2);
-    const dy = point.y - (p.y + NODE_H / 2);
-    if (Math.abs(dx) / NODE_W > Math.abs(dy) / NODE_H) return dx >= 0 ? 'right' : 'left';
+    const { w, h } = nodeSize(node);
+    const dx = point.x - (p.x + w / 2);
+    const dy = point.y - (p.y + h / 2);
+    if (Math.abs(dx) / w > Math.abs(dy) / h) return dx >= 0 ? 'right' : 'left';
     return dy >= 0 ? 'bottom' : 'top';
   }
 
@@ -328,9 +339,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function chainSides(from, to) {
     const a = pos(from);
     const b = pos(to);
+    const sa = nodeSize(from);
+    const sb = nodeSize(to);
     return {
-      from_port: facingSide(from, { x: b.x + NODE_W / 2, y: b.y + NODE_H / 2 }),
-      to_port: facingSide(to, { x: a.x + NODE_W / 2, y: a.y + NODE_H / 2 }),
+      from_port: facingSide(from, { x: b.x + sb.w / 2, y: b.y + sb.h / 2 }),
+      to_port: facingSide(to, { x: a.x + sa.w / 2, y: a.y + sa.h / 2 }),
     };
   }
 
@@ -514,18 +527,21 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
     canvas.querySelectorAll('.fc-node').forEach((el) => el.remove());
     canvas.querySelectorAll('.fc-group').forEach((el) => el.remove());
-    // Frames go in first so they stay behind the nodes they hold.
+    // Frames go in first so they stay behind the nodes they hold, then re-measure
+    // after the node cards are in the DOM so actual card heights are never clipped.
     canvas.insertAdjacentHTML('afterbegin',
       (plannedMode ? chainsHtml() : '') + graph.groups.map(groupHtml).join(''));
     canvas.insertAdjacentHTML('beforeend', graph.nodes.map((node) =>
       nodeHtml(node, parallelKeys.has(node.key), incomingCount(node.key))).join(''));
+    syncGroupFrames();
 
     let maxX = 640;
     let maxY = 420;
     graph.nodes.forEach((node) => {
       const p = pos(node);
-      maxX = Math.max(maxX, p.x + NODE_W + 80);
-      maxY = Math.max(maxY, p.y + NODE_H + 80);
+      const { w, h } = nodeSize(node);
+      maxX = Math.max(maxX, p.x + w + 80);
+      maxY = Math.max(maxY, p.y + h + 80);
     });
     canvas.style.width = `${maxX}px`;
     canvas.style.height = `${maxY}px`;
@@ -634,8 +650,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const hovered = graph.nodes.find((n) => {
         if (n === node) return false;
         const p = pos(n);
-        return point.x >= p.x && point.x <= p.x + NODE_W
-          && point.y >= p.y && point.y <= p.y + NODE_H;
+        const { w, h } = nodeSize(n);
+        return point.x >= p.x && point.x <= p.x + w
+          && point.y >= p.y && point.y <= p.y + h;
       });
       const endSide = hovered ? facingSide(hovered, point)
         : (Math.abs(point.x - a.x) > Math.abs(point.y - a.y)
@@ -927,12 +944,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function groupBox(group) {
-    const members = groupMembers(group).map(pos);
+    const members = groupMembers(group);
     if (!members.length) return null;
-    const left = Math.min(...members.map((p) => p.x));
-    const top = Math.min(...members.map((p) => p.y));
-    const right = Math.max(...members.map((p) => p.x + NODE_W));
-    const bottom = Math.max(...members.map((p) => p.y + NODE_H));
+    const boxes = members.map((node) => ({ ...pos(node), ...nodeSize(node) }));
+    const left = Math.min(...boxes.map((b) => b.x));
+    const top = Math.min(...boxes.map((b) => b.y));
+    const right = Math.max(...boxes.map((b) => b.x + b.w));
+    const bottom = Math.max(...boxes.map((b) => b.y + b.h));
     return {
       x: left - GROUP_PAD.left, y: top - GROUP_PAD.top,
       w: right - left + GROUP_PAD.left + GROUP_PAD.right,
@@ -1399,11 +1417,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function chainBox(chain) {
     const members = chainStepNodes(chain);
     if (!members.length) return null;
-    const points = members.map(pos);
-    const left = Math.min(...points.map((p) => p.x));
-    const top = Math.min(...points.map((p) => p.y));
-    const right = Math.max(...points.map((p) => p.x + NODE_W));
-    const bottom = Math.max(...points.map((p) => p.y + NODE_H));
+    const boxes = members.map((node) => ({ ...pos(node), ...nodeSize(node) }));
+    const left = Math.min(...boxes.map((b) => b.x));
+    const top = Math.min(...boxes.map((b) => b.y));
+    const right = Math.max(...boxes.map((b) => b.x + b.w));
+    const bottom = Math.max(...boxes.map((b) => b.y + b.h));
     return {
       x: left - GROUP_PAD.left, y: top - GROUP_PAD.top,
       w: right - left + GROUP_PAD.left + GROUP_PAD.right,
@@ -1899,7 +1917,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     openMenu(event.clientX, event.clientY, [
       { header: 'Planned' },
       ...(singleChain && !onNewPlan ? [] : [
-        { label: 'New plan…', hint: 'a line of flows, one after another',
+        { label: 'New plan…',
           onClick: () => (onNewPlan ? onNewPlan() : newChainPrompt(point)) },
       ]),
       selectedChain
@@ -2222,7 +2240,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         && box.y + box.h >= y && box.y <= y + h;
       graph.nodes.forEach((node) => {
         const p = pos(node);
-        if (touches({ x: p.x, y: p.y, w: NODE_W, h: NODE_H })) selNodes.add(node.key);
+        const { w, h } = nodeSize(node);
+        if (touches({ x: p.x, y: p.y, w, h })) selNodes.add(node.key);
       });
       // a collapsed group is picked through its tile
       graph.groups.forEach((group) => {
@@ -2564,8 +2583,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function nodeAt(point) {
     return graph.nodes.find((node) => {
       const p = pos(node);
-      return point.x >= p.x && point.x <= p.x + NODE_W
-        && point.y >= p.y && point.y <= p.y + NODE_H;
+      const { w, h } = nodeSize(node);
+      return point.x >= p.x && point.x <= p.x + w
+        && point.y >= p.y && point.y <= p.y + h;
     }) || null;
   }
 
@@ -2584,8 +2604,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const ny = snap(hitPos.y);
       const collides = (x, y) => graph.nodes.some((other) => {
         const op = pos(other);
-        return x < op.x + NODE_W + 20 && x + NODE_W + 20 > op.x
-          && y < op.y + NODE_H + 20 && y + NODE_H + 20 > op.y;
+        const os = nodeSize(other);
+        return x < op.x + os.w + 20 && x + NODE_W + 20 > op.x
+          && y < op.y + os.h + 20 && y + NODE_H + 20 > op.y;
       });
       let guard = 0;
       while (collides(nx, ny) && guard < 20) {
