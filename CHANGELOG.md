@@ -11,6 +11,36 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Sub-flow and fan-out nodes.** A flow can call another flow: the **Sub-flow** node runs
+  it as one step and waits for the result (inputs rendered into the child's `inputs`, the
+  child sharing the parent's working tree), and the **Fan-out** node runs it once per item
+  of a list — a `{{ … }}` expression, with `{{ item }}` / `{{ index }}` available in the
+  inputs and `max_parallel` bounded to 1–10. Child runs carry `parent_run_id` /
+  `parent_node_id` (**run `./migrate.sh` once** — two columns are added), a restart
+  reattaches to them, a user cancel takes the whole descendant tree down while a shutdown
+  leaves it to resume, and *Validate* refuses a sub-flow that leads back to its caller
+  (nesting capped at three levels).
+- **Full-text search of transcripts.** The Sessions list has a search box: every finished
+  turn is indexed (prompt + answer) in the same transaction that finalizes it — FTS5 on
+  SQLite, an `ILIKE` fallback on PostgreSQL — and results show a snippet that jumps to the
+  conversation.
+- **A real queue in the chat.** Sending while a turn runs no longer fails with a 409: the
+  message is queued (one turn per session, the dispatcher already deferred busy sessions)
+  and the queue survives a restart. A queued prompt can be edited
+  (`PATCH /api/turns/{id}` — refused once the turn started) and a finished turn gets
+  **run again**. Editing a *completed* turn's input stays out of reach: the engine-side
+  transcript is already built around it (noted in PLANNING.md).
+- **Custom engine, defined in the UI.** The agent form's engine select offers
+  **Custom CLI (bring your own)** with a *Command* field: any shell command run per turn
+  (`{prompt}` / `{model}` / `{session_ref}` / `{cwd}` substituted shell-quoted,
+  `ORCH_PROMPT` & friends in the environment). Output is JSONL following the demo
+  engine's line convention or plain text — both stream into the chat.
+- **Approval rules in the UI.** The chat header has a **rules** button: the "remember for
+  this session" rules of that conversation, listed with their session and forgettable one
+  by one (`GET / DELETE /api/approval-rules`).
+- **Outbound notifications.** With `NOTIFY_WEBHOOK_URL` set, the app POSTs
+  `{kind, title, app, at, url, data}` when an approval is pending, a flow run finishes or
+  a plan run finishes. Empty = off; a failing receiver is logged and swallowed.
 - **The tabs of a project open its views.** The project detail page (Projects → a project)
   has working tabs — Sessions, Flow Sessions, Agents, Flows, Plans, Runs. Each one switches
   the context to that project and lands on the matching list pre-filtered (the two session

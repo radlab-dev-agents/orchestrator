@@ -174,6 +174,24 @@ class RunEvent(Base):
     raw_type: Mapped[str] = mapped_column(sa.String(60), default="")
 
 
+class SearchDoc(Base):
+    """One searchable text per turn (prompt + answer) — see `services/search.py`.
+
+    The integer `id` doubles as the rowid of the FTS5 companion table.
+    """
+    __tablename__ = "search_docs"
+    id: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=True)
+    turn_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("turns.id", ondelete="CASCADE"), unique=True, index=True)
+    session_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
+    agent_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    text: Mapped[str] = mapped_column(sa.Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class Approval(Base, TimestampMixin):
     __tablename__ = "approvals"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
@@ -241,6 +259,12 @@ class FlowRun(Base, TimestampMixin):
     inputs: Mapped[dict] = mapped_column(JSONType, default=dict)
     context: Mapped[dict] = mapped_column(JSONType, default=dict)
     error: Mapped[str] = mapped_column(sa.Text, default="")
+    # Sub-flow (D3): who spawned this run. Nullable on purpose — a top-level run
+    # has no parent, and the pair is a plain pointer, not a foreign key: deleting
+    # the parent's drawing must not delete the history of what it executed.
+    parent_run_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
+    parent_node_id: Mapped[str | None] = mapped_column(sa.String(80), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 

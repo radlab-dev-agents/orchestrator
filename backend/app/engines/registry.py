@@ -10,9 +10,10 @@ from ..config import settings
 from .base import PERMISSION_PRESETS
 from .claude import ClaudeEngine
 from .codex import CodexEngine
+from .custom import CustomEngine
 from .demo import DemoEngine
 
-_ENGINES = {e.name: e for e in (ClaudeEngine(), CodexEngine())}
+_ENGINES = {e.name: e for e in (ClaudeEngine(), CodexEngine(), CustomEngine())}
 if settings.expose_demo_engine:
     _ENGINES["demo"] = DemoEngine()
 
@@ -88,6 +89,10 @@ async def discover() -> list[EngineStatus]:
             name="demo", label=_ENGINES["demo"].label, installed=True,
             version="built-in", binary="python", caps=_ENGINES["demo"].caps,
             notes=["Test engine: streams sample events without calling a model."]))
+    statuses.append(EngineStatus(
+        name="custom", label=_ENGINES["custom"].label, installed=True,
+        version="per agent", binary="sh", caps=_ENGINES["custom"].caps,
+        notes=["Runs the command defined on the agent — any CLI or shim script."]))
     return statuses
 
 
@@ -100,6 +105,9 @@ async def engine_version(name: str) -> str:
         return _version_cache[name]
     if name == "demo":
         _version_cache[name] = "wbudowany"
+        return _version_cache[name]
+    if name == "custom":
+        _version_cache[name] = "per-agent"
         return _version_cache[name]
     installed, version, _ = await _probe(name, ["--version"])
     resolved = version or ("unknown" if installed else "no CLI")

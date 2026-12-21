@@ -41,14 +41,57 @@ export async function chatView(args, ctx) {
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}</div>
     <div style="padding:8px 10px 2px">${scopeHtml}
       <span class="tiny faint" style="display:block;margin-top:4px">${
-        projectId ? 'sessions of this project' : 'chats without a project'}</span></div>` +
+        projectId ? 'sessions of this project' : 'chats without a project'}</span></div>
+    <div style="padding:4px 10px 6px">
+      <input type="search" id="chat-search" placeholder="Search transcripts…"
+        style="width:100%;box-sizing:border-box" autocomplete="off">
+    </div>
+    <div id="chat-search-hits"></div>
+    <div id="session-items">` +
     (sessions.length ? sessions.map((s) => {
     const agent = agentsById[s.agent_id] || {};
     return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}">
       <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span> ${esc(s.title || 'Chat')}</b>
       <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
     </div>`;
-  }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`);
+  }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`) + `</div>`;
+
+  // Full-text search over the transcripts (prompt + answer of every turn).
+  // Typing narrows the list below to matching turns; clearing it brings the
+  // session list back. Debounced — one request per pause, not per keystroke.
+  const searchIn = listEl.querySelector('#chat-search');
+  const hitsEl = listEl.querySelector('#chat-search-hits');
+  const itemsEl = listEl.querySelector('#session-items');
+  let searchTimer = null;
+  if (searchIn) {
+    searchIn.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(async () => {
+        const q = searchIn.value.trim();
+        if (!q) {
+          hitsEl.innerHTML = '';
+          itemsEl.style.display = '';
+          return;
+        }
+        try {
+          const rows = await api.get(`/api/search?q=${encodeURIComponent(q)}&limit=30`);
+          if (ctx.stale) return;
+          itemsEl.style.display = 'none';
+          hitsEl.innerHTML = rows.length ? rows.map((r) => `
+            <div class="item" data-hit-session="${esc(r.session_id)}">
+              <b>${esc(r.session_title || 'Chat')}</b>
+              <small>${esc(r.snippet || '')}</small>
+            </div>`).join('')
+            : `<div class="empty tiny" style="padding:16px">nothing matches “${esc(q)}”</div>`;
+          hitsEl.querySelectorAll('[data-hit-session]').forEach((item) => {
+            item.onclick = () => ctx.navigate(`#/sessions/${item.dataset.hitSession}`);
+          });
+        } catch (err) {
+          toast(err.message || 'Search failed', 'err');
+        }
+      }, 300);
+    });
+  }
 
   listEl.querySelectorAll('[data-origin]').forEach((btn) => {
     btn.onclick = () => {
@@ -107,6 +150,8 @@ export async function chatView(args, ctx) {
         </div>
         <div class="right row">
           <span class="badge">${money(session.total_cost_usd)}</span>
+          <button class="btn small ghost" id="btn-rules"
+            title="Approval rules remembered for this session">rules</button>
           <button class="btn small danger" id="del-session">Delete</button>
         </div>
       </div>
@@ -310,7 +355,13 @@ export async function chatView(args, ctx) {
     return `
       <div class="msg user">
         <div class="who">${icon('user', 14)}</div>
-        <div class="bubble"><div class="body-text">${md(turn.prompt)}</div></div>
+        <div class="bubble"><div class="body-text">${md(turn.prompt)}</div>
+          ${turn.status === 'queued' ? `<div class="msg-foot row">
+            <span class="tiny faint">waiting in the queue</span>
+            <div class="right row"><button class="btn small ghost"
+              data-act="edit-prompt" data-turn="${turn.id}">edit</button></div>
+          </div>` : ''}
+        </div>
       </div>
       <div class="msg">
         <div class="who agent-who"${state.agent.color ? ` style="border-color:${esc(state.agent.color)}66"` : ''}>${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
@@ -334,6 +385,9 @@ export async function chatView(args, ctx) {
                 ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">merge into repo</button>` : ''}
               ${!isActive && (turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'timeout')
                 ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">retry</button>` : ''}
+              ${!isActive && turn.status === 'succeeded'
+                ? `<button class="btn small ghost" data-act="retry" data-turn="${turn.id}"
+                    title="Run the same prompt again as a new attempt">run again</button>` : ''}
               ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
             </div>
           </div>
@@ -416,8 +470,9 @@ export async function chatView(args, ctx) {
     const hint = paneEl.querySelector('#composer-hint');
     const busy = state.turns.some((t) => ACTIVE.includes(t.status));
     if (busy) {
-      send.disabled = true;
-      hint.textContent = 'A turn is running — wait or press Stop.';
+      // Sending is never blocked: while a turn runs, the next message is
+      // queued (the dispatcher runs one turn per session at a time).
+      hint.textContent = 'A turn is running — the next message waits in the queue.';
     }
     if (input) {
       input.addEventListener('keydown', (event) => {
@@ -456,6 +511,46 @@ export async function chatView(args, ctx) {
       await api.del(`/api/sessions/${sessionId}`);
       toast('Chat deleted', 'ok');
       ctx.navigate('#/chat');
+    };
+    paneEl.querySelector('#btn-rules').onclick = async () => {
+      let rows = [];
+      try {
+        rows = await api.get(`/api/approval-rules?session_id=${sessionId}`);
+      } catch (err) {
+        toast(err.message || 'Could not load the rules', 'err');
+        return;
+      }
+      const listHtml = () => rows.length ? rows.map((r) => `
+        <div class="row" style="gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line, #333)">
+          <span class="chip mono">${esc(r.tool_name)}</span>
+          <span class="tiny">${r.decision === 'deny' ? 'deny' : 'allow'} automatically</span>
+          <div class="right"><button class="btn small ghost" data-forget="${esc(r.id)}">forget</button></div>
+        </div>`).join('')
+        : `<p class="tiny faint">No rules yet — tick “remember for this session” on an
+           approval card and that tool is answered automatically from now on.</p>`;
+      const bindForget = (root) => {
+        root.querySelectorAll('[data-forget]').forEach((btn) => {
+          btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+              await api.del(`/api/approval-rules/${btn.dataset.forget}`);
+              rows = rows.filter((r) => r.id !== btn.dataset.forget);
+              root.querySelector('#rules-list').innerHTML = listHtml();
+              bindForget(root);
+              toast('Rule forgotten', 'ok');
+            } catch (err) {
+              toast(err.message || 'Could not remove the rule', 'err');
+              btn.disabled = false;
+            }
+          };
+        });
+      };
+      modal({
+        title: 'Approval rules of this session',
+        body: `<div id="rules-list">${listHtml()}</div>`,
+        actions: [{ label: 'Close', kind: 'ghost' }],
+        onMount: bindForget,
+      });
     };
     paneEl.querySelectorAll('[data-approve], [data-deny]').forEach((btn) => {
       btn.onclick = async () => {
@@ -500,6 +595,26 @@ export async function chatView(args, ctx) {
           await api.post(`/api/turns/${turnId}/retry`);
           toast('The turn was queued again');
           setTimeout(() => load({ keepScroll: true }), 400);
+        } else if (btn.dataset.act === 'edit-prompt') {
+          const turn = state.turns.find((t) => t.id === turnId);
+          if (!turn) return;
+          modal({
+            title: 'Edit the queued prompt',
+            body: `<p class="tiny faint">Only a turn that has not started yet can be
+              changed — once the CLI ran, its input is history.</p>
+              <textarea id="edit-prompt" style="width:100%;min-height:150px;margin-top:6px">${esc(turn.prompt)}</textarea>`,
+            actions: [
+              { label: 'Cancel', kind: 'ghost' },
+              { label: 'Save', kind: 'primary', onClick: async (overlay) => {
+                const next = overlay.querySelector('#edit-prompt').value.trim();
+                if (!next) return false;
+                const updated = await api.patch(`/api/turns/${turnId}`, { prompt: next });
+                turn.prompt = updated.prompt;
+                renderTurnBody(paneEl.querySelector(`[data-turn="${turnId}"]`), turn);
+                toast('Prompt updated', 'ok');
+              } },
+            ],
+          });
         } else if (btn.dataset.act === 'merge') {
           if (!await confirmAction('Merge the branch of this worktree into the project repository?',
                                    'Merge')) return;

@@ -20,6 +20,9 @@ const KINDS = {
   agent: { icon: icon('agent', 14), label: 'Agent', color: 'var(--kind-agent)' },
   approval: { icon: icon('approval', 14), label: 'Approval', color: 'var(--kind-approval)' },
   script: { icon: icon('script', 14), label: 'Script', color: 'var(--kind-script)' },
+  // D3: another flow as one node, and a list fanned out into one run per item.
+  subflow: { icon: icon('subflow', 14), label: 'Sub-flow', color: 'var(--kind-subflow)' },
+  foreach: { icon: icon('repeat', 14), label: 'Fan-out', color: 'var(--kind-foreach)' },
   note: { icon: icon('note', 14), label: 'Note', color: 'var(--kind-note)' },
 };
 
@@ -480,8 +483,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ? (commandDef ? commandDef.name
             : node.command_id ? `⚠ missing command · ${node.command || ''}`
               : (node.command || 'command'))
-          : node.kind === 'approval' ? (node.message || 'a human approves')
-            : (node.note || 'note');
+          : node.kind === 'subflow'
+            ? (node.flow_id
+              ? (flowsById[node.flow_id]?.name || '⚠ missing flow')
+              : 'pick a flow')
+            : node.kind === 'foreach'
+              ? (node.flow_id
+                ? `${node.items || 'list'} → ${flowsById[node.flow_id]?.name || '⚠ missing flow'}`
+                : (node.items || 'pick a flow + items'))
+              : node.kind === 'approval' ? (node.message || 'a human approves')
+                : (node.note || 'note');
+    // A sub-flow / fan-out pointing at a flow that no longer exists.
+    const missingTarget = (node.kind === 'subflow' || node.kind === 'foreach')
+      && node.flow_id && !flowsById[node.flow_id];
     // The node's effort when it differs from what its agent alone would give:
     // a pinned level ("high"), or "" pinning the CLI default over the agent's.
     const effort = node.kind === 'agent' && nodeEffortValue(node) !== '__agent__'
@@ -496,7 +510,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return `<div class="fc-node ${isSel ? 'sel' : ''}${hidden ? ' is-hidden' : ''}${isNoteNode ? ' is-note' : ''}${isFlowNode ? ' is-flow' : ''}"
               data-key="${node.key}" data-kind="${esc(node.kind || 'agent')}"
               title="${isNoteNode ? 'A sticky note — it is never executed and the flow does not pass through it'
-                : isFlowNode ? (flow ? flow.name : 'A flow — pick one in the inspector') : ''}"
+                : isFlowNode ? (flow ? flow.name : 'A flow — pick one in the inspector')
+                  : node.kind === 'subflow' ? 'Runs another flow as this node and waits for it'
+                    : node.kind === 'foreach' ? 'Runs the flow once per item of a list'
+                      : ''}"
               style="left:${p.x}px;top:${p.y}px;--c:${isFlowNode ? 'var(--kind-flow)' : meta.color}">
       <div class="fc-node-head">
         <span class="fc-node-icon">${isFlowNode ? icon('flow', 14) : meta.icon}</span>
@@ -504,6 +521,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         ${effort ? `<span class="fc-badge effort" title="Reasoning effort for this node">⚡ ${esc(effort)}</span>` : ''}
         ${isNoteNode ? '<span class="fc-badge note" title="Sticky note — not a step">not a step</span>' : ''}
         ${isFlowNode && node.flow_id && !flow ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
+        ${missingTarget ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
         ${parallel ? '<span class="fc-badge par" title="This branch can run in parallel with others">⟂</span>' : ''}
         ${joinCount > 1 ? `<span class="fc-badge" title="This node has ${joinCount} inputs">Σ ${node.join === 'any' ? 'any' : 'all'}</span>` : ''}
       </div>
@@ -1893,6 +1911,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Add agent', icon: KINDS.agent.icon, submenu: agentEntries(point) },
       { label: 'Add approval', icon: KINDS.approval.icon, onClick: () => addNodeAt('approval', point) },
       { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
+      { label: 'Add sub-flow', icon: KINDS.subflow.icon, onClick: () => addNodeAt('subflow', point) },
+      { label: 'Add fan-out', icon: KINDS.foreach.icon, onClick: () => addNodeAt('foreach', point) },
       { label: 'Add note', icon: KINDS.note.icon, onClick: () => addNodeAt('note', point) },
       '-',
       { label: groups ? 'Insert a group from the library' : 'The group library is empty',
@@ -2800,6 +2820,18 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       node.effort = EFFORT_INHERIT;   // the agent's effort; the inspector can pin one here
     }
     if (kind === 'approval') node.message = 'Approve the result of the previous step.';
+    if (kind === 'subflow') {
+      // Another flow as one node — the target is picked in the inspector.
+      node.flow_id = null;
+      node.inputs = {};
+    }
+    if (kind === 'foreach') {
+      // One child run per item of a list; `items` is a `{{ … }}` expression.
+      node.flow_id = null;
+      node.items = '';
+      node.inputs = {};
+      node.max_parallel = 1;
+    }
     if (kind === 'script') {
       // A predefined command: the node points at the definition (text, timeout
       // and machine live there); `command` is only the display snapshot.
@@ -3728,6 +3760,40 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           : `<input type="text" id="fc-command" class="mono" value="${esc(node.command || '')}">`,
           machineHint)}
       `;
+    })() : node.kind === 'subflow' ? (() => {
+      const opts = `<option value="">— select —</option>`
+        + (flowsList || []).map((f) =>
+          `<option value="${esc(f.id)}" ${node.flow_id === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+      return `
+        ${field('Flow to run', `<select id="fc-subflow">${opts}</select>`,
+          'The whole flow runs as one node — this node waits for its result.')}
+        ${field('Inputs (JSON object, optional)',
+          `<textarea id="fc-subflow-inputs" class="mono" style="min-height:80px">${esc(
+            JSON.stringify(node.inputs || {}, null, 2))}</textarea>`,
+          'Rendered into the child flow\u2019s <span class="mono">inputs</span>, e.g. '
+          + '<span class="mono">{"order": "{{ nodes.a.output.id }}"}</span>.')}
+      `;
+    })() : node.kind === 'foreach' ? (() => {
+      const opts = `<option value="">— select —</option>`
+        + (flowsList || []).map((f) =>
+          `<option value="${esc(f.id)}" ${node.flow_id === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+      return `
+        ${field('Flow per item', `<select id="fc-foreach-flow">${opts}</select>`,
+          'One child run of this flow per item — all of them share this run\u2019s working tree.')}
+        ${field('Items',
+          `<input type="text" id="fc-foreach-items" class="mono"
+            value="${esc(node.items || '')}" placeholder="{{ inputs.orders }}">`,
+          'A list or an expression that produces one. Inside <b>Inputs</b>, '
+          + '<span class="mono">{{ item }}</span> and <span class="mono">{{ index }}</span> are available.')}
+        ${field('Inputs (JSON object, optional)',
+          `<textarea id="fc-foreach-inputs" class="mono" style="min-height:80px">${esc(
+            JSON.stringify(node.inputs || {}, null, 2))}</textarea>`,
+          'Rendered once per item — the child flow\u2019s <span class="mono">inputs</span>.')}
+        ${field('Max parallel runs',
+          `<input type="number" id="fc-foreach-parallel" min="1" max="10"
+            value="${esc(String(node.max_parallel || 1))}">`,
+          'How many child runs may be in flight at once (1–10).')}
+      `;
     })() : `
         ${field('Note text', `<textarea id="fc-note" style="min-height:80px">${esc(node.note || '')}</textarea>`,
           'The node is skipped during execution — it only documents the graph.')}
@@ -3762,6 +3828,46 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bind('#fc-command', 'command');
     bind('#fc-note', 'note');
     bind('#fc-join', 'join');
+    bind('#fc-foreach-items', 'items');
+    bind('#fc-foreach-parallel', 'max_parallel',
+      (v) => Math.max(1, Math.min(10, Number(v) || 1)));
+
+    // Sub-flow / fan-out: picking the target flow (and renaming an untouched
+    // label to the flow's name, the way a Planned block does).
+    const pickFlowTarget = (value) => {
+      const nextId = value || null;
+      node.flow_id = nextId;
+      const defaultLabel = KINDS[node.kind]?.label;
+      if (nextId && flowsById[nextId]
+          && (!node.label || node.label === defaultLabel)) {
+        node.label = flowsById[nextId].name;
+      }
+      chainChange?.();
+      render();
+    };
+    const subflowSel = inspector.querySelector('#fc-subflow');
+    if (subflowSel) subflowSel.onchange = () => pickFlowTarget(subflowSel.value);
+    const foreachSel = inspector.querySelector('#fc-foreach-flow');
+    if (foreachSel) foreachSel.onchange = () => pickFlowTarget(foreachSel.value);
+
+    // Inputs travel as JSON — a broken object must not silently save.
+    for (const id of ['#fc-subflow-inputs', '#fc-foreach-inputs']) {
+      const area = inspector.querySelector(id);
+      if (!area) continue;
+      area.onchange = () => {
+        try {
+          const parsed = JSON.parse(area.value || '{}');
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('a JSON object is expected');
+          }
+          node.inputs = parsed;
+          chainChange?.();
+          render();
+        } catch (err) {
+          toast(`Inputs: ${err.message}`, 'err');
+        }
+      };
+    }
 
     // Agent node: picking an agent drops its own prompt into "Prompt", so the node
     // does not have to be filled in by hand. A prompt the user has written themselves

@@ -381,7 +381,9 @@ class PlanSupervisor:
             plan.status = status
             plan.error = error[:4000]
             plan.finished_at = utcnow()
+            plan_name = plan.chain_name or "Plan"
         await self._publish(plan_run_id, {"kind": "plan.finished", "status": status})
+        await self._notify_plan(plan_run_id, plan_name, status, error)
 
     async def close(self, plan_run_id: str, status: str, error: str) -> None:
         """Ends the plan without walking the rest — cancel, crash, nothing to run."""
@@ -404,10 +406,20 @@ class PlanSupervisor:
                                           "error": error})
         await bus.publish("global", {"kind": "plan.finished", "plan_run_id": plan_run_id,
                                      "status": status})
+        await self._notify_plan(plan_run_id, plan.chain_name or "Plan", status, error)
 
     async def _publish(self, plan_run_id: str, payload: dict) -> None:
         with contextlib.suppress(Exception):     # a live view is never worth a failure
             await bus.publish(f"plan:{plan_run_id}", payload)
+
+    @staticmethod
+    async def _notify_plan(plan_run_id: str, name: str, status: str,
+                           error: str = "") -> None:
+        """Outbound webhook (NOTIFY_WEBHOOK_URL) — a plan runs for minutes."""
+        from ..services.notifications import notify
+        await notify("plan.finished", f"Plan «{name}» {status}",
+                     {"plan_run_id": plan_run_id, "status": status,
+                      "error": (error or "")[:300]})
 
 
 # --------------------------------------------------------------------------- #

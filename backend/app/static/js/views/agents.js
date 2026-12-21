@@ -192,6 +192,19 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <input type="text" id="f-model" value="${esc(a.model)}" placeholder="CLI default">
       </label>
     </div>
+    <label class="field" id="custom-engine-field"
+      style="${a.engine === 'custom' ? '' : 'display:none'}">
+      <span class="lbl">Command (custom engine)</span>
+      <textarea id="f-command" class="mono" style="min-height:70px"
+        placeholder="mycli --prompt {prompt}">${esc((a.engine_opts || {}).command || '')}</textarea>
+      <span class="hint">A shell command run for every turn.
+        <span class="mono">{prompt}</span>, <span class="mono">{model}</span>,
+        <span class="mono">{session_ref}</span> and <span class="mono">{cwd}</span>
+        are substituted (shell-quoted); the prompt also arrives as
+        <span class="mono">ORCH_PROMPT</span>. Output may be JSONL (the
+        <span class="mono">demo</span> engine's line convention) or plain text —
+        both stream into the chat.</span>
+    </label>
     <label class="field"><span class="lbl">Reasoning effort</span>
       ${effortSelect('f-effort', a.effort)}
       <span class="hint">How hard the model thinks before it answers: more effort = better
@@ -317,7 +330,10 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             isolate_worktree: overlay.querySelector('#f-isolate').checked,
             approval_bridge: overlay.querySelector('#f-bridge').checked,
             concurrency_limit: a.concurrency_limit || 1,
-            engine_opts: a.engine_opts || {},
+            engine_opts: overlay.querySelector('#f-engine').value === 'custom'
+              ? { ...(a.engine_opts || {}),
+                  command: overlay.querySelector('#f-command').value.trim() }
+              : (a.engine_opts || {}),
             env_set_ids: [...overlay.querySelectorAll('.env-opt input:checked')]
               .map((input) => input.value),
             runner_id: overlay.querySelector('#f-runner').value || null,
@@ -331,6 +347,14 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       },
     ],
     onMount: (overlay) => {
+      // --- custom engine: the command field follows the engine select ---
+      const engineSel = overlay.querySelector('#f-engine');
+      const customField = overlay.querySelector('#custom-engine-field');
+      if (engineSel && customField) {
+        engineSel.onchange = () => {
+          customField.style.display = engineSel.value === 'custom' ? '' : 'none';
+        };
+      }
       // --- emoji: the picker panel ---
       const emojiPanel = overlay.querySelector('#emoji-panel');
       const emojiInput = overlay.querySelector('#f-emoji');

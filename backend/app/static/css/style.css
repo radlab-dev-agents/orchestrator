@@ -63,6 +63,8 @@
   --kind-script: #15803d;
   --kind-note: #a1a1aa;
   --kind-flow: #7c3aed;
+  --kind-subflow: #0e7490;
+  --kind-foreach: #be185d;
 
   /* run statuses */
   --st-pending: #a1a1aa;
@@ -141,6 +143,8 @@
   --kind-script: #22c55e;
   --kind-note: #52525b;
   --kind-flow: #a78bfa;
+  --kind-subflow: #22d3ee;
+  --kind-foreach: #f472b6;
 
   --st-pending: #52525b;
   --st-running: #3b82f6;

@@ -92,6 +92,10 @@ class Settings:
     public_url: str = field(default_factory=lambda: os.environ.get("ORCH_PUBLIC_URL", "").strip())
     # How long to wait for a human decision before the MCP bridge denies (seconds)
     approval_timeout_s: float = field(default_factory=lambda: _float("APPROVAL_TIMEOUT_S", 600))
+    # Outbound webhook for notifications (approval waiting, flow/plan finished).
+    # Empty = notifications off.
+    notify_webhook_url: str = field(default_factory=lambda: os.environ.get(
+        "NOTIFY_WEBHOOK_URL", "").strip())
     # Retention of turn events (days); 0 = no cleanup
     event_retention_days: int = field(default_factory=lambda: _int("EVENT_RETENTION_DAYS", 30))
     event_flush_ms: int = field(default_factory=lambda: _int("EVENT_FLUSH_MS", 120))

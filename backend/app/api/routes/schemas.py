@@ -133,6 +133,11 @@ class TurnIn(BaseModel):
     prompt: str = Field(min_length=1)
 
 
+class TurnPatchIn(BaseModel):
+    """Editing a queued turn's prompt (see PATCH /api/turns/{id})."""
+    prompt: str = Field(min_length=1)
+
+
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = ""

@@ -420,6 +420,9 @@ async function editor(flowId, ctx) {
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: commands || [], onChange: markDirty,
     templates: groupTemplates,
+    // Every flow but this one — the sub-flow / fan-out picker in the inspector
+    // must not offer the flow itself (validation refuses that too).
+    flows: (allFlows || []).filter((f) => f.id !== flowId),
     // The group library: saving a selection, and keeping the palette in sync with it.
     // A group saved from this editor joins the flow's project (or the global
     // library when the flow somehow has none).

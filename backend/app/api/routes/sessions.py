@@ -19,7 +19,7 @@ from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
 from .common import _log, _rows
-from .schemas import MergeIn, SessionIn, SessionPatchIn, TurnIn
+from .schemas import MergeIn, SessionIn, SessionPatchIn, TurnIn, TurnPatchIn
 
 router = APIRouter()
 
@@ -133,15 +133,13 @@ async def delete_session(session_id: str):
 
 @router.post("/sessions/{session_id}/turns")
 async def create_turn(session_id: str, body: TurnIn):
+    """Queues a turn. While another turn of the session runs, this one waits:
+    the dispatcher defers jobs of a busy session (`_claim_next`), so the queue
+    in the UI is the queue in the database — a restart keeps it."""
     async with session_scope() as db:
         session = await db.get(ChatSession, session_id)
         if not session:
             raise HTTPException(404, "session does not exist")
-        running = (await db.execute(sa.select(Turn).where(
-            Turn.session_id == session_id,
-            Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
-        if running:
-            raise HTTPException(409, "this session already has a running turn — wait or cancel it")
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
         turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=body.prompt,
@@ -153,6 +151,35 @@ async def create_turn(session_id: str, body: TurnIn):
     await bus.publish("global", {"kind": "turn.queued", "turn_id": turn_row["id"],
                                  "session_id": session_id})
     return turn_row
+
+
+@router.patch("/turns/{turn_id}")
+async def patch_turn(turn_id: str, body: TurnPatchIn):
+    """Edit the prompt of a turn that has not started yet.
+
+    Only a `queued` turn may change: once the CLI ran, its input is history (and
+    part of the engine-side transcript). Editing a running turn is refused so the
+    transcript and the process can never disagree.
+    """
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if turn is None:
+            raise HTTPException(404, "turn does not exist")
+        if turn.status != "queued":
+            raise HTTPException(409, "only a queued turn can be edited "
+                                    "(the turn has already started)")
+        turn.prompt = body.prompt
+        _log(db, "turn.prompt_edited", "turn", turn_id)
+        await db.flush()
+        return _rows(turn)
+
+
+@router.get("/search")
+async def search(q: str = "", limit: int = 30, project_id: str | None = None):
+    """Full-text search over transcripts (prompt + answer of every turn)."""
+    from ...services.search import search_turns
+    async with session_scope() as db:
+        return await search_turns(db, q, limit=limit, project_id=project_id)
 
 
 @router.get("/turns/{turn_id}")

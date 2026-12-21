@@ -942,6 +942,10 @@ class Runner:
                     node_run.error = turn.error
             s.add(AuditLog(action=f"turn.{status}", entity="turn", entity_id=turn_id,
                            meta={"error": (error or "")[:300]}))
+            # Search index in the same transaction: a finished turn is searchable
+            # the moment its status lands (and a retry re-indexes automatically).
+            from .services.search import index_turn
+            await index_turn(s, turn)
 
 
 def _snapshot(obj: Any) -> dict:
