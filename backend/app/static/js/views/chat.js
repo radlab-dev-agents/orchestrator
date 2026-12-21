@@ -353,7 +353,13 @@ export async function chatView(args, ctx) {
     return `
       <div class="msg user">
         <div class="who">${icon('user', 14)}</div>
-        <div class="bubble"><div class="body-text">${md(turn.prompt)}</div></div>
+        <div class="bubble"><div class="body-text">${md(turn.prompt)}</div>
+          ${turn.status === 'queued' ? `<div class="msg-foot row">
+            <span class="tiny faint">waiting in the queue</span>
+            <div class="right row"><button class="btn small ghost"
+              data-act="edit-prompt" data-turn="${turn.id}">edit</button></div>
+          </div>` : ''}
+        </div>
       </div>
       <div class="msg">
         <div class="who agent-who"${state.agent.color ? ` style="border-color:${esc(state.agent.color)}66"` : ''}>${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
@@ -377,6 +383,9 @@ export async function chatView(args, ctx) {
                 ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">merge into repo</button>` : ''}
               ${!isActive && (turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'timeout')
                 ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">retry</button>` : ''}
+              ${!isActive && turn.status === 'succeeded'
+                ? `<button class="btn small ghost" data-act="retry" data-turn="${turn.id}"
+                    title="Run the same prompt again as a new attempt">run again</button>` : ''}
               ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
             </div>
           </div>
@@ -459,8 +468,9 @@ export async function chatView(args, ctx) {
     const hint = paneEl.querySelector('#composer-hint');
     const busy = state.turns.some((t) => ACTIVE.includes(t.status));
     if (busy) {
-      send.disabled = true;
-      hint.textContent = 'A turn is running — wait or press Stop.';
+      // Sending is never blocked: while a turn runs, the next message is
+      // queued (the dispatcher runs one turn per session at a time).
+      hint.textContent = 'A turn is running — the next message waits in the queue.';
     }
     if (input) {
       input.addEventListener('keydown', (event) => {
@@ -543,6 +553,26 @@ export async function chatView(args, ctx) {
           await api.post(`/api/turns/${turnId}/retry`);
           toast('The turn was queued again');
           setTimeout(() => load({ keepScroll: true }), 400);
+        } else if (btn.dataset.act === 'edit-prompt') {
+          const turn = state.turns.find((t) => t.id === turnId);
+          if (!turn) return;
+          modal({
+            title: 'Edit the queued prompt',
+            body: `<p class="tiny faint">Only a turn that has not started yet can be
+              changed — once the CLI ran, its input is history.</p>
+              <textarea id="edit-prompt" style="width:100%;min-height:150px;margin-top:6px">${esc(turn.prompt)}</textarea>`,
+            actions: [
+              { label: 'Cancel', kind: 'ghost' },
+              { label: 'Save', kind: 'primary', onClick: async (overlay) => {
+                const next = overlay.querySelector('#edit-prompt').value.trim();
+                if (!next) return false;
+                const updated = await api.patch(`/api/turns/${turnId}`, { prompt: next });
+                turn.prompt = updated.prompt;
+                renderTurnBody(paneEl.querySelector(`[data-turn="${turnId}"]`), turn);
+                toast('Prompt updated', 'ok');
+              } },
+            ],
+          });
         } else if (btn.dataset.act === 'merge') {
           if (!await confirmAction('Merge the branch of this worktree into the project repository?',
                                    'Merge')) return;
