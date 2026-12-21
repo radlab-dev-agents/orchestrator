@@ -5,7 +5,7 @@ All notable changes to **Agent Orchestrator** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version reported by `GET /api/system` (and shown in **Settings → Environment**) is
-`0.0.1`.
+`0.1.0`.
 
 ## [Unreleased]
 
@@ -141,6 +141,27 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **The README's screenshot links were dead.** It pointed at `docs/screens/12…18-*.png`
+  (`ui_smoke.py` writes them on the machine that runs the test; only `02-chat.png` is
+  committed). The references are gone — the Tests section already says where the script
+  saves its screenshots.
+- **The link to `PLANNING.md` was dead.** The file now exists: the prioritized roadmap
+  (migrations, worker file transfer, approval-rule UI, Codex bridge, flow loops, FTS,
+  trigger follow-ups) this CHANGELOG announced when the README started linking it.
+- **The version disagreed with itself.** `GET /api/system` and the OpenAPI docs answered
+  `0.1.0`, `.version` said `0.0.1`, and the header of this file described the file instead
+  of the code. One source now: both endpoints read `.version`, which carries `0.1.0` — the
+  value the code implements (a description never overrules the code).
+- **The README said the approval bridge waits `900 s`; the code waits `600`.**
+  `APPROVAL_TIMEOUT_S` defaults to 600 in `config.py` — the description follows the code.
+  `.env.example` also documents the four settings it was missing: `APPROVAL_TIMEOUT_S`,
+  `ORCH_PUBLIC_URL`, `EVENT_RETENTION_DAYS`, `EVENT_FLUSH_MS`.
+- **One worker script instead of two.** `run-worker-py312.sh` differed from
+  `run-worker.sh` by a single line (the `python3.12` fallback); `run-worker.sh` now walks
+  `python3`, `python3.13`, `python3.12`, `python3.11` and takes the first that is Python
+  3.11+ (`$PYTHON` still wins when set), and the duplicate is gone.
+- **`repro_flow_edges.py` left the test suite** for `scripts/`, next to the other scripts
+  that talk to a running server; pytest never collected it (it is not `test_*`).
 - **A long project name no longer crushes the agent (or command) card.** The scope chip
   truncates to a sane width — full name in the tooltip — and sits in the wrapping badge
   row instead of the card header, so a name like "Agents orchestrator NFS" stretches

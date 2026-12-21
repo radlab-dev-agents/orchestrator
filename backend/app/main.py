@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 
 from . import maintenance
 from .api import routes, ws
-from .config import settings
+from .config import app_version, settings
 from .db import dispose_db, init_db
 from .flows.engine import supervisor
 from .flows.plans import supervisor as plan_supervisor
@@ -144,7 +144,7 @@ async def lifespan(app: FastAPI):
         await dispose_db()
 
 
-app = FastAPI(title="Agent Orchestrator", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Agent Orchestrator", version=app_version(), lifespan=lifespan)
 
 # The sandbox iframe preview has a foreign origin — without this the UI fetch is blocked.
 # No credentials are accepted cross-origin (allow_credentials=False), and /api still

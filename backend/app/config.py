@@ -48,6 +48,20 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def app_version() -> str:
+    """The app version — read from the repository's `.version` file (single source).
+
+    `GET /api/system`, the OpenAPI docs and Settings all report this value; the file is
+    the only place a release bumps it. The fallback matches the file so a missing or
+    empty file can never make the endpoints disagree with each other.
+    """
+    try:
+        text = (REPO_DIR / ".version").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "0.1.0"
+    return text or "0.1.0"
+
+
 @dataclass(frozen=True)
 class Settings:
     # --- database ----------------------------------------------------------
