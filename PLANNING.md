@@ -28,15 +28,16 @@ Non-destructive by default stays the rule either way: the startup auto-migration
   NAT is already handled. On a public network put HTTPS in front of the app (reverse
   proxy); no built-in tunnel.
 
-## 3. Approval rules in the UI
+## 3. Approval rules in the UI — done, one piece left
 
-"Remember for this session" writes an `approval_rules` row, but there is nowhere to see
-or edit what is already remembered — a rule disappears only together with its session or
-agent.
+The chat header's **rules** button lists the session's rules (`GET /api/approval-rules`)
+and forgets them one by one (`DELETE`), so a rule no longer dies only with its session.
 
-- list the rules (agent, session, matched call, age),
-- delete or narrow one without touching the session,
-- show on the agent card how many rules it carries.
+Still open:
+
+- show on the agent card how many rules it carries (the agent is the other half of the
+  pair the rule matches on),
+- narrow a rule (tool pattern, expiry) instead of only allow/deny + forget.
 
 ## 4. The approval bridge for Codex
 
@@ -45,24 +46,33 @@ covers Claude Code. `codex exec` has no counterpart, so on Codex the permission 
 the sandbox remain the answer. When the CLI grows an equivalent, the bridge should be
 engine-agnostic enough to switch on with one adapter change — until then this stays open.
 
-## 5. Loops in flows
+## 5. Loops in flows — fan-out done, repeat still open
 
 A flow is a DAG: a cycle is refused where it is drawn and the engine never revisits a
-node. The missing piece is the *controlled* loop:
+node. The **fan-out node** is in (one child run per item of a list, iteration state in
+the database like every other node, a restart resumes mid-loop, nesting capped at three
+levels). What is still missing:
 
-- a bounded repeat / foreach node (one iteration per list item — per file, per ticket),
-- iteration state in the database like every other node (a restart resumes mid-loop),
-- a hard cap on iterations, so a loop can never outlive its run.
+- a **repeat** node — the same body N times (fan-out needs a list; a plain "run it five
+  times" should not require inventing one),
+- a hard cap on the *item count* of a fan-out (today the list's own length is the only
+  bound — a runaway expression could spawn thousands of child runs).
 
 The graph stays acyclic — the loop is a node, not a back edge.
 
-## 6. Full-text search in transcripts
+## 6. Full-text search in transcripts — done, PostgreSQL path is a fallback
 
-Nothing searches chats, turns or run events today.
+The search box in Sessions finds turns by full text (`GET /api/search`): every finished
+turn is indexed in the transaction that finalizes it — FTS5 on SQLite, an `ILIKE` scan on
+PostgreSQL — with a snippet that jumps to the conversation.
 
-- SQLite: FTS5 fed from the event flush; PostgreSQL: `tsvector` + GIN,
-- a search box in Sessions (and in a run's timeline) linking straight to the turn,
-- maintenance inside the existing retention loop — no second process.
+Still open:
+
+- PostgreSQL: `tsvector` + GIN instead of the `ILIKE` fallback (fine at local-app scale,
+  not at tens of thousands of turns),
+- the same box over a run's timeline (run events, not only chat turns),
+- folding the index into the retention loop (a turn deleted by `EVENT_RETENTION_DAYS`
+  leaves its `search_docs` row until the cascade of a session delete — cheap, but untidy).
 
 ## 7. Trigger follow-ups
 
@@ -74,3 +84,13 @@ Triggers fire; what surrounds the firing is thin:
   per trigger instead of implicit,
 - **missed windows** — a firing whose window passed while the app was down is silently
   skipped; decide and show whether that stays the answer.
+
+## 8. Editing a completed turn
+
+A queued turn's prompt can be edited (`PATCH /api/turns/{id}`); a finished one cannot,
+and the reason is structural: the engine-side transcript (`--resume` / `resume`) was
+built around the original input, so a changed prompt would make the CLI's memory and the
+database disagree. Doing it properly means forking the engine session at edit time —
+start a new engine session whose first turn is the edited prompt (keeping the old one for
+the record), which every engine adapter must support explicitly. Until then the honest
+answer for "I mistyped the last message" is **run again** with the correction.

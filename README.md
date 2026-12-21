@@ -14,14 +14,20 @@ the agents do.
   preset**, limits (turns — including **unlimited**, budget, timeout).
 - **Chats** — every message is one turn of the CLI process; transcript, **a "thinking" /
   reasoning block visible live**, tool calls, cost and tokens, the raw process log, the diff
-  of changes. Events stream over WebSocket.
+  of changes. Events stream over WebSocket. Sending while a turn runs **queues the message**
+  (the queue survives a restart; a queued prompt can still be edited, a finished one can be
+  run again), and the **search box** in the session list finds any transcript by full text.
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
   (the same nodes, edges and conditions), only in status colours: running / waiting for
   approval / done / failed / skipped. Clicking a node scrolls to its entry on the timeline.
 - **Flows (DAG)** — "agent A finishes → agent B starts", human approval gates, edge
   conditions (`on_success`, `on_failure`, expressions), passing the **structured output**
   of one node into the prompt of the next, node retry, durable state (restarting the app
-  resumes the flow).
+  resumes the flow). A **sub-flow node** runs another flow as one step and waits for it;
+  a **fan-out node** runs it once per item of a list (`{{ … }}` expression, up to 10 in
+  parallel) — both share the working tree of the parent run, resume after a restart and
+  are cancelled together with it. *Validate* refuses a sub-flow that leads back to its
+  caller; nesting is capped at three levels.
 - **Plans** — a drawn chain of flows, executable as one unit: **▶ Run** walks the line flow
   after flow, each arrow deciding whether the next one starts, the result of the flow that
   finished handed to the next one as `inputs.upstream`, one git worktree for the whole plan
@@ -45,7 +51,8 @@ the agents do.
   would otherwise leave one worktree behind per hop.
 - **Per-tool approvals** — Claude Code asks you to approve a specific call
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
-  goes back to the CLI through the MCP bridge. You can also "remember for this session".
+  goes back to the CLI through the MCP bridge. You can also "remember for this session" —
+  and the **rules** button in the chat header lists them and forgets them one by one.
 - **Durable queue** — job state lives in the database: restarting the process does not lose
   turns, orphaned processes are killed, there is a heartbeat and recovery.
 - **Cost and permission control** — presets (read only → no questions), budget limits,
@@ -163,6 +170,18 @@ The call is `codex exec` with `--json`; later turns are
 `python tools/demo_engine.py` pretends to be a CLI: it emits deltas, a tool call, a file
 change (`orch-demo-report.md` in the working directory), a structured result and
 `turn.completed`. It calls no model — it exists for UI tests and for learning the interface.
+
+### Custom engine (bring your own)
+
+The agent form's engine select offers **Custom CLI** with a *Command* field — any shell
+command, run once per turn. `{prompt}`, `{model}`, `{session_ref}` and `{cwd}` are
+substituted into it (shell-quoted); the prompt also arrives as `ORCH_PROMPT`, the session
+reference as `ORCH_SESSION_REF`, and an output schema as `ORCH_OUTPUT_SCHEMA`. Two output
+styles work without a switch: **JSONL** lines following the demo engine's convention
+(`delta`, `message`, `reasoning`, `tool.call`, `turn.completed` with `structured_output`,
+`error` — streaming, thinking blocks, tool cards and structured output all light up), or
+**plain text**, which streams into the chat as written. A ten-line shim around any CLI is
+enough.
 
 ## Graphical flow editor
 
@@ -523,7 +542,18 @@ What happens:
 5. No decision within `APPROVAL_TIMEOUT_S` (600 s by default) = **denial** — we never let a
    call through silently when the link is broken.
 
-"Remember" rules land in the `approval_rules` table and apply to the *agent + session* pair.
+"Remember" rules land in the `approval_rules` table and apply to the *agent + session* pair;
+the **rules** button in the chat header lists them for the conversation and forgets them
+one by one.
+
+## Outbound notifications
+
+Set `NOTIFY_WEBHOOK_URL` in `.env` and the app POSTs a small JSON document
+(`{kind, title, app, at, url, data}`) when something a human usually wants to know about
+happens: an approval card is waiting (`approval.pending`), a flow run finished
+(`flow.finished`) or a plan run finished (`plan.finished`). Slack/Discord webhooks, ntfy,
+Zapier and friends all take the same shape. Empty = the feature is off; a failing receiver
+is logged and swallowed — a notification never breaks the run that triggered it.
 
 ## Resuming turns and housekeeping
 
@@ -845,10 +875,11 @@ The full, prioritized roadmap lives in **[PLANNING.md](PLANNING.md)**. In short:
   server-side merge of a remote worktree (you merge where the repository lives).
 - **The approval bridge** currently covers Claude Code (`--permission-prompt-tool`). Codex has
   no counterpart in `exec` mode — there the permission preset and the sandbox remain.
-  The "remember" rule is per session; there is no rule management in the UI (rules are only
-  removed together with the session/agent).
+  The "remember" rule is per session; its rules are managed in the chat (**rules** button).
 - **Migrations**: `./migrate.sh` adds tables and columns but does not change types or drop
   columns — those changes are done by hand after a review (Alembic is not needed as long as
   the schema only grows).
-- No full-text search in transcripts, no loops in flows, no approval-rule management in the
-  UI. Triggers (cron + git webhook) are in — see the dedicated section above.
+- No loops inside a flow (a sub-flow that would lead back to its caller is refused), and a
+  completed turn's prompt cannot be edited — the engine-side transcript is already built
+  around it (see PLANNING.md). Full-text search, sub-flows, fan-out and approval-rule
+  management are in — see the sections above.
