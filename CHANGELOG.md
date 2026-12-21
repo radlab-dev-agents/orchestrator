@@ -141,6 +141,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **A long project name no longer crushes the agent (or command) card.** The scope chip
+  truncates to a sane width — full name in the tooltip — and sits in the wrapping badge
+  row instead of the card header, so a name like "Agents orchestrator NFS" stretches
+  nothing and the agent's title and slug keep their space.
 - **Typing in the canvas inspector no longer blows the stack.** `renderInspector` commits
   the focused field before it replaces the panel (`commitFocusedField`,
   `views/flow-canvas.js`) — and the handler of that field usually ends in a re-render of

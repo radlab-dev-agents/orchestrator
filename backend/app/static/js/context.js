@@ -43,7 +43,9 @@ export function ctxQuery() {
 export function scopeChip(projectId, { projects: list } = {}) {
   if (!projectId) return '<span class="chip glob" title="global — usable in every project">🌐 global</span>';
   const name = (list || projects).find((p) => p.id === projectId)?.name || 'project';
-  return `<span class="chip proj" title="belongs to a project">📁 ${esc(name)}</span>`;
+  // The chip itself truncates long names (see .chip in the CSS) — the full
+  // name stays in the tooltip.
+  return `<span class="chip proj" title="belongs to project ${esc(name)} — visible only in its context">📁 ${esc(name)}</span>`;
 }
 
 // Tiny local esc — ui.js exports one too, but context.js must stay import-free

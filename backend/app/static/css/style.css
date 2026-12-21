@@ -630,6 +630,14 @@ details.tool .tools-body {
   padding: 2px 7px; border-radius: 4px; background: var(--bg-hover);
   border: 1px solid var(--border-soft); font-size: 11px; color: var(--text-dim);
   font-variant-numeric: tabular-nums;
+  /* a long label (a project name, a path) must truncate, never stretch the
+     row it sits in — without this a wide chip crushes the card header */
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 .chip.ok { color: var(--green); border-color: var(--border); background: var(--bg-card); }
 .chip.dim { opacity: .7; }

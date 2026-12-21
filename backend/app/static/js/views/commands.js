@@ -25,13 +25,13 @@ function commandCard(cmd, runners, projects) {
         <b>${esc(cmd.name)}</b>
         <div class="tiny faint">${esc(cmd.description || 'no description')}</div>
       </div>
-      ${scopeChip(cmd.project_id, { projects })}
       ${machineBadge(cmd, runners)}
     </div>
     <div class="mono tiny" style="display:block;margin:10px 0;padding:8px 10px;
          border:1px solid var(--line);border-radius:8px;background:var(--pre-bg);
          white-space:pre-wrap;word-break:break-all">${esc(cmd.command)}</div>
     <div class="row wrap" style="margin-bottom:10px">
+      ${scopeChip(cmd.project_id, { projects })}
       <span class="chip">timeout ${cmd.timeout_s}s</span>
       <span class="chip">${cmd.flows} flow node(s)</span>
     </div>

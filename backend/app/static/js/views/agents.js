@@ -45,15 +45,15 @@ export async function agentsView(_args, ctx) {
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
           <b>${esc(agent.name)}</b>
-          <div class="tiny faint mono">${esc(agent.slug)}</div>
+          <div class="tiny faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(agent.slug)}</div>
         </div>
-        ${scopeChip(agent.project_id, { projects })}
         ${ready ? '<span class="badge ok dot">ready</span>' : '<span class="badge err dot">no CLI</span>'}
       </div>
       <p class="muted" style="font-size:12.5px;min-height:34px;margin:8px 0">
         ${esc(agent.description || 'no description')}
       </p>
       <div class="row wrap" style="margin-bottom:10px">
+        ${scopeChip(agent.project_id, { projects })}
         <span class="badge accent">${esc(engine.label || agent.engine)}</span>
         ${agent.model ? `<span class="badge mono">${esc(agent.model)}</span>` : ''}
         ${agent.effort ? `<span class="badge effort" title="Reasoning effort">⚡ ${esc(agent.effort)}</span>` : ''}
