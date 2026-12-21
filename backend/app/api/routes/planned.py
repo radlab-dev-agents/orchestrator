@@ -185,7 +185,7 @@ async def read_plan_summaries(db, plans: list[PlanRun]) -> list[dict]:
 
 def _chain_row(chain: FlowChain, steps: list[dict]) -> dict:
     """The chain as the canvas reads it: its fields, the steps resolved."""
-    out = _rows(chain, ("id", "name", "description", "steps", "enabled"))
+    out = _rows(chain, ("id", "name", "description", "steps", "enabled", "project_id"))
     out["description"] = out.get("description") or ""
     out.pop("steps", None)          # the stored references — the resolved ones go in
     out["steps"] = steps
@@ -204,6 +204,8 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
     for trigger in triggers:
         item = _out_of_run(trigger, flow_names)
         item["flow_name"] = flow_names.get(trigger.flow_id, "")
+        item["project_id"] = flows[trigger.flow_id].project_id \
+            if trigger.flow_id in flows else None
         item["next_times"] = (_next_times(trigger.schedule)
                               if trigger.kind == "cron" else [])
         item["last_run"] = _run_out(_latest_run_of(runs, trigger.flow_id))
@@ -228,6 +230,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         chain_items.append({"id": chain.id, "name": chain.name,
                             "description": chain.description or "",
                             "enabled": chain.enabled,
+                            "project_id": chain.project_id,
                             "steps": steps,
                             "last_plan_run": mine[0] if mine else None,
                             "active_plan_run": active})

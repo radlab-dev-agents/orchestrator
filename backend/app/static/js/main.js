@@ -1,6 +1,7 @@
 import { api, closeAllSockets } from './api.js';
 import { esc, toast } from './ui.js';
 import { initTheme, toggleTheme } from './theme.js';
+import { getProjects, setProjects, currentProjectId, setProjectId } from './context.js';
 import { agentsView } from './views/agents.js';
 import { chatView } from './views/chat.js';
 import { flowsView } from './views/flows.js';
@@ -12,6 +13,7 @@ import { machinesView } from './views/machines.js';
 import { commandsView } from './views/commands.js';
 import { backupView } from './views/backup.js';
 import { plannedView } from './views/planned.js';
+import { projectsView } from './views/projects.js';
 
 const viewEl = document.getElementById('view');
 
@@ -43,8 +45,10 @@ function createViewContext() {
 export const ctx = { navigate: (hash) => { location.hash = hash; } };
 
 const routes = {
+  projects: projectsView,
   agents: agentsView,
-  chat: chatView,
+  sessions: chatView,     // the renamed Chats view
+  chat: chatView,         // old links keep working
   flows: flowsView,
   runs: runsView,
   groups: groupsView,
@@ -55,6 +59,67 @@ const routes = {
   planned: plannedView,
   settings: settingsView,
 };
+
+// --------------------------------------------------------------------------- //
+//  Project context switcher (top bar)
+// --------------------------------------------------------------------------- //
+async function refreshProjects() {
+  try {
+    setProjects(await api.get('/api/projects'));
+  } catch (err) {
+    console.debug('[ctx] could not load projects', err);
+  }
+  renderCtxSwitch();
+}
+
+function renderCtxSwitch() {
+  const btn = document.getElementById('ctx-btn');
+  const menu = document.getElementById('ctx-menu');
+  if (!btn || !menu) return;
+  const project = currentProjectId();
+  const name = getProjects().find((p) => p.id === project)?.name;
+  btn.textContent = project ? `📁 ${name || 'project'}` : '🌐 Global';
+  btn.classList.toggle('on-project', !!project);
+  menu.innerHTML = `<div class="ctx-menu-head">Work context</div>
+    <button class="ctx-item ${project ? '' : 'sel'}" data-pid="">
+      🌐 Global
+      <small>agents · scripts · sessions without a project</small>
+    </button>
+    ${getProjects().map((p) => `
+    <button class="ctx-item ${p.id === project ? 'sel' : ''}" data-pid="${esc(p.id)}">
+      📁 ${esc(p.name)}
+      <small>${esc(p.root_path)}</small>
+    </button>`).join('')}
+    <button class="ctx-item sep" data-manage="1">⚙️ Manage projects…</button>`;
+  menu.querySelectorAll('[data-pid]').forEach((item) => {
+    item.onclick = () => {
+      menu.hidden = true;
+      setProjectId(item.dataset.pid);   // fires orch:ctx → route() re-runs
+    };
+  });
+  const manage = menu.querySelector('[data-manage]');
+  if (manage) manage.onclick = () => { menu.hidden = true; location.hash = '#/projects'; };
+}
+
+function wireCtxSwitch() {
+  const btn = document.getElementById('ctx-btn');
+  const menu = document.getElementById('ctx-menu');
+  if (!btn || !menu) return;
+  btn.onclick = (event) => {
+    event.stopPropagation();
+    menu.hidden = !menu.hidden;
+  };
+  document.addEventListener('click', (event) => {
+    if (!menu.hidden && !menu.contains(event.target) && event.target !== btn) menu.hidden = true;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') menu.hidden = true;
+  });
+  window.addEventListener('orch:ctx', () => {
+    renderCtxSwitch();
+    route();            // every view refetches under the new context
+  });
+}
 
 async function route() {
   const raw = (location.hash || '#/agents').replace(/^#\/?/, '');
@@ -104,8 +169,12 @@ async function bootFooter() {
 
 initTheme();
 document.getElementById('theme-toggle').addEventListener('click', () => toggleTheme());
+wireCtxSwitch();
 
 window.addEventListener('hashchange', route);
 route();
+refreshProjects();          // fills the project switcher as soon as the API answers
 bootFooter();
 setInterval(bootFooter, 60000);
+// The Projects view creates/deletes projects — keep the switcher's list fresh.
+window.addEventListener('orch:projects', () => refreshProjects());

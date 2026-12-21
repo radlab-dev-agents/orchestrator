@@ -27,7 +27,7 @@ from app.api.routes import triggers as triggers_mod
 from app.api.routes.planned import _planned_payload
 from app.api.routes.schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn
 from app.db import Base
-from app.models import Flow, FlowChain, Trigger
+from app.models import Flow, FlowChain, Project, Trigger
 from app.services.triggers import verify_secret
 
 
@@ -66,12 +66,22 @@ def _flows(names: list[str]) -> list[str]:
     Seeded through the same `session_scope` the routes use (one session per call,
     exactly as a request would), so a test reads
     `plan, code, ship = _flows(["Plan", "Code", "Ship"])` and the ids come back in
-    the order the names were given.
+    the order the names were given. Flows live in a project now — a "Repo" project
+    is created once and every seeded flow joins it (plans derive their project
+    from their flows).
     """
     async def scenario():
         async with chains_mod.session_scope() as session:
+            project = (await session.execute(
+                sa.select(Project).order_by(Project.created_at).limit(1))
+                ).scalars().first()
+            if project is None:
+                project = Project(name="Repo", root_path="/tmp/orchestrator-test")
+                session.add(project)
+                await session.flush()
             for name in names:
-                session.add(Flow(name=name, graph={"nodes": [], "edges": []}))
+                session.add(Flow(name=name, project_id=project.id,
+                                 graph={"nodes": [], "edges": []}))
             await session.flush()
             rows = (await session.execute(
                 sa.select(Flow).order_by(Flow.created_at))).scalars().all()

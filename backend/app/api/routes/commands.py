@@ -4,6 +4,10 @@ The same pattern as agents: a named definition (text, timeout) with a machine
 assignment — `runner_id = NULL` means this computer, otherwise the remote
 machine (worker) from the Machines tab. A script node in a flow can point at a
 definition (`command_id`) instead of typing the command inline.
+
+Scope follows the agents: `project_id = NULL` is a global command usable in
+every project, otherwise the definition lives inside one project and is visible
+only in its context.
 """
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...models import CommandDef, Flow, Runner
+from ...models import CommandDef, Flow, Project, Runner
 from ...runners.hub import hub
 from .common import _log, _rows
 from .schemas import CommandIn
@@ -42,10 +46,17 @@ def _command_out(row: CommandDef, runners: dict[str, Runner], live: dict,
 
 
 @router.get("/commands")
-async def list_commands():
+async def list_commands(project_id: str | None = None):
+    """`project_id` — a project id = global commands plus that project's own;
+    `global` = only the global library; absent = everything (old behaviour)."""
     async with session_scope() as db:
-        rows = (await db.execute(sa.select(CommandDef).order_by(CommandDef.created_at)
-                                 )).scalars().all()
+        stmt = sa.select(CommandDef).order_by(CommandDef.created_at)
+        if project_id == "global":
+            stmt = stmt.where(CommandDef.project_id.is_(None))
+        elif project_id:
+            stmt = stmt.where(sa.or_(CommandDef.project_id.is_(None),
+                                     CommandDef.project_id == project_id))
+        rows = (await db.execute(stmt)).scalars().all()
         runners = {r.id: r for r in (await db.execute(
             sa.select(Runner))).scalars().all()}
         live = hub.snapshot()
@@ -56,14 +67,17 @@ async def list_commands():
 @router.post("/commands")
 async def create_command(body: CommandIn):
     async with session_scope() as db:
+        if body.project_id and await db.get(Project, body.project_id) is None:
+            raise HTTPException(422, "the project does not exist")
         if body.runner_id and await db.get(Runner, body.runner_id) is None:
             raise HTTPException(400, "the selected machine does not exist")
         row = CommandDef(name=body.name.strip(), description=body.description,
                          command=body.command, timeout_s=body.timeout_s,
-                         runner_id=body.runner_id)
+                         runner_id=body.runner_id, project_id=body.project_id)
         db.add(row)
         _log(db, "command.created", "command", row.id,
-             {"name": row.name, "runner_id": row.runner_id})
+             {"name": row.name, "runner_id": row.runner_id,
+              "project_id": row.project_id})
         await db.flush()
         return _rows(row)
 
@@ -87,6 +101,13 @@ async def update_command(command_id: str, body: CommandIn):
             raise HTTPException(404, "command does not exist")
         if body.runner_id and await db.get(Runner, body.runner_id) is None:
             raise HTTPException(400, "the selected machine does not exist")
+        # `project_id` only when the client sent it — a partial PATCH (an old
+        # client, a scripted tweak) must not silently turn a project command
+        # back into a global one.
+        if "project_id" in body.model_fields_set:
+            if body.project_id and await db.get(Project, body.project_id) is None:
+                raise HTTPException(422, "the project does not exist")
+            row.project_id = body.project_id
         row.name = body.name.strip()
         row.description = body.description
         row.command = body.command

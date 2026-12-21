@@ -69,7 +69,16 @@ def gate_node(key):
     return {"key": key, "kind": "approval", "label": key, "message": "approve?"}
 
 
+_PROJECT_ID = None
+
+
 def run_flow(graph, name, project_id=None):
+    global _PROJECT_ID
+    if project_id is None:                      # flows live inside a project now
+        if _PROJECT_ID is None:
+            _PROJECT_ID = call("POST", "/api/projects", {
+                "name": "repro", "root_path": os.getcwd()})["id"]
+        project_id = _PROJECT_ID
     flow = call("POST", "/api/flows", {"name": f"repro-{name}-{time.time():.0f}",
                                        "project_id": project_id,
                                        "nodes": graph["nodes"], "edges": graph["edges"]})

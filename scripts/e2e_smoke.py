@@ -65,6 +65,9 @@ def main() -> int:
     system = call("GET", "/api/system")
     print(f"  database: {system['database']} · engines: {', '.join(system['engines'])}")
 
+    # the directory has to exist before the first turn: sessions created inside
+    # the project start in its root_path
+    Path("/tmp/projtest").mkdir(parents=True, exist_ok=True)
     project = call("POST", "/api/projects", {
         "name": "Smoke Test", "root_path": "/tmp/projtest",
         "description": "test repo"})

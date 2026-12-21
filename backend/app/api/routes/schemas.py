@@ -13,6 +13,20 @@ class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     root_path: str = Field(min_length=1)
     description: str = ""
+    # [{url, path, branch}] — the repositories of the project (optional; root_path
+    # is the primary working tree either way).
+    repos: list[dict] = Field(default_factory=list)
+    extra_paths: list[str] = Field(default_factory=list)
+    default_cwd: str = ""
+
+
+class ProjectPatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    root_path: str | None = None
+    description: str | None = None
+    repos: list[dict] | None = None
+    extra_paths: list[str] | None = None
+    default_cwd: str | None = None
 
 
 class AgentIn(BaseModel):
@@ -76,6 +90,7 @@ class CommandIn(BaseModel):
     command: str = Field(min_length=1, max_length=20000)
     timeout_s: int = Field(default=900, ge=1, le=86400)
     runner_id: str | None = None      # NULL = the local machine
+    project_id: str | None = None     # NULL = global (usable in every project)
 
 
 class EnvSetIn(BaseModel):
@@ -97,6 +112,10 @@ class SessionIn(BaseModel):
     # the browser always sent the checkbox, which was hard-coded to checked.
     isolate_worktree: bool | None = None
     working_dir: str = ""
+    # The project this session belongs to: a value = a project session, an explicit
+    # null = a global chat without a project. When the key is absent the server
+    # falls back to the X-Project-Id context header.
+    project_id: str | None = None
 
 
 class SessionPatchIn(BaseModel):
@@ -130,6 +149,8 @@ class GroupTemplateIn(BaseModel):
     description: str = ""
     nodes: list[dict] = Field(default_factory=list)
     edges: list[dict] = Field(default_factory=list)
+    # NULL = the global library; otherwise the project the group belongs to.
+    project_id: str | None = None
 
 
 class GroupTemplatePatchIn(BaseModel):
@@ -137,6 +158,7 @@ class GroupTemplatePatchIn(BaseModel):
     description: str | None = None
     nodes: list[dict] | None = None
     edges: list[dict] | None = None
+    project_id: str | None = None
 
 
 class FlowRunIn(BaseModel):
@@ -210,6 +232,9 @@ class FlowChainIn(BaseModel):
     description: str = ""
     steps: list[ChainStepIn] = Field(min_length=1, max_length=50)
     enabled: bool = True
+    # A plan lives in a project (falls back to the X-Project-Id context header;
+    # the route refuses to create one without a project either way).
+    project_id: str | None = None
 
 
 class FlowChainPatchIn(BaseModel):

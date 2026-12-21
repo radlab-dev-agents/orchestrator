@@ -1,5 +1,5 @@
 import { api, setToken, token } from '../api.js';
-import { esc, icon, toast, modal, fmtTime, confirmAction } from '../ui.js';
+import { esc, icon, toast, fmtTime } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 
 const APPEARANCE = [
@@ -96,7 +96,11 @@ export async function settingsView(_args, ctx) {
 
       <div class="card">
         <div class="row" style="margin-bottom:10px"><b>Projects</b>
-          <button class="btn small right" id="add-project">+ add</button></div>
+          <a href="#/projects" class="btn small right">open the Projects view</a></div>
+        <p class="tiny faint" style="margin-top:0">
+          Projects are units of work: sessions, flows and plans live inside them.
+          Creating and editing them moved to its own view.
+        </p>
         ${projects.length ? `<table class="table"><tbody>
           ${projects.map((p) => `<tr>
             <td><b>${esc(p.name)}</b>
@@ -106,7 +110,6 @@ export async function settingsView(_args, ctx) {
                 ${p.exists ? '' : '<span class="badge err">directory does not exist</span>'}
               </div>
             </td>
-            <td style="width:40px"><button class="btn small danger" data-del-project="${p.id}">×</button></td>
           </tr>`).join('')}
         </tbody></table>` : '<div class="tiny faint">no projects</div>'}
       </div>
@@ -148,36 +151,8 @@ export async function settingsView(_args, ctx) {
     toast('Token removed');
     settingsView([], ctx);
   };
-  document.getElementById('add-project').onclick = () => {
-    modal({
-      title: 'New project',
-      body: `<label class="field"><span class="lbl">Name</span><input type="text" id="p-name" placeholder="My project"></label>
-        <label class="field"><span class="lbl">Path (absolute)</span><input type="text" id="p-path" placeholder="/home/you/projects/my-project">
-          <span class="hint">A git repository works best — then the agents work in isolated worktrees.</span></label>`,
-      actions: [
-        { label: 'Cancel', kind: 'ghost' },
-        {
-          label: 'Add', kind: 'primary',
-          onClick: async (overlay) => {
-            const name = overlay.querySelector('#p-name').value.trim();
-            const path = overlay.querySelector('#p-path').value.trim();
-            if (!name || !path) throw new Error('Name and path are required');
-            await api.post('/api/projects', { name, root_path: path });
-            toast('Project added', 'ok');
-            settingsView([], ctx);
-          },
-        },
-      ],
-    });
-  };
-  ctx.view.querySelectorAll('[data-del-project]').forEach((btn) => {
-    btn.onclick = async () => {
-      if (!await confirmAction('Delete this project? The agents stay, but they lose their default directory.', 'Delete')) return;
-      await api.del(`/api/projects/${btn.dataset.delProject}`);
-      toast('Project deleted', 'ok');
-      settingsView([], ctx);
-    };
-  });
+  // Project create/edit/delete lives in the dedicated Projects view (#/projects);
+  // this card only lists them and links across.
 }
 
 // Shown when the API answers 401: renders ONLY the token form (no /api calls),

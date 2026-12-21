@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, toast } from '../ui.js';
+import { currentProjectId, getProjects } from '../context.js';
 
 // The "Groups" view — the library of reusable pieces of a flow.
 //
@@ -7,6 +8,10 @@ import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, to
 // nodes → right-click → *Save selection as a group*). This view is the shelf: it shows
 // what is in the library, what a group contains, and lets you **rename** or **delete**
 // it — the two things that need a home outside the canvas.
+//
+// Scope is dual: a group is either global (the shared library, shown to every
+// project) or belongs to one project (saved from that project's editor). In a
+// project context the shelf shows both; in Global it shows only the shared one.
 
 const KIND_ICON = {
   agent: icon('agent', 11),
@@ -35,8 +40,11 @@ function members(template) {
   </div>`;
 }
 
-function groupCard(template) {
+function groupCard(template, projectName = null) {
   const kinds = (template.kinds || []).join(' · ') || 'agent';
+  const scope = template.project_id
+    ? `<span class="chip proj" title="Belongs to a project">📁 ${esc(projectName || 'project')}</span>`
+    : '<span class="chip glob" title="Shared library — visible to every project">🌐 global</span>';
   return `<div class="card" data-group="${esc(template.id)}">
     <div class="row">
       <div class="agent-avatar">${icon('flow', 18)}</div>
@@ -47,6 +55,7 @@ function groupCard(template) {
     </div>
     ${members(template)}
     <div class="row wrap" style="margin-bottom:10px">
+      ${scope}
       <span class="chip">${template.node_count} node(s)</span>
       <span class="chip">${template.edge_count} edge(s)</span>
       <span class="chip">${esc(kinds)}</span>
@@ -68,7 +77,11 @@ function groupCard(template) {
 async function openFlowPicker(template, ctx) {
   let flows = [];
   try {
-    flows = await api.get('/api/flows');
+    // Inside a project, only its flows are offered (a global group drops into
+    // any of them; a project group stays with its own project's flows).
+    const projectId = currentProjectId();
+    flows = await api.get(projectId
+      ? `/api/flows?project_id=${encodeURIComponent(projectId)}` : '/api/flows');
   } catch (err) {
     toast(err.message || 'Error', 'err');
     return;
@@ -100,19 +113,30 @@ async function openFlowPicker(template, ctx) {
 
 export async function groupsView(_args, ctx) {
   ctx.setChrome('Groups', '<button class="btn primary" id="to-flows">Create one in the flow editor</button>');
-  const templates = await api.get('/api/node-groups');
+  const projectId = currentProjectId();
+  // The palette rule, mirrored: a project sees its own groups + the shared
+  // library; Global shows the shared library only.
+  const [templates, projects] = await Promise.all([
+    api.get(projectId ? `/api/node-groups?project_id=${encodeURIComponent(projectId)}` : '/api/node-groups'),
+    api.get('/api/projects'),
+  ]);
   if (ctx.stale) return;
+  const projectName = (id) => (projects.length ? projects : getProjects())
+    .find((p) => p.id === id)?.name || 'project';
 
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
       A group is a piece of a flow you build once and drop into any other flow.
       You make one in the editor: select a few nodes (Ctrl+click or Shift+drag) →
-      right-click → <b>Save selection as a group</b>. From here you can <b>rename</b> it or
-      <b>delete</b> it. Deleting removes it from this shelf only — flows that already use
-      those nodes keep them, because an inserted group is copied, not linked.
+      right-click → <b>Save selection as a group</b>. A group saved in a project
+      belongs to it (🌐 global groups are the shared library). From here you can
+      <b>rename</b> it or <b>delete</b> it. Deleting removes it from this shelf only —
+      flows that already use those nodes keep them, because an inserted group is
+      copied, not linked.
     </div>
+    ${projectId ? '' : '<div class="notice warn" style="margin-bottom:14px"><b>Global library</b> — project groups are visible inside their project.</div>'}
     ${templates.length
-      ? `<div class="grid">${templates.map(groupCard).join('')}</div>`
+      ? `<div class="grid">${templates.map((t) => groupCard(t, projectName(t.project_id))).join('')}</div>`
       : emptyState('The group library is empty',
         'Open a flow, select a few nodes, right-click and save them as a group — it lands here and becomes insertable into every other flow.')}
   `;

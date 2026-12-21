@@ -630,6 +630,14 @@ details.tool .tools-body {
   padding: 2px 7px; border-radius: 4px; background: var(--bg-hover);
   border: 1px solid var(--border-soft); font-size: 11px; color: var(--text-dim);
   font-variant-numeric: tabular-nums;
+  /* a long label (a project name, a path) must truncate, never stretch the
+     row it sits in — without this a wide chip crushes the card header */
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 .chip.ok { color: var(--green); border-color: var(--border); background: var(--bg-card); }
 .chip.dim { opacity: .7; }
@@ -1123,3 +1131,49 @@ details.tool .tools-body {
 .check-row input { margin: 0; flex-shrink: 0; }
 .check-row small { font-size: 11.5px; }
 .check-row.off { opacity: .55; }
+
+/* ---------- project context switcher (top bar) ---------- */
+.ctx-switch { position: relative; flex-shrink: 0; }
+.ctx-btn { font-weight: 600; }
+.ctx-btn.on-project { border-color: rgba(37, 99, 235, .45); background: var(--accent-soft); color: var(--accent-text); }
+.ctx-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; min-width: 272px; z-index: 70;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: var(--modal-shadow); padding: 5px;
+}
+.ctx-menu[hidden] { display: none; }
+.ctx-menu-head {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--text-faint); padding: 6px 9px 4px;
+}
+.ctx-item {
+  display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left;
+  padding: 7px 9px; border: 0; border-radius: 6px; background: transparent;
+  font: inherit; font-size: 13px; font-weight: 600; color: var(--text); cursor: pointer;
+}
+.ctx-item:hover { background: var(--bg-hover); }
+.ctx-item small { font-weight: 400; font-size: 11px; color: var(--text-faint); }
+.ctx-item.sel { background: var(--accent-soft); color: var(--accent-text); }
+.ctx-item.sep { border-top: 1px solid var(--border-soft); border-radius: 0; margin-top: 4px; padding-top: 9px; }
+
+/* ---------- scope chips (project vs global) ---------- */
+.chip.proj { border: 1px solid rgba(37, 99, 235, .35); background: var(--accent-soft); color: var(--accent-text); }
+.chip.glob { border: 1px solid var(--border); background: var(--bg-hover); color: var(--text-dim); }
+
+/* ---------- projects view ---------- */
+.proj-stats { display: flex; gap: 14px; padding-top: 10px; border-top: 1px dashed var(--border-soft); font-size: 12px; color: var(--text-dim); }
+.proj-stats b { display: block; font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
+.proj-path { font-family: var(--mono); font-size: 11.5px; color: var(--text-dim); background: var(--bg-hover); border-radius: 5px; padding: 2px 7px; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.proj-hero { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 6px; }
+.proj-hero .proj-ico {
+  width: 46px; height: 46px; border-radius: 10px; display: grid; place-items: center;
+  font-size: 22px; background: var(--accent-soft); border: 1px solid rgba(37, 99, 235, .25); flex-shrink: 0;
+}
+.proj-hero h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+.proj-tabs { display: flex; gap: 3px; border-bottom: 1px solid var(--border); margin: 14px 0 16px; overflow-x: auto; }
+.proj-tabs .tab {
+  font-size: 13px; font-weight: 600; color: var(--text-dim); padding: 8px 12px;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; white-space: nowrap;
+}
+.proj-tabs .tab.on { color: var(--text); border-bottom-color: var(--text); }
+.proj-tabs .tab .n { color: var(--text-faint); font-weight: 500; margin-left: 4px; }

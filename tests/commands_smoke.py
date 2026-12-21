@@ -61,6 +61,10 @@ def main() -> int:
     # 1) a machine + a worker process (the "remote" side)
     runner = call("POST", "/api/runners", {"name": "commands-smoke"})
     print(f"✓ machine created: {runner['id'][:8]}…")
+    # Flows live inside a project now — the script nodes run in its directory.
+    project = call("POST", "/api/projects",
+                   {"name": f"commands-smoke-{int(time.time())}", "root_path": str(ROOT)})
+    print(f"✓ project created: {project['id'][:8]}…")
     proc = subprocess.Popen(
         [PY, str(ROOT / "worker/worker.py"), "--url", BASE,
          "--id", runner["id"], "--secret", runner["secret"],
@@ -105,7 +109,7 @@ def main() -> int:
                 {"from": "remote", "to": "local", "condition": "always"},
                 {"from": "local", "to": "adhoc", "condition": "always"},
             ],
-            "project_id": None})
+            "project_id": project["id"]})
         verdict = call("POST", f"/api/flows/{flow['id']}/validate", {})
         assert verdict["ok"], verdict
         print("✓ flow created and validates")
@@ -142,7 +146,7 @@ def main() -> int:
 
         # 6) after detaching every node, the delete goes through
         call("PATCH", f"/api/flows/{flow['id']}", {
-            "name": flow["name"], "description": "", "project_id": None,
+            "name": flow["name"], "description": "", "project_id": project["id"],
             "nodes": [{"key": "x", "kind": "script", "command": "echo x",
                        "label": "x", "position": {"x": 0, "y": 0}}],
             "edges": []})
@@ -152,6 +156,7 @@ def main() -> int:
         # 7) validation flags a dangling reference
         flow2 = call("POST", "/api/flows", {
             "name": "commands-smoke dangling", "description": "",
+            "project_id": project["id"],
             "nodes": [{"key": "x", "kind": "script", "label": "x",
                        "command_id": remote_cmd["id"], "command": "",
                        "position": {"x": 0, "y": 0}}],

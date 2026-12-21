@@ -288,6 +288,12 @@ class FlowSupervisor:
                 await self._set_node(node_run_id, flow_run_id, "failed",
                                      error="node has no agent assigned")
                 return
+            if (agent.project_id and flow_run.project_id
+                    and agent.project_id != flow_run.project_id):
+                # the agent is bound to another project — never run it here
+                await self._set_node(node_run_id, flow_run_id, "failed",
+                                     error="the agent belongs to another project")
+                return
             ctx = flow_run.context or {}
             workdir = ctx.get("worktree_path") or ctx.get("base_root") or ""
             session = ChatSession(

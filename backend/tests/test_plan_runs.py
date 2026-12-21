@@ -93,11 +93,25 @@ def _git_repo(path: Path) -> Path:
 
 
 def _seed(factory, flows: list[dict], project_id: str | None = None) -> list[str]:
-    """Creates the flows (name + graph) and returns their ids, in the order given."""
+    """Creates the flows (name + graph) and returns their ids, in the order given.
+
+    Flows live in a project now (plans derive theirs from the line's flows), so
+    a call without a project joins a lazily created default one.
+    """
     async def scenario():
         async with factory() as session:
+            pid = project_id
+            if pid is None:
+                existing = (await session.execute(
+                    sa.select(Project).order_by(Project.created_at).limit(1))
+                    ).scalars().first()
+                if existing is None:
+                    existing = Project(name="Default", root_path="/tmp/orchestrator-test")
+                    session.add(existing)
+                    await session.flush()
+                pid = existing.id
             for item in flows:
-                session.add(Flow(name=item["name"], project_id=project_id,
+                session.add(Flow(name=item["name"], project_id=pid,
                                  graph=item.get("graph") or {"nodes": [], "edges": []}))
             await session.flush()
             rows = (await session.execute(

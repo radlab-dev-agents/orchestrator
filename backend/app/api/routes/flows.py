@@ -12,7 +12,7 @@ from ...flows.engine import RerunError, apply_rerun, supervisor
 from ...flows.order import execution_order
 from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
-from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Turn, utcnow
+from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
@@ -20,6 +20,18 @@ from .common import _log, _rows, _slugify
 from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn
 
 router = APIRouter()
+
+
+async def _require_project(db, body_project: str | None) -> str:
+    """A flow always belongs to a project — the body says which; no project at
+    all is refused (the project context in the browser always fills it in)."""
+    project_id = (body_project or "").strip()
+    if not project_id:
+        raise HTTPException(422, "flows require a project — create the flow "
+                                 "inside a project (project_id)")
+    if await db.get(Project, project_id) is None:
+        raise HTTPException(422, "the project does not exist")
+    return project_id
 
 
 # --------------------------------------------------------------------------- #
@@ -126,19 +138,24 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
 
 
 @router.get("/flows")
-async def list_flows():
+async def list_flows(project_id: str | None = None):
+    """All flows (the cross-project index) or the flows of one project."""
     async with session_scope() as db:
-        rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
+        stmt = sa.select(Flow).order_by(Flow.created_at)
+        if project_id:
+            stmt = stmt.where(Flow.project_id == project_id)
+        rows = (await db.execute(stmt)).scalars().all()
         return [_rows(f) for f in rows]
 
 
 @router.post("/flows")
 async def create_flow(body: FlowIn):
     async with session_scope() as db:
-        flow = Flow(name=body.name, description=body.description, project_id=body.project_id,
+        project_id = await _require_project(db, body.project_id)
+        flow = Flow(name=body.name, description=body.description, project_id=project_id,
                     graph=_graph(body.nodes, body.edges, body.groups))
         db.add(flow)
-        _log(db, "flow.created", "flow", flow.id, {"name": body.name})
+        _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
         await db.flush()
         return _rows(flow)
 
@@ -158,9 +175,11 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        # A flow never loses its project: an explicit new one wins, otherwise the
+        # current one stays — `— none —` in the editor is refused.
         flow.name = body.name
         flow.description = body.description
-        flow.project_id = body.project_id
+        flow.project_id = await _require_project(db, body.project_id or flow.project_id)
         flow.graph = _graph(body.nodes, body.edges, body.groups)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
@@ -211,22 +230,30 @@ async def validate_flow(flow_id: str):
             if not state.get(key):
                 dfs(key, [])
 
-        agent_ids = {a.id for a in (await db.execute(sa.select(Agent))).scalars().all()}
-        command_ids = {c.id for c in (await db.execute(
+        agents = {a.id: a for a in (await db.execute(sa.select(Agent))).scalars().all()}
+        commands = {c.id: c for c in (await db.execute(
             sa.select(CommandDef))).scalars().all()}
         for key, node in nodes.items():
             if node["kind"] == "agent":
                 if not node.get("agent_id"):
                     problems.append(f"node '{key}': no agent assigned")
-                elif node["agent_id"] not in agent_ids:
+                elif node["agent_id"] not in agents:
                     problems.append(f"node '{key}': the referenced agent does not exist")
+                elif (flow.project_id and agents[node["agent_id"]].project_id
+                      and agents[node["agent_id"]].project_id != flow.project_id):
+                    # an agent bound to a project is usable only inside it
+                    problems.append(f"node '{key}': the agent belongs to another project")
                 if not (node.get("prompt") or "").strip():
                     problems.append(f"node '{key}': empty prompt template")
             if node["kind"] == "script":
                 if node.get("command_id"):
-                    if node["command_id"] not in command_ids:
+                    if node["command_id"] not in commands:
                         problems.append(
                             f"node '{key}': the referenced command does not exist")
+                    elif (flow.project_id and commands[node["command_id"]].project_id
+                          and commands[node["command_id"]].project_id != flow.project_id):
+                        problems.append(
+                            f"node '{key}': the command belongs to another project")
                 elif not (node.get("command") or "").strip():
                     problems.append(f"node '{key}': no command")
 
@@ -266,11 +293,19 @@ async def run_flow(flow_id: str, body: FlowRunIn):
 
 
 @router.get("/flow-runs")
-async def list_flow_runs(flow_id: str | None = None, limit: int = 50):
+async def list_flow_runs(flow_id: str | None = None, limit: int = 50,
+                         project_id: str | None = None):
+    """Runs of one flow, or of every flow of one project (the project filter)."""
     async with session_scope() as db:
         stmt = sa.select(FlowRun).order_by(FlowRun.created_at.desc()).limit(limit)
         if flow_id:
             stmt = stmt.where(FlowRun.flow_id == flow_id)
+        if project_id:
+            # Runs carry a snapshot of the project too, but the flow's project is
+            # the source of truth (a run of a legacy row may have none).
+            flow_ids = sa.select(Flow.id).where(Flow.project_id == project_id)
+            stmt = stmt.where(sa.or_(FlowRun.project_id == project_id,
+                                     FlowRun.flow_id.in_(flow_ids)))
         rows = (await db.execute(stmt)).scalars().all()
         return [_rows(r) for r in rows]
 

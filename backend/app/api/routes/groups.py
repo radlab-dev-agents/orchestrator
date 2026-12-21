@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...models import GroupTemplate
+from ...models import GroupTemplate, Project
 from .common import _log, _rows
 from .flows import _graph
 from .schemas import GroupTemplateIn, GroupTemplatePatchIn
@@ -31,7 +31,8 @@ def _clean(nodes: list[dict], edges: list[dict]) -> tuple[list[dict], list[dict]
 
 
 def _row(template: GroupTemplate, *, full: bool = True) -> dict:
-    out = _rows(template, ["id", "name", "description", "created_at", "updated_at"])
+    out = _rows(template, ["id", "name", "description", "project_id",
+                           "created_at", "updated_at"])
     nodes = template.nodes or []
     edges = template.edges or []
     out["node_count"] = len(nodes)
@@ -45,10 +46,18 @@ def _row(template: GroupTemplate, *, full: bool = True) -> dict:
 
 
 @router.get("/node-groups")
-async def list_node_groups():
+async def list_node_groups(project_id: str | None = None):
+    """The library. `project_id` = the global groups plus the groups of that
+    project (what a project's editor palette needs); `global` = only the global
+    ones; absent = everything."""
     async with session_scope() as db:
-        rows = (await db.execute(
-            sa.select(GroupTemplate).order_by(GroupTemplate.created_at))).scalars().all()
+        stmt = sa.select(GroupTemplate).order_by(GroupTemplate.created_at)
+        if project_id == "global":
+            stmt = stmt.where(GroupTemplate.project_id.is_(None))
+        elif project_id:
+            stmt = stmt.where(sa.or_(GroupTemplate.project_id.is_(None),
+                                     GroupTemplate.project_id == project_id))
+        rows = (await db.execute(stmt)).scalars().all()
         return [_row(t) for t in rows]
 
 
@@ -63,16 +72,20 @@ async def get_node_group(template_id: str):
 
 @router.post("/node-groups")
 async def create_node_group(body: GroupTemplateIn):
-    """Save a selection as a reusable group."""
+    """Save a selection as a reusable group — global (no project_id), or inside
+    a project when the body names one."""
     nodes, edges = _clean(body.nodes, body.edges)
     if not nodes:
         raise HTTPException(400, "a group needs at least one node")
+    project_id = (body.project_id or "").strip() or None
     async with session_scope() as db:
+        if project_id and await db.get(Project, project_id) is None:
+            raise HTTPException(422, "the project does not exist")
         template = GroupTemplate(name=body.name.strip(), description=body.description,
-                                 nodes=nodes, edges=edges)
+                                 nodes=nodes, edges=edges, project_id=project_id)
         db.add(template)
         _log(db, "group.created", "group", template.id,
-             {"name": template.name, "nodes": len(nodes)})
+             {"name": template.name, "nodes": len(nodes), "project": project_id})
         await db.flush()
         return _row(template)
 

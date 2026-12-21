@@ -1,10 +1,12 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState } from '../ui.js';
+import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 
 // The "Commands" view — a library of predefined commands (shell scripts) that
 // script nodes of a flow can reuse. Same idea as agents: a definition you create
 // once and attach where you need it. Each command says WHERE it runs — this
-// machine (default) or a remote one from the Machines tab.
+// machine (default) or a remote one from the Machines tab. Scope follows the
+// agents too: global (usable everywhere) or bound to a single project.
 
 function machineBadge(cmd, runners) {
   if (!cmd.runner_id) {
@@ -15,7 +17,7 @@ function machineBadge(cmd, runners) {
     `${icon('machine', 11)} ${esc(runner?.name || 'remote')}</span>`;
 }
 
-function commandCard(cmd, runners) {
+function commandCard(cmd, runners, projects) {
   return `<div class="card" data-command="${cmd.id}">
     <div class="row">
       <div class="agent-avatar">${icon('script', 18)}</div>
@@ -29,6 +31,7 @@ function commandCard(cmd, runners) {
          border:1px solid var(--line);border-radius:8px;background:var(--pre-bg);
          white-space:pre-wrap;word-break:break-all">${esc(cmd.command)}</div>
     <div class="row wrap" style="margin-bottom:10px">
+      ${scopeChip(cmd.project_id, { projects })}
       <span class="chip">timeout ${cmd.timeout_s}s</span>
       <span class="chip">${cmd.flows} flow node(s)</span>
     </div>
@@ -41,10 +44,15 @@ function commandCard(cmd, runners) {
 
 export async function commandsView(_args, ctx) {
   ctx.setChrome('Commands', '<button class="btn primary" id="new-command">+ New command</button>');
-  const [commands, runners] = await Promise.all([
-    api.get('/api/commands'), api.get('/api/runners'),
+  // In a project: its own commands plus the global library. In Global: the
+  // global library only — same rule as agents.
+  const [commands, runners, projects] = await Promise.all([
+    api.get(`/api/commands?${ctxQuery()}`), api.get('/api/runners'),
+    api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
+  const projectId = currentProjectId();
+  const projectName = currentProject()?.name || 'project';
 
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
@@ -54,18 +62,21 @@ export async function commandsView(_args, ctx) {
       pick it from the inspector or drag it from the left column; the definition stays
       the source of truth, so editing it here updates every flow that uses it.
       The text supports templates: <span class="mono">{{ inputs.task }}</span>.
+      ${projectId
+        ? `Scope: 📁 commands of <b>${esc(projectName)}</b> and every 🌐 global one.`
+        : 'Scope: you are in <b>Global</b> context — only 🌐 global commands are listed; a project\'s 📁 command shows up when that project is the context.'}
     </div>
     ${commands.length
-      ? `<div class="grid">${commands.map((c) => commandCard(c, runners)).join('')}</div>`
+      ? `<div class="grid">${commands.map((c) => commandCard(c, runners, projects)).join('')}</div>`
       : emptyState('No commands yet',
         'Create your first command — e.g. "Run tests": python -m pytest -q — and attach it to a flow node.')}
   `;
 
-  document.getElementById('new-command').onclick = () => openCommandForm(null, ctx, runners);
+  document.getElementById('new-command').onclick = () => openCommandForm(null, ctx, runners, projects);
 
   ctx.view.querySelectorAll('[data-command]').forEach((card) => {
     const cmd = commands.find((c) => c.id === card.dataset.command);
-    card.querySelector('[data-act="edit"]').onclick = () => openCommandForm(cmd, ctx, runners);
+    card.querySelector('[data-act="edit"]').onclick = () => openCommandForm(cmd, ctx, runners, projects);
     card.querySelector('[data-act="delete"]').onclick = async () => {
       if (!await confirmAction(
         cmd.flows
@@ -82,8 +93,10 @@ export async function commandsView(_args, ctx) {
   });
 }
 
-export function openCommandForm(cmd, ctx, runners) {
+export function openCommandForm(cmd, ctx, runners, projects = []) {
   const machines = (runners || []).filter((r) => r.status !== 'revoked');
+  // A new command joins the current context; an existing one keeps its scope.
+  const scopeDefault = cmd ? (cmd.project_id || '') : currentProjectId();
   modal({
     title: cmd ? 'Edit command' : 'New command',
     body: `<div class="two">
@@ -102,6 +115,14 @@ export function openCommandForm(cmd, ctx, runners) {
             to be running (Machines tab).</span>
         </label>
       </div>
+      <label class="field"><span class="lbl">Scope</span>
+        <select id="c-project">
+          <option value="" ${scopeDefault ? '' : 'selected'}>🌐 Global — usable in every project</option>
+          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
+        </select>
+        <span class="hint">A <b>global</b> command can be attached to any flow. One bound to a
+          <b>project</b> is visible only while that project is the context.</span>
+      </label>
       <label class="field"><span class="lbl">Description</span>
         <input type="text" id="c-desc" value="${esc(cmd?.description || '')}"
           placeholder="What is this command for"></label>
@@ -131,6 +152,8 @@ export function openCommandForm(cmd, ctx, runners) {
             command,
             timeout_s: Math.max(1, Number(overlay.querySelector('#c-timeout').value) || 900),
             runner_id: overlay.querySelector('#c-runner').value || null,
+            // null = global, an id = the one project this command belongs to
+            project_id: overlay.querySelector('#c-project').value || null,
           };
           if (cmd) await api.patch(`/api/commands/${cmd.id}`, body);
           else await api.post('/api/commands', body);

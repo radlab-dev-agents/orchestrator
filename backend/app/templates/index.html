@@ -35,9 +35,11 @@
       <div><b>Orchestrator</b><small>Agent Runtime</small></div>
     </div>
     <nav class="nav" id="nav">
+      <div class="nav-group">Project</div>
+      <a href="#/projects" data-route="projects"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span> Projects</a>
       <div class="nav-group">Workforce</div>
       <a href="#/agents" data-route="agents"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="12" r="1" fill="currentColor" stroke="none"/><path d="M9.5 15h5"/></svg></span> Agents</a>
-      <a href="#/chat" data-route="chat"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span> Chats</a>
+      <a href="#/sessions" data-route="sessions"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span> Sessions</a>
       <div class="nav-group">Orchestrate</div>
       <a href="#/flows" data-route="flows"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg></span> Flows</a>
       <a href="#/runs" data-route="runs"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span> Runs</a>
@@ -56,6 +58,10 @@
     <div class="topbar" id="topbar">
       <h1 id="view-title">Agents</h1>
       <div class="spacer"></div>
+      <div class="ctx-switch" id="ctx-switch">
+        <button class="btn ctx-btn" id="ctx-btn" title="Project context — what you create belongs to the selected project">🌐 Global</button>
+        <div class="ctx-menu" id="ctx-menu" hidden></div>
+      </div>
       <div id="topbar-actions" class="row"></div>
       <button class="btn ghost theme-toggle" id="theme-toggle" title="Toggle theme"></button>
     </div>
