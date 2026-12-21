@@ -14,13 +14,23 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-# --- Python: resolved ONCE for the whole script ---
+# --- Python: resolved ONCE for the whole script (3.11+, like the server) ---
+# $PYTHON wins when set; otherwise the first interpreter in PATH that is new enough.
+# This absorbs the old run-worker-py312.sh: one script instead of two.
 if [ -n "${PYTHON:-}" ] && command -v "$PYTHON" >/dev/null 2>&1; then
   PY="$(command -v "$PYTHON")"
-elif command -v python3 >/dev/null 2>&1; then
-  PY="$(command -v python3)"
 else
-  echo "no python3 in PATH (set PYTHON=...)" >&2; exit 1
+  PY=""
+  for cand in python3 python3.13 python3.12 python3.11; do
+    command -v "$cand" >/dev/null 2>&1 || continue
+    if "$cand" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+      PY="$(command -v "$cand")"
+      break
+    fi
+  done
+  if [ -z "$PY" ]; then
+    echo "no Python 3.11+ in PATH (set PYTHON=...)" >&2; exit 1
+  fi
 fi
 
 # a venv only for the worker dependencies (websockets) — we never touch the server venv
