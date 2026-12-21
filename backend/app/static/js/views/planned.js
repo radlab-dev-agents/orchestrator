@@ -1,6 +1,7 @@
 import { api, openSocket } from '../api.js';
 import { esc, icon, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          confirmAction, promptText, modal } from '../ui.js';
+import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -439,16 +440,27 @@ export async function plannedView(args, ctx) {
   if (head === 'runs') return planRunView(tail, ctx);
   if (head) return detail(head, ctx);
 
+  const projectId = currentProjectId();
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   ctx.setChrome('Planned', `
-    <button class="btn primary" id="btn-new-plan">+ New plan</button>
+    ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}
     <button class="btn ghost" id="refresh">Refresh</button>`);
-  const data = await api.get('/api/planned-runs');
+  const [data, projects] = await Promise.all([
+    api.get(`/api/planned-runs${qs}`), api.get('/api/projects'),
+  ]);
   if (ctx.stale) return;
   const items = data.items || [];
   const chains = data.chains || [];
   const planRuns = data.plan_runs || [];
+  const projectName = (id) => (projects.length ? projects : getProjects())
+    .find((p) => p.id === id)?.name || 'project';
 
   ctx.view.innerHTML = `
+    ${projectId ? '' : `
+    <div class="notice warn" style="margin-bottom:14px">
+      <b>Global index</b> — plans and triggers live inside projects. Pick a project in the
+      switcher (top right) to draw, run or edit one; this page shows what exists where.
+    </div>`}
     ${chains.length ? `
     <div class="card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:6px"><b>Plans</b>
@@ -463,10 +475,12 @@ export async function plannedView(args, ctx) {
       <div class="chain-row" style="padding:8px 0;border-bottom:1px solid var(--border-soft)">
         <div class="row" style="gap:8px">
           <span class="chain-ico">${icon('flow', 14)}</span>
-          <b class="chain-title" data-draw="${esc(chain.id)}" style="cursor:pointer">${esc(chain.name)}</b>
+          <b class="chain-title" ${projectId ? `data-draw="${esc(chain.id)}" style="cursor:pointer"` : ''}>${esc(chain.name)}</b>
+          ${projectId ? '' : `<span class="chip proj">📁 ${esc(projectName(chain.project_id))}</span>`}
           <span class="chain-line tiny">${chainLine(chain)}</span>
           ${chain.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}
           ${planProgress(chain)}
+          ${projectId ? `
           <span class="right" style="display:flex;gap:6px">
             <button class="btn small primary" data-run="${esc(chain.id)}"
               title="Run this line now: its flows, top to bottom">▶ Run</button>
@@ -475,7 +489,7 @@ export async function plannedView(args, ctx) {
             <button class="btn small ghost" data-toggle="${esc(chain.id)}" data-on="${chain.enabled}">
               ${chain.enabled ? 'Switch off' : 'Switch on'}</button>
             <button class="btn small danger" data-del="${esc(chain.id)}">Delete</button>
-          </span>
+          </span>` : ''}
         </div>
         ${chain.description
           ? `<div class="tiny faint" style="margin:4px 0 0 22px;white-space:pre-line">${esc(chain.description)}</div>`
@@ -484,9 +498,10 @@ export async function plannedView(args, ctx) {
     </div>` : `
     <div class="card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:6px"><b>Plans</b></div>
-      ${emptyState('No plans yet',
-        'A plan is a line of flows: flow → flow → … Press “+ New plan” to draw one with '
-        + 'blocks on the canvas.')}
+      ${emptyState('No plans yet', projectId
+        ? 'A plan is a line of flows: flow → flow → … Press “+ New plan” to draw one with '
+          + 'blocks on the canvas.'
+        : 'Plans live inside projects — pick a project first.')}
     </div>`}
     ${plansCard(planRuns)}
     <div class="card">
@@ -516,7 +531,8 @@ export async function plannedView(args, ctx) {
 
   const reload = () => plannedView([], ctx);
   document.getElementById('refresh').onclick = reload;
-  document.getElementById('btn-new-plan').onclick = () => ctx.navigate('#/planned/chains/new');
+  const newPlanBtn = document.getElementById('btn-new-plan');
+  if (newPlanBtn) newPlanBtn.onclick = () => ctx.navigate('#/planned/chains/new');
   ctx.view.querySelectorAll('[data-draw]').forEach((el) => {
     el.onclick = () => ctx.navigate(`#/planned/chains/${el.dataset.draw}`);
   });
@@ -618,10 +634,19 @@ export async function plannedView(args, ctx) {
 
 // --- the chain editor: the flow canvas in planned mode ----------------------------
 async function editor(ctx, chainId = null) {
+  // A plan is drawn from its project's flows: filter both lists by the context
+  // so a new plan starts out inside the right project.
+  const projectId = currentProjectId();
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const [flows, stored] = await Promise.all([
-    api.get('/api/flows'), api.get('/api/flow-chains'),
+    api.get(`/api/flows${qs}`), api.get(`/api/flow-chains${qs}`),
   ]);
   if (ctx.stale) return;
+  if (!projectId) {
+    toast('Pick a project first — plans live inside a project.', 'err');
+    ctx.navigate('#/planned');
+    return;
+  }
   if (!flows.length) {
     toast('There are no flows to draw yet — add them in the Flows tab', 'err');
     ctx.navigate('#/planned');
@@ -768,10 +793,16 @@ async function editor(ctx, chainId = null) {
 
         for (const chain of ordered) {
           const fresh = String(chain.id).startsWith('new:');
+          if (fresh && !currentProjectId()) {
+            toast('Pick a project first — plans live inside a project.', 'err');
+            return null;
+          }
           const body = {
             name: (chain.name || '').trim() || 'Plan',
             description: chain.description ?? '',
             enabled: chain.enabled !== false,
+            // New plans join the current project (PATCH keeps the one it has).
+            ...(fresh ? { project_id: currentProjectId() || null } : {}),
             steps: (chain.steps || []).map((step) => ({
               flow_id: step.flow_id,
               trigger_id: step.trigger_id || null,

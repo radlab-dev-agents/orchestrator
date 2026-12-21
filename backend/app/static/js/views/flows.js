@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { esc, h, icon, md, modal, statusBadge, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { currentProjectId, getProjects } from '../context.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 const KINDS = {
@@ -13,18 +14,31 @@ export async function flowsView(args, ctx) {
   const flowId = args[0];
   if (flowId) return editor(flowId, ctx);
 
-  ctx.setChrome('Flows', `<button class="btn primary" id="new-flow">+ New flow</button>`);
-  const [flows, runs] = await Promise.all([api.get('/api/flows'), api.get('/api/flow-runs')]);
+  const projectId = currentProjectId();
+  const inProject = !!projectId;
+  // In a project: its flows. In Global: the cross-project index (read-only).
+  const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  ctx.setChrome('Flows', inProject
+    ? '<button class="btn primary" id="new-flow">+ New flow</button>' : '');
+  const [flows, runs, projects] = await Promise.all([
+    api.get(`/api/flows${qs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
+  ]);
   if (ctx.stale) return;
   const lastRun = {};
   runs.forEach((r) => { if (!lastRun[r.flow_id]) lastRun[r.flow_id] = r; });
+  const projectName = (id) => projects.find((p) => p.id === id)?.name || 'project';
 
   ctx.view.innerHTML = `
+    ${inProject ? `
     <div class="notice" style="margin-bottom:14px">
-      A flow is a graph: when one agent node finishes, the next one starts. All nodes of a
-      single run share the same working tree (git worktree), so the reviewer sees the author's
-      changes. Node state lives in the database — restarting the app resumes the flow.
-    </div>
+      A flow is a graph: when one agent node finishes, the next one starts — and it always
+      lives <b>inside this project</b> (${esc(projectName(projectId))}). All nodes of a single
+      run share the same working tree, so the reviewer sees the author's changes.
+    </div>` : `
+    <div class="notice warn" style="margin-bottom:14px">
+      <b>Global index</b> — flows live inside projects. Pick a project in the switcher
+      (top right) to create or edit one; clicking a flow below opens it in its project.
+    </div>`}
     ${flows.length ? `<div class="grid">${flows.map((flow) => {
       const run = lastRun[flow.id];
       const nodes = (flow.graph?.nodes || []).length;
@@ -34,6 +48,7 @@ export async function flowsView(args, ctx) {
           <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
         <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
         <div class="row wrap" style="margin-bottom:10px">
+          ${inProject ? '' : `<span class="chip proj">📁 ${esc(projectName(flow.project_id))}</span>`}
           ${run ? `${statusBadge(run.status)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
         <div class="row">
@@ -44,17 +59,22 @@ export async function flowsView(args, ctx) {
           <button class="btn small danger right" data-del="${flow.id}">Delete</button>
         </div>
       </div>`;
-    }).join('')}</div>` : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
+    }).join('')}</div>` : emptyState('No flows yet', inProject
+      ? 'Create a flow and chain agents into a sequence.'
+      : 'Flows live inside projects — pick a project first.')}
   `;
 
-  document.getElementById('new-flow').onclick = async () => {
-    const projects = await api.get('/api/projects');
-    const flow = await api.post('/api/flows', {
-      name: 'New flow', description: '', nodes: [], edges: [],
-      project_id: projects[0]?.id || null,
-    });
-    ctx.navigate(`#/flows/${flow.id}`);
-  };
+  const newFlowBtn = document.getElementById('new-flow');
+  if (newFlowBtn) {
+    newFlowBtn.onclick = async () => {
+      const pid = currentProjectId();
+      if (!pid) { toast('Pick a project first — flows live inside a project.', 'err'); return; }
+      const flow = await api.post('/api/flows', {
+        name: 'New flow', description: '', nodes: [], edges: [], project_id: pid,
+      });
+      ctx.navigate(`#/flows/${flow.id}`);
+    };
+  }
   ctx.view.querySelectorAll('[data-open]').forEach((b) => {
     b.onclick = () => ctx.navigate(`#/flows/${b.dataset.open}`);
   });
@@ -330,11 +350,15 @@ async function triggersModal(flowId, ctx) {
 }
 
 async function editor(flowId, ctx) {
-  const [flow, agents, projects, runs, commands, groupLibrary, allFlows] = await Promise.all([
+  const [flow, agents, projects, runs, commands, allFlows] = await Promise.all([
     api.get(`/api/flows/${flowId}`), api.get('/api/agents'),
     api.get('/api/projects'), api.get(`/api/flow-runs?flow_id=${flowId}`),
-    api.get('/api/commands'), api.get('/api/node-groups'), api.get('/api/flows'),
+    api.get('/api/commands'), api.get('/api/flows'),
   ]);
+  // The palette shows this project's groups plus the global library.
+  const flowProject = flow.project_id || '';
+  const groupLibrary = await api.get(flowProject
+    ? `/api/node-groups?project_id=${encodeURIComponent(flowProject)}` : '/api/node-groups');
   if (ctx.stale) return;
   const activeAgents = agents.filter((a) => !a.is_archived);
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
@@ -363,8 +387,8 @@ async function editor(flowId, ctx) {
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
         <input type="text" id="f-name" value="${esc(flow.name)}"></label>
-      <label class="field"><span class="lbl">Project (shared worktree)</span>
-        <select id="f-project"><option value="">— none —</option>
+      <label class="field"><span class="lbl">Project (required — flows live in a project)</span>
+        <select id="f-project">
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
       <span class="fc-dirty" id="fc-dirty"></span>
@@ -394,8 +418,13 @@ async function editor(flowId, ctx) {
     graph, agents: activeAgents, commands: commands || [], onChange: markDirty,
     templates: groupTemplates,
     // The group library: saving a selection, and keeping the palette in sync with it.
+    // A group saved from this editor joins the flow's project (or the global
+    // library when the flow somehow has none).
     onSaveGroup: async ({ name, nodes, edges }) => {
-      const created = await api.post('/api/node-groups', { name, description: '', nodes, edges });
+      const created = await api.post('/api/node-groups', {
+        name, description: '', nodes, edges,
+        project_id: flow.project_id || null,
+      });
       groupTemplates = [...groupTemplates, created];
       canvas.setTemplates(groupTemplates);
       toast(`Group “${created.name}” saved to the library`, 'ok');
@@ -424,7 +453,8 @@ async function editor(flowId, ctx) {
     return {
       name: ctx.view.querySelector('#f-name').value.trim() || 'Flow',
       description: ctx.view.querySelector('#f-desc').value.trim(),
-      project_id: ctx.view.querySelector('#f-project').value || null,
+      // A flow never leaves its project — the select always has a value.
+      project_id: ctx.view.querySelector('#f-project').value || flow.project_id,
       nodes: data.nodes,
       edges: data.edges,
       groups: data.groups,

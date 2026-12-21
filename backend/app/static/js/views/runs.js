@@ -1,23 +1,36 @@
 import { api, openSocket } from '../api.js';
 import { esc, h, icon, modal, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          money, confirmAction } from '../ui.js';
+import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 
 export async function runsView(args, ctx) {
   const runId = args[0];
   if (runId) return detail(runId, ctx);
 
+  const projectId = currentProjectId();
+  const qs = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
   ctx.setChrome('Runs', '<button class="btn" id="refresh">Refresh</button>');
-  const [runs, flows] = await Promise.all([api.get('/api/flow-runs?limit=80'), api.get('/api/flows')]);
+  const [runs, flows, projects] = await Promise.all([
+    api.get(`/api/flow-runs?limit=80${qs}`), api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
+    api.get('/api/projects')]);
   if (ctx.stale) return;
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
+  const projectName = (id) => (projects.length ? projects : getProjects())
+    .find((p) => p.id === id)?.name || 'project';
+  const scopeChip = projectId
+    ? `<span class="chip proj">📁 ${esc(projectName(projectId))}</span>`
+    : '<span class="chip glob">🌐 all projects</span>';
 
-  ctx.view.innerHTML = runs.length ? `
+  ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
+    ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
+    (runs.length ? `
     <table class="table">
       <thead><tr><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
         <tr data-run="${run.id}" style="cursor:pointer">
           <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
+            ${projectId ? '' : `<span class="chip proj" style="margin-left:6px">📁 ${esc(projectName(flowsById[run.flow_id]?.project_id))}</span>`}
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}</td>
@@ -27,7 +40,9 @@ export async function runsView(args, ctx) {
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
           <td class="tiny" style="text-align:right;white-space:nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
         </tr>`).join('')}</tbody>
-    </table>` : emptyState('No runs yet', 'Run a flow from the editor to see the history node by node.');
+    </table>` : emptyState('No runs yet', projectId
+      ? 'Run a flow from the editor to see the history node by node.'
+      : 'Runs live inside projects — pick a project first.'));
 
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
     row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);

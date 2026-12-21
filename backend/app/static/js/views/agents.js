@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState } from '../ui.js';
+import { currentProjectId } from '../context.js';
 import { effortSelect } from './effort.js';
 
 // Single characters only (no ZWJ sequences) — such emoji render everywhere,
@@ -58,7 +59,7 @@ export async function agentsView(_args, ctx) {
         ${(agent.env_sets || []).length
           ? `<span class="badge ok" title="${esc((agent.env_sets || []).map((e) => e.name).join(', '))}">${icon('env', 11)} ${(agent.env_sets || []).length} env</span>`
           : ''}
-        <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'chat' : 'chats'}</span>
+        <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'session' : 'sessions'}</span>
       </div>
       <div class="row wrap">
         <button class="btn small primary" data-act="chat">Open chat</button>
@@ -72,7 +73,8 @@ export async function agentsView(_args, ctx) {
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
       An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
-      Every chat and every flow run creates its own session inside that agent.
+      Every session and every flow run creates its own session inside that agent. Agents are
+      <b>global</b> — a project's sessions bind them to that project's directory.
     </div>
     ${agents.filter((a) => !a.is_archived).length
       ? `<div class="grid">${cards}</div>`
@@ -96,13 +98,18 @@ export async function agentsView(_args, ctx) {
       agentsView(_args, ctx);
     };
     card.querySelector('[data-act="chat"]').onclick = async () => {
-      const session = await api.post('/api/sessions', { agent_id: agent.id, title: 'New chat' });
-      ctx.navigate(`#/chat/${session.id}`);
+      // The session lands in the current context (project or global), same as
+      // "+ New session" in the Sessions view.
+      const session = await api.post('/api/sessions', {
+        agent_id: agent.id, title: 'New session',
+        project_id: currentProjectId() || null,
+      });
+      ctx.navigate(`#/sessions/${session.id}`);
     };
     card.querySelector('[data-act="test"]').onclick = async () => {
       const res = await api.post(`/api/agents/${agent.id}/smoke`);
-      toast('Test started — opening the chat', 'ok');
-      ctx.navigate(`#/chat/${res.session_id}`);
+      toast('Test started — opening the session', 'ok');
+      ctx.navigate(`#/sessions/${res.session_id}`);
     };
   });
 }
@@ -111,7 +118,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
   const isNew = !agent;
   const a = agent || {
     name: '', description: '', emoji: '🤖', engine: 'claude', model: '', effort: '',
-    system_prompt: '', skill_prompt: '', project_id: projects[0]?.id || null, working_dir: '',
+    // Agents are a global library — sessions (not agents) bind to projects.
+    system_prompt: '', skill_prompt: '', project_id: null, working_dir: '',
     permission_preset: 'safe-edit', isolate_worktree: true, max_turns: 40,
     max_budget_usd: null, turn_timeout_s: 1800, concurrency_limit: 1, engine_opts: {},
     env_sets: [], runner_id: null,
@@ -139,18 +147,12 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     <label class="field"><span class="lbl">Description</span>
       <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
     </label>
-    <div class="three">
+    <div class="two">
       <label class="field"><span class="lbl">Engine</span>
         <select id="f-engine">${engineOptions}</select>
       </label>
       <label class="field"><span class="lbl">Model (optional)</span>
         <input type="text" id="f-model" value="${esc(a.model)}" placeholder="CLI default">
-      </label>
-      <label class="field"><span class="lbl">Project</span>
-        <select id="f-project">
-          <option value="">— none (directory only) —</option>
-          ${projects.map((p) => `<option value="${p.id}" ${a.project_id === p.id ? 'selected' : ''}>${esc(p.name)}${p.is_git ? '' : ' (not a git repo)'}</option>`).join('')}
-        </select>
       </label>
     </div>
     <label class="field"><span class="lbl">Reasoning effort</span>
@@ -165,7 +167,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" style="flex:1">
         <button type="button" class="btn small ghost" id="cwd-open" title="Browse directories">📁 Choose…</button>
       </div>
-      <span class="hint">Absolute path. When a project is selected it may stay empty.</span>
+      <span class="hint">Absolute path — where this agent's global chats work. A session
+        created inside a project uses the project's directory instead.</span>
       <div class="dir-picker" id="dir-picker" hidden>
         <div class="row" style="gap:6px;align-items:center">
           <button type="button" class="btn small ghost" id="dir-up" title="Parent directory">↑</button>
@@ -263,7 +266,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             engine: overlay.querySelector('#f-engine').value,
             model: overlay.querySelector('#f-model').value.trim(),
             effort: overlay.querySelector('#f-effort').value,
-            project_id: overlay.querySelector('#f-project').value || null,
+            // No project_id: agents stay in the global library. (An agent that
+            // still carries a legacy project keeps it — the key is simply absent.)
             working_dir: overlay.querySelector('#f-cwd').value.trim(),
             permission_preset: overlay.querySelector('input[name="preset"]:checked').value,
             system_prompt: overlay.querySelector('#f-system').value,

@@ -1,17 +1,26 @@
 import { api, openSocket as connectSocket } from '../api.js';
 import { esc, h, icon, md, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
          emptyState, confirmAction } from '../ui.js';
+import { currentProjectId, currentProject, ctxQuery, getProjects } from '../context.js';
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
 
 export async function chatView(args, ctx) {
   const sessionId = args[0] || null;
-  ctx.setChrome('Chats', `<button class="btn primary" id="new-session">+ New chat</button>`);
+  ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">+ New session</button>`);
   ctx.flush(true);
 
-  const origin = localStorage.getItem('orch_chat_origin') || 'chat';
-  const [agents, sessions] = await Promise.all([
-    api.get('/api/agents'), api.get(`/api/sessions?origin=${origin}`)]);
+  // Two kinds of sessions: plain chats (Sessions) and the ones a flow run
+  // creates (Flow Sessions). "All" lived here before the split — it maps to
+  // the plain tab now.
+  let origin = localStorage.getItem('orch_chat_origin') || 'chat';
+  if (origin === 'all') origin = 'chat';
+  const projectId = currentProjectId();
+  const [agents, sessions, projects] = await Promise.all([
+    api.get('/api/agents'),
+    api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`),
+    api.get('/api/projects'),
+  ]);
   if (ctx.stale) return;
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
 
@@ -23,15 +32,23 @@ export async function chatView(args, ctx) {
   const listEl = ctx.view.querySelector('#chat-list');
   const paneEl = ctx.view.querySelector('#chat-pane');
 
+  const projectName = (id) => (projects.length ? projects : getProjects())
+    .find((p) => p.id === id)?.name || 'project';
+  const scopeHtml = projectId
+    ? `<span class="chip proj">📁 ${esc(projectName(projectId))}</span>`
+    : '<span class="chip glob">🌐 global</span>';
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
-  listEl.innerHTML = `<div class="tabs">${tab('chat', 'Chats')}${tab('flow', 'Flow sessions')}${tab('all', 'All')}</div>` +
+  listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}</div>
+    <div style="padding:8px 10px 2px">${scopeHtml}
+      <span class="tiny faint" style="display:block;margin-top:4px">${
+        projectId ? 'sessions of this project' : 'chats without a project'}</span></div>` +
     (sessions.length ? sessions.map((s) => {
     const agent = agentsById[s.agent_id] || {};
     return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}">
       <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span> ${esc(s.title || 'Chat')}</b>
       <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
     </div>`;
-  }).join('') : `<div class="empty tiny" style="padding:20px">no chats</div>`);
+  }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`);
 
   listEl.querySelectorAll('[data-origin]').forEach((btn) => {
     btn.onclick = () => {
@@ -40,13 +57,16 @@ export async function chatView(args, ctx) {
     };
   });
   listEl.querySelectorAll('[data-session]').forEach((item) => {
-    item.onclick = () => ctx.navigate(`#/chat/${item.dataset.session}`);
+    item.onclick = () => ctx.navigate(`#/sessions/${item.dataset.session}`);
   });
 
   document.getElementById('new-session').onclick = () => newSessionModal(agents, ctx);
 
   if (!sessionId) {
-    paneEl.innerHTML = emptyState('Pick a chat', 'Or create a new one with the button in the top right corner.');
+    paneEl.innerHTML = emptyState('Pick a session',
+      projectId
+        ? 'A session created here belongs to the project and starts in its working directory.'
+        : 'A global chat works without a project — point the agent at a directory yourself.');
     return;
   }
 
@@ -561,12 +581,31 @@ function newSessionModal(agents, ctx) {
     toast('Create an agent first.', 'err');
     return;
   }
+  const project = currentProject();
+  const projectId = currentProjectId();
+  const defaultDir = project ? (project.default_cwd || project.root_path) : '';
   const body = `
     <label class="field"><span class="lbl">Agent</span>
       <select id="s-agent">${active.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} · ${esc(a.engine)}</option>`).join('')}</select>
     </label>
-    <label class="field"><span class="lbl">Chat title</span>
+    <label class="field"><span class="lbl">Session title</span>
       <input type="text" id="s-title" value="New chat">
+    </label>
+    <div class="field">
+      <span class="lbl">Project</span>
+      <div class="row" style="gap:8px">
+        ${projectId
+          ? `<span class="chip proj">📁 ${esc(project?.name || 'project')}</span>
+             <span class="tiny faint">created in the current context</span>`
+          : `<span class="chip glob">🌐 no project — a global chat</span>`}
+      </div>
+    </div>
+    <label class="field"><span class="lbl">Working directory</span>
+      <input type="text" id="s-cwd" class="mono" value="${esc(defaultDir)}"
+             placeholder="${projectId ? 'the project directory' : '/path/to/repo (required for a global chat)'}">
+      <span class="hint">${projectId
+        ? 'Defaults to the project path — override it only for a special case.'
+        : 'A chat without a project needs a directory to work in (the agent’s own, if set).'}</span>
     </label>
     <label class="field" style="display:flex;gap:9px;align-items:center">
       <input type="checkbox" id="s-isolate" style="width:auto">
@@ -574,7 +613,7 @@ function newSessionModal(agents, ctx) {
     </label>
     <div class="tiny faint" id="s-isolate-hint"></div>`;
   modal({
-    title: 'New chat', body,
+    title: 'New session', body,
     // The checkbox used to be hard-coded to `checked`, so every chat started in a
     // worktree even when the agent had isolation switched off — the session setting
     // wins over the agent one and nothing in the UI could change it afterwards.
@@ -582,12 +621,14 @@ function newSessionModal(agents, ctx) {
       const select = overlay.querySelector('#s-agent');
       const box = overlay.querySelector('#s-isolate');
       const hint = overlay.querySelector('#s-isolate-hint');
+      const cwd = overlay.querySelector('#s-cwd');
       const sync = () => {
         const chosen = active.find((a) => a.id === select.value);
         box.checked = chosen ? chosen.isolate_worktree !== false : true;
         hint.textContent = chosen && chosen.isolate_worktree === false
           ? `Agent “${chosen.name}” has isolation switched off — the chat will work directly in its directory.`
           : 'A copy of the project on its own branch; the agent never touches your working copy.';
+        if (!cwd.value) cwd.value = chosen?.working_dir || '';
       };
       select.addEventListener('change', sync);
       sync();
@@ -597,12 +638,20 @@ function newSessionModal(agents, ctx) {
       {
         label: 'Create', kind: 'primary',
         onClick: async (overlay) => {
+          const cwd = overlay.querySelector('#s-cwd').value.trim();
+          if (!projectId && !cwd) {
+            throw new Error('A chat without a project needs a working directory');
+          }
           const session = await api.post('/api/sessions', {
             agent_id: overlay.querySelector('#s-agent').value,
             title: overlay.querySelector('#s-title').value.trim() || 'New chat',
             isolate_worktree: overlay.querySelector('#s-isolate').checked,
+            working_dir: cwd,
+            // Always explicit: a project session in a project context, a global
+            // chat (null) in the Global context.
+            project_id: projectId || null,
           });
-          ctx.navigate(`#/chat/${session.id}`);
+          ctx.navigate(`#/sessions/${session.id}`);
         },
       },
     ],
