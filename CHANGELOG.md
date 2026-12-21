@@ -24,6 +24,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   session refuses an agent of another project, a flow's *validate* flags cross-project
   agent/command nodes and the run fails such a node instead of executing it, while the flow
   editor's palette offers the global library plus the flow's own project.
+- **Delete, not only archive.** An agent card carries both buttons: *Archive* hides it from
+  the lists (the old behaviour of `DELETE /api/agents/{id}`), while *Delete* removes the
+  definition for good — `DELETE /api/agents/{id}?permanent=true` takes the agent and its
+  chat history with it and refuses (409) while a flow still points at it, exactly like a
+  predefined command does on delete.
 - **+ New plan — a plan without the canvas.** The Planned list has a builder: name the plan,
   pick the flows top to bottom, say what lets each of them start (*after any finish*,
   *after success*, *after a failure*) and what starts the head of the line (nothing — you

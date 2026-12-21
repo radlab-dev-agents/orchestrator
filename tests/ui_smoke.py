@@ -112,7 +112,8 @@ def cleanup_created(since: float) -> None:
     conn = sqlite3.connect(DB_PATH)
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id FROM agents WHERE name IN ('UI Agent', 'UI Helper')")
+        cur.execute("SELECT id FROM agents WHERE name IN "
+                    "('UI Agent', 'UI Helper', 'UI Scratch')")
         agent_ids = [row[0] for row in cur.fetchall()]
         cur.execute("SELECT id FROM flows WHERE created_at >= ?", (since_iso,))
         flow_ids = [row[0] for row in cur.fetchall()]
@@ -294,6 +295,21 @@ def main() -> int:
         assert glob_card.locator(".chip.glob").count() == 1, "the global agent has no 🌐 chip"
         assert proj_card.locator(".chip.proj").count() == 1, "the project agent has no 📁 chip"
         print("✓ second agent created (project scope, both chips visible)")
+
+        # a third agent only to walk the Delete button — a permanent removal,
+        # not the archiving the Archive button does
+        page.click("#new-agent")
+        page.wait_for_selector("#f-name", timeout=10000)
+        page.fill("#f-name", "UI Scratch")
+        page.select_option("#f-engine", "demo")
+        page.click("button:has-text('Create agent')")
+        page.wait_for_selector('.card:has-text("UI Scratch")', timeout=15000)
+        page.click('.card:has-text("UI Scratch") [data-act="delete"]')
+        page.wait_for_selector(".modal", timeout=8000)
+        page.click(".modal footer .btn.danger")
+        page.wait_for_selector('.card:has-text("UI Scratch")', state="detached",
+                               timeout=15000)
+        print("✓ agent deleted for real (the card is gone, not archived)")
 
         # --- 2. Streaming chat --------------------------------------------
         card = page.locator(".card", has_text="UI Agent").first

@@ -70,7 +70,8 @@ export async function agentsView(_args, ctx) {
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
-        <button class="btn small danger right" data-act="archive">Archive</button>
+        <button class="btn small ghost right" data-act="archive">Archive</button>
+        <button class="btn small danger" data-act="delete" title="Delete the agent and its sessions">Delete</button>
       </div>
     </div>`;
   }).join('');
@@ -102,6 +103,22 @@ export async function agentsView(_args, ctx) {
       if (!await confirmAction(`Archive agent "${agent.name}"?`, 'Archive')) return;
       await api.del(`/api/agents/${agent.id}`);
       toast('Agent archived', 'ok');
+      agentsView(_args, ctx);
+    };
+    card.querySelector('[data-act="delete"]').onclick = async () => {
+      const sessions = agent.sessions || 0;
+      if (!await confirmAction(
+        `Delete agent "${agent.name}" permanently? `
+        + (sessions ? `${sessions} session(s) and their history go with it — ` : '')
+        + 'this cannot be undone. A flow that still uses the agent must be '
+        + 'edited first (the API refuses while it does).', 'Delete')) return;
+      try {
+        await api.del(`/api/agents/${agent.id}?permanent=true`);
+        toast('Agent deleted', 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not delete the agent', 'err');
+        return;
+      }
       agentsView(_args, ctx);
     };
     card.querySelector('[data-act="chat"]').onclick = async () => {

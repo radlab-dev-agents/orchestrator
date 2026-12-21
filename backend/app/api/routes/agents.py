@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...db import session_scope
 from ...engines.registry import engine_names
-from ...models import Agent, AgentEnvSet, ChatSession, EnvSet, Project, Runner, Turn, utcnow
+from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
 from ...services.envs import agent_env_summary
 from .common import _log, _rows, _slugify
@@ -114,14 +114,46 @@ async def update_agent(agent_id: str, body: AgentIn):
 
 
 @router.delete("/agents/{agent_id}")
-async def archive_agent(agent_id: str):
+async def delete_agent(agent_id: str, permanent: bool = False):
+    """Archive (the default) or permanently remove the agent.
+
+    `?permanent=true` deletes the definition together with its chat history —
+    sessions, turns and events follow the row through the database's cascades
+    (approvals carry no foreign key and are cleared by hand). Refused while a
+    flow still points at the agent: a dangling `agent_id` would break the graph
+    at run time, the same rule a predefined command follows on delete.
+    """
     async with session_scope() as db:
         agent = await db.get(Agent, agent_id)
         if not agent:
             raise HTTPException(404, "agent does not exist")
-        agent.is_archived = True
-        _log(db, "agent.archived", "agent", agent.id)
-        return {"ok": True}
+        if not permanent:
+            agent.is_archived = True
+            _log(db, "agent.archived", "agent", agent.id)
+            return {"ok": True, "archived": True}
+        used_by = await _flow_usage(db, agent.id)
+        if used_by:
+            raise HTTPException(
+                409, f"this agent is used by {used_by} flow node(s) — "
+                     f"remove it from those graphs first")
+        turn_ids = sa.select(Turn.id).where(Turn.session_id.in_(
+            sa.select(ChatSession.id).where(ChatSession.agent_id == agent.id)))
+        await db.execute(sa.delete(Approval).where(Approval.turn_id.in_(turn_ids)))
+        sessions = (await db.execute(
+            sa.select(sa.func.count()).select_from(ChatSession)
+            .where(ChatSession.agent_id == agent.id))).scalar() or 0
+        await db.delete(agent)   # cascades: sessions → turns → run_events, env sets
+        _log(db, "agent.deleted", "agent", agent.id, {"sessions": sessions})
+        await db.flush()
+        return {"ok": True, "sessions_deleted": sessions}
+
+
+async def _flow_usage(db: AsyncSession, agent_id: str) -> int:
+    """How many flow nodes reference the agent (scans the stored graphs)."""
+    flows = (await db.execute(sa.select(Flow))).scalars().all()
+    return sum(1 for flow in flows
+               for node in (flow.graph or {}).get("nodes", [])
+               if node.get("agent_id") == agent_id)
 
 
 @router.post("/agents/{agent_id}/smoke")
