@@ -157,9 +157,12 @@ async function bootFooter() {
     const engines = await api.get('/api/system/engines');
     const ready = (engines.engines || []).filter((e) => e.installed).map((e) => e.name);
     const dbLabel = info.is_sqlite ? 'sqlite' : 'postgres';
-    document.getElementById('sysfoot').innerHTML =
+    const foot = document.getElementById('sysfoot');
+    const summary = `${ready.join(', ') || 'no engines'} · ${info.max_concurrent_turns} slots · ${dbLabel} · ${info.version || 'dev'}`;
+    foot.title = summary;
+    foot.innerHTML =
       `<div class="sys-status"><span class="live-dot ${ready.length ? 'ok' : ''}"></span>` +
-      `<span>${esc(ready.join(', ') || 'no engines')}</span>` +
+      `<span class="sys-label">${esc(ready.join(', ') || 'no engines')}</span>` +
       `<span class="sys-slots mono">${info.max_concurrent_turns} slots</span></div>` +
       `<div class="sys-db mono" title="${esc(info.database)}">${dbLabel} · ${esc(info.version || 'dev')}</div>`;
     if (info.auth_required && !localStorage.getItem('orch_token')) {
@@ -170,7 +173,54 @@ async function bootFooter() {
   }
 }
 
+// --------------------------------------------------------------------------- //
+//  Collapsible sidebar menu
+// --------------------------------------------------------------------------- //
+const SIDEBAR_KEY = 'orch_sidebar_collapsed';
+
+function syncSidebarButton() {
+  const btn = document.getElementById('sidebar-toggle');
+  if (!btn) return;
+  const collapsed = document.documentElement.dataset.sidebar === 'collapsed';
+  btn.setAttribute('aria-expanded', String(!collapsed));
+  btn.title = collapsed ? 'Expand menu (Ctrl+B)' : 'Collapse menu (Ctrl+B)';
+}
+
+function toggleSidebar() {
+  const collapsed = document.documentElement.dataset.sidebar === 'collapsed';
+  if (collapsed) {
+    delete document.documentElement.dataset.sidebar;
+    try { localStorage.removeItem(SIDEBAR_KEY); } catch { /* ignore */ }
+  } else {
+    document.documentElement.dataset.sidebar = 'collapsed';
+    try { localStorage.setItem(SIDEBAR_KEY, '1'); } catch { /* ignore */ }
+  }
+  syncSidebarButton();
+}
+
+function wireSidebarToggle() {
+  document.querySelectorAll('#nav a').forEach((link) => {
+    const label = link.querySelector('.nav-lbl')?.textContent.trim() || link.textContent.trim();
+    if (label) {
+      link.title = label;
+      link.setAttribute('aria-label', label);
+    }
+  });
+  const btn = document.getElementById('sidebar-toggle');
+  if (btn) btn.addEventListener('click', toggleSidebar);
+  document.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    if (event.key.toLowerCase() !== 'b') return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+    event.preventDefault();
+    toggleSidebar();
+  });
+  syncSidebarButton();
+}
+
 initTheme();
+wireSidebarToggle();
 document.getElementById('theme-toggle').addEventListener('click', () => toggleTheme());
 wireCtxSwitch();
 
