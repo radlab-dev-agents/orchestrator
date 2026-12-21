@@ -27,6 +27,7 @@ from app.api.routes.planned import _planned_payload
 from app.api.routes.schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn
 from app.db import Base
 from app.models import Flow, FlowChain, Trigger
+from app.services.triggers import verify_secret
 
 
 # --------------------------------------------------------------------------- #
@@ -202,6 +203,109 @@ def test_the_ports_of_the_drawing_travel_with_the_step(db):
 
     fresh = _chain(factory, chain["id"])
     assert fresh["steps"][1]["from_port"] == "bottom"
+
+
+def test_the_drawing_remembers_where_every_flow_sits(db):
+    """The canvas lays a line out once and then redraws it where it was left.
+
+    A step carries its `position` — the same contract as a node of a flow — so a save,
+    a reload or a different browser brings the same picture back instead of dropping
+    every chain into a fresh row at the bottom. Coordinates are geometry and nothing
+    more: they never change what runs.
+    """
+    factory = db
+    first, second, third = _flows(["First", "Second", "Third"])
+
+    chain = _create(factory, "Drawn", [
+        {"flow_id": first, "position": {"x": 120, "y": 240}},
+        {"flow_id": second, "source_outcome": "succeeded",
+         "position": {"x": 410.5, "y": 240}},
+    ])
+    assert [step["position"] for step in chain["steps"]] == [
+        {"x": 120.0, "y": 240.0}, {"x": 410.5, "y": 240.0}]
+
+    # …and they come back on the read the view uses, not only on the create answer
+    again = _chain(factory, chain["id"])
+    assert [step["position"] for step in again["steps"]][1] == {"x": 410.5, "y": 240.0}
+    planned = _planned_of(factory)
+    assert [step["position"] for step in planned["chains"][0]["steps"]][0] == {"x": 120.0,
+                                                                              "y": 240.0}
+
+    # a step that says nothing about where it is keeps saying nothing (the canvas lays
+    # that line out itself) …
+    other = _create(factory, "Auto", [{"flow_id": first},
+                                      {"flow_id": second, "source_outcome": "any"}])
+    assert [step["position"] for step in other["steps"]] == [None, None]
+
+    # … and nonsense is dropped instead of stored
+    loose = _create(factory, "Loose", [{"flow_id": third, "position": {"x": "left"}}])
+    assert loose["steps"][0]["position"] is None
+
+
+def test_a_moved_step_moves_the_drawing(db):
+    """Re-saving the line with new coordinates moves the step — nothing else changes."""
+    factory = db
+    first, second = _flows(["First", "Second"])
+    chain = _create(factory, "Drawn", [{"flow_id": first, "position": {"x": 0, "y": 0}},
+                                       {"flow_id": second, "source_outcome": "succeeded",
+                                        "position": {"x": 300, "y": 0}}])
+
+    updated = asyncio.run(chains_mod.update_chain(chain["id"], FlowChainPatchIn(
+        steps=[ChainStepIn(flow_id=first, trigger_id=chain["steps"][0]["trigger_id"],
+                           position={"x": 40, "y": 500}),
+               ChainStepIn(flow_id=second, trigger_id=chain["steps"][1]["trigger_id"],
+                           position={"x": 340, "y": 500})])))
+    assert [step["position"] for step in updated["steps"]] == [{"x": 40.0, "y": 500.0},
+                                                              {"x": 340.0, "y": 500.0}]
+    # the arrows keep pointing where they did — the step still names its trigger
+    assert updated["steps"][1]["trigger"]["kind"] == "flow_run"
+    assert updated["steps"][1]["trigger"]["source_flow_id"] == first
+
+
+def test_a_webhook_plan_hands_out_its_secret_once(db):
+    """A plan may start on a webhook — and the secret of that hook is shown once.
+
+    Only the hash of a secret is stored, so a chain that made a webhook trigger must
+    hand the plaintext back in the answer that created it (the Triggers modal does the
+    same); every later read of the chain has none. Without this a plan started by a
+    webhook could be created but never called: nobody would ever know its secret.
+    """
+    factory = db
+    first, second = _flows(["First", "Second"])
+
+    chain = _create(factory, "Hooked", [
+        {"flow_id": first, "kind": "webhook"},
+        {"flow_id": second, "source_outcome": "succeeded"},
+    ])
+    head = chain["steps"][0]["trigger_id"]
+    secrets = chain["webhook_secrets"]
+    assert list(secrets) == [head]
+    secret = secrets[head]
+    assert len(secret) >= 16
+
+    # it is the secret that opens the hook …
+    row = _triggers_of(factory, first)[0]
+    assert row["id"] == head and row["kind"] == "webhook"
+    assert verify_secret(secret, row["secret_hash"])
+    # … and the plaintext is nowhere in what is stored
+    assert secret not in str(row)
+
+    # … and it is not handed out a second time
+    assert "webhook_secrets" not in _chain(factory, chain["id"])
+
+    # an arrow turned into a webhook later gets its secret the same way
+    patched = asyncio.run(chains_mod.update_chain(chain["id"], FlowChainPatchIn(steps=[
+        ChainStepIn(flow_id=first, kind="cron", schedule="0 4 * * *"),
+        ChainStepIn(flow_id=second, source_outcome="succeeded"),
+    ])))
+    assert "webhook_secrets" not in patched
+    again = asyncio.run(chains_mod.update_chain(chain["id"], FlowChainPatchIn(steps=[
+        ChainStepIn(flow_id=first, trigger_id=patched["steps"][0]["trigger_id"],
+                    kind="webhook"),
+        ChainStepIn(flow_id=second, trigger_id=patched["steps"][1]["trigger_id"],
+                    source_outcome="succeeded"),
+    ])))
+    assert list(again["webhook_secrets"]) == [patched["steps"][0]["trigger_id"]]
 
 
 def test_a_head_that_waits_for_nothing_stays_runnable_by_hand(db):
