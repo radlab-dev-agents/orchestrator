@@ -452,8 +452,7 @@ export async function plannedView(args, ctx) {
     ${chains.length ? `
     <div class="card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:6px"><b>Plans</b>
-        <span class="badge right">${chains.length}</span>
-        <button class="btn small primary right" id="btn-new-plan-2">+ New plan</button></div>
+        <span class="badge right">${chains.length}</span></div>
       <p class="tiny faint" style="margin:0 0 8px">
         Lines of flows, flow after flow — every arrow is the trigger that starts the flow
         it leads into. <b>Run</b> executes the whole line now (watch it in <i>Plan runs</i>
@@ -484,8 +483,7 @@ export async function plannedView(args, ctx) {
       </div>`).join('')}
     </div>` : `
     <div class="card" style="margin-bottom:14px">
-      <div class="row" style="margin-bottom:6px"><b>Plans</b>
-        <button class="btn small primary right" id="btn-new-plan-2">+ New plan</button></div>
+      <div class="row" style="margin-bottom:6px"><b>Plans</b></div>
       ${emptyState('No plans yet',
         'A plan is a line of flows: flow → flow → … Press “+ New plan” to draw one with '
         + 'blocks on the canvas.')}
@@ -518,9 +516,7 @@ export async function plannedView(args, ctx) {
 
   const reload = () => plannedView([], ctx);
   document.getElementById('refresh').onclick = reload;
-  document.querySelectorAll('#btn-new-plan, #btn-new-plan-2').forEach((el) => {
-    el.onclick = () => ctx.navigate('#/planned/chains/new');
-  });
+  document.getElementById('btn-new-plan').onclick = () => ctx.navigate('#/planned/chains/new');
   ctx.view.querySelectorAll('[data-draw]').forEach((el) => {
     el.onclick = () => ctx.navigate(`#/planned/chains/${el.dataset.draw}`);
   });
