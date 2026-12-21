@@ -9,7 +9,9 @@ What travels in the file — the **definitions**, not the history:
   * `commands`  — the predefined command library (machine link included),
   * `flows`     — flow definitions (the graph is copied verbatim),
   * `node_groups` — the group library: reusable pieces of a flow graph,
-  * `triggers`  — cron / webhook triggers (secret hash included).
+  * `triggers`  — cron / webhook / flow_run triggers (secret hash included),
+  * `flow_chains` — the lines of flows drawn in **Planned**: the flows in order, each
+    with the trigger that starts it (both references remapped, like everything else).
 
 Chat history, turns, runs and events are NOT exported — this is a configuration
 backup, not a database dump.
@@ -41,6 +43,7 @@ from ..models import (
     EnvSet,
     EnvVar,
     Flow,
+    FlowChain,
     GroupTemplate,
     Project,
     Runner,
@@ -57,7 +60,7 @@ APP_VERSION = "0.1.0"          # keep in step with GET /api/system
 
 # Import order = dependency order: references resolve against earlier sections.
 SECTIONS = ("projects", "runners", "env_sets", "agents", "commands", "flows",
-            "node_groups", "triggers")
+            "node_groups", "triggers", "flow_chains")
 
 # The Agent columns that are part of a definition (not id / slug / timestamps /
 # workspace — those stay local: a slug is a stable identifier, workspaces are
@@ -91,6 +94,7 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
         "flows": _export_flows,
         "node_groups": _export_node_groups,
         "triggers": _export_triggers,
+        "flow_chains": _export_flow_chains,
     }
     sections: dict[str, list] = {}
     for name in SECTIONS:
@@ -184,6 +188,11 @@ async def _export_triggers(db: AsyncSession) -> list[dict]:
     return [_rows(item, "id", "flow_id", "kind", "name", "schedule",
                   "source_flow_id", "source_outcome", "isolate",
                   "secret_hash", "secret_hint", "enabled", "inputs") for item in rows]
+
+
+async def _export_flow_chains(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
+    return [_rows(item, "id", "name", "description", "steps", "enabled") for item in rows]
 
 
 def _rows(obj, *fields: str) -> dict:
@@ -605,6 +614,42 @@ async def _import_triggers(db, item, on_match, id_map):
     return "created", trigger.id
 
 
+async def _import_flow_chains(db, item, on_match, id_map):
+    """A chain of flows — its steps point at flows AND triggers, both remapped.
+
+    A step whose flow or trigger does not resolve (a file from an installation that
+    did not carry it) simply drops out of the chain; a chain left without a flow is
+    not imported at all — there is nothing to draw.
+    """
+    name = _text(item, "name").strip() or "Chain"
+    steps: list[dict] = []
+    for step in item.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        flow_id = await _ref(db, id_map, "flows", Flow, step.get("flow_id"))
+        if not flow_id:
+            continue
+        trigger_id = await _ref(db, id_map, "triggers", Trigger, step.get("trigger_id"))
+        steps.append({"flow_id": flow_id, "trigger_id": trigger_id,
+                      "from_port": step.get("from_port"), "to_port": step.get("to_port"),
+                      "position": step.get("position")})
+    if not steps:
+        raise TransferError("a chain needs at least one flow")
+    data = {"name": name, "description": _text(item, "description"),
+            "steps": steps, "enabled": bool(item.get("enabled", True))}
+    row = await _find(db, FlowChain, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        return "updated", row.id
+    chain = FlowChain(id=item.get("id") or new_id(), **data)
+    db.add(chain)
+    await db.flush()
+    return "created", chain.id
+
+
 _IMPORTERS = {
     "projects": _import_projects,
     "runners": _import_runners,
@@ -614,6 +659,7 @@ _IMPORTERS = {
     "flows": _import_flows,
     "node_groups": _import_node_groups,
     "triggers": _import_triggers,
+    "flow_chains": _import_flow_chains,
 }
 
 
@@ -622,7 +668,8 @@ _IMPORTERS = {
 # --------------------------------------------------------------------------- #
 async def section_counts(db: AsyncSession) -> dict[str, int]:
     models = {"projects": Project, "runners": Runner, "env_sets": EnvSet,
-              "agents": Agent, "commands": CommandDef, "flows": Flow, "triggers": Trigger}
+              "agents": Agent, "commands": CommandDef, "flows": Flow, "triggers": Trigger,
+              "flow_chains": FlowChain}
     out: dict[str, int] = {}
     for name, model in models.items():
         out[name] = (await db.execute(

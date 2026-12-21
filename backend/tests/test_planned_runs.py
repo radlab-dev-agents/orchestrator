@@ -3,8 +3,9 @@
 `GET /api/planned-runs` answers both halves of the Planned view: the *items* (one
 per trigger, with the next firing times, the flow it follows and its latest run)
 and the *graph* (the flows that participate in the scheduling, with an edge per
-enabled `flow_run` trigger). The route opens its own `session_scope`, so the
-fixture monkeypatches that one name and the tests call the coroutine directly.
+enabled `flow_run` trigger). The route lives in `api/routes/chains.py` (it is drawn
+together with the chains) and opens its own `session_scope`, so the fixture
+monkeypatches that one name and the tests call the coroutine directly.
 """
 from __future__ import annotations
 
@@ -19,9 +20,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.api.routes import planned as planned_mod
+from app.api.routes import chains as chains_mod
 from app.db import Base
-from app.models import Flow, FlowRun, Trigger, utcnow
+from app.models import Flow, FlowChain, FlowRun, Trigger, utcnow
 
 
 @pytest.fixture()
@@ -44,13 +45,13 @@ def db(tmp_path, monkeypatch):
             await conn.run_sync(Base.metadata.create_all)
 
     asyncio.run(prepare())
-    monkeypatch.setattr(planned_mod, "session_scope", scope)
+    monkeypatch.setattr(chains_mod, "session_scope", scope)
     yield factory
     asyncio.run(engine.dispose())
 
 
 def _call() -> dict:
-    return asyncio.run(planned_mod.list_planned_runs())
+    return asyncio.run(chains_mod.list_planned_runs())
 
 
 def _item(data: dict, flow_name: str) -> dict:
@@ -145,6 +146,7 @@ def test_flow_run_trigger_draws_the_dependency_chain(db):
     assert item["source_outcome"] == "succeeded"
     assert item["inputs"] == {"task": "carried over"}
 
+    assert data["chains"] == []                  # nothing drawn yet
     nodes = {node["key"]: node for node in data["graph"]["nodes"]}
     assert set(nodes) == {first, second}
     assert nodes[first]["label"] == "Plan"
@@ -152,7 +154,8 @@ def test_flow_run_trigger_draws_the_dependency_chain(db):
     assert nodes[second]["summary"] == "after Plan succeeded"
 
     assert data["graph"]["edges"] == [
-        {"from": first, "to": second, "condition": "succeeded"}]
+        {"from": first, "to": second, "chain": None, "trigger_id": item["id"],
+         "kind": "flow_run", "condition": "succeeded"}]
 
 
 # --------------------------------------------------------------------------- #
@@ -180,7 +183,7 @@ def test_disabled_trigger_waits_in_the_list_and_runs_colour_the_nodes(db):
                                 finished_at=utcnow() - timedelta(minutes=2)))
             await session.commit()
             return alpha.id, beta.id, gamma.id
-    alpha, beta, gamma = asyncio.run(scenario())
+    alpha, beta, _gamma = asyncio.run(scenario())
 
     data = _call()
     disabled = [item for item in data["items"] if not item["enabled"]]
@@ -200,3 +203,39 @@ def test_disabled_trigger_waits_in_the_list_and_runs_colour_the_nodes(db):
     node_run = next(r for r in data["node_runs"] if r["node_key"] == alpha)
     assert node_run["status"] == "succeeded"
     assert node_run["finished_at"] is not None
+
+
+def test_chain_edge_carries_the_chain_id(db):
+    """A chain's arrow says which line it belongs to — the diagram draws the frame
+    around the steps, and the list opens the line on the canvas by its id."""
+    factory = db
+
+    async def scenario():
+        async with factory() as session:
+            alpha = Flow(id="f-a", name="Alpha", graph={"nodes": [], "edges": []})
+            beta = Flow(id="f-b", name="Beta", graph={"nodes": [], "edges": []})
+            session.add_all([alpha, beta])
+            await session.flush()
+            head = Trigger(id="t-head", flow_id=alpha.id, kind="cron", name="nightly",
+                           schedule="0 3 * * *")
+            arrow = Trigger(id="t-arrow", flow_id=beta.id, kind="flow_run",
+                            name="after Alpha", source_flow_id=alpha.id,
+                            source_outcome="succeeded")
+            session.add_all([head, arrow])
+            await session.flush()
+            chain = FlowChain(id="k-1", name="The line",
+                              steps=[{"flow_id": alpha.id, "trigger_id": head.id},
+                                     {"flow_id": beta.id, "trigger_id": arrow.id}])
+            session.add(chain)
+            await session.commit()
+            return alpha.id, beta.id, chain.id
+
+    alpha, beta, chain_id = asyncio.run(scenario())
+
+    data = _call()
+    assert [item["id"] for item in data["chains"]] == [chain_id]
+    chained = [edge for edge in data["graph"]["edges"] if edge["chain"]]
+    assert len(chained) == 1
+    assert chained[0]["from"] == alpha and chained[0]["to"] == beta
+    assert chained[0]["chain"] == chain_id
+    assert chained[0]["kind"] == "flow_run" and chained[0]["condition"] == "succeeded"

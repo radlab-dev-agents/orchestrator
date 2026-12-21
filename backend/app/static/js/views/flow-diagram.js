@@ -157,7 +157,10 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     // "done" = source already succeeded; "active" = signal is currently flowing into a running target.
     const active = toRun?.status === 'running' || fromRun?.status === 'running';
     const traversed = !active && fromRun?.status === 'succeeded';
-    const label = edge.condition && edge.condition !== 'always' ? edge.condition : '';
+    // The arrow of a Planned line says what starts its flow — the trigger the chain
+    // resolved — so the picture reads the way the schedule does.
+    const label = (edge.chain || (edge.condition && edge.condition !== 'always'))
+      ? (edge.condition || '') : '';
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     if (isLink(edge)) {                        // annotation: dashed, no direction
       return `<g class="fd-edge link">
@@ -173,12 +176,12 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     </g>`;
   }).join('');
 
-  // Groups are drawn as frames around their nodes — the same picture the editor draws,
-  // so a run reads the way the flow was built. Collapsed groups open here on purpose:
-  // the point of this view is the status of every single node.
-  const groupFrames = (graph?.groups || []).filter((g) => (g.nodes || []).length).map((group) => {
-    const boxes = (group.nodes || []).map((key) => positions[key]).filter(Boolean)
-      .map((p) => ({ x: p.x, y: p.y }));
+  // Frames around a set of nodes — the same picture the editor draws, so a run reads
+  // the way the flow was built. Collapsed groups open here on purpose: the point of
+  // this view is the status of every single node. Two kinds share the shape: the
+  // groups a flow carries (`graph.groups`) and the chains Planned draws over its flow
+  // nodes (`graph.chains`, each a line of flows with its name).
+  const frameHtml = (name, boxes, cls = '') => {
     if (!boxes.length) return '';
     const left = Math.min(...boxes.map((b) => b.x)) - 16;
     const top = Math.min(...boxes.map((b) => b.y)) - 28;
@@ -186,10 +189,22 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const bottom = Math.max(...boxes.map((b) => b.y + NODE_H)) + 14;
     const x = Math.max(2, left);
     const y = Math.max(2, top);
-    return `<div class="fd-group" style="left:${x}px;top:${y}px;width:${right - x}px;height:${bottom - y}px">
-      <span class="fd-group-name">${esc(group.name)}</span>
+    return `<div class="fd-group ${cls}" style="left:${x}px;top:${y}px;width:${right - x}px;height:${bottom - y}px">
+      <span class="fd-group-name">${esc(name)}</span>
     </div>`;
-  }).join('');
+  };
+  const groupFrames = (graph?.groups || []).filter((g) => (g.nodes || []).length)
+    .map((group) => frameHtml(group.name,
+      (group.nodes || []).map((key) => positions[key]).filter(Boolean)))
+    .join('');
+  // A chain is drawn only when it is switched on; a step whose flow left the graph
+  // simply does not widen its frame.
+  const chainFrames = (graph?.chains || []).filter((chain) => chain.enabled)
+    .map((chain) => frameHtml(chain.name,
+      (chain.steps || []).map((step) => positions[step.flow_id] || positions[step.node_key])
+        .filter(Boolean),
+      'fd-chain'))
+    .join('');
 
   const RERUNNABLE = new Set(['agent', 'script', 'approval']);
   const nodeHtml = nodes.map((node) => {
@@ -257,6 +272,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
             ${edgeSvg}
           </svg>
           ${groupFrames}
+          ${chainFrames}
           ${nodeHtml}
         </div>
       </div>

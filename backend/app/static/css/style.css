@@ -665,9 +665,15 @@ details.tool .tools-body {
 .fc-meta .fc-desc textarea { height: 68px; min-height: 68px; }
 .fc-dirty { color: var(--amber); font-size: 12px; padding-bottom: 8px; white-space: nowrap; }
 .fc-shell {
-  display: grid; grid-template-columns: 218px 1fr 318px; gap: 0;
   border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
   background: var(--bg-soft); height: calc(100vh - 320px); min-height: 470px;
+  display: flex; flex-direction: column;
+}
+/* The three columns of the editor (palette, stage, inspector). A planned canvas puts
+   its bar above the shell, so the shell is a plain box and the grid lives inside. */
+.fc-grid {
+  display: grid; grid-template-columns: 218px 1fr 318px; gap: 0;
+  flex: 1; min-height: 0;
 }
 .fc-palette {
   border-right: 1px solid var(--border); padding: 12px; overflow-y: auto;
@@ -760,6 +766,8 @@ details.tool .tools-body {
   background: color-mix(in srgb, var(--accent) 8%, var(--bg-card));
   user-select: none;
 }
+/* The strip of a chain — the same handle, tinted with the colour of the flow kind. */
+.fc-chain .fc-group-head { background: color-mix(in srgb, var(--kind-flow) 10%, var(--bg-card)); }
 .fc-group.collapsed .fc-group-head { border-radius: calc(var(--radius) + 3px); height: 26px; }
 .fc-group-name {
   font-size: 11.5px; font-weight: 600; letter-spacing: .01em; color: var(--text);
@@ -779,6 +787,70 @@ details.tool .tools-body {
 }
 .fc-group-menu { opacity: 0; transition: opacity .12s; }
 .fc-group:hover .fc-group-menu { opacity: 1; }
+
+/* A chain of flows — the frame Planned draws around its line: the name in the strip
+   (the drag handle), the trigger the arrow into each flow wears, the × at the end
+   that deletes the line (the triggers it started stay). */
+.fc-chain { border-color: var(--kind-flow); border-style: solid; background: color-mix(in srgb, var(--kind-flow) 5%, transparent); }
+.fc-chain-head {
+  display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
+}
+.fc-chain-name {
+  font-size: 11.5px; font-weight: 600; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fc-chain-count { font-size: 10px; color: var(--text-faint); white-space: nowrap; }
+.fc-chain-off .fc-chain-name { color: var(--text-faint); font-weight: 500; }
+.fc-chain-off { border-style: dashed; background: transparent; }
+.fc-chain-x {
+  flex-shrink: 0; width: 18px; height: 18px; line-height: 1; padding: 0;
+  border: 1px solid transparent; border-radius: 4px; background: transparent;
+  color: var(--text-dim); font-size: 12px; cursor: pointer; opacity: 0;
+  transition: opacity .12s;
+}
+.fc-chain:hover .fc-chain-x, .fc-chain-x:focus-visible { opacity: 1; }
+.fc-chain-x:hover { color: var(--red); border-color: var(--border); background: var(--bg-card); }
+/* The inspector of a selected arrow: the outcome it waits for, or the cron/webhook. */
+.fc-arrow-kind { font-size: 11.5px; color: var(--text-dim); margin: -4px 0 10px; }
+
+/* --- the Planned canvas: the bar above the shell, the steps of a chain ----------- */
+.fc-host-planned > .fc-bar { flex-shrink: 0; }
+.fc-bar {
+  display: flex; align-items: end; gap: 12px; padding: 8px 10px;
+  border: 1px solid var(--border); border-bottom: 0; border-radius: 8px 8px 0 0;
+  background: var(--bg-soft);
+}
+.fc-bar-fields {
+  flex: 1; min-width: 0; display: grid;
+  grid-template-columns: minmax(180px, 340px) minmax(200px, 1fr);
+  gap: 12px; align-items: start;
+}
+.fc-bar-name, .fc-bar-desc { margin-bottom: 0; min-width: 0; }
+.fc-bar-name input, .fc-bar-desc textarea { display: block; }
+.fc-bar-desc textarea {
+  font-family: inherit; font-size: 13.5px; line-height: 1.4;
+  height: 31px; min-height: 31px; padding: 5px 10px; resize: vertical;
+}
+.fc-bar .fc-dirty { padding-bottom: 7px; }
+.fc-shell.planned { height: calc(100vh - 250px); }
+/* The steps of the selected chain, in the inspector: one row per flow, the number of
+   the step, its name and the trigger that starts it. */
+.fc-chain-step {
+  display: flex; align-items: center; gap: 8px; padding: 5px 2px;
+  border-bottom: 1px solid var(--border-soft); font-size: 12.5px;
+}
+.fc-chain-step:last-of-type { border-bottom: 0; }
+.fc-chain-step-n {
+  flex-shrink: 0; width: 18px; height: 18px; line-height: 16px; text-align: center;
+  border: 1px solid var(--border); border-radius: 50%; font-size: 10px;
+  color: var(--text-dim); font-variant-numeric: tabular-nums;
+}
+.fc-chain-step-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500;
+}
+.fc-chain-step .tiny { flex-shrink: 0; max-width: 46%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
 
 /* Shift+drag selection rectangle. */
 .fc-marquee {
@@ -839,6 +911,22 @@ details.tool .tools-body {
   letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint);
   background: var(--bg-card); padding: 0 5px; border-radius: 3px;
 }
+/* A chain of flows in the read-only diagram — the same frame, in the colour of the
+   flow kind, so a line of flows reads as one drawing and not as loose nodes. */
+.fd-group.fd-chain { border-color: var(--kind-flow); border-style: solid; }
+.fd-chain .fd-group-name { color: var(--kind-flow); }
+
+/* The chains of the Planned list: the line of flows as one row — the steps with the
+   arrows between them, each arrow carrying the trigger that starts the flow it leads
+   into (hover a step to see it). */
+.chain-row { align-items: center; flex-wrap: wrap; }
+.chain-ico { display: inline-flex; align-items: center; color: var(--kind-flow); }
+.chain-title { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chain-line { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  color: var(--text-dim); }
+.chain-step { padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg-card); white-space: nowrap; }
+.chain-arrow { color: var(--text-faint); font-size: 12px; }
 
 .fc-node-head { display: flex; align-items: center; gap: 6px; }
 .fc-node-icon { display: inline-flex; align-items: center; color: var(--c, var(--text-dim)); }
@@ -850,7 +938,10 @@ details.tool .tools-body {
   font-size: 11px; color: var(--text-dim); margin-top: 3px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.fc-node-key { font-size: 9.5px; color: var(--text-faint); margin-top: 3px; }
+.fc-node-key {
+  font-size: 9.5px; color: var(--text-faint); margin-top: 3px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .fc-port {
   position: absolute; width: 9px; height: 9px;
   border-radius: 50%; background: var(--bg-card); border: 1.5px solid var(--text-faint);
@@ -895,7 +986,7 @@ details.tool .tools-body {
 }
 .fc-insp-empty p { margin: 0 0 8px; }
 .fc-edge-desc { font-size: 12.5px; margin: 0 0 10px; }
-.fc-insp-actions { margin-top: 12px; display: flex; gap: 8px; }
+.fc-insp-actions { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
 .fc-vars { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .fc-var { cursor: pointer; border: 1px solid var(--border); }
 .fc-var:hover { border-color: var(--text); color: var(--text); }

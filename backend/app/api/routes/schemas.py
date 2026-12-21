@@ -178,6 +178,58 @@ class TriggerUpdateIn(BaseModel):
     isolate: bool | None = None
 
 
+class ChainStepIn(BaseModel):
+    """One flow of a chain — plus what starts it.
+
+    The step either names the trigger that starts it (`trigger_id`) or describes the
+    one it wants (`kind`, and for a cron the `schedule`) — the server creates it. A
+    step that names one *and* describes it edits that trigger: the arrow of the canvas
+    is the trigger, and saying "on a cron" on an arrow that already has one means the
+    trigger becomes a cron.
+    """
+    flow_id: str = Field(min_length=1)
+    trigger_id: str | None = None
+    kind: str | None = None                  # cron | webhook | flow_run
+    name: str = Field(default="", max_length=120)
+    schedule: str = Field(default="", max_length=120)
+    source_outcome: str = "any"              # any | succeeded | failed
+    enabled: bool | None = None              # the trigger's own switch
+    isolate: bool | None = None              # its worktree switch
+    inputs: dict | None = None               # merged into the run it starts
+    # The canvas sides the arrow leaves and enters (geometry only, as on a flow edge).
+    from_port: str | None = None
+    to_port: str | None = None
+    # Where the step sits on the Planned canvas — `{x, y}`, exactly like a flow node's
+    # `position`. Pure geometry: it never changes what runs, only what comes back.
+    position: dict | None = None
+
+
+class FlowChainIn(BaseModel):
+    """A chain as the Planned canvas sends it: the flows in order, each with its trigger."""
+    name: str = Field(min_length=1, max_length=160)
+    description: str = ""
+    steps: list[ChainStepIn] = Field(min_length=1, max_length=50)
+    enabled: bool = True
+
+
+class FlowChainPatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    enabled: bool | None = None
+    steps: list[ChainStepIn] | None = None
+
+
+class PlanRunIn(BaseModel):
+    """Start a chain as one run: its flows, top to bottom.
+
+    `inputs` reach every step (and `inputs.upstream` carries the result of the flow
+    before); `isolate` gives the whole line a single git worktree, so the second flow
+    sees what the first one changed and the plan is one branch to merge.
+    """
+    inputs: dict = Field(default_factory=dict)
+    isolate: bool = False
+
+
 class TransferImportIn(BaseModel):
     """The whole JSON document from GET /api/transfer/export plus the options."""
     document: dict

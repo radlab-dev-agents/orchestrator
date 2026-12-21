@@ -85,6 +85,19 @@ async def ws_flow(ws: WebSocket, flow_run_id: str) -> None:
     await _pump(ws, f"flow:{flow_run_id}", {"kind": "hello", "flow_run_id": flow_run_id})
 
 
+@router.websocket("/ws/plan-runs/{plan_run_id}")
+async def ws_plan_run(ws: WebSocket, plan_run_id: str) -> None:
+    """Live progress of a plan: step started / step finished / plan finished.
+
+    Same rule as everywhere else — the socket only *notifies*, the page re-reads
+    `GET /api/plan-runs/{id}` when a message arrives.
+    """
+    if not _authorized(ws):
+        await ws.close(code=4401)
+        return
+    await _pump(ws, f"plan:{plan_run_id}", {"kind": "hello", "plan_run_id": plan_run_id})
+
+
 @router.websocket("/ws/global")
 async def ws_global(ws: WebSocket) -> None:
     if not _authorized(ws):

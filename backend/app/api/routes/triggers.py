@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Request
 
 from ...db import session_scope
-from ...models import Flow, Trigger, utcnow
+from ...models import Flow, FlowChain, Trigger, utcnow
 from ...services import triggers as svc
 from ...services.triggers import CronError, parse_cron
 from .common import _log, _rows
@@ -44,14 +44,42 @@ async def _flow_names(db) -> dict[str, str]:
 
 
 def _check_source(flow_id: str, source_flow_id: str | None, outcome: str) -> str:
-    """A `flow_run` trigger watches another flow — never itself, always a real one."""
+    """A `flow_run` trigger watches another flow — never itself, always a real one.
+
+    Returns the flow it watches.
+    """
     if outcome not in _OUTCOMES:
         raise HTTPException(400, f"outcome must be one of {', '.join(_OUTCOMES)}")
-    if not source_flow_id:
-        raise HTTPException(400, "pick the flow whose finished run starts this one")
     if source_flow_id == flow_id:
         raise HTTPException(400, "a flow cannot be triggered by its own run")
     return source_flow_id
+
+
+def _check_new_source(flow_id: str, source_flow_id: str | None, outcome: str) -> str:
+    """The same, for a trigger being created: it has to name a flow to watch as well."""
+    if not source_flow_id:
+        raise HTTPException(400, "pick the flow whose finished run starts this one")
+    return _check_source(flow_id, source_flow_id, outcome)
+
+
+async def _check_no_cycle(db, flow_id: str, source_flow_id: str | None,
+                          ignore_trigger_id: str | None = None) -> None:
+    """Two flows waiting for each other would run forever — refuse the arrow.
+
+    Checked against the triggers already stored (`services.triggers.would_cycle`), so it
+    also catches a loop closed through a flow in the middle: A → B exists, now B → C and
+    C → A is refused. Both entry points (this modal and the Planned canvas) go through
+    the same rule.
+    """
+    path = await svc.would_cycle(db, flow_id, source_flow_id,
+                                 ignore_trigger_id=ignore_trigger_id)
+    if path is None:
+        return
+    names = await _flow_names(db)
+    line = " → ".join(names.get(flow, flow[:8]) for flow in path)
+    raise HTTPException(
+        400, f"that arrow would close a loop ({line} → {names.get(path[0], path[0][:8])}) — "
+             f"flows would start each other forever")
 
 
 @router.get("/flows/{flow_id}/triggers")
@@ -80,12 +108,13 @@ async def create_trigger(flow_id: str, body: TriggerIn):
         secret, secret_hash, hint = svc.new_secret()
     source_flow_id = None
     if body.kind == "flow_run":
-        source_flow_id = _check_source(flow_id, body.source_flow_id, body.source_outcome)
+        source_flow_id = _check_new_source(flow_id, body.source_flow_id, body.source_outcome)
     async with session_scope() as db:
         if await db.get(Flow, flow_id) is None:
             raise HTTPException(404, "flow does not exist")
         if source_flow_id and await db.get(Flow, source_flow_id) is None:
             raise HTTPException(404, "the flow you want to wait for does not exist")
+        await _check_no_cycle(db, flow_id, source_flow_id)
         row = Trigger(flow_id=flow_id, kind=body.kind, name=body.name,
                       schedule=body.schedule if body.kind == "cron" else "",
                       source_flow_id=source_flow_id,
@@ -131,9 +160,11 @@ async def update_trigger(trigger_id: str, body: TriggerUpdateIn):
                 raise HTTPException(400, "only a flow_run trigger watches another flow")
             source = body.source_flow_id or row.source_flow_id
             outcome = body.source_outcome or row.source_outcome or "any"
-            row.source_flow_id = _check_source(row.flow_id, source, outcome)
-            if await db.get(Flow, row.source_flow_id) is None:
+            source = _check_new_source(row.flow_id, source, outcome)
+            if await db.get(Flow, source) is None:
                 raise HTTPException(404, "the flow you want to wait for does not exist")
+            await _check_no_cycle(db, row.flow_id, source, ignore_trigger_id=row.id)
+            row.source_flow_id = source
             row.source_outcome = outcome
         _log(db, "trigger.updated", "trigger", trigger_id)
         await db.flush()
@@ -146,6 +177,19 @@ async def delete_trigger(trigger_id: str):
         row = await db.get(Trigger, trigger_id)
         if row is None:
             raise HTTPException(404, "trigger does not exist")
+        # Clear any dangling trigger_id references on plans so they stay valid and
+        # editable after a trigger is deleted from Planned -> Triggers.
+        chains = (await db.execute(sa.select(FlowChain))).scalars().all()
+        for chain in chains:
+            steps = chain.steps or []
+            if any(isinstance(step, dict) and step.get("trigger_id") == trigger_id
+                   for step in steps):
+                chain.steps = [
+                    {**step, "trigger_id": None}
+                    if isinstance(step, dict) and step.get("trigger_id") == trigger_id
+                    else step
+                    for step in steps
+                ]
         await db.delete(row)
         _log(db, "trigger.deleted", "trigger", trigger_id)
     return {"ok": True}

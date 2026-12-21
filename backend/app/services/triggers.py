@@ -202,6 +202,51 @@ async def fire(trigger_id: str, inputs: dict | None = None,
 OUTCOMES = ("any", "succeeded", "failed")
 
 
+async def would_cycle(db, flow_id: str, source_flow_id: str | None, *,
+                      ignore_trigger_id: str | None = None) -> list[str] | None:
+    """Would “`flow_id` starts when `source_flow_id` finishes” close a loop?
+
+    Returns the path that would close (the flows, in order, starting at `flow_id` and
+    ending at `source_flow_id`) or `None` when there is nothing to worry about. The walk
+    follows the enabled `flow_run` triggers: an arrow `A -> B` means "when a run of A
+    finishes, a run of B starts", so from `flow_id` we look for a way to already get to
+    `source_flow_id`.
+
+    Why it matters: two flows pointing at each other used to be accepted and then ran
+    forever, one run starting the other, with nothing in the UI to stop the pile. A loop
+    is now refused where it is drawn — in the Triggers modal and on the Planned canvas
+    alike (both go through here), with the path in the message so it is obvious which
+    arrow to remove.
+
+    `ignore_trigger_id` is the trigger being edited: it is about to be rewritten, so its
+    current arrow must not count as a way around.
+    """
+    if not source_flow_id or flow_id == source_flow_id:
+        return None
+    rows = (await db.execute(sa.select(Trigger.id, Trigger.flow_id, Trigger.source_flow_id)
+                             .where(Trigger.kind == "flow_run",
+                                    Trigger.enabled.is_(True)))).all()
+    nexts: dict[str, set[str]] = {}
+    for trigger_id, target, source in rows:
+        if ignore_trigger_id and trigger_id == ignore_trigger_id:
+            continue
+        if source:
+            nexts.setdefault(source, set()).add(target)     # source finished -> target starts
+    # breadth-first from `flow_id`: the first path that reaches `source_flow_id` is a loop
+    paths: dict[str, list[str]] = {flow_id: [flow_id]}
+    queue = [flow_id]
+    while queue:
+        node = queue.pop(0)
+        for nxt in sorted(nexts.get(node, ())):
+            if nxt in paths:
+                continue
+            paths[nxt] = [*paths[node], nxt]
+            if nxt == source_flow_id:
+                return paths[nxt]
+            queue.append(nxt)
+    return None
+
+
 def outcome_matches(wanted: str, status: str) -> bool:
     """`any` takes every finished run; `failed` also takes `cancelled` (it did not work)."""
     wanted = (wanted or "any").strip()
@@ -210,6 +255,41 @@ def outcome_matches(wanted: str, status: str) -> bool:
     if wanted == "succeeded":
         return status == "succeeded"
     return status in ("failed", "cancelled")
+
+
+async def plan_owned_triggers(db, flow_run_id: str | None) -> set[str]:
+    """The triggers a **plan run** is driving itself — never fired by a finished run.
+
+    A flow run started by a plan (see `flows/plans.py`) carries `context.plan_run_id`.
+    Its chain already knows which flow comes next and starts it when the time is right,
+    so the ambient `flow_run` triggers *of that same chain* must stay out of the way —
+    otherwise every step of a plan would be started twice, once by the executor and once
+    by the arrow's own trigger.
+
+    Triggers outside that chain are untouched: a plan's flows still feed whatever else
+    was scheduled to follow them.
+    """
+    if not flow_run_id:
+        return set()
+    from ..models import FlowChain, PlanRun      # local: models is a big import here
+
+    run = await db.get(FlowRun, flow_run_id)
+    plan_run_id = ((run.context or {}).get("plan_run_id") if run is not None else None)
+    if not plan_run_id:
+        return set()
+    plan = await db.get(PlanRun, plan_run_id)
+    if plan is None:
+        return set()
+    driven = (plan.context or {}).get("driven_triggers")
+    if driven is not None:                 # the snapshot taken when the plan started
+        return {trigger_id for trigger_id in driven if trigger_id}
+    if not plan.chain_id:                  # an older row: read the drawing instead
+        return set()
+    chain = await db.get(FlowChain, plan.chain_id)
+    if chain is None:
+        return set()
+    return {step.get("trigger_id") for step in (chain.steps or [])
+            if isinstance(step, dict) and step.get("trigger_id")}
 
 
 async def fire_flow_run_triggers(flow_id: str, status: str,
@@ -222,6 +302,10 @@ async def fire_flow_run_triggers(flow_id: str, status: str,
     Nothing to fire — the common case when nobody chains flows, and the whole point of
     «it just waits»: a flow with no run in progress has no finished run, so a dependent
     trigger stays idle instead of guessing.
+
+    One exception, and it is why this is worth a paragraph: when the finished run belongs
+    to a **plan run**, the triggers of that plan's own chain are skipped — the plan
+    executor starts those flows itself (see `plan_owned_triggers`).
     """
     if status not in ("succeeded", "failed", "cancelled"):
         return []
@@ -229,8 +313,9 @@ async def fire_flow_run_triggers(flow_id: str, status: str,
         rows = (await db.execute(sa.select(Trigger).where(
             Trigger.enabled.is_(True), Trigger.kind == "flow_run",
             Trigger.source_flow_id == flow_id))).scalars().all()
-        due = [(t.id, t.source_outcome) for t in rows if outcome_matches(t.source_outcome,
-                                                                        status)]
+        driven = await plan_owned_triggers(db, flow_run_id)
+        due = [(t.id, t.source_outcome) for t in rows
+               if t.id not in driven and outcome_matches(t.source_outcome, status)]
         watched = await db.get(Flow, flow_id) if due else None
         watched_name = watched.name if watched else ""
     fired: list[str] = []

@@ -359,6 +359,82 @@ class GroupTemplate(Base, TimestampMixin):
     edges: Mapped[list] = mapped_column(JSONType, default=list)   # [{from, to, …}]
 
 
+class FlowChain(Base, TimestampMixin):
+    """A named line of flows drawn in **Planned**: flow after flow, each step saying what
+    starts it — a cron, a webhook, or the finish of the flow before it.
+
+    The row itself schedules nothing: it is a *drawing* over ordinary triggers. It points
+    at `steps`, each one a flow plus the trigger that starts its run, so a chain can be
+    re-drawn (a name change, a different outcome on one arrow, a step removed) without ever
+    asking whether a trigger is shared with a chain nobody drew.
+
+    What *does* run because of it is a `PlanRun` (see below): pressing **Run** in Planned
+    snapshots these steps into `plan_step_runs` and executes them one after another.
+    """
+    __tablename__ = "flow_chains"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(160), default="Chain")
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+    steps: Mapped[list] = mapped_column(JSONType, default=list)   # [{flow_id, trigger_id}]
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+
+
+class PlanRun(Base, TimestampMixin):
+    """One **execution** of a chain: the flows of the line, run one after another.
+
+    A chain is a drawing; a plan run is what happens when you press *Run* on it. The
+    executor walks the steps in order, starting and waiting for one flow run at a time,
+    so `flow → flow → …` really runs as one unit: one row to watch, one row to cancel,
+    one place where the input of the next flow comes from the output of the previous one.
+
+    `chain_id` is nullable on purpose: deleting the drawing must not delete the history
+    of what it executed (the name is snapshotted in `chain_name`), exactly like deleting
+    a chain leaves its triggers behind.
+    """
+    __tablename__ = "plan_runs"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    chain_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("flow_chains.id", ondelete="SET NULL"), nullable=True, index=True)
+    chain_name: Mapped[str] = mapped_column(sa.String(160), default="")
+    status: Mapped[str] = mapped_column(sa.String(24), default="pending", index=True)
+    # pending|running|succeeded|failed|cancelled
+    inputs: Mapped[dict] = mapped_column(JSONType, default=dict)     # every step gets these
+    context: Mapped[dict] = mapped_column(JSONType, default=dict)    # worktree, origin, …
+    error: Mapped[str] = mapped_column(sa.Text, default="")
+    position: Mapped[int] = mapped_column(sa.Integer, default=0)     # the step being run
+    total: Mapped[int] = mapped_column(sa.Integer, default=0)
+    isolated: Mapped[bool] = mapped_column(sa.Boolean, default=False)
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class PlanStepRun(Base, TimestampMixin):
+    """One flow of a plan run — the snapshot of a step plus what it did.
+
+    The row is written when the plan starts, not when the step runs: `position`,
+    `flow_id` and `condition` are frozen there, so editing (or deleting) the chain
+    halfway through a run changes nothing about the run that is in flight — what was
+    planned is what executes.
+    """
+    __tablename__ = "plan_step_runs"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    plan_run_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("plan_runs.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(sa.Integer, default=0)
+    flow_id: Mapped[str] = mapped_column(sa.String(36), default="")
+    flow_name: Mapped[str] = mapped_column(sa.String(160), default="")
+    # pending|running|succeeded|failed|skipped|cancelled
+    status: Mapped[str] = mapped_column(sa.String(24), default="pending", index=True)
+    # What the arrow into this step says (`any`|`succeeded`|`failed`): the plan moves on
+    # to this step only when the previous one finished that way. Always `any` for the head.
+    condition: Mapped[str] = mapped_column(sa.String(16), default="any")
+    trigger_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    error: Mapped[str] = mapped_column(sa.Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
 class Trigger(Base, TimestampMixin):
     """Starts a flow run on a schedule (cron), from an outside event (webhook) or when a
     run of another flow finishes (`flow_run`).
