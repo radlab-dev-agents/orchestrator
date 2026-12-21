@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scratch repro of the flow-edge semantics. Talks to a running server.
 
-    python repro_flow_edges.py [base_url]
+    python scripts/repro_flow_edges.py [base_url]
 
 Scenarios:
   1. a failed head node followed by `always` edges (the canvas default)
