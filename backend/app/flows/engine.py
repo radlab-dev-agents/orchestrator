@@ -32,6 +32,7 @@ from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Pro
 from ..realtime import bus
 from ..sanitize import clean, clean_text
 from ..services import worktrees
+from ..services.notifications import notify
 from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
@@ -850,6 +851,18 @@ class FlowSupervisor:
         await bus.publish("global", {"kind": "flow.finished", "flow_run_id": flow_run_id,
                                      "status": status})
         log.info("flow_run %s finished: %s", flow_run_id, status)
+        # Outbound notification (NOTIFY_WEBHOOK_URL): a run usually takes minutes,
+        # the human is somewhere else — tell them it ended and how.
+        with contextlib.suppress(Exception):
+            async with session_scope() as s:
+                fr = await s.get(FlowRun, flow_run_id)
+                flow = await s.get(Flow, fr.flow_id) if fr else None
+            await notify("flow.finished",
+                         f"Flow «{flow.name if flow else flow_run_id}» {status}",
+                         {"flow_run_id": flow_run_id,
+                          "flow_id": fr.flow_id if fr else None,
+                          "status": status,
+                          "error": (fr.error or "")[:300] if fr else ""})
         # Flows chained to this one: a `flow_run` trigger watching this flow starts its
         # own run now. A failure here must never make a finished run look unfinished.
         with contextlib.suppress(Exception):

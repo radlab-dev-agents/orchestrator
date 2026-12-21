@@ -12,6 +12,7 @@ from ...db import session_scope
 from ...models import Approval, ApprovalRule, ChatSession, Turn, utcnow
 from ...realtime import bus
 from ...services import approvals as approvals_svc
+from ...services.notifications import notify
 from .common import _log
 from .schemas import ApprovalIn, ToolDecisionIn
 
@@ -55,6 +56,9 @@ async def create_approval(turn_id: str, body: ApprovalIn):
             "kind": "approval.requested", "approval": payload})
         await bus.publish("global", {"kind": "approval.requested", "turn_id": turn_id,
                                      "approval": payload})
+        await notify("approval.pending", f"Approval needed: {body.tool_name}",
+                    {"turn_id": turn_id, "approval_id": payload.get("id"),
+                     "tool": body.tool_name, "reason": (body.reason or "")[:300]})
     return payload
 
 
