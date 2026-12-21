@@ -1260,6 +1260,13 @@ details.tool .tools-body {
   font-weight: 500;
 }
 .chip.running .svg-ico { animation: fdPulse 1.4s ease-in-out infinite; }
+.chip.approval {
+  border: 1px solid color-mix(in srgb, var(--amber) 48%, transparent);
+  background: color-mix(in srgb, var(--amber) 11%, transparent);
+  color: var(--amber);
+  font-weight: 500;
+}
+.chip.approval .svg-ico { animation: fdPulse 1.4s ease-in-out infinite; }
 .chip.idle {
   border: 1px solid var(--border);
   background: var(--bg-hover);

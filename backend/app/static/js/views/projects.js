@@ -26,6 +26,13 @@ function runStatusChip(counts = {}) {
   return `<span class="chip idle" title="No active runs in this project">${icon('clock', 11)}<span class="chip-lbl">not running</span></span>`;
 }
 
+function approvalChip(counts = {}) {
+  const waiting = Number(counts.waiting_approvals || 0);
+  if (waiting <= 0) return '';
+  const label = waiting > 1 ? `awaiting approval (${waiting})` : 'awaiting approval';
+  return `<span class="chip approval" title="${waiting} item${waiting === 1 ? '' : 's'} waiting for approval in this project">${icon('approval', 11)}<span class="chip-lbl">${label}</span></span>`;
+}
+
 export async function projectsView(args, ctx) {
   stopPoll();
   const projectId = args[0];
@@ -55,6 +62,7 @@ export async function projectsView(args, ctx) {
             <b>${esc(p.name)}</b>
             ${isActive ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}
             ${runStatusChip(counts)}
+            ${approvalChip(counts)}
             ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
             ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
           </div>
@@ -120,7 +128,7 @@ export async function projectsView(args, ctx) {
   });
   document.getElementById('new-project').onclick = () => projectFormModal(null, ctx);
 
-  if (projects.some((p) => (p.counts?.active_runs || 0) > 0)) {
+  if (projects.some((p) => (p.counts?.active_runs || 0) > 0 || (p.counts?.waiting_approvals || 0) > 0)) {
     pollTimer = setInterval(() => {
       if (ctx.stale) { stopPoll(); return; }
       if (document.querySelector('#modal-root .overlay')) return;
@@ -165,6 +173,7 @@ async function projectDetail(projectId, ctx) {
         <div class="row wrap card-tags" style="margin-top:8px">
           <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
           ${runStatusChip(counts)}
+          ${approvalChip(counts)}
           ${project.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
           ${project.exists ? '' : '<span class="chip warn">path missing</span>'}
           ${project.default_cwd ? `<span class="chip">cwd: ${esc(project.default_cwd)}</span>` : ''}
