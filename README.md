@@ -306,7 +306,6 @@ stopped first — their tasks and their turns — before their rows are cleared)
 the plan it applied: `{"node": …, "rerun": [keys…]}`.
 
 Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
-Screenshot: `docs/screens/15-run-graph.png`.
 
 ## Triggers: cron schedules, webhooks, and "after another flow finishes"
 
@@ -521,14 +520,10 @@ What happens:
 4. The bridge waits for the decision with a long poll (`/api/approvals/{id}/wait`) and answers
    the CLI: `{"behavior":"allow","updatedInput":{…}}` or
    `{"behavior":"deny","message":"…"}`.
-5. No decision within `APPROVAL_TIMEOUT_S` (900 s by default) = **denial** — we never let a
+5. No decision within `APPROVAL_TIMEOUT_S` (600 s by default) = **denial** — we never let a
    call through silently when the link is broken.
 
 "Remember" rules land in the `approval_rules` table and apply to the *agent + session* pair.
-
-Screenshots: `docs/screens/12-agent-emoji.png`, `13-agent-cwd.png` (directory browser),
-`14-agent-limits.png`, `15-run-graph.png` (run graph), `16-machine-secret.png` (the machine
-secret), `17-theme-light.png` and `18-theme-dark.png` (the two themes).
 
 ## Resuming turns and housekeeping
 
