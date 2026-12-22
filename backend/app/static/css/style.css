@@ -863,6 +863,16 @@ details.tool .tools-body {
   box-shadow: 0 0 0 1px var(--accent);
 }
 .fc-node.dragging { cursor: grabbing; opacity: .94; z-index: 5; }
+/* Reorder: the card a release would act on says what it will do; the dragged one turns
+   see-through so that card stays readable underneath. */
+.fc-node.dragging.over-drop { opacity: .55; }
+.fc-node.fc-drop { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
+.fc-node.fc-drop::after {
+  content: attr(data-drop); position: absolute; left: 50%; bottom: calc(100% + 7px);
+  transform: translateX(-50%); padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  font-size: 10.5px; font-weight: 600; color: var(--bg-card); background: var(--accent);
+  pointer-events: none; z-index: 6;
+}
 /* A node hidden inside a collapsed group — the tile of the group stands for it. */
 .fc-node.is-hidden { display: none; }
 
@@ -970,6 +980,8 @@ details.tool .tools-body {
 }
 .fc-chain-step .tiny { flex-shrink: 0; max-width: 46%; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
+.fc-chain-step-move { display: flex; flex-shrink: 0; }
+.fc-chain-step-move .btn { padding: 0 5px; min-height: 0; line-height: 18px; }
 
 /* Shift+drag selection rectangle. */
 .fc-marquee {
