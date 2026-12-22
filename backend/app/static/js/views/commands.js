@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 
 // The "Commands" view — a library of predefined commands (shell scripts) that
@@ -41,7 +41,10 @@ function commandCard(cmd, runners, projects) {
 }
 
 export async function commandsView(_args, ctx) {
-  ctx.setChrome('Commands', '<button class="btn primary" id="new-command">+ New command</button>');
+  const mode = viewMode('commands', 'grid');
+  ctx.setChrome('Commands', viewToggle('commands', mode)
+    + '<button class="btn primary" id="new-command">+ New command</button>');
+  wireViewToggle(() => commandsView(_args, ctx));
   // In a project: its own commands plus the global library. In Global: the
   // global library only — same rule as agents.
   const [commands, runners, projects] = await Promise.all([
@@ -51,6 +54,23 @@ export async function commandsView(_args, ctx) {
   if (ctx.stale) return;
   const projectId = currentProjectId();
   const projectName = currentProject()?.name || 'project';
+
+  // The same commands as one row each — both data-act buttons live in the row,
+  // so the bindings below work in either layout.
+  const listRows = commands.map((c) => `<tr data-command="${c.id}">
+    <td><b>${esc(c.name)}</b>
+      <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(c.description || 'no description')}</div></td>
+    <td class="mono tiny" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+      title="${esc(c.command)}">${esc(c.command)}</td>
+    <td class="tiny" style="white-space:nowrap">${machineBadge(c, runners)}
+      ${scopeChip(c.project_id, { projects })}
+      <span class="chip">timeout ${c.timeout_s}s</span>
+      <span class="chip">${c.flows} flow node(s)</span></td>
+    <td class="right" style="white-space:nowrap">
+      <button class="btn small" data-act="edit">Edit</button>
+      <button class="btn small danger" data-act="delete">Delete</button>
+    </td>
+  </tr>`).join('');
 
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
@@ -65,7 +85,11 @@ export async function commandsView(_args, ctx) {
         : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}
     </div>
     ${commands.length
-      ? `<div class="grid">${commands.map((c) => commandCard(c, runners, projects)).join('')}</div>`
+      ? (mode === 'list'
+        ? `<table class="table">
+            <thead><tr><th>Command</th><th>Shell</th><th>Where &amp; scope</th><th></th></tr></thead>
+            <tbody>${listRows}</tbody></table>`
+        : `<div class="grid">${commands.map((c) => commandCard(c, runners, projects)).join('')}</div>`)
       : emptyState('No commands yet',
         'Create your first command — e.g. "Run tests": python -m pytest -q — and attach it to a flow node.')}
   `;

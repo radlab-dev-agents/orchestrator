@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, toast } from '../ui.js';
+import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, toast,
+         viewMode, viewToggle, wireViewToggle } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 
 // The "Groups" view — the library of reusable pieces of a flow.
@@ -112,7 +113,10 @@ async function openFlowPicker(template, ctx) {
 }
 
 export async function groupsView(_args, ctx) {
-  ctx.setChrome('Groups', '<button class="btn primary" id="to-flows">Create one in the flow editor</button>');
+  const mode = viewMode('groups', 'grid');
+  ctx.setChrome('Groups', viewToggle('groups', mode)
+    + '<button class="btn primary" id="to-flows">Create one in the flow editor</button>');
+  wireViewToggle(() => groupsView(_args, ctx));
   const projectId = currentProjectId();
   // The palette rule, mirrored: a project sees its own groups + the shared
   // library; Global shows the shared library only.
@@ -123,6 +127,28 @@ export async function groupsView(_args, ctx) {
   if (ctx.stale) return;
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
+
+  // The same groups as one row each — all three data-act buttons the bindings
+  // below expect, so either layout wires up identically.
+  const listRows = templates.map((t) => {
+    const scope = t.project_id
+      ? `<span class="chip proj" title="Belongs to a project">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(t.project_id))}</span></span>`
+      : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
+    return `<tr data-group="${esc(t.id)}">
+      <td><b>${esc(t.name)}</b>
+        <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px">${esc(t.description || 'no description')}</div></td>
+      <td class="tiny" style="white-space:nowrap">${esc((t.kinds || []).join(' · ') || 'agent')}
+        <span class="chip">${t.node_count} node(s)</span>
+        <span class="chip">${t.edge_count} edge(s)</span></td>
+      <td class="tiny" style="white-space:nowrap">${scope}
+        <span class="chip" title="Created">${esc(when(t.created_at))}</span></td>
+      <td class="right" style="white-space:nowrap">
+        <button class="btn small" data-act="rename">Rename</button>
+        <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
+        <button class="btn small danger" data-act="delete">Delete</button>
+      </td>
+    </tr>`;
+  }).join('');
 
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
@@ -136,7 +162,11 @@ export async function groupsView(_args, ctx) {
     </div>
     ${projectId ? '' : '<div class="notice warn" style="margin-bottom:14px"><b>Global library</b> — project groups are visible inside their project.</div>'}
     ${templates.length
-      ? `<div class="grid">${templates.map((t) => groupCard(t, projectName(t.project_id))).join('')}</div>`
+      ? (mode === 'list'
+        ? `<table class="table">
+            <thead><tr><th>Group</th><th>Contents</th><th>Scope</th><th></th></tr></thead>
+            <tbody>${listRows}</tbody></table>`
+        : `<div class="grid">${templates.map((t) => groupCard(t, projectName(t.project_id))).join('')}</div>`)
       : emptyState('The group library is empty',
         'Open a flow, select a few nodes, right-click and save them as a group — it lands here and becomes insertable into every other flow.')}
   `;

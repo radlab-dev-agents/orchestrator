@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { esc, h, icon, md, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { esc, h, icon, md, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState,
+         viewMode, viewToggle, wireViewToggle } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -18,8 +19,10 @@ export async function flowsView(args, ctx) {
   const inProject = !!projectId;
   // In a project: its flows. In Global: the cross-project index (read-only).
   const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
-  ctx.setChrome('Flows', inProject
-    ? '<button class="btn primary" id="new-flow">+ New flow</button>' : '');
+  const mode = viewMode('flows', 'grid');
+  ctx.setChrome('Flows', viewToggle('flows', mode)
+    + (inProject ? '<button class="btn primary" id="new-flow">+ New flow</button>' : ''));
+  wireViewToggle(() => flowsView(args, ctx));
   const [flows, runs, projects, pending] = await Promise.all([
     api.get(`/api/flows${qs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
     // everything still waiting on a human — grouped per flow for the chip
@@ -34,18 +37,7 @@ export async function flowsView(args, ctx) {
   });
   const projectName = (id) => projects.find((p) => p.id === id)?.name || 'project';
 
-  ctx.view.innerHTML = `
-    ${inProject ? `
-    <div class="notice" style="margin-bottom:14px">
-      A flow is a graph: when one agent node finishes, the next one starts — and it always
-      lives <b>inside this project</b> (${esc(projectName(projectId))}). All nodes of a single
-      run share the same working tree, so the reviewer sees the author's changes.
-    </div>` : `
-    <div class="notice warn" style="margin-bottom:14px">
-      <b>Global index</b> — flows live inside projects. Pick a project in the switcher
-      (top right) to create or edit one; clicking a flow below opens it in its project.
-    </div>`}
-    ${flows.length ? `<div class="grid">${flows.map((flow) => {
+  const gridHtml = `<div class="grid">${flows.map((flow) => {
       const run = lastRun[flow.id];
       const nodes = (flow.graph?.nodes || []).length;
       const edges = (flow.graph?.edges || []).length;
@@ -65,9 +57,51 @@ export async function flowsView(args, ctx) {
           <button class="btn small danger right" data-del="${flow.id}">Delete</button>
         </div>
       </div>`;
-    }).join('')}</div>` : emptyState('No flows yet', inProject
-      ? 'Create a flow and chain agents into a sequence.'
-      : 'Flows live inside projects — pick a project first.')}
+    }).join('')}</div>`;
+
+  // The same flows as one row each — same buttons, so every binding below
+  // keeps working in either layout.
+  const listHtml = `<table class="table">
+    <thead><tr><th>Flow</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <tbody>${flows.map((flow) => {
+      const run = lastRun[flow.id];
+      const nodes = (flow.graph?.nodes || []).length;
+      const edges = (flow.graph?.edges || []).length;
+      return `<tr>
+        <td><b>${esc(flow.name)}</b>
+          ${inProject ? '' : `<span class="chip proj" style="margin-left:6px">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flow.project_id))}</span></span>`}
+          <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div></td>
+        <td>${run
+          ? `<div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}</div>
+             <span class="tiny faint">${fmtTime(run.created_at)}</span>`
+          : '<span class="chip">never run</span>'}</td>
+        <td class="tiny" style="white-space:nowrap">${nodes} nodes / ${edges} edges</td>
+        <td class="right" style="white-space:nowrap">
+          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
+          <button class="btn small" data-open="${flow.id}">Edit</button>
+          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
+          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+          <button class="btn small danger" data-del="${flow.id}">Delete</button>
+        </td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+
+  ctx.view.innerHTML = `
+    ${inProject ? `
+    <div class="notice" style="margin-bottom:14px">
+      A flow is a graph: when one agent node finishes, the next one starts — and it always
+      lives <b>inside this project</b> (${esc(projectName(projectId))}). All nodes of a single
+      run share the same working tree, so the reviewer sees the author's changes.
+    </div>` : `
+    <div class="notice warn" style="margin-bottom:14px">
+      <b>Global index</b> — flows live inside projects. Pick a project in the switcher
+      (top right) to create or edit one; clicking a flow below opens it in its project.
+    </div>`}
+    ${flows.length
+      ? (mode === 'list' ? listHtml : gridHtml)
+      : emptyState('No flows yet', inProject
+        ? 'Create a flow and chain agents into a sequence.'
+        : 'Flows live inside projects — pick a project first.')}
   `;
 
   const newFlowBtn = document.getElementById('new-flow');

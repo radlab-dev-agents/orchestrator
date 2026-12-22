@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
 
@@ -23,7 +23,10 @@ const PRESets = {
 };
 
 export async function agentsView(_args, ctx) {
-  ctx.setChrome('Agents', `<button class="btn primary" id="new-agent">+ New agent</button>`);
+  const mode = viewMode('agents', 'grid');
+  ctx.setChrome('Agents', viewToggle('agents', mode)
+    + `<button class="btn primary" id="new-agent">+ New agent</button>`);
+  wireViewToggle(() => agentsView(_args, ctx));
   // The context decides what is on the list: in a project — its own agents
   // plus the global library; in Global — only the global ones.
   const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
@@ -76,6 +79,37 @@ export async function agentsView(_args, ctx) {
     </div>`;
   }).join('');
 
+  // The same agents as one row each — every data-act button the bindings below
+  // expect is present, so either layout wires up the same way.
+  const listRows = agents.filter((a) => !a.is_archived).map((agent) => {
+    const engine = engines[agent.engine] || {};
+    const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
+    return `<tr data-agent="${agent.id}">
+      <td><div class="row" style="gap:8px;align-items:center">
+        <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
+        <div><b>${esc(agent.name)}</b>
+          <div class="tiny faint mono">${esc(agent.slug)}</div></div>
+      </div></td>
+      <td class="tiny" style="white-space:nowrap">
+        ${engine.installed ? '<span class="badge ok dot">ready</span>' : '<span class="badge err dot">no CLI</span>'}
+        <span class="badge accent">${esc(engine.label || agent.engine)}</span>
+        ${agent.model ? `<span class="badge mono">${esc(agent.model)}</span>` : ''}
+        <span class="badge${preset.warn ? ' warn' : ''}">${esc(preset.label)}</span>
+        ${scopeChip(agent.project_id, { projects })}
+      </td>
+      <td class="tiny faint" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+        title="${esc(agent.description || '')}">${esc(agent.description || 'no description')}</td>
+      <td class="tiny" style="white-space:nowrap">${agent.sessions} session(s)</td>
+      <td class="right" style="white-space:nowrap">
+        <button class="btn small primary" data-act="chat">Open chat</button>
+        <button class="btn small" data-act="edit">Edit</button>
+        <button class="btn small" data-act="test">Test</button>
+        <button class="btn small ghost" data-act="archive">Archive</button>
+        <button class="btn small danger" data-act="delete">Delete</button>
+      </td>
+    </tr>`;
+  }).join('');
+
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
       An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
@@ -85,7 +119,11 @@ export async function agentsView(_args, ctx) {
         : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}
     </div>
     ${agents.filter((a) => !a.is_archived).length
-      ? `<div class="grid">${cards}</div>`
+      ? (mode === 'list'
+        ? `<table class="table">
+            <thead><tr><th>Agent</th><th>Engine</th><th>Description</th><th>Sessions</th><th></th></tr></thead>
+            <tbody>${listRows}</tbody></table>`
+        : `<div class="grid">${cards}</div>`)
       : emptyState('No agents yet', 'Create your first agent — e.g. "Implementer" on the demo engine, to try the app without tokens.')}
     ${agents.some((a) => a.is_archived)
       ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Archived (${agents.filter((a) => a.is_archived).length})</h3>

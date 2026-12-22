@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip } from '../ui.js';
+import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip,
+         viewMode, viewToggle, wireViewToggle } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 
 /**
@@ -31,25 +32,22 @@ export async function projectsView(args, ctx) {
   const projectId = args[0];
   if (projectId) return projectDetail(projectId, ctx);
 
-  ctx.setChrome('Projects', '<button class="btn primary" id="new-project">+ New project</button>');
+  const mode = viewMode('projects', 'list');
+  ctx.setChrome('Projects', viewToggle('projects', mode)
+    + '<button class="btn primary" id="new-project">+ New project</button>');
+  wireViewToggle(() => projectsView(args, ctx));
   const projects = await api.get('/api/projects');
   if (ctx.stale) return;
 
   const active = currentProjectId();
-  ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:14px">
-      A project is the basis of work: <b>flows, runs and plans live only inside a project</b>,
-      and sessions are created in the project the switcher (top right) points at — or without
-      one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
-      or <b>bound to one project</b> — visible only while that project is the context.
-      Environments stay a global library.
-    </div>
-    ${projects.length ? `<div class="proj-list">${projects.map((p) => {
-      const counts = p.counts || {};
-      const firstRepo = (p.repos || [])[0];
-      const isActive = p.id === active;
-      return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}">
-        <div class="proj-row-ico">${icon('folder', 16)}</div>
+
+  // Two layouts, one set of bindings: both carry data-open / data-ctx / data-del.
+  const listHtml = `<div class="proj-list">${projects.map((p) => {
+    const counts = p.counts || {};
+    const firstRepo = (p.repos || [])[0];
+    const isActive = p.id === active;
+    return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}">
+      <div class="proj-row-ico">${icon('folder', 16)}</div>
         <div class="proj-row-main">
           <div class="proj-row-title">
             <b>${esc(p.name)}</b>
@@ -83,9 +81,55 @@ export async function projectsView(args, ctx) {
           <button class="btn small ghost danger-ghost" data-del="${esc(p.id)}" title="Delete project">Delete</button>
         </div>
       </div>`;
-    }).join('')}</div>`
-      : emptyState('No projects yet',
-        'Create the first one — a directory with a git repository the agents work in.')}`;
+  }).join('')}</div>`;
+
+  const gridHtml = `<div class="grid">${projects.map((p) => {
+    const counts = p.counts || {};
+    const firstRepo = (p.repos || [])[0];
+    const isActive = p.id === active;
+    return `<div class="card" data-open="${esc(p.id)}" style="cursor:pointer">
+      <div class="row"><b>${esc(p.name)}</b>
+        ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
+      <p class="muted tiny" style="margin:6px 0 8px;min-height:18px">${esc(p.description || 'no description')}</p>
+      <div class="row wrap card-tags" style="margin-bottom:8px">
+        ${runStatusChip(counts)}
+        ${approvalChip(counts.waiting_approvals)}
+        ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
+        ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
+      </div>
+      <div class="tiny faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+        title="${esc(p.root_path)}">${esc(p.root_path)}</div>
+      ${firstRepo && firstRepo.url ? `<div class="row card-tags" style="margin:8px 0;min-width:0">
+        <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
+        ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
+        ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1} repo</span>` : ''}
+      </div>` : ''}
+      <div class="row wrap card-tags">
+        <span class="chip">${counts.sessions ?? 0} sessions</span>
+        <span class="chip">${counts.flows ?? 0} flows</span>
+        <span class="chip">${counts.plans ?? 0} plans</span>
+        <span class="chip">${counts.runs ?? 0} runs</span>
+        <span class="chip">${counts.agents ?? 0} agents</span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        ${isActive
+          ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
+          : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
+        <button class="btn small ghost danger-ghost right" data-del="${esc(p.id)}" title="Delete project">Delete</button>
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+
+  ctx.view.innerHTML = `
+    <div class="notice" style="margin-bottom:14px">
+      A project is the basis of work: <b>flows, runs and plans live only inside a project</b>,
+      and sessions are created in the project the switcher (top right) points at — or without
+      one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
+      or <b>bound to one project</b> — visible only while that project is the context.
+      Environments stay a global library.
+    </div>
+    ${projects.length ? (mode === 'list' ? listHtml : gridHtml) : emptyState('No projects yet',
+      'Create the first one — a directory with a git repository the agents work in.')}`;
 
   const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
   ctx.view.querySelectorAll('[data-open]').forEach((card) => {
