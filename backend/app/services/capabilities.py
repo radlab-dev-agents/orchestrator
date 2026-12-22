@@ -30,7 +30,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import sqlalchemy as sa
 
@@ -160,6 +160,125 @@ def output_instructions(schema: dict) -> str:
     return ("\n\n--- Output ---\nRespond with ONE single JSON object that "
             "matches this JSON Schema and nothing else:\n"
             + json.dumps(schema, ensure_ascii=False))
+
+
+# --------------------------------------------------------------------------- #
+#  Queue-time preparation — shared by POST …/turns and the flow engine
+# --------------------------------------------------------------------------- #
+class UnboundVarsError(CapabilityError):
+    """A [[KEY]] has neither a session value nor a node override."""
+
+
+async def review_base_dir(db, session, agent) -> str:
+    """Where the review diff is computed: the session's directory first (a flow
+    run points at its worktree), then the agent's, then the project root."""
+    base = ((getattr(session, "working_dir", "") or "").strip()
+            or ((agent.working_dir if agent is not None else "") or "").strip())
+    if not base and getattr(session, "project_id", None):
+        from ..models import Project
+        project = await db.get(Project, session.project_id)
+        base = project.root_path if project else ""
+    return base
+
+
+def capability_values(session, agent, overrides: dict | None = None) -> dict[str, str]:
+    """The [[KEY]] map: the session's, then the node's overrides — the node,
+    being the run-level setting, wins."""
+    values = dict(getattr(session, "vars", None) or {})
+    for key, value in ((overrides or {}).get("vars") or {}).items():
+        values[str(key)] = str(value)
+    return values
+
+
+def bind_prompt(prompt: str, values: dict[str, Any], *, require: bool) -> tuple[str, list[str]]:
+    """Substitute every [[KEY]] that has a value; returns the rendered prompt
+    plus the keys the prompt referenced *before* binding. With require=True an
+    unbound key raises UnboundVarsError instead of shipping the literal token."""
+    referenced = extract_keys(prompt)
+    if require:
+        missing = [key for key in referenced if key not in values]
+        if missing:
+            raise UnboundVarsError(
+                "unbound prompt variable(s): "
+                + ", ".join(f"[[{key}]]" for key in missing))
+    return render_prompt(prompt, values), referenced
+
+
+def review_settings(agent_caps: dict | None,
+                    overrides: dict | None = None) -> dict | None:
+    """The effective review config: the agent must have the capability on (a
+    stale node override after switching agents never enables it by itself),
+    and the node's base wins over the agent's. None = off."""
+    agent_review = (agent_caps or {}).get("review") or {}
+    if not agent_review:
+        return None
+    node_review = (overrides or {}).get("review") or {}
+    base = str(node_review.get("base") or agent_review.get("base") or "main")
+    return {"base": base}
+
+
+def output_schema_for(node_schema: Any, agent_caps: dict | None) -> dict | None:
+    """The schema a turn carries: the node's when it has one, else the agent's
+    — the same node-over-agent rule as every other capability field."""
+    if isinstance(node_schema, dict) and node_schema:
+        return node_schema
+    agent_schema = ((agent_caps or {}).get("output") or {}).get("schema")
+    return agent_schema if isinstance(agent_schema, dict) and agent_schema else None
+
+
+def append_capability_sections(prompt: str, *, referenced: list[str],
+                               auto: dict[str, str], review_cfg: dict | None,
+                               schema: dict | None) -> str:
+    """The blocks appended after the prompt proper. They are added *after* the
+    optional {{ }} render on purpose: a diff full of braces must never be fed
+    back through a template pass."""
+    if review_cfg:
+        if "DIFF" not in referenced:
+            prompt += (f'\n\n<diff base="{auto["BASE"]}..HEAD">\n'
+                       f"{auto['DIFF']}\n</diff>")
+        prompt += review_instructions(auto["BASE"], auto["HEAD"])
+    if isinstance(schema, dict):
+        prompt += output_instructions(schema)
+    return prompt
+
+
+class PreparedPrompt(NamedTuple):
+    prompt: str
+    schema: dict | None
+
+
+async def prepare_prompt(db, session, agent, raw_prompt: str, *,
+                         overrides: dict | None = None,
+                         node_schema: Any = None,
+                         render_fn=None) -> PreparedPrompt:
+    """Everything that happens to a prompt at queue time, in one order:
+
+    1. the review diff (node base > agent base), 2. `[[KEY]]` binding (node
+    vars > session vars, auto-bound review keys exempt), 3. the optional
+    `{{ }}` render — a flow node's templates, so a var value may itself
+    contain `{{ inputs.x }}` and bind per run —, 4. the diff section,
+    review instructions and output block, appended last.
+
+    Raises CapabilityError (review) or UnboundVarsError (variables); a
+    render_fn may raise whatever it raises (TemplateRenderError).
+    """
+    caps = (agent.capabilities or {}) if agent is not None else {}
+    overrides = overrides if isinstance(overrides, dict) else {}
+    auto: dict[str, str] = {}
+    review_cfg = review_settings(caps, overrides)
+    if review_cfg:
+        base_dir = await review_base_dir(db, session, agent)
+        auto = await compute_review(base_dir, review_cfg["base"])
+    values = capability_values(session, agent, overrides)
+    prompt, referenced = bind_prompt(raw_prompt, {**values, **auto},
+                                     require=bool(caps.get("input_vars")))
+    schema = output_schema_for(node_schema, caps)
+    if render_fn is not None:
+        prompt = render_fn(prompt)
+    prompt = append_capability_sections(prompt, referenced=referenced,
+                                        auto=auto, review_cfg=review_cfg,
+                                        schema=schema)
+    return PreparedPrompt(prompt, schema)
 
 
 # --------------------------------------------------------------------------- #

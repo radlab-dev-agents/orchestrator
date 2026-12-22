@@ -26,12 +26,8 @@ from ...services.capabilities import (
     MAX_VARS,
     VAR_PATTERN,
     CapabilityError,
-    compute_review,
-    extract_keys,
-    missing_keys,
-    output_instructions,
-    render_prompt,
-    review_instructions,
+    UnboundVarsError,
+    prepare_prompt,
     safe_folder,
     upload_root,
 )
@@ -235,49 +231,21 @@ async def create_turn(session_id: str, body: TurnIn):
             raise HTTPException(404, "session does not exist")
         agent = await db.get(Agent, session.agent_id) if session.agent_id else None
         caps = (agent.capabilities or {}) if agent is not None else {}
-        prompt = body.prompt
 
-        # --- review: the diff is computed now, against the shared directory
-        # (a worktree made later for this turn checks out the same commit).
-        auto: dict[str, str] = {}
-        review_cfg = caps.get("review") or {}
-        if review_cfg:
-            base_dir = (session.working_dir or
-                        (agent.working_dir if agent is not None else "") or "").strip()
-            if not base_dir and session.project_id:
-                project = await db.get(Project, session.project_id)
-                base_dir = project.root_path if project else ""
-            try:
-                auto = await compute_review(
-                    base_dir, str(review_cfg.get("base") or "main"))
-            except CapabilityError as exc:
-                raise HTTPException(400, f"review mode: {exc}") from None
-
-        # --- input_vars: refuse an unbound [[KEY]] instead of shipping it raw
-        referenced = extract_keys(prompt)
-        if caps.get("input_vars"):
-            missing = missing_keys(prompt, session.vars or {}, auto)
-            if missing:
-                raise HTTPException(
-                    400, "unbound prompt variable(s): "
-                    + ", ".join(f"[[{key}]]" for key in missing)
-                    + " — set them in the session's variables (the button "
-                      "next to the prompt)")
-        if referenced or auto:
-            prompt = render_prompt(prompt, dict(session.vars or {}, **auto))
-
-        # --- review: the diff rides along even when the prompt never says [[DIFF]]
-        if review_cfg:
-            if "DIFF" not in referenced:
-                prompt += (f'\n\n<diff base="{auto["BASE"]}..HEAD">\n'
-                           f"{auto['DIFF']}\n</diff>")
-            prompt += review_instructions(auto["BASE"], auto["HEAD"])
-
-        # --- output: the schema rides on the turn (native where supported,
-        # an instruction block everywhere else) and fills the session map later.
-        schema = (caps.get("output") or {}).get("schema")
-        if isinstance(schema, dict):
-            prompt += output_instructions(schema)
+        # --- queue time, one shared path with the flow engine: the review
+        # diff (computed against the shared directory — a worktree made later
+        # for this turn checks out the same commit), [[KEY]] binding (a missing
+        # key refuses the turn), then the diff/instructions/output sections.
+        try:
+            prepared = await prepare_prompt(db, session, agent, body.prompt)
+        except UnboundVarsError as exc:
+            raise HTTPException(
+                400, f"{exc} — set them in the session's variables (the "
+                      "button next to the prompt)") from None
+        except CapabilityError as exc:
+            raise HTTPException(400, f"review mode: {exc}") from None
+        prompt = prepared.prompt
+        schema = prepared.schema
 
         # --- ingest: the uploads must exist now; the bytes move at run time.
         hints: list[str] = []
