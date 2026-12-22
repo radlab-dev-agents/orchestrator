@@ -566,6 +566,8 @@ export async function plannedView(args, ctx) {
             <td>${item.last_run ? statusBadge(item.last_run.status) : '<span class="tiny faint">—</span>'}</td>
             <td class="tiny">${item.last_fired_at ? fmtTime(item.last_fired_at) : '<span class="faint">never</span>'}</td>
             <td style="text-align:right;white-space:nowrap">
+              ${item.kind === 'webhook' ? `<button class="btn small" data-secret="${esc(item.id)}"
+                title="Replace the secret of this webhook">New secret</button>` : ''}
               <button class="btn small danger" data-del-trigger="${esc(item.id)}"
                 title="Delete this trigger">Delete</button>
             </td>
@@ -636,6 +638,9 @@ export async function plannedView(args, ctx) {
         : 'Plan deleted', 'ok');
       reload();
     };
+  });
+  ctx.view.querySelectorAll('[data-secret]').forEach((el) => {
+    el.onclick = () => renewHookSecret(items.find((t) => t.id === el.dataset.secret));
   });
   ctx.view.querySelectorAll('[data-del-trigger]').forEach((el) => {
     el.onclick = async (event) => {
