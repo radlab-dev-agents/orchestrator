@@ -11,13 +11,23 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
-- **Files that stay with an agent or a flow step.** Pick files or a folder from disk in the
-  agent form (*Attached files*) or on an agent step in the flow editor (*Files of the agent* /
-  *Files for this step only*). Each turn copies them to `agent-files/` in the working directory
-  (ignored by git there) and names them in the prompt; the transcript lists them as links.
-  Stored in `data/agent-files/`, carried by Backup, not sent to remote machines
-  (`POST /api/agent-files`, `PATCH /api/agents/{id}/files`, `files` on agents and nodes). One
-  new column (`agents.files`) arrives with the startup migration.
+- **Files that stay with an agent or a flow.** Pick files or a folder from disk in the agent
+  form (*Attached files*, shown with *Attachments* on) or in the flow editor (*Files of the
+  flow*). A flow's files reach every run of it, in the steps of agents with *Attachments* and
+  in script steps; an agent's own files go to all its chats and steps. They are copied into
+  the working directory (ignored by git there; an agent's own only for the length of the turn)
+  and named in the prompt; the transcript lists them as links. Stored in `data/agent-files/`,
+  carried by Backup, not sent to remote machines (`POST /api/agent-files`,
+  `PATCH /api/agents/{id}/files`, `files` on agents and flows; files an earlier build pinned
+  to a single step move to its flow). Two new columns (`agents.files`, `flows.files`) arrive
+  with the startup migration.
+- **`[[KEY]]` values in the Run window.** The Run window of a flow and of a plan lists every
+  `[[KEY]]` the steps need, by agent and step, prefilled with the values set on the steps;
+  what you change applies to that run (`vars` in the run requests,
+  `POST /api/{flows,flow-chains}/{id}/run-form`). A run missing a value does not start: 400,
+  or — started by a plan, a schedule, a webhook or another flow — it is recorded as failed
+  with the reason (the webhook and **Fire** answer `ok: false`) and its steps show as *not
+  run*. One new column (`turns.role_prompts`) arrives with the startup migration.
 - **Limits for parallel work, with a queue.** *Settings → Parallel work*: agents working at
   once (total), agents per flow run, flow runs at once. Work over a limit stays queued — it
   never fails — and the chat, the run timeline and the run header say what it waits for
@@ -25,8 +35,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   saved. One new table (`app_settings`) arrives with the startup migration.
 - **Files for a flow or plan run.** The Run window has *Add files* / *Add a folder*, and file
   and folder buttons next to the input fields (`POST /api/run-files`, `files` in the run
-  request). Each batch goes into a new folder; uploads no run uses are deleted after 24 hours.
-  Not sent to remote machines.
+  request). They go to agents with *Attachments* and to script steps, and a flow or plan
+  without such an agent offers none. Each batch goes into a new folder; uploads no run uses
+  are deleted after 24 hours. Not sent to remote machines.
 - **File paths in answers are links.** Paths that exist in the turn's directories open in a
   viewer with line numbers, Markdown, images, folders and download
   (`/api/turns/{id}/files…`). This makes those directories readable through the API — set
@@ -198,6 +209,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **`[[KEY]]` in an agent's System prompt and Extra context is filled in.** It reached the
+  engine literally; and where a flow step's *Prompt* was the agent's own (the editor fills it
+  in), the role was sent twice — once filled in, once with the placeholders. A `[[KEY]]` name
+  may now use letters of any alphabet (`[[język]]` was not recognised).
+- **A finished run no longer shows steps as `queued`.** A step the run never reached is
+  labelled *not run* in the run's diagram.
 - **Parallel flow steps were shown as running while they waited.** Steps sharing one agent
   ran one after another; on a remote machine at its `--max-concurrency` the extra steps
   failed. They now run side by side, or show `queued` with the reason, and wait for a busy

@@ -23,10 +23,10 @@ the agents do.
 - **Parallel work with limits** — how many agents work at once, how many per flow run and how
   many flow runs go side by side; the rest wait in a queue that says why
   ([more](#parallel-work-limits-and-the-queue)).
-- **Files for a run** — add files or a folder in the Run window of a flow or a plan
-  ([more](#files-for-a-run)).
-- **Files that stay** — attach files from your computer to an agent or to one step of a flow;
-  every turn gets them ([more](#files-attached-to-agents-and-flow-steps)).
+- **Files for a run** — add files or a folder in the Run window of a flow or a plan, next to
+  the `[[KEY]]` values its steps need ([more](#files-for-a-run)).
+- **Files that stay** — attach files from your computer to an agent or to a flow; they reach
+  the agents with *Attachments* ([more](#files-attached-to-agents-and-flows)).
 - **Tiles or list** — every collection (Flows, Agents, Commands, Groups, Machines, Runs,
   Projects, Environments) switches between card layout and one-row-per-item with the
   two-button toggle in the top bar; the choice is remembered per view.
@@ -342,24 +342,36 @@ and per trigger in the **Triggers** modal (`isolate`, off by default;
 
 ### Files for a run
 
-The Run window of a flow and of a plan has **Files (optional)** — *Add files* and *Add a
-folder* (structure kept; `.git`, `node_modules`, `__pycache__` and `.venv` are left out; up to
-500 files per run, 20 MB each). There are two ways to hand them over:
+The Run window of a flow and of a plan shows the files saved with the flow (**From the
+flow**) and, when an agent of it has the *Attachments* capability, **Files for this run
+(optional)** — *Add files* and *Add a folder* (structure kept; `.git`, `node_modules`,
+`__pycache__` and `.venv` are left out; up to 500 files per run, 20 MB each). Files reach the
+agents with *Attachments*, and script steps. There are two ways to hand them over:
 
-* **Attach them to the run** — they are copied into the working directory the step runs in
-  (`uploads/<id>/…`, or the attachments folder of an agent that accepts files) and named in the
-  prompt with `[attachment] <path>` lines. If some agents of the flow have the *Attachments*
-  capability, only their steps get the lines, otherwise every agent step does.
+* **Attach them to the run** — they are copied into a new folder of the working directory the
+  step runs in (`uploads/<id>/…`, or the agent's attachments folder; the folder ignores itself
+  in git) and named in the prompt with `[attachment] <path>` lines.
 * **Put one into an input** — the file and folder buttons next to an input field upload it and
   write its path (`uploads/<id>/spec.md`) into the field, so `{{ inputs.spec }}` names it;
-  several files become a JSON list.
+  several files become a JSON list. The copy is made for the same steps as above — a step of an
+  agent without *Attachments* gets the path only.
 
 Every batch gets a new folder, so nothing in the project is overwritten. Remote machines do not
-receive run files (the API answers 400 when every step is remote). *After another flow* starts
-later, so it takes no files. Over the API: `POST /api/run-files` (multipart `batch`, `file`,
-`path`), then pass `"files": {"batch": …, "attach": [ids], "for_fields": [ids]}` to
+receive run files. Files that would reach no agent are refused (400): no agent of the flow or
+the plan has *Attachments*, or every step is remote. *After another flow* starts later, so it
+takes no files. Over the API: `POST /api/run-files` (multipart `batch`, `file`, `path`), then
+pass `"files": {"batch": …, "attach": [ids], "for_fields": [ids]}` to
 `POST /api/flows/{id}/runs` or `POST /api/flow-chains/{id}/run`. Uploads that no run uses are
 deleted after 24 hours.
+
+**[[KEY]] values.** The Run window also lists, by agent and step, every `[[KEY]]` the steps
+need (sub-flows included; see [variables](#agent-capabilities-variables-attachments-review-structured-output)),
+prefilled with the values set on the steps. What you change applies to that run only
+(`"vars": {"<flow id>:<step key>": {"KEY": "value"}}` in the same requests). A run that
+misses a value does not start: **START** answers 400 and names the step and the keys; a run
+started by a plan, a schedule, a webhook or another flow is recorded as failed, with the same
+reason. A value built from step outputs (`{{ nodes.plan.output.pr }}`) can only be checked
+when its step starts — an empty one fails that step.
 
 **Run again from a node** — every executable node (agent, script, approval) has a
 *rerun from here* button, on the graph (hover the node) and in its timeline entry. That
@@ -399,6 +411,8 @@ the trigger list:
   failed* (a cancelled run counts as failed). The easiest way in is the **Run** dialog: pick
   *"When a run of another flow finishes…"*, choose the flow and the outcome, press START — the
   inputs you typed travel with the trigger, so the run that starts later sees them.
+  The `[[KEY]]` values and files typed there do not travel with it (set them on the steps or
+  the flow; the dialog warns about a value the later run would miss).
   This is a **trigger, not a lock**: the dependent flow can still be started by hand at any
   time, and while the watched flow has nothing running, the trigger simply **waits** for its
   next finished run — the dialog says which case you are in. When a watched flow's run ends,
@@ -413,7 +427,8 @@ the project's directory; switched on, every fired run gets its own worktree (the
 shows a `worktree` chip). The run's context
 records where it came from (`trigger.source`: `cron` / `hook` / `manual` / `flow_run`). The
 **Fire** button in the modal runs a trigger immediately (authenticated like the rest of
-`/api`). Deleting the watched flow deletes the triggers that wait for it (they could never
+`/api`). A run that misses a [`[[KEY]]` value](#files-for-a-run) is still recorded, as failed:
+**Fire** and the webhook answer `"ok": false` with the reason (`error`) and the `flow_run_id`. Deleting the watched flow deletes the triggers that wait for it (they could never
 fire again); deleting the dependent flow deletes its own triggers. A **backup carries the chain
 too**: the export keeps `source_flow_id` / `source_outcome`, and an import remaps the watched
 flow to the local one (by id, then by name) — so a `flow_run` trigger never lands pointing at a
@@ -683,33 +698,38 @@ agents on a remote machine cannot be opened.
   then add no `--max-turns` to the CLI command and the queue forces no interruption after N
   turns.
 
-## Files attached to agents and flow steps
+## Files attached to agents and flows
 
-Files picked from your computer can stay with an agent or with one step of a flow, and are
-handed over on every turn — no need to add them again for each run.
+Files picked from your computer can stay with an agent or with a flow, and are handed over
+every time — no need to add them again for each run. An agent gets files only while it has the
+*Attachments* capability.
 
-* **On an agent** — *Attached files* in the agent form (*Add files* / *Add a folder*). Every
-  chat and every flow step of the agent gets them.
-* **On a flow step** — select an agent step in the flow editor. *Files of the agent* edits the
-  agent's own list (saved to the agent at once), *Files for this step only* belongs to the step
-  and is saved with the flow. A badge on the step shows how many files reach it.
+* **On an agent** — *Attached files* in the agent form, shown with *Attachments* on (*Add
+  files* / *Add a folder*). Every chat and every flow step of the agent gets them. With
+  *Attachments* off the files stay saved but are not sent (the agent's card says *off*).
+* **On a flow** — *Files of the flow* in the flow editor, under the description. Every run gets
+  them — started by hand, by a plan, a schedule, a webhook or another flow — in the steps of
+  agents with *Attachments* and in script steps; a sub-flow also gets the files of the flows
+  that called it. The editor warns when no agent of the flow can take them.
 
-Before each turn the files are copied to `agent-files/<id>/…` in the working directory (a
-worktree included). That folder has a `.gitignore` of its own, so the copies never appear in a
-diff and a merge cannot commit them. A copy already there is left as it is, so an agent may
-work on it between turns; copies are not removed afterwards. The prompt gets one
+The files are copied into the working directory (a worktree included) before each turn or
+step: a flow's to `uploads/<id>/…` (or the agent's attachments folder), where they stay for
+the next steps; an agent's own to `agent-files/<id>/…`, removed again when the turn ends. Both
+folders have a `.gitignore` of their own, so the copies never appear in a diff and a merge
+cannot commit them; a copy already there is left as it is. The prompt gets one
 `[attachment] <path>` line per file (one per folder), and the transcript lists them as links.
 
 Folders keep their structure (`.git`, `node_modules`, `__pycache__` and `.venv` are left out),
-up to 500 files per agent or step, 20 MB each. The files are stored in `data/agent-files/`; a
-duplicated agent or flow, a copied step and a saved group share them. An upload that nothing
-names any more is deleted by the housekeeping once it is 7 days old. Agents on remote machines
-do not receive them — the transcript says so.
+up to 500 files per agent or flow, 20 MB each. The files are stored in `data/agent-files/`; a
+duplicated agent or flow shares them. An upload that nothing names any more is deleted by the
+housekeeping once it is 7 days old. Agents on remote machines do not receive them — the
+transcript says so.
 
 Over the API: `POST /api/agent-files` (multipart `batch` — `att-` + 10 hex characters, `file`,
 optional `path` inside a folder) returns a reference; put references in an agent's `files`
 (`PATCH /api/agents/{id}/files` with `{"add": [...], "remove": [...]}` changes only those) or
-in a flow node's `files`.
+in a flow's `files`. Files on a single step — from an earlier version, or a group saved with
+them — move to the files of the flow.
 
 ## Agent capabilities: variables, attachments, review, structured output
 
@@ -718,14 +738,17 @@ compose freely — an agent may bind variables *and* accept files. Each switch i
 plain key of `agents.capabilities` (absent = off), so the prompts stay visible in
 the turn and nothing is hidden in the engine layer.
 
-* **`[[KEY]]` variables** — the prompt may contain `[[PR]]`-style placeholders.
+* **`[[KEY]]` variables** — the prompts (the message or step, and the agent's own role and
+  skill prompts) may contain `[[PR]]`-style placeholders; names may use any alphabet.
   The composer shows a **vars** button with a live `vars 2/3 ✓/⚠` indicator and a
   session-scoped modal (`PATCH /api/sessions/{id}/vars`, a full replace). At queue
   time every key is substituted from the map and the *rendered* prompt is stored —
   retries and prompt edits see exactly what the engine saw. An unbound key refuses
   the turn with a 400 that lists the missing placeholders, instead of shipping the
   literal `[[PR]]` to the engine.
-* **Attachments** — with the capability on, the composer grows a paperclip (several
+* **Attachments** — only an agent with this capability gets files at all: those of the
+  composer, its own [attached files](#files-attached-to-agents-and-flows) and those of a flow
+  or a run. With it on, the composer grows a paperclip (several
   files at once) and a folder button (a whole directory, structure kept; `.git`,
   `node_modules`, `__pycache__` and `.venv` are left out). Files (≤ 20 MB each, up to 500
   per turn, multipart `POST /api/sessions/{id}/uploads` — plus a `path` field for a file of
@@ -755,9 +778,10 @@ startup migration — run `./migrate.sh` once if you migrate by hand. Configurat
 backup (`Settings → Backup`) carries `capabilities` with the agents.
 
 **In a flow**, an agent node of a capable agent shows the same fields in its inspector as
-*per-run overrides*: `[[KEY]]` values (one field per placeholder of the prompt, more can
-be added — values may contain `{{ inputs.x }}`, so each run binds them from its payload),
-the attachments folder and the review base ref. Empty keeps the agent's value; the node's
+*per-run overrides*: `[[KEY]]` values (one field per placeholder of the step's and the agent's
+prompts, more can be added — values may contain `{{ inputs.x }}`, so each run binds them from
+its payload; the [Run window](#files-for-a-run) can set them for one run), the attachments
+folder and the review base ref. Empty keeps the agent's value; the node's
 *Structured output* falls back to the agent's schema when the field is empty. The run
 prepares its prompt with the same code as the chat — diff, binding, `{{ }}` render,
 sections appended last — and an unbound `[[KEY]]` fails the node instead of shipping the
@@ -868,7 +892,7 @@ Tab **Backup**. Export writes one JSON document with the definitions — every s
 checkbox with its count; Import reads a file back, previews what it carries and merges it in.
 
 What travels: **projects, machines, environment sets, agents, commands, flows, triggers** —
-with the files attached to the exported agents, flow steps and groups (inside the document,
+with the files attached to the exported agents, flows and groups (inside the document,
 base64), so it grows with them.
 The history — chats, turns, runs, events — stays in the database (this is a configuration
 backup, not a database dump).
@@ -1006,10 +1030,11 @@ GET  /api/turns/{id}/diff|log                  the diff and the raw process log
 POST /api/turns/{id}/files/resolve             {"paths": […]} — which named files exist
 GET  /api/turns/{id}/files?path=, …/files/raw  one file or folder of the turn | download
 POST /api/run-files, DELETE /api/run-files/{batch}   files for a flow or plan run
-POST /api/agent-files                          store a file to attach to an agent or a step
+POST /api/agent-files                          store a file to attach to an agent or a flow
 PATCH /api/agents/{id}/files                   {"add": [ref], "remove": [ref]}
 PATCH /api/system/limits                       {"max_agents", "max_agents_per_flow", "max_flows"}
 POST /api/flows/{id}/validate|runs             graph validation and start
+POST /api/{flows,flow-chains}/{id}/run-form    what the Run window asks for: [[KEY]] values, files
 GET|POST /api/env-sets                         the env library (values always masked)
 POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
 CRUD /api/commands                             the predefined-command library (machine per command)
