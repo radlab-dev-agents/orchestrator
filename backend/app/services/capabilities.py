@@ -1,0 +1,335 @@
+"""Agent capabilities — four optional behaviours an agent definition can switch on.
+
+They are composed independently (a dict on `agents.capabilities`, no exclusive
+"kind"), so an agent may bind `[[KEY]]` variables *and* accept attachments:
+
+1. `input_vars: true` — `[[KEY]]` placeholders in the prompt are bound from the
+   session map (`PATCH /api/sessions/{id}/vars`) when the turn is queued; a
+   missing key refuses the turn instead of sending the literal `[[KEY]]` to the
+   engine.
+2. `ingest: {folder}` — files uploaded with the turn are copied into the working
+   directory (a subfolder, created when missing) right before the turn runs, and
+   the prompt gets a line saying where they landed.
+3. `review: {base}` — the git diff against a base ref is computed at queue time,
+   bound as `[[DIFF]]` / `[[BASE]]` / `[[HEAD]]` (injected as a section when the
+   prompt does not reference `[[DIFF]]`), the answer is asked to end with a JSON
+   verdict, and the parsed verdict lands on the turn + the notification webhook.
+4. `output: {schema}` — a JSON schema rides along as `turn.output_schema` (the
+   engines that can, enforce it natively) plus a fallback instruction block; on
+   success the parsed object is validated, merged into the session map (so the
+   next turn binds `[[field]]`) and stored as an artifact.
+
+Everything prompt-shaped lives here so the routes stay thin and the tests can
+exercise the logic without HTTP.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+import sqlalchemy as sa
+
+from ..config import settings
+from ..db import session_scope
+
+# [[KEY]] — deliberately not `{{ … }}`: that spelling already belongs to the
+# flow engine's input rendering, and `{prompt}` to the custom engine's shell
+# substitution. Three syntaxes, three layers, no collisions.
+VAR_PATTERN = re.compile(r"\[\[([A-Za-z0-9_]+)\]\]")
+
+MAX_DIFF_CHARS = 120_000
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_VARS = 50
+MAX_VAR_VALUE = 4000
+
+
+class CapabilityError(ValueError):
+    """A capability could not do its job — routes translate this to HTTP 400."""
+
+
+# --------------------------------------------------------------------------- #
+#  [[KEY]] variables
+# --------------------------------------------------------------------------- #
+def extract_keys(prompt: str) -> list[str]:
+    """Every `[[KEY]]` of the prompt, unique, in order of appearance."""
+    seen: dict[str, None] = {}
+    for key in VAR_PATTERN.findall(prompt or ""):
+        seen[key] = None
+    return list(seen)
+
+
+def render_prompt(prompt: str, values: dict[str, str]) -> str:
+    """Substitute every bound key; unknown keys stay as the literal `[[KEY]]`
+    (the caller refuses those before we get here when input_vars is on)."""
+    return VAR_PATTERN.sub(lambda m: str(values.get(m.group(1), m.group(0))),
+                           prompt or "")
+
+
+def missing_keys(prompt: str, values: dict[str, Any],
+                 bound: dict[str, Any] | None = None) -> list[str]:
+    """Keys of the prompt with neither a session value nor a server binding."""
+    bound = bound or {}
+    return [k for k in extract_keys(prompt)
+            if k not in values and k not in bound]
+
+
+def safe_folder(folder: str) -> str:
+    """The ingest subfolder must stay inside the working directory."""
+    folder = (folder or "").strip().strip("/")
+    if not folder:
+        return ""
+    path = Path(folder)
+    if path.is_absolute() or ".." in path.parts:
+        raise CapabilityError(f"attachment folder must stay inside the working "
+                              f"directory (got: {folder})")
+    return str(path)
+
+
+def upload_root() -> Path:
+    return settings.uploads_dir
+
+
+# --------------------------------------------------------------------------- #
+#  Review — the diff, computed at queue time
+# --------------------------------------------------------------------------- #
+async def _git(cwd: Path, *args: str, timeout: float = 15) -> str:
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat", PAGER="cat")
+    proc = await asyncio.create_subprocess_exec(
+        "git", "-C", str(cwd), *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        proc.kill()
+        raise CapabilityError(
+            f"git {' '.join(args)} timed out after {timeout}s") from None
+    if proc.returncode != 0:
+        message = (err.decode(errors="replace") or
+                   f"git {' '.join(args)} failed with {proc.returncode}").strip()
+        raise CapabilityError(message[:300])
+    return out.decode(errors="replace")
+
+
+async def compute_review(base_dir: str, ref: str) -> dict[str, str]:
+    """`{DIFF, BASE, HEAD}` of `merge-base(ref, HEAD)…HEAD` in the working copy.
+
+    Computed at queue time against the shared directory — a worktree created
+    later for the turn checks out the same commit, so the numbers hold.
+    """
+    base = Path(base_dir or "").expanduser()
+    if not str(base_dir or "").strip():
+        raise CapabilityError("no working directory — set one on the agent or "
+                              "the project before using review mode")
+    if not base.is_dir():
+        raise CapabilityError(f"the working directory does not exist: {base}")
+    try:
+        await _git(base, "rev-parse", "--git-dir")
+    except CapabilityError:
+        raise CapabilityError(f"not a git repository: {base}") from None
+    try:
+        merge = (await _git(base, "merge-base", ref, "HEAD")).strip()
+    except CapabilityError:
+        raise CapabilityError(
+            f"cannot find a merge-base with '{ref}' — fetch the branch or fix "
+            f"the agent's review base") from None
+    head = (await _git(base, "rev-parse", "--short", "HEAD")).strip()
+    base_short = (await _git(base, "rev-parse", "--short", merge)).strip()
+    diff = (await _git(base, "diff", "--no-ext-diff", "--unified=3",
+                       merge, "HEAD")).strip()
+    if len(diff) > MAX_DIFF_CHARS:
+        diff = diff[:MAX_DIFF_CHARS] + "\n… [diff truncated]"
+    return {"DIFF": diff or "(no changes)",
+            "BASE": base_short, "HEAD": head}
+
+
+def review_instructions(base: str, head: str) -> str:
+    return (f"\n\n--- Review instructions ---\n"
+            f"You are reviewing the changes between {base} and {head} "
+            f"(the diff is in this prompt). Judge only what the diff shows. "
+            f"End your answer with a single JSON object and nothing after it:\n"
+            f'{{"verdict": "approve" | "request_changes", '
+            f'"summary": "<one paragraph>", "issues": ["<specific finding>", …]}}')
+
+
+def output_instructions(schema: dict) -> str:
+    return ("\n\n--- Output ---\nRespond with ONE single JSON object that "
+            "matches this JSON Schema and nothing else:\n"
+            + json.dumps(schema, ensure_ascii=False))
+
+
+# --------------------------------------------------------------------------- #
+#  Parsing answers (verdict + extractor share the same scanner)
+# --------------------------------------------------------------------------- #
+def parse_json_block(text: str) -> dict[str, Any] | None:
+    """The last JSON object in an answer: a ```json fence wins, otherwise the
+    first `{` that decodes. Returns None when nothing object-shaped is there."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    candidates = list(reversed(fenced))
+    first_brace = text.find("{")
+    if first_brace >= 0:
+        candidates.append(text[first_brace:])
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        try:
+            obj, _ = decoder.raw_decode(candidate.lstrip())
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+def validate_schema(data: Any, schema: dict) -> list[str]:
+    """A deliberate subset of JSON Schema: object/required/property types.
+
+    Enough to catch a wrong or partial extract without pulling in a validator
+    dependency; the engines that enforce natively already did the hard part.
+    """
+    errors: list[str] = []
+    if not isinstance(schema, dict):
+        return ["schema is not an object"]
+    if schema.get("type") == "object" and not isinstance(data, dict):
+        return [f"expected an object, got {type(data).__name__}"]
+    if not isinstance(data, dict):
+        return errors
+    for key in schema.get("required") or []:
+        if key not in data:
+            errors.append(f"missing required field: {key}")
+    types = {"string": str, "number": (int, float), "boolean": bool,
+             "array": list, "object": dict}
+    for key, prop in (schema.get("properties") or {}).items():
+        if key not in data or not isinstance(prop, dict):
+            continue
+        expected = types.get(prop.get("type"))
+        if (expected and not isinstance(data[key], expected)) or (
+                prop.get("type") == "number" and isinstance(data[key], bool)):
+            errors.append(f"field {key}: expected {prop.get('type')}, "
+                          f"got {type(data[key]).__name__}")
+    return errors
+
+
+# --------------------------------------------------------------------------- #
+#  Ingest — deliver the uploads into the workspace when the turn starts
+# --------------------------------------------------------------------------- #
+async def deliver_attachments(turn_id: str, cwd: str, prompt: str) -> str:
+    """Copy this turn's uploads into the working directory (the folder the
+    agent had when the turn was queued), then append one hint line per file.
+
+    Runs after `_resolve_cwd`, so the directory — and any worktree — exists.
+    Re-entrant: a resumed turn skips files already delivered.
+    """
+    from ..models import Artifact
+
+    hints: list[str] = []
+    async with session_scope() as db:
+        rows = (await db.execute(
+            sa.select(Artifact).where(Artifact.turn_id == turn_id,
+                                      Artifact.kind == "attachment")
+            .order_by(Artifact.created_at))).scalars().all()
+        root = Path(cwd).resolve()
+        for row in rows:
+            meta = dict(row.meta or {})
+            if meta.get("copied_to"):
+                continue
+            name = meta.get("name") or Path(row.path).name
+            try:
+                folder = safe_folder(meta.get("folder") or "")
+            except CapabilityError as exc:
+                hints.append(f"[attachment skipped: {exc}]")
+                continue
+            target_dir = (root / folder).resolve() if folder else root
+            if target_dir != root and root not in target_dir.parents:
+                hints.append(f"[attachment skipped: folder escapes the "
+                             f"working directory: {meta.get('folder')}]")
+                continue
+            src = Path(row.path)
+            if not src.is_file():
+                hints.append(f"[attachment missing: {name}]")
+                continue
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target = target_dir / name
+            counter = 1
+            while target.exists() and target.resolve() != src.resolve():
+                stem, suffix = Path(name).stem, Path(name).suffix
+                target = target_dir / f"{stem}-{counter}{suffix}"
+                counter += 1
+            shutil.copy2(src, target)
+            row.path = str(target)
+            row.meta = meta | {"copied_to": str(target)}
+            try:
+                rel = target.relative_to(root)
+            except ValueError:
+                rel = target
+            hints.append(f"[attachment] {rel}")
+        if hints:
+            await db.flush()
+    if hints:
+        prompt = (prompt or "").rstrip() + "\n\n" + "\n".join(hints)
+    return prompt
+
+
+# --------------------------------------------------------------------------- #
+#  Finalize — verdict + extract, called from the runner's transaction
+# --------------------------------------------------------------------------- #
+async def finalize_capabilities(db, turn, session, agent) -> list[dict]:
+    """Called with the turn's final status, inside the finalize transaction.
+
+    Returns the notifications to fire *after* the commit (a webhook POST does
+    not belong inside an open transaction). Silent when the capability is off
+    or the answer carries no parseable object.
+    """
+    from ..models import Artifact
+
+    caps = (agent.capabilities or {}) if agent is not None else {}
+    notes: list[dict] = []
+    if turn.status != "succeeded":
+        return notes
+
+    review = caps.get("review") or {}
+    if review:
+        verdict = parse_json_block(turn.result_text or "")
+        value = (verdict or {}).get("verdict")
+        if isinstance(value, str) and value:
+            meta = {
+                "verdict": value,
+                "summary": str((verdict or {}).get("summary") or "")[:600],
+                "issues": [str(i)[:300] for i in
+                           ((verdict or {}).get("issues") or [])][:20],
+                "base": str(review.get("base") or "main"),
+            }
+            db.add(Artifact(turn_id=turn.id, kind="review_verdict",
+                            path="", meta=meta))
+            notes.append({"kind": "review.verdict",
+                          "title": f"Review verdict: {value}",
+                          "data": {"turn_id": turn.id,
+                                   "session_id": turn.session_id, **meta}})
+
+    output_cfg = caps.get("output") or {}
+    schema = output_cfg.get("schema")
+    if isinstance(schema, dict):
+        data = (turn.output or {}).get("structured")
+        if not isinstance(data, dict):
+            data = parse_json_block(turn.result_text or "")
+        if isinstance(data, dict):
+            errors = validate_schema(data, schema)
+            properties = schema.get("properties") or {}
+            fields = {k: data[k] for k in properties if k in data} \
+                if properties else dict(data)
+            db.add(Artifact(turn_id=turn.id, kind="extract", path="",
+                            meta={"fields": sorted(fields), "errors": errors}))
+            if session is not None and not errors:
+                merged = dict(session.vars or {})
+                for key, value in fields.items():
+                    merged[key] = value if isinstance(value, str) \
+                        else json.dumps(value, ensure_ascii=False)
+                session.vars = merged
+    await db.flush()
+    return notes
