@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **The waiting work shows itself.** `GET /api/approvals/pending` lists everything still
+  waiting on a human — approval gates of runs that are open *and* pending tool calls —
+  with the flow, run or conversation each belongs to. The project detail gains an
+  **Awaiting approval** section that decides from the page (Approve/Reject for gates,
+  Allow/Deny for tool calls, each with a jump to the run or chat, refreshing live), and
+  the flows list, the runs list and the run header wear the same amber
+  *awaiting approval* chip next to the status, with a count.
 - **Sub-flow and fan-out nodes.** A flow can call another flow: the **Sub-flow** node runs
   it as one step and waits for the result (inputs rendered into the child's `inputs`, the
   child sharing the parent's working tree), and the **Fan-out** node runs it once per item

@@ -546,6 +546,14 @@ What happens:
 the **rules** button in the chat header lists them for the conversation and forgets them
 one by one.
 
+**Waiting in the open.** `GET /api/approvals/pending` collects everything still waiting on
+a human — these tool calls *and* the approval gates of runs that are open — with the flow,
+run or conversation each belongs to. The UI reads it at every level: the project page gets
+an **Awaiting approval** section that decides straight from the page (Approve/Reject for
+gates, Allow/Deny for tool calls, each with a jump to the run or chat, refreshing while
+something waits), and the flows list, the runs list and the run header wear the same amber
+*awaiting approval* chip next to the status, with a count.
+
 ## Outbound notifications
 
 Set `NOTIFY_WEBHOOK_URL` in `.env` and the app POSTs a small JSON document
