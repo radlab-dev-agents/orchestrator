@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import sqlalchemy as sa
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.db import Base, session_scope
+from app.db import session_scope
 from app.flows.engine import FlowSupervisor
 from app.models import Agent, Flow, FlowRun, NodeRun
 
@@ -103,7 +104,7 @@ def _make_fake_agent_node(fake):
 def chain(*keys, condition="always"):
     nodes = [{"key": k, "kind": "agent" if k != "approval" else "approval"} for k in keys]
     edges = [{"from": a, "to": b, "condition": condition}
-             for a, b in zip(keys, keys[1:])]
+             for a, b in pairwise(keys)]
     return {"nodes": nodes, "edges": edges}
 
 

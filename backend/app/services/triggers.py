@@ -290,7 +290,7 @@ async def plan_owned_triggers(db, flow_run_id: str | None) -> set[str]:
     """
     if not flow_run_id:
         return set()
-    from ..models import FlowChain, PlanRun      # local: models is a big import here
+    from ..models import FlowChain, PlanRun  # local: models is a big import here
 
     run = await db.get(FlowRun, flow_run_id)
     plan_run_id = ((run.context or {}).get("plan_run_id") if run is not None else None)

@@ -136,8 +136,8 @@ def main():
 
     r2 = run_flow(g2, "reject", project["id"])
     wait_until(lambda: statuses(r2).get("gate") == "waiting" or None, 30, "gate waiting")
-    gate = [n for n in call("GET", f"/api/flow-runs/{r2}")["node_runs"]
-            if n["node_key"] == "gate"][0]
+    gate = next(n for n in call("GET", f"/api/flow-runs/{r2}")["node_runs"]
+                if n["node_key"] == "gate")
     print("2) gate waiting; rejecting it")
     call("POST", f"/api/node-runs/{gate['id']}/approve", {"decision": "rejected", "note": "no"})
     st = finish(r2)
@@ -145,8 +145,8 @@ def main():
 
     r3 = run_flow(g2, "approve", project["id"])
     wait_until(lambda: statuses(r3).get("gate") == "waiting" or None, 30, "gate waiting")
-    gate3 = [n for n in call("GET", f"/api/flow-runs/{r3}")["node_runs"]
-             if n["node_key"] == "gate"][0]
+    gate3 = next(n for n in call("GET", f"/api/flow-runs/{r3}")["node_runs"]
+                 if n["node_key"] == "gate")
     call("POST", f"/api/node-runs/{gate3['id']}/approve", {"decision": "approved"})
     st = finish(r3)
     print("3) after approve:", st, "->", "OK" if st["c"] == "succeeded" else "?? c did not succeed")
