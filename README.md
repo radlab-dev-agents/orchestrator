@@ -634,6 +634,15 @@ Both new columns (`agents.capabilities`, `sessions.vars`) are added by the
 startup migration — run `./migrate.sh` once if you migrate by hand. Configuration
 backup (`Settings → Backup`) carries `capabilities` with the agents.
 
+**In a flow**, an agent node of a capable agent shows the same fields in its
+inspector as *per-run overrides*: `[[KEY]]` values (a JSON object — values may
+contain `{{ inputs.x }}`, so each run binds them from its payload), the
+attachments folder and the review base ref. Empty keeps the agent's value; the
+node's *Structured output* falls back to the agent's schema when the field is
+empty. The run prepares its prompt with the same code as the chat — diff,
+binding, `{{ }}` render, sections appended last — and an unbound `[[KEY]]`
+fails the node instead of shipping the literal token.
+
 ## The agent's "thinking" visible live
 
 A reasoning model (Claude with extended thinking, Codex with reasoning, and the demo engine

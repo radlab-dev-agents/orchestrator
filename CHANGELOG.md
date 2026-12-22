@@ -11,6 +11,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **The capabilities reach the flow canvas.** A node whose agent has capabilities grows the
+  matching fields in the inspector: `[[KEY]]` values as a JSON object (values may contain
+  `{{ inputs.x }}`, so each run binds them from its payload), the attachments folder and the
+  review base ref — each an optional per-run override, empty = the agent's value. The run
+  prepares its prompt with the same queue-time code as `POST …/turns`: review diff first,
+  `[[KEY]]` binding second, the `{{ }}` render third, the diff section appended last (a diff
+  full of braces is never fed back through a template pass) — an unbound `[[KEY]]` fails the
+  node instead of shipping the literal token. The node's *Structured output* falls back to
+  the agent's schema when the field is empty.
 - **Four agent capabilities, composed freely.** The agent form grows a *Capabilities*
   block whose switches combine (an agent may bind variables **and** accept files):
   **`[[KEY]]` variables** — a per-session map (`PATCH /api/sessions/{id}/vars`) binds
@@ -147,6 +156,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   editing the chain mid-run changes nothing in flight) and the position lives in the database.
   `lifespan` relaunches whatever was in flight; the flow engine resumes the flow run the plan
   was waiting for, and the plan simply keeps waiting for it.
+
+### Fixed
+
+- **Saving a flow no longer drops per-kind node fields.** The graph save rebuilds every node
+  from a whitelist of keys, and `flow_id` + `inputs` (sub-flow), `items` + `max_parallel`
+  (fan-out) were not on it — a save through the API silently stripped them (the tests never
+  noticed: they build graphs directly). `capabilities` joined the same pass-through, and
+  *Validate* now rejects a `capabilities` that is not an object.
 
 ### Changed
 
