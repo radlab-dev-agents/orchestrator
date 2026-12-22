@@ -1267,6 +1267,21 @@ details.tool .tools-body {
   font-weight: 500;
 }
 .chip.approval .svg-ico { animation: fdPulse 1.4s ease-in-out infinite; }
+
+/* Tiles ↔ list: the segmented control every list view wears in the top bar. */
+.seg {
+  display: inline-flex; overflow: hidden;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.seg-btn {
+  display: inline-flex; align-items: center; padding: 6px 9px; cursor: pointer;
+  background: transparent; color: var(--text-dim); border: 0;
+  transition: background .1s, color .1s;
+}
+.seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+.seg-btn:hover { color: var(--text); background: var(--bg-hover); }
+.seg-btn.on { color: var(--text); background: var(--bg-hover); }
+.seg-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent-soft); }
 .chip.idle {
   border: 1px solid var(--border);
   background: var(--bg-hover);

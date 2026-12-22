@@ -41,6 +41,7 @@ const ICONS = {
   warning: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>',
+  list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3.5" y1="6" x2="3.51" y2="6"/><line x1="3.5" y1="12" x2="3.51" y2="12"/><line x1="3.5" y1="18" x2="3.51" y2="18"/>',
   chevronDown: '<polyline points="6 9 12 15 18 9"/>',
   git: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5.5-9.5 7"/>',
 };
@@ -117,6 +118,49 @@ export function approvalChip(waiting) {
   if (n <= 0) return '';
   const label = n > 1 ? `awaiting approval (${n})` : 'awaiting approval';
   return `<span class="chip approval" title="${n} item${n === 1 ? '' : 's'} waiting for approval">${icon('approval', 11)}<span class="chip-lbl">${label}</span></span>`;
+}
+
+// --------------------------------------------------------------------------- #
+//  Tiles ↔ list — one remembered layout per view
+// --------------------------------------------------------------------------- #
+const viewStorageKey = (key) => `orch_view_${key}`;
+
+/** The layout a view last showed ('grid' | 'list'); `fallback` until first switch. */
+export function viewMode(key, fallback = 'grid') {
+  try {
+    const stored = localStorage.getItem(viewStorageKey(key));
+    return stored === 'grid' || stored === 'list' ? stored : fallback;
+  } catch {
+    return fallback;              // storage unavailable: behave like fresh
+  }
+}
+
+export function setViewMode(key, mode) {
+  try {
+    localStorage.setItem(viewStorageKey(key), mode === 'list' ? 'list' : 'grid');
+  } catch {
+    // nothing to remember without storage — the switch still works for now
+  }
+}
+
+/** The two-button control for the top bar; pair with wireViewToggle(). */
+export function viewToggle(key, mode) {
+  return `<span class="seg" role="group" aria-label="Layout">
+    <button class="seg-btn${mode === 'grid' ? ' on' : ''}" data-view-key="${esc(key)}"
+      data-view-mode="grid" title="Tiles" aria-label="Tiles">${icon('grid', 13)}</button>
+    <button class="seg-btn${mode === 'list' ? ' on' : ''}" data-view-key="${esc(key)}"
+      data-view-mode="list" title="List" aria-label="List">${icon('list', 13)}</button>
+  </span>`;
+}
+
+/** Remember the click and re-run the view — the chrome lives outside `ctx.view`. */
+export function wireViewToggle(reRender) {
+  document.querySelectorAll('#topbar-actions [data-view-mode]').forEach((btn) => {
+    btn.onclick = () => {
+      setViewMode(btn.dataset.viewKey, btn.dataset.viewMode);
+      reRender();
+    };
+  });
 }
 
 export function fmtTime(iso) {
