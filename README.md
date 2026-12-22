@@ -778,10 +778,11 @@ startup migration — run `./migrate.sh` once if you migrate by hand. Configurat
 backup (`Settings → Backup`) carries `capabilities` with the agents.
 
 **In a flow**, an agent node of a capable agent shows the same fields in its inspector as
-*per-run overrides*: `[[KEY]]` values (one field per placeholder of the step's and the agent's
-prompts, more can be added — values may contain `{{ inputs.x }}`, so each run binds them from
-its payload; the [Run window](#files-for-a-run) can set them for one run), the attachments
-folder and the review base ref. Empty keeps the agent's value; the node's
+*per-run overrides*: `[[KEY]]` values, right under *Prompt* (one field per placeholder of the
+step's and the agent's prompts, appearing as you type; more can be added — values may contain
+`{{ inputs.x }}`, so each run binds them from its payload; the [Run window](#files-for-a-run)
+can set them for one run), and further down the attachments folder and the review base ref.
+Empty keeps the agent's value; the node's
 *Structured output* falls back to the agent's schema when the field is empty. The run
 prepares its prompt with the same code as the chat — diff, binding, `{{ }}` render,
 sections appended last — and an unbound `[[KEY]]` fails the node instead of shipping the

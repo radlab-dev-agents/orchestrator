@@ -62,7 +62,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   templates read.
 
 - **The capabilities reach the flow canvas.** A node whose agent has capabilities grows the
-  matching fields in the inspector: `[[KEY]]` values, one field each (values may contain
+  matching fields in the inspector: `[[KEY]]` values, one field each, right under *Prompt*
+  and appearing as it is typed (values may contain
   `{{ inputs.x }}`, so each run binds them from its payload), the attachments folder and the
   review base ref — each an optional per-run override, empty = the agent's value. The run
   prepares its prompt with the same queue-time code as `POST …/turns`: review diff first,
