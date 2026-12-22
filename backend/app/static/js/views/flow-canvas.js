@@ -167,6 +167,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           cron, on a webhook). Drag a flow onto an empty spot to start a new chain.
           Click an arrow to change its trigger; click its strip to rename the chain.
           Drop a flow on another flow <b>of the same plan</b> to move it there.
+          <b>Drag an arrow</b> onto another flow to reorder or extend the plan.
         </div>` : `
         <div><span class="fc-badge par">⟂</span> parallel branches</div>
         <div><span class="fc-badge">Σ all</span> waits for every input</div>
@@ -175,6 +176,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           Drag from a dot on any side of a node to connect — the arrow
           marks the flow direction. Click an edge to change its condition.
           Drop a node <b>on another node</b> to change the order.
+          <b>Drag an arrow</b> (or its head) to another node to move it.
           Scroll zooms; dragging the background pans.
         </div>`}
         <div class="tiny faint" style="margin-top:8px">
@@ -219,6 +221,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let direction = (stage.clientWidth || 700) < 900 ? 'tb' : 'lr';
   const edgeLayer = host.querySelector('#fc-edge-layer');
   const tempPath = host.querySelector('#fc-temp');
+  let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
 
   graph.nodes = graph.nodes || [];
@@ -410,6 +413,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   // ------------------------------------------------------------------ render
   function drawEdges() {
     const byKey = Object.fromEntries(graph.nodes.map((n) => [n.key, n]));
+    edgeEnds = [];
     edgeLayer.innerHTML = graph.edges.map((edge, index) => {
       const from = byKey[edge.from];
       const to = byKey[edge.to];
@@ -443,6 +447,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         sideB = anchor.side;
       }
       const d = pathBetween(a, sideA, b, sideB);
+      edgeEnds[index] = { from: { ...a, side: sideA }, to: { ...b, side: sideB } };
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const isSel = selEdges.has(index);
       // A link to a note: dashed, no arrowhead (there is no direction), no label
@@ -467,9 +472,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       group.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         event.stopPropagation();
-        const target = { type: 'edge', index: Number(group.dataset.edge) };
-        if (event.ctrlKey || event.metaKey) toggleSelect(target);
-        else select(target);
+        const index = Number(group.dataset.edge);
+        if (event.ctrlKey || event.metaKey) { toggleSelect({ type: 'edge', index }); return; }
+        const at = toCanvas(event.clientX, event.clientY);
+        const { from, to } = edgeEnds[index];
+        const far = (p) => Math.hypot(p.x - at.x, p.y - at.y);
+        startEdgeDrag(event, index, far(from) < far(to) ? 'from' : 'to');
       });
     });
   }
@@ -589,11 +597,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const node = graph.nodes.find((n) => n.key === key);
       el.addEventListener('pointerdown', (event) => startDrag(event, node, el));
       // Only pointerdown lives on the port — the release is resolved by the window
-      // listener of `startLinking`, which finds the port under the cursor itself.
+      // listener of `startLinking` / `startEdgeDrag`, which finds the port under the
+      // cursor itself.
       el.querySelectorAll('.fc-port').forEach((port) => {
         port.addEventListener('pointerdown', (event) => {
           event.stopPropagation();
-          startLinking(event, node, port.dataset.port);
+          if (event.button !== 0) return;
+          const arriving = arrowHeadAt(node.key, port.dataset.port);
+          if (arriving === null) startLinking(event, node, port.dataset.port);
+          else startEdgeDrag(event, arriving, 'to');
         });
       });
     });
@@ -1006,6 +1018,154 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     toast(notice || `“${toNode.label}” now follows “${fromNode.label}” in “${targetChain.name}”`
           + ' — click the arrow to set its trigger.');
     if (newEdgeIndex >= 0) select({ type: 'edge', index: newEdgeIndex });
+  }
+
+  // ------------------------------------------------------------------ moving an arrow
+  /**
+   * The arrow a press on this port takes by the head instead of drawing a new one: the
+   * selected arrow ending here, or the arrow ending here when it is the only one at this
+   * port. A port that arrows leave from keeps drawing, so a step can still fan out.
+   */
+  function arrowHeadAt(key, side) {
+    const at = (end) => graph.edges.map((edge, index) => ({ edge, index }))
+      .filter(({ edge, index }) => edge[end] === key && edgeEnds[index]?.[end].side === side);
+    const heads = at('to');
+    const picked = heads.find(({ index }) => selEdges.has(index));
+    if (picked) return picked.index;
+    return heads.length === 1 && !at('from').length ? heads[0].index : null;
+  }
+
+  function markArrowTarget(key) {
+    canvas.querySelector('.fc-node.fc-drop')?.classList.remove('fc-drop');
+    const el = key && canvas.querySelector(`.fc-node[data-key="${CSS.escape(key)}"]`);
+    if (!el) return;
+    el.dataset.drop = 'move arrow here';
+    el.classList.add('fc-drop');
+  }
+
+  /**
+   * Drag one end of an arrow (`end`: 'from' | 'to') to another node, or to another side
+   * of the same one. A press without a drag just selects the arrow.
+   */
+  function startEdgeDrag(event, index, end) {
+    const edge = graph.edges[index];
+    const other = end === 'to' ? 'from' : 'to';
+    const fixed = edgeEnds[index][other];
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let moving = false;
+    stage.classList.add('moving-arrow');
+
+    const onMove = (move) => {
+      if (!moving) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < 4) return;
+        moving = true;
+        edgeLayer.querySelector(`[data-edge="${index}"]`)?.classList.add('moving');
+        if (!isLink(edge)) tempPath.setAttribute('marker-end', 'url(#fc-arrow)');
+        tempPath.style.display = 'block';
+      }
+      const point = toCanvas(move.clientX, move.clientY);
+      const target = [...graph.nodes].reverse().find((n) => {
+        if (hiddenByCollapse(n.key)) return false;
+        const p = pos(n);
+        const { w, h } = nodeSize(n);
+        return point.x >= p.x && point.x <= p.x + w && point.y >= p.y && point.y <= p.y + h;
+      });
+      // Over empty space the loose end faces the end that stays.
+      const dx = fixed.x - point.x;
+      const dy = fixed.y - point.y;
+      const side = target ? facingSide(target, point)
+        : Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
+      tempPath.setAttribute('d', end === 'to'
+        ? pathBetween(fixed, fixed.side, point, side)
+        : pathBetween(point, side, fixed, fixed.side));
+      markArrowTarget(target && target.key !== edge[other] ? target.key : null);
+    };
+    const onUp = (up) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      stage.classList.remove('moving-arrow');
+      if (!moving) { select({ type: 'edge', index }); return; }
+      tempPath.style.display = 'none';
+      tempPath.removeAttribute('marker-end');
+      markArrowTarget(null);
+      const element = document.elementFromPoint(up.clientX, up.clientY);
+      const key = element?.closest?.('.fc-node')?.dataset.key;
+      const target = up.type === 'pointerup' && graph.nodes.find((n) => n.key === key);
+      if (!target) { render(); return; }            // dropped on nothing: it stays put
+      moveArrow(index, end, target.key, element.closest('.fc-port')?.dataset.port
+        || facingSide(target, toCanvas(up.clientX, up.clientY)));
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  /** The arrow's `end` was dropped on side `side` of the node `key`. */
+  function moveArrow(index, end, key, side) {
+    const edge = graph.edges[index];
+    if (key === edge[end]) {                        // the same node, maybe another side
+      if (!plannedMode && edge[`${end}_port`] !== side) {
+        edge[`${end}_port`] = side;
+        chainChange?.();
+      }
+      render();
+      select({ type: 'edge', index });
+      return;
+    }
+    const from = end === 'from' ? key : edge.from;
+    const to = end === 'to' ? key : edge.to;
+    if (from === to) { toast('A node cannot be connected to itself', 'err'); render(); return; }
+    if (plannedMode) { movePlanArrow(index, end, from, to, side); return; }
+    if (graph.edges.some((e) => e.from === from && e.to === to)) {
+      toast('This connection already exists', 'err'); render(); return;
+    }
+    const link = isNote(from) || isNote(to);
+    graph.edges.splice(index, 1);                   // the arrow itself closes no cycle
+    const cycle = !link && reachable(to, from);
+    graph.edges.splice(index, 0, edge);
+    if (cycle) {
+      toast('This would create a cycle — to change the order, drop one card on the other', 'err');
+      render();
+      return;
+    }
+    const wasLink = isLink(edge);
+    const known = brokenNow();
+    edge.from = from;
+    edge.to = to;
+    edge[`${end}_port`] = side;
+    if (link) edge.condition = 'always';
+    else if (wasLink) edge.condition = 'on_success';
+    chainChange?.();
+    clearSelection();
+    render();
+    select({ type: 'edge', index });
+    toast(`Arrow moved: “${labelOf(from)}” → “${labelOf(to)}”`, 'ok');
+    warnBroken(known);
+  }
+
+  /**
+   * A plan is a line, so a moved arrow says "`to` follows `from`" — exactly what drawing
+   * that arrow says: the line reorders, or takes the flow in. A flow that joins the line
+   * this way waits for the outcome the moved arrow waited for.
+   */
+  function movePlanArrow(index, end, from, to, side) {
+    const arrow = chainArrow(index);
+    if (!arrow) { render(); return; }
+    const { chain, target } = arrow;
+    const outcome = target.trigger?.source_outcome || 'any';
+    const dropped = end === 'from' ? from : to;
+    const joins = chainOfNode(dropped) !== chain;
+    const edge = graph.edges[index];
+    connectPlannedNodes(from, to, end === 'from' ? side : edge.from_port,
+                        end === 'to' ? side : edge.to_port);
+    const step = joins && chain.steps.find((s) => s.node_key === dropped);
+    if (step?.trigger?.kind === 'flow_run' && step.trigger.source_outcome !== outcome) {
+      step.trigger.source_outcome = outcome;
+      rebuildChainEdges();
+      render();
+    }
   }
 
   // ------------------------------------------------------------------ selection

@@ -831,10 +831,11 @@ details.tool .tools-body {
   background-size: 20px 20px;
 }
 .fc-stage.panning { cursor: grabbing; user-select: none; }
+.fc-stage.moving-arrow, .fc-stage.moving-arrow * { cursor: grabbing; user-select: none; }
 .fc-stage.drop-target { outline: 2px dashed var(--accent); outline-offset: -6px; }
 .fc-canvas { position: relative; min-width: 100%; min-height: 100%; }
 .fc-edges { position: absolute; inset: 0; pointer-events: none; }
-.fc-edge-hit { stroke: transparent; stroke-width: 14; fill: none; pointer-events: stroke; cursor: pointer; }
+.fc-edge-hit { stroke: transparent; stroke-width: 14; fill: none; pointer-events: stroke; cursor: grab; }
 .fc-edge-line { fill: none; stroke: var(--edge); stroke-width: 1.5; transition: stroke .1s; }
 .fc-edge:hover .fc-edge-line { stroke: var(--text); }
 .fc-edge.sel .fc-edge-line { stroke: var(--accent); stroke-width: 2; }
@@ -843,6 +844,7 @@ details.tool .tools-body {
   stroke: var(--edge-halo); stroke-width: 4.5px; stroke-linejoin: round; font-family: var(--mono);
 }
 .fc-edges .fc-edge { pointer-events: all; }
+.fc-edge.moving { opacity: .2; }               /* its end is being dragged elsewhere */
 /* An edge that touches a note is an annotation, not a transition: dashed, and no
    arrowhead is drawn at all — the line has no direction because nothing runs on it. */
 .fc-edge.link .fc-edge-line {
