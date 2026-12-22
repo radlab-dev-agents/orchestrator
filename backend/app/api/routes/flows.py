@@ -99,7 +99,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         if not key:
             continue
         effort = _node_effort(node)
-        clean_nodes.append({
+        clean = {
             "key": key,
             "kind": node.get("kind", "agent"),
             "label": node.get("label") or key,
@@ -114,7 +114,14 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
             "output_schema": node.get("output_schema"),
             "timeout_s": node.get("timeout_s"),
             "position": _position(node),
-        })
+        }
+        # Per-kind fields the editor stores — without this pass-through the
+        # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
+        # items, max_parallel) and the agent capabilities on every save.
+        for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities"):
+            if node.get(extra) is not None:
+                clean[extra] = node[extra]
+        clean_nodes.append(clean)
     keys = {n["key"] for n in clean_nodes}
     # A note is a sticky note: it never runs, so an edge touching one is only a dashed
     # annotation — it carries no condition and no flow (see flows/order.py).
@@ -246,6 +253,9 @@ async def validate_flow(flow_id: str):
                     problems.append(f"node '{key}': the agent belongs to another project")
                 if not (node.get("prompt") or "").strip():
                     problems.append(f"node '{key}': empty prompt template")
+                if node.get("capabilities") is not None and not isinstance(
+                        node.get("capabilities"), dict):
+                    problems.append(f"node '{key}': capabilities must be an object")
             if node["kind"] == "script":
                 if node.get("command_id"):
                     if node["command_id"] not in commands:
