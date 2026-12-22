@@ -17,9 +17,23 @@ the agents do.
   of changes. Events stream over WebSocket. Sending while a turn runs **queues the message**
   (the queue survives a restart; a queued prompt can still be edited, a finished one can be
   run again), and the **search box** in the session list finds any transcript by full text.
+  **Select** in the list picks several chats (Shift+click picks a range) and deletes them at once.
+- **Readable answers** — Markdown with tables, lists and code blocks; in a chat the files an
+  answer names are links that open in a viewer ([more](#answers-markdown-and-file-links)).
+- **Parallel work with limits** — how many agents work at once, how many per flow run and how
+  many flow runs go side by side; the rest wait in a queue that says why
+  ([more](#parallel-work-limits-and-the-queue)).
+- **Files for a run** — add files or a folder in the Run window of a flow or a plan, next to
+  the `[[KEY]]` values its steps need ([more](#files-for-a-run)).
+- **Files that stay** — attach files from your computer to an agent or to a flow; they reach
+  the agents with *Attachments* ([more](#files-attached-to-agents-and-flows)).
 - **Tiles or list** — every collection (Flows, Agents, Commands, Groups, Machines, Runs,
   Projects, Environments) switches between card layout and one-row-per-item with the
   two-button toggle in the top bar; the choice is remembered per view.
+- **Filter by name, duplicate** — every list has a *Filter by name* box (case and accents
+  make no difference), and an agent or a flow can be duplicated in one click
+  (`Name (copy 00)`, `01`, …; an agent keeps its environment sets, a flow keeps its graph —
+  triggers and history stay with the original).
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
   (the same nodes, edges and conditions), only in status colours: running / waiting for
   approval / done / failed / skipped. Clicking a node scrolls to its entry on the timeline.
@@ -30,7 +44,8 @@ the agents do.
   a **fan-out node** runs it once per item of a list (`{{ … }}` expression, up to 10 in
   parallel) — both share the working tree of the parent run, resume after a restart and
   are cancelled together with it. *Validate* refuses a sub-flow that leads back to its
-  caller; nesting is capped at three levels.
+  caller; nesting is capped at three levels. A flow belongs to a project or is **global**:
+  listed in every project, it runs in the project you start it in.
 - **Plans** — a drawn chain of flows, executable as one unit: **▶ Run** walks the line flow
   after flow, each arrow deciding whether the next one starts, the result of the flow that
   finished handed to the next one as `inputs.upstream`, one git worktree for the whole plan
@@ -198,9 +213,16 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
 * **Inspector** (right column) — label, key, agent, prompt with one-click variable insertion
   (`{{ nodes.plan.output.plan }}`), output schema, gate message, script command, edge
   condition.
+* **Project or global** — *Global* in the editor's **Project** select makes the flow usable
+  everywhere; the palette then offers the global agents and commands. A run of a global flow
+  takes the project chosen in the Run dialog (a plan step takes the plan's project, a
+  chained trigger the upstream run's). Without any project each agent works in its own
+  working directory (it must have one), and script nodes get an empty scratch directory of
+  the run (`data/scratch/<run id>`) — cron and webhook triggers have no project to pass on.
 * **Parallelism** — nothing to switch on: nodes that do not depend on each other start at
-  the same time (the engine launches everything that is ready). The **⟂** badge shows that a
-  branch may run in parallel.
+  the same time (the engine launches everything that is ready), also when they use the same
+  agent — as far as the [limits](#parallel-work-limits-and-the-queue) allow; the rest wait in
+  the queue. The **⟂** badge shows that a branch may run in parallel.
 * **Waiting for a result** — a node with several inputs has a choice:
   **wait for every branch** (`Σ all`, the default) or **start on the first finished branch**
   (`Σ any`, e.g. a race between two attempts).
@@ -309,12 +331,47 @@ The order comes from the graph — a node always comes after everything it depen
 still lists `plan` first.
 
 **Run** — the button on a flow card and in the editor's toolbar — opens a dialog with two
-honest defaults: **Inputs** is an empty box (type `{"task": "…"}` only when your nodes use
-`{{ inputs.… }}`), and **Isolate the whole run in a git worktree** is **unchecked**, so the
-run works in the project's own directory. That is what makes chains cheap: a flow started
-*after another flow* or by a cron trigger does not create a worktree per firing. Isolation is
-still one click away — per run in this dialog, and per trigger in the **Triggers** modal
-(`isolate`, off by default; `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+honest defaults: **Inputs** is one field per `{{ inputs.… }}` name the flow reads (add
+more with *+ add variable*; empty fields are not sent, and `[…]`, `{…}`, `true` or `42`
+are passed as JSON values, anything else as text), and **Isolate the whole run in a git
+worktree** is **unchecked**, so the run works in the project's own directory. That is what
+makes chains cheap: a flow started *after another flow* or by a cron trigger does not
+create a worktree per firing. Isolation is still one click away — per run in this dialog,
+and per trigger in the **Triggers** modal (`isolate`, off by default;
+`POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+
+### Files for a run
+
+The Run window of a flow and of a plan shows the files saved with the flow (**From the
+flow**) and, when an agent of it has the *Attachments* capability, **Files for this run
+(optional)** — *Add files* and *Add a folder* (structure kept; `.git`, `node_modules`,
+`__pycache__` and `.venv` are left out; up to 500 files per run, 20 MB each). Files reach the
+agents with *Attachments*, and script steps. There are two ways to hand them over:
+
+* **Attach them to the run** — they are copied into a new folder of the working directory the
+  step runs in (`uploads/<id>/…`, or the agent's attachments folder; the folder ignores itself
+  in git) and named in the prompt with `[attachment] <path>` lines.
+* **Put one into an input** — the file and folder buttons next to an input field upload it and
+  write its path (`uploads/<id>/spec.md`) into the field, so `{{ inputs.spec }}` names it;
+  several files become a JSON list. The copy is made for the same steps as above — a step of an
+  agent without *Attachments* gets the path only.
+
+Every batch gets a new folder, so nothing in the project is overwritten. Remote machines do not
+receive run files. Files that would reach no agent are refused (400): no agent of the flow or
+the plan has *Attachments*, or every step is remote. *After another flow* starts later, so it
+takes no files. Over the API: `POST /api/run-files` (multipart `batch`, `file`, `path`), then
+pass `"files": {"batch": …, "attach": [ids], "for_fields": [ids]}` to
+`POST /api/flows/{id}/runs` or `POST /api/flow-chains/{id}/run`. Uploads that no run uses are
+deleted after 24 hours.
+
+**[[KEY]] values.** The Run window also lists, by agent and step, every `[[KEY]]` the steps
+need (sub-flows included; see [variables](#agent-capabilities-variables-attachments-review-structured-output)),
+prefilled with the values set on the steps. What you change applies to that run only
+(`"vars": {"<flow id>:<step key>": {"KEY": "value"}}` in the same requests). A run that
+misses a value does not start: **START** answers 400 and names the step and the keys; a run
+started by a plan, a schedule, a webhook or another flow is recorded as failed, with the same
+reason. A value built from step outputs (`{{ nodes.plan.output.pr }}`) can only be checked
+when its step starts — an empty one fails that step.
 
 **Run again from a node** — every executable node (agent, script, approval) has a
 *rerun from here* button, on the graph (hover the node) and in its timeline entry. That
@@ -326,6 +383,10 @@ pressing it on the last node re-runs only that node.
 works on a finished, failed, cancelled or still running run (the nodes of the rerun set are
 stopped first — their tasks and their turns — before their rows are cleared) and returns
 the plan it applied: `{"node": …, "rerun": [keys…]}`.
+
+**Retry** — a failed, cancelled or skipped step has a *Retry* button that does the same from
+that node. *Retry* on the failed step's message in the chat re-runs that very turn instead,
+in the same conversation, and the flow run reopens and carries on from it.
 
 Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
 
@@ -350,6 +411,8 @@ the trigger list:
   failed* (a cancelled run counts as failed). The easiest way in is the **Run** dialog: pick
   *"When a run of another flow finishes…"*, choose the flow and the outcome, press START — the
   inputs you typed travel with the trigger, so the run that starts later sees them.
+  The `[[KEY]]` values and files typed there do not travel with it (set them on the steps or
+  the flow; the dialog warns about a value the later run would miss).
   This is a **trigger, not a lock**: the dependent flow can still be started by hand at any
   time, and while the watched flow has nothing running, the trigger simply **waits** for its
   next finished run — the dialog says which case you are in. When a watched flow's run ends,
@@ -364,7 +427,8 @@ the project's directory; switched on, every fired run gets its own worktree (the
 shows a `worktree` chip). The run's context
 records where it came from (`trigger.source`: `cron` / `hook` / `manual` / `flow_run`). The
 **Fire** button in the modal runs a trigger immediately (authenticated like the rest of
-`/api`). Deleting the watched flow deletes the triggers that wait for it (they could never
+`/api`). A run that misses a [`[[KEY]]` value](#files-for-a-run) is still recorded, as failed:
+**Fire** and the webhook answer `"ok": false` with the reason (`error`) and the `flow_run_id`. Deleting the watched flow deletes the triggers that wait for it (they could never
 fire again); deleting the dependent flow deletes its own triggers. A **backup carries the chain
 too**: the export keeps `source_flow_id` / `source_outcome`, and an import remaps the watched
 flow to the local one (by id, then by name) — so a `flow_run` trigger never lands pointing at a
@@ -574,6 +638,13 @@ is logged and swallowed — a notification never breaks the run that triggered i
   dispatch"). If events were already flowing, the turn ends as `failed` — we do not duplicate
   work that cannot be undone. You can also retry any turn by hand:
   `POST /api/turns/{id}/retry` or the **retry** button next to the turn.
+* **Retry is a clean attempt** — the same prompt, chat and engine conversation; the previous
+  attempt's events, verdict and cost figures are cleared from the turn (the raw log file of a
+  turn run on this machine keeps both attempts).
+* **Continuing after Stop** — the engine's conversation id is stored as soon as the CLI
+  announces it, so the next message continues the same conversation. If the CLI no longer
+  has that conversation (stopped before it was saved, or cleaned up by the CLI), the turn
+  starts a new one once and says so in the transcript.
 * **Merging a worktree** — a finished turn with isolation shows **merge into repo**.
   The orchestrator first commits the agent's work on its branch, checks that the repository
   is clean and runs `git merge --no-ff`. Conflicts are not resolved automatically — you get
@@ -581,6 +652,38 @@ is logged and swallowed — a notification never breaks the run that triggered i
 * **Event retention** — `EVENT_RETENTION_DAYS` (30 by default, `0` = never delete) clears
   `run_events` older than N days and finished jobs older than 7 days. The cleanup runs once
   an hour in the background (the first one a minute after startup).
+
+## Parallel work: limits and the queue
+
+**Settings → Parallel work** holds three limits; changing them stops nothing that is running:
+
+| Limit | Meaning | Default |
+|---|---|---|
+| Agents working at once (total) | chats and flow steps together (1–100) | `MAX_CONCURRENT_TURNS` (3) until saved |
+| Agents per flow run | parallel steps of one run, its sub-flows included (0 = no limit) | no limit |
+| Flow runs at once | further runs wait as `pending`, oldest first (0 = no limit) | no limit |
+
+Work over a limit stays **queued** and starts when a place is free; a limit never fails a step.
+The chat, the run timeline and the run header say what a waiting turn or run waits for. A run
+paused at an approval still counts as running. Sub-flows never wait for the *flow runs* limit —
+their parent already holds a place. A rerun of a finished run queues like a new one (*Retry* of
+a single step's message in its chat does not).
+
+The agent's **Chats working at once** setting (`concurrency_limit`, 1 by default) limits its chats
+only: flow steps that share an agent run side by side under the limits above. A remote machine
+takes as many jobs as its worker's `--max-concurrency`; the rest wait for it.
+
+## Answers: Markdown and file links
+
+Answers are rendered as Markdown: tables, nested and numbered lists, code blocks, quotes,
+links. HTML in an answer is shown as text, and images are offered as links, never loaded.
+
+In a chat, once a turn has finished, the file and folder paths it names that **exist** become
+links. They open a viewer with line numbers (`path:42` jumps to the line), rendered or source
+Markdown, images and folder listings, with *Copy path* and *Download*. Paths are looked up in
+the turn's worktree, the working directory and the project root — also by their tail
+(`cam/PENTESTY.md` finds `docs/cam/PENTESTY.md`); when several match, you choose. Files of
+agents on a remote machine cannot be opened.
 
 ## Agent form: emoji, working directory, turn limit
 
@@ -595,6 +698,39 @@ is logged and swallowed — a notification never breaks the run that triggered i
   then add no `--max-turns` to the CLI command and the queue forces no interruption after N
   turns.
 
+## Files attached to agents and flows
+
+Files picked from your computer can stay with an agent or with a flow, and are handed over
+every time — no need to add them again for each run. An agent gets files only while it has the
+*Attachments* capability.
+
+* **On an agent** — *Attached files* in the agent form, shown with *Attachments* on (*Add
+  files* / *Add a folder*). Every chat and every flow step of the agent gets them. With
+  *Attachments* off the files stay saved but are not sent (the agent's card says *off*).
+* **On a flow** — *Files of the flow* in the flow editor, under the description. Every run gets
+  them — started by hand, by a plan, a schedule, a webhook or another flow — in the steps of
+  agents with *Attachments* and in script steps; a sub-flow also gets the files of the flows
+  that called it. The editor warns when no agent of the flow can take them.
+
+The files are copied into the working directory (a worktree included) before each turn or
+step: a flow's to `uploads/<id>/…` (or the agent's attachments folder), where they stay for
+the next steps; an agent's own to `agent-files/<id>/…`, removed again when the turn ends. Both
+folders have a `.gitignore` of their own, so the copies never appear in a diff and a merge
+cannot commit them; a copy already there is left as it is. The prompt gets one
+`[attachment] <path>` line per file (one per folder), and the transcript lists them as links.
+
+Folders keep their structure (`.git`, `node_modules`, `__pycache__` and `.venv` are left out),
+up to 500 files per agent or flow, 20 MB each. The files are stored in `data/agent-files/`; a
+duplicated agent or flow shares them. An upload that nothing names any more is deleted by the
+housekeeping once it is 7 days old. Agents on remote machines do not receive them — the
+transcript says so.
+
+Over the API: `POST /api/agent-files` (multipart `batch` — `att-` + 10 hex characters, `file`,
+optional `path` inside a folder) returns a reference; put references in an agent's `files`
+(`PATCH /api/agents/{id}/files` with `{"add": [...], "remove": [...]}` changes only those) or
+in a flow's `files`. Files on a single step — from an earlier version, or a group saved with
+them — move to the files of the flow.
+
 ## Agent capabilities: variables, attachments, review, structured output
 
 Four optional behaviours live in the **Capabilities** block of the agent form and
@@ -602,19 +738,26 @@ compose freely — an agent may bind variables *and* accept files. Each switch i
 plain key of `agents.capabilities` (absent = off), so the prompts stay visible in
 the turn and nothing is hidden in the engine layer.
 
-* **`[[KEY]]` variables** — the prompt may contain `[[PR]]`-style placeholders.
+* **`[[KEY]]` variables** — the prompts (the message or step, and the agent's own role and
+  skill prompts) may contain `[[PR]]`-style placeholders; names may use any alphabet.
   The composer shows a **vars** button with a live `vars 2/3 ✓/⚠` indicator and a
   session-scoped modal (`PATCH /api/sessions/{id}/vars`, a full replace). At queue
   time every key is substituted from the map and the *rendered* prompt is stored —
   retries and prompt edits see exactly what the engine saw. An unbound key refuses
   the turn with a 400 that lists the missing placeholders, instead of shipping the
   literal `[[PR]]` to the engine.
-* **Attachments** — with the capability on, the composer grows a paperclip: files
-  (≤ 20 MB, multipart `POST /api/sessions/{id}/uploads`) stage per session, ride
-  the turn (`attachment_ids`) and are copied into the working directory — the
-  agent's folder, created when missing — right before the engine starts (a
-  worktree included), one hint line per file. A folder that would escape the
-  working directory is refused (422 at send time, skipped at delivery).
+* **Attachments** — only an agent with this capability gets files at all: those of the
+  composer, its own [attached files](#files-attached-to-agents-and-flows) and those of a flow
+  or a run. With it on, the composer grows a paperclip (several
+  files at once) and a folder button (a whole directory, structure kept; `.git`,
+  `node_modules`, `__pycache__` and `.venv` are left out). Files (≤ 20 MB each, up to 500
+  per turn, multipart `POST /api/sessions/{id}/uploads` — plus a `path` field for a file of
+  a directory) stage per session, ride the turn (`attachment_ids`) and are copied into the
+  working directory — the agent's folder, created when missing — right before the engine
+  starts (a worktree included). The prompt gets one line per file, or one per directory.
+  Nothing is overwritten: a name already taken gets a `-1` suffix (a directory too, so it is
+  never merged into an existing one). A folder or path that would escape the working
+  directory is refused. Not available for agents on a remote machine.
 * **PR review** — `review: {base}` computes `git diff base..HEAD` **at queue
   time** against the shared directory (the worktree created for the turn checks
   out the same commit, so the numbers hold), binds `[[DIFF]]` / `[[BASE]]` /
@@ -634,14 +777,16 @@ Both new columns (`agents.capabilities`, `sessions.vars`) are added by the
 startup migration — run `./migrate.sh` once if you migrate by hand. Configuration
 backup (`Settings → Backup`) carries `capabilities` with the agents.
 
-**In a flow**, an agent node of a capable agent shows the same fields in its
-inspector as *per-run overrides*: `[[KEY]]` values (a JSON object — values may
-contain `{{ inputs.x }}`, so each run binds them from its payload), the
-attachments folder and the review base ref. Empty keeps the agent's value; the
-node's *Structured output* falls back to the agent's schema when the field is
-empty. The run prepares its prompt with the same code as the chat — diff,
-binding, `{{ }}` render, sections appended last — and an unbound `[[KEY]]`
-fails the node instead of shipping the literal token.
+**In a flow**, an agent node of a capable agent shows the same fields in its inspector as
+*per-run overrides*: `[[KEY]]` values, right under *Prompt* (one field per placeholder of the
+step's and the agent's prompts, appearing as you type; more can be added — values may contain
+`{{ inputs.x }}`, so each run binds them from its payload; the [Run window](#files-for-a-run)
+can set them for one run), and further down the attachments folder and the review base ref.
+Empty keeps the agent's value; the node's
+*Structured output* falls back to the agent's schema when the field is empty. The run
+prepares its prompt with the same code as the chat — diff, binding, `{{ }}` render,
+sections appended last — and an unbound `[[KEY]]` fails the node instead of shipping the
+literal token.
 
 ## The agent's "thinking" visible live
 
@@ -652,6 +797,9 @@ too) sends `reasoning` events. The chat shows them as a **🧠 block above the a
   so you can see the agent is not stuck;
 * after the turn the last block stays open and the earlier ones can be expanded with a click;
 * the blocks are independent of the answer text and the tool calls, so nothing gets mixed up.
+
+Codex leaves raw reasoning out of its `--json` stream, so it is read from the thread's
+rollout file (`$CODEX_HOME/sessions/…`) and placed before the output it preceded.
 
 In `tools/demo_engine.py` the "thinking" is simulated, so you can see the effect without a
 CLI.
@@ -744,7 +892,9 @@ the agents but does not delete the turn history (the key names stay in the audit
 Tab **Backup**. Export writes one JSON document with the definitions — every section is a
 checkbox with its count; Import reads a file back, previews what it carries and merges it in.
 
-What travels: **projects, machines, environment sets, agents, commands, flows, triggers**.
+What travels: **projects, machines, environment sets, agents, commands, flows, triggers** —
+with the files attached to the exported agents, flows and groups (inside the document,
+base64), so it grows with them.
 The history — chats, turns, runs, events — stays in the database (this is a configuration
 backup, not a database dump).
 
@@ -792,6 +942,9 @@ POST /api/transfer/import   {"document": …, "only": [...], "on_match": "update
 - Every chat turn happens in an isolated worktree (a flow run only when you tick the box);
   you see the diff before the merge. A directory outside the configured paths is never run.
 - All decisions (creating an agent, starting a flow, approving a gate) land in `audit_log`.
+- **File links read your files.** `GET /api/turns/{id}/files` serves any file under the turn's
+  worktree, working directory and project root — secrets such as `.env` included (symlinks
+  that lead outside are refused). Whoever can call the API can read them: set `APP_TOKEN`.
 
 ## Switching to PostgreSQL
 
@@ -861,25 +1014,35 @@ The rest of the application — the queue, the UI, the flows, the worktrees — 
 GET  /api/system, /api/system/engines          environment and engine state
 GET  /api/fs/browse?path=&show_hidden=         directory browser (working directory picker)
 CRUD /api/projects, /api/agents, /api/flows
+GET  /api/flows?project_id=<id>|global         a project's flows + global ones | global only
+POST /api/agents/{id}/duplicate, /api/flows/{id}/duplicate   a copy "Name (copy 00)"
 POST /api/agents/{id}/smoke                    "does the CLI answer" test
 GET  /api/sessions?origin=chat|flow|all        the chat list
+POST /api/sessions/bulk-delete                 {"ids": […]} — stops their turns, then deletes
 POST /api/sessions/{id}/turns                  a new turn (409 while the previous one runs)
 GET  /api/turns/{id}/events?since=N            turn events (replay)
 POST /api/turns/{id}/cancel                    SIGINT → SIGKILL after 8 s
-POST /api/turns/{id}/retry                     retry a turn (e.g. after a dropped link)
+POST /api/turns/{id}/retry                     a clean new attempt (reopens a failed flow step)
 POST /api/turns/{id}/merge                     merge the worktree into the repo (git merge --no-ff)
 POST /api/turns/{id}/approvals                 a request to approve a tool call
 GET  /api/approvals?turn_id=&status=           the request list; /{id} and /{id}/wait (long poll)
 POST /api/approvals/{id}/decide                allow|deny + note + remember
 GET  /api/turns/{id}/diff|log                  the diff and the raw process log
+POST /api/turns/{id}/files/resolve             {"paths": […]} — which named files exist
+GET  /api/turns/{id}/files?path=, …/files/raw  one file or folder of the turn | download
+POST /api/run-files, DELETE /api/run-files/{batch}   files for a flow or plan run
+POST /api/agent-files                          store a file to attach to an agent or a flow
+PATCH /api/agents/{id}/files                   {"add": [ref], "remove": [ref]}
+PATCH /api/system/limits                       {"max_agents", "max_agents_per_flow", "max_flows"}
 POST /api/flows/{id}/validate|runs             graph validation and start
+POST /api/{flows,flow-chains}/{id}/run-form    what the Run window asks for: [[KEY]] values, files
 GET|POST /api/env-sets                         the env library (values always masked)
 POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
 CRUD /api/commands                             the predefined-command library (machine per command)
 GET|POST /api/node-groups, PATCH|DELETE /{id}  the group library (reusable pieces of a flow)
 GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret shown once)
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
-POST /api/node-runs/{id}/approve|retry         gates and node retry
+POST /api/node-runs/{id}/approve|retry         gates; retry = run again from that node
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
@@ -922,7 +1085,8 @@ regressions.
 | The agent finishes a turn immediately with an error | the CLI is not logged in (`claude login` / `codex login`) or a permission was rejected — check the "log" next to the turn |
 | Codex cannot download packages | the "Edit + network" preset (`sandbox_workspace_write.network_access=true`) |
 | No worktree isolation | the directory is not a git repository — `git init`, or disable isolation for the agent |
-| `database is locked` | SQLite with many parallel turns; lower `MAX_CONCURRENT_TURNS` or move to PostgreSQL |
+| `database is locked` | SQLite with many parallel turns; lower the total in **Settings → Parallel work** or move to PostgreSQL |
+| A step or turn stays `queued` | a limit is reached or a machine is busy — the run or chat says which |
 | A turn "hangs" after a restart | the dispatcher resumes it automatically (45 s heartbeat); if not, cancel it and send it again |
 
 ## Known gaps (next steps)

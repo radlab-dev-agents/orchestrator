@@ -1,6 +1,7 @@
 import { api, openSocket } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
-         money, confirmAction, viewMode, viewToggle, wireViewToggle } from '../ui.js';
+         money, confirmAction, viewMode, viewToggle, wireViewToggle, filterBox,
+         wireFilter } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 
@@ -27,6 +28,13 @@ export async function runsView(args, ctx) {
   });
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
+  // Where a run worked: its own project (a global flow has none), else the flow's.
+  const runChip = (run, cls = '', style = '') => {
+    const id = run.project_id || flowsById[run.flow_id]?.project_id;
+    return id
+      ? `<span class="chip proj ${cls}" style="${style}">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(id))}</span></span>`
+      : `<span class="chip glob ${cls}" style="${style}">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
+  };
   const scopeChip = projectId
     ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
     : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">all projects</span></span>`;
@@ -35,9 +43,9 @@ export async function runsView(args, ctx) {
     <table class="table">
       <thead><tr><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
-        <tr data-run="${run.id}" style="cursor:pointer">
+        <tr data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
           <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
-            ${projectId ? '' : `<span class="chip proj" style="margin-left:6px">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flowsById[run.flow_id]?.project_id))}</span></span>`}
+            ${projectId ? '' : runChip(run, '', 'margin-left:6px')}
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}</td>
@@ -52,9 +60,9 @@ export async function runsView(args, ctx) {
   // Tiles: the same runs as cards — data-run opens, data-del deletes, exactly
   // like the rows above (the delete handler stops the propagation itself).
   const gridHtml = `<div class="grid">${runs.map((run) => `
-    <div class="card" data-run="${run.id}" style="cursor:pointer">
+    <div class="card" data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
       <div class="row"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
-        ${projectId ? '' : `<span class="chip proj right">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flowsById[run.flow_id]?.project_id))}</span></span>`}
+        ${projectId ? '' : runChip(run, 'right')}
         ${run.context?.plan_run_id
           ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
           : ''}</div>
@@ -74,11 +82,10 @@ export async function runsView(args, ctx) {
   ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
     ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
     (runs.length
-      ? (mode === 'list' ? listTable : gridHtml)
-      : emptyState('No runs yet', projectId
-        ? 'Run a flow from the editor to see the history node by node.'
-        : 'Runs live inside projects — pick a project first.'));
+      ? filterBox('runs', 'Filter by flow name…') + (mode === 'list' ? listTable : gridHtml)
+      : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
 
+  wireFilter(ctx.view, 'runs');
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
     row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);
   });
@@ -211,7 +218,9 @@ async function detail(runId, ctx) {
   async function load() {
     const data = await api.get(`/api/flow-runs/${runId}`);
     if (ctx.stale) return;            // the view changed in the meantime — leave the DOM alone
-    const { flow_run: run, node_runs: nodes, flow } = data;
+    const { flow_run: run, flow } = data;
+    // A node whose turn still waits for a free slot is "queued", not "running".
+    const nodes = data.node_runs.map((n) => (n.queued ? { ...n, status: 'queued' } : n));
     const graph = flow?.graph || {};
     const stepOf = data.steps || {};          // node key -> step number, from the server
     const orderIndex = Object.fromEntries((data.execution_order || [])
@@ -242,7 +251,8 @@ async function detail(runId, ctx) {
         <div class="row wrap">
           ${statusBadge(run.status)}${approvalChip(pending.length)}
           <span class="chip">start ${fmtTime(run.started_at)}</span>
-          <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
+          <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
+            : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
           ${ctxInfo.trigger ? `<span class="chip" title="This run was not started by hand">${
             ctxInfo.trigger.kind === 'flow_run'
@@ -265,6 +275,7 @@ async function detail(runId, ctx) {
           </div>
         </div>
         ${run.error ? `<div class="notice err" style="margin-top:10px">${esc(run.error)}</div>` : ''}
+        ${data.waiting_for ? `<div class="notice warn" style="margin-top:10px">${esc(data.waiting_for)}</div>` : ''}
         ${Object.keys(run.inputs || {}).length ? `<details class="tool" style="margin-top:10px">
             <summary>flow inputs</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
         ${ctxInfo.worktree_error ? `<div class="notice warn" style="margin-top:10px">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
@@ -280,7 +291,8 @@ async function detail(runId, ctx) {
               waiting: icon('approval', 12), failed: icon('x', 12),
               pending: icon('clock', 12), skipped: icon('skip', 12),
             })
-              .filter(([key]) => nodes.some((node) => node.status === key))
+              .filter(([key]) => nodes.some((node) => node.status === key
+                || (key === 'pending' && node.status === 'queued')))
               .map(([key, ico]) => `<span class="tiny faint row" style="gap:4px">${ico} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
               .join('')}
           </div>
@@ -322,9 +334,11 @@ async function detail(runId, ctx) {
               </div>
               <div class="meta">
                 ${agent ? `${esc(agent.name)} · ${esc(agent.engine)}` : esc(node.kind)}
-                ${node.started_at ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
+                ${node.started_at && node.status !== 'queued'
+                  ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
                 ${node.session_id ? ` · session <span class="mono">${esc(node.session_id.slice(0, 8))}</span>` : ''}
               </div>
+              ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
               ${preview ? `<div class="tl-preview" hidden>${preview}</div>` : ''}
               ${definition.message && node.kind === 'approval' ? `<div class="notice warn" style="margin-top:8px">${esc(definition.message)}</div>` : ''}
               ${structured ? `<details class="tool" style="margin-top:8px"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
@@ -340,6 +354,7 @@ async function detail(runId, ctx) {
       nodeRuns: nodes,
       agents: agentCache,
       steps: stepOf,
+      over: ['succeeded', 'failed', 'cancelled'].includes(run.status),
       onPick: (key) => {
         const row = ctx.view.querySelector(`.tl-item[data-tl="${key}"]`);
         if (!row) return;
@@ -468,8 +483,13 @@ async function detail(runId, ctx) {
     });
     ctx.view.querySelectorAll('[data-retry]').forEach((btn) => {
       btn.onclick = async () => {
-        await api.post(`/api/node-runs/${btn.dataset.retry}/retry`);
-        toast('The node went back to the queue');
+        btn.disabled = true;
+        try {
+          await api.post(`/api/node-runs/${btn.dataset.retry}/retry`);
+          toast('The node went back to the queue');
+        } catch (err) {
+          toast(err.message || 'Retry failed', 'err');
+        }
         setTimeout(load, 400);
       };
     });

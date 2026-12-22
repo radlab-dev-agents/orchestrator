@@ -21,6 +21,7 @@ import socket
 import tempfile
 import time
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,22 +30,48 @@ import sqlalchemy as sa
 
 from .config import settings
 from .db import session_scope
-from .engines.base import NormalizedEvent, ParserState, TurnRequest, compose_prompt, shell_preview
-from .engines.codex import tail_rollout_reasoning
+from .engines.base import (
+    NormalizedEvent,
+    ParserState,
+    TurnRequest,
+    compose_prompt,
+    lost_session,
+    shell_preview,
+)
+from .engines.codex import RolloutTail, tail_rollout_reasoning
 from .engines.registry import engine_version, get_engine
 from .lines import iter_lines
-from .models import Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent, Turn, utcnow
+from .models import (
+    Agent,
+    AuditLog,
+    ChatSession,
+    FlowRun,
+    Job,
+    NodeRun,
+    Project,
+    RunEvent,
+    Turn,
+    utcnow,
+)
 from .realtime import bus
 from .sanitize import clean, clean_text
-from .services import worktrees
+from .services import agent_files, run_files, worktrees
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
-from .services.capabilities import deliver_attachments
+from .services.capabilities import attachment_hints, deliver_attachments
 from .services.envs import resolve_agent_env
+from .services.limits import Limits, get_limits
 
 log = logging.getLogger("orchestrator.runner")
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timeout"}
+
+LOST_SESSION_NOTE = ("The CLI no longer has this conversation — a new one was started. "
+                     "The agent does not see the earlier messages of this chat.")
+
+
+class _SpawnError(Exception):
+    """The CLI could not be started: (message for the turn, short reason)."""
 
 
 class EventSink:
@@ -172,11 +199,15 @@ def _max_turns(value) -> int:
 class Runner:
     def __init__(self) -> None:
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}"
-        self._sem: asyncio.Semaphore | None = None
         self._active_sessions: dict[str, str] = {}       # session_id -> turn_id
-        self._active_agents: dict[str, int] = defaultdict(int)
+        self._active_agents: dict[str, int] = defaultdict(int)   # chat turns per agent
+        # claimed turns of flow nodes: turn_id -> (root flow run, the node's flow run)
+        self._flow_turns: dict[str, tuple[str, str]] = {}
+        self._machine_turns: dict[str, str] = {}         # turn_id -> runner_id, sent or not yet
+        self._roots: dict[str, tuple[str, str]] = {}     # node_run_id -> (root, own flow run)
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._remotes: dict[str, str] = {}               # turn_id -> runner_id (remote machine)
+        self._agent_copies: dict[str, list[Path]] = {}   # turn_id -> agent files copied for it
         self._cancel: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
@@ -184,14 +215,14 @@ class Runner:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
-        self._sem = asyncio.Semaphore(max(1, settings.max_concurrent_turns))
         await self._recover()
         self._loops = [
             asyncio.create_task(self._dispatch_loop(), name="dispatch-loop"),
             asyncio.create_task(self._heartbeat_loop(), name="heartbeat-loop"),
         ]
-        log.info("runner started (worker=%s, limit=%s)",
-                 self.worker_id, settings.max_concurrent_turns)
+        async with session_scope() as s:
+            limits = await get_limits(s)
+        log.info("runner started (worker=%s, limit=%s)", self.worker_id, limits.max_agents)
 
     async def stop(self) -> None:
         self._stopping = True
@@ -258,6 +289,18 @@ class Runner:
                                              "status": "cancelled"})
         return False
 
+    def is_busy(self, turn_id: str) -> bool:
+        """Is this process still working on the turn (its wind-down included)?"""
+        return turn_id in self._active_sessions.values()
+
+    def clear_cancel(self, turn_id: str) -> None:
+        """Forget an earlier "Stop" before the turn is queued again.
+
+        A turn stopped while it was still queued never ran, so nothing else would
+        remove the flag — and the retried CLI got SIGINT the moment it started.
+        """
+        self._cancel.discard(turn_id)
+
     async def _stop_work(self, turn_id: str) -> None:
         """Stop the *actual* work of a turn, not just its bookkeeping.
 
@@ -318,39 +361,43 @@ class Runner:
                 log.exception("heartbeat")
 
     async def _dispatch_loop(self) -> None:
-        assert self._sem is not None
         while not self._stopping:
-            try:
-                await self._sem.acquire()
-            except asyncio.CancelledError:
-                raise
             try:
                 claimed = await self._claim_next()
             except Exception:
                 log.exception("claim")
                 claimed = None
             if claimed is None:
-                self._sem.release()
                 await asyncio.sleep(0.35)
                 continue
             job_id, turn_id, session_id, agent_id = claimed
-            self._active_sessions[session_id] = turn_id
-            self._active_agents[agent_id] += 1
             task = asyncio.create_task(
                 self._run_job(job_id, turn_id, session_id, agent_id))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
     async def _claim_next(self) -> tuple[str, str, str, str] | None:
+        """Takes the first queued job the concurrency limits let run now.
+
+        A blocked job stays `queued` and is looked at again on the next pass, so it
+        never holds up the ones behind it.
+        """
         now = datetime.now(UTC)
+        claim = None
         async with session_scope() as s:
-            candidates = (await s.execute(
-                sa.select(Job).where(Job.state == "queued")
-                .order_by(Job.priority.asc(), Job.created_at.asc()).limit(25))).scalars().all()
-            for job in candidates:
+            limits = await get_limits(s)
+            if len(self._active_sessions) >= limits.max_agents:
+                return None
+            rows = (await s.execute(
+                sa.select(Job, Turn, ChatSession, Agent)
+                .outerjoin(Turn, Turn.id == Job.ref_id)
+                .outerjoin(ChatSession, ChatSession.id == Turn.session_id)
+                .outerjoin(Agent, Agent.id == ChatSession.agent_id)
+                .where(Job.state == "queued")
+                .order_by(Job.priority.asc(), Job.created_at.asc()))).all()
+            for job, turn, session, agent in rows:
                 if job.run_after and _naive(job.run_after) > now:
                     continue
-                turn = await s.get(Turn, job.ref_id)
                 if turn is None:
                     job.state = "failed"
                     job.error = "the turn does not exist"
@@ -358,20 +405,12 @@ class Runner:
                 if turn.status in TERMINAL:
                     job.state = "done"
                     continue
-                session = await s.get(ChatSession, turn.session_id)
                 if session is None:
                     job.state = "failed"
                     job.error = "the session does not exist"
                     continue
-                # session busy -> defer, never block the queue
-                if session.id in self._active_sessions:
-                    job.run_after = now + timedelta(seconds=2)
-                    continue
-                agent_id = session.agent_id
-                agent = await s.get(Agent, agent_id)
-                limit = max(1, (agent.concurrency_limit if agent else 1))
-                if self._active_agents[agent_id] >= limit:
-                    job.run_after = now + timedelta(seconds=2)
+                flow = await self._flow_of(s, turn)
+                if self._blocker(limits, session.id, agent, flow):
                     continue
                 # atomic job claim (works on SQLite and PostgreSQL)
                 result = await s.execute(
@@ -382,14 +421,92 @@ class Runner:
                             version=Job.version + 1))
                 if result.rowcount != 1:
                     continue
-                await s.flush()
-                return job.id, turn.id, session.id, agent_id
-        return None
+                claim = (job.id, turn.id, session.id, session.agent_id, flow,
+                         agent.runner_id if agent else None)
+                break
+        if claim is None:
+            return None
+        job_id, turn_id, session_id, agent_id, flow, runner_id = claim
+        self._active_sessions[session_id] = turn_id
+        if flow:
+            self._flow_turns[turn_id] = flow
+        else:
+            self._active_agents[agent_id] += 1
+        if runner_id:
+            self._machine_turns[turn_id] = runner_id
+        return job_id, turn_id, session_id, agent_id
+
+    async def _flow_of(self, db, turn: Turn) -> tuple[str, str] | None:
+        """(root flow run, the node's flow run) of a flow node's turn; None for a chat."""
+        if not turn.node_run_id:
+            return None
+        known = self._roots.get(turn.node_run_id)
+        if known:
+            return known
+        node = await db.get(NodeRun, turn.node_run_id)
+        run = await db.get(FlowRun, node.flow_run_id) if node else None
+        if run is None:
+            return None
+        own, seen = run.id, {run.id}
+        while run.parent_run_id and run.parent_run_id not in seen:
+            parent = await db.get(FlowRun, run.parent_run_id)
+            if parent is None:
+                break
+            run = parent
+            seen.add(run.id)
+        if len(self._roots) > 5000:
+            self._roots.clear()
+        self._roots[turn.node_run_id] = (run.id, own)
+        return run.id, own
+
+    def _blocker(self, limits: Limits, session_id: str, agent: Agent | None,
+                 flow: tuple[str, str] | None) -> str:
+        """Why a queued turn cannot start right now ("" = it can).
+
+        The agent's own limit is for its chats only: in a flow run the flow limits
+        decide, so nodes that share an agent run side by side like any others.
+        """
+        if len(self._active_sessions) >= limits.max_agents:
+            slots = ("the only agent slot is" if limits.max_agents == 1
+                     else f"all {limits.max_agents} agent slots are")
+            return f"{slots} in use (total limit)"
+        if session_id in self._active_sessions:
+            return "the previous turn of this chat is still running"
+        if flow:
+            busy = sum(root == flow[0] for root, _ in self._flow_turns.values())
+            if limits.max_agents_per_flow and busy >= limits.max_agents_per_flow:
+                who = "1 agent of this flow run is" if busy == 1 else \
+                    f"{busy} agents of this flow run are"
+                return (f"{who} already working "
+                        f"(limit per flow: {limits.max_agents_per_flow})")
+        elif agent and self._active_agents.get(agent.id, 0) >= max(1, agent.concurrency_limit):
+            return "this agent is working in another chat"
+        if agent and agent.runner_id:
+            from .runners.hub import hub
+            conn = hub.get(agent.runner_id)        # offline: claim it, the turn says why
+            if conn is not None:
+                used = len(set(conn.inflight) | {
+                    turn for turn, machine in self._machine_turns.items()
+                    if machine == agent.runner_id})
+                if used >= conn.max_concurrency:
+                    return (f"machine {conn.name} is busy ({used}/{conn.max_concurrency}, "
+                            "its worker's --max-concurrency)")
+        return ""
+
+    async def waiting_reason(self, db, turn: Turn) -> str:
+        """Why a queued turn has not started yet ("" = it is about to)."""
+        if turn.status != "queued" or turn.id in self._active_sessions.values():
+            return ""
+        session = await db.get(ChatSession, turn.session_id)
+        if session is None:
+            return ""
+        agent = await db.get(Agent, session.agent_id)
+        return self._blocker(await get_limits(db), session.id, agent,
+                             await self._flow_of(db, turn))
 
     # ------------------------------------------------------------------ execution
     async def _run_job(self, job_id: str, turn_id: str,
                        session_id: str, agent_id: str) -> None:
-        assert self._sem is not None
         status, error = "failed", ""
         try:
             status, error = await self._execute_turn(turn_id)
@@ -421,11 +538,15 @@ class Runner:
                 await self._stop_work(turn_id)
         finally:
             self._active_sessions.pop(session_id, None)
-            self._active_agents[agent_id] = max(0, self._active_agents[agent_id] - 1)
+            if self._flow_turns.pop(turn_id, None) is None:
+                self._active_agents[agent_id] = max(0, self._active_agents[agent_id] - 1)
+            self._machine_turns.pop(turn_id, None)
             self._cancel.discard(turn_id)
             self._procs.pop(turn_id, None)
             self._remotes.pop(turn_id, None)
-            self._sem.release()
+            if copies := self._agent_copies.pop(turn_id, None):
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(agent_files.release, copies)
             with contextlib.suppress(Exception):
                 async with session_scope() as s:
                     job = await s.get(Job, job_id)
@@ -476,6 +597,14 @@ class Runner:
             user_prompt = turn.prompt
             seq = turn.seq
             turn_schema = turn.output_schema
+            # The agent's own prompts as this turn was queued: [[KEY]] bound.
+            agent_snapshot.update(turn.role_prompts or {})
+
+        flow = self._flow_turns.get(turn_id)
+        if flow:                       # the run view shows the node as queued until now
+            with contextlib.suppress(Exception):
+                await bus.publish(f"flow:{flow[1]}",
+                                  {"kind": "node.turn_started", "turn_id": turn_id})
 
         # A flow node may pin its own effort on the turn ("" = the CLI default, a
         # level pins it) — it wins over the agent's; NULL follows the agent.
@@ -498,6 +627,22 @@ class Runner:
         # Attachments land in the workspace now that it exists (a worktree
         # included) — one hint line per file, appended to what the engine sees.
         user_prompt = await deliver_attachments(turn_id, cwd, user_prompt)
+        async with session_scope() as db:
+            row = await db.get(Turn, turn_id)
+            row.working_dir = cwd              # file links of the answer point here
+            agent_row = await db.get(Agent, agent_snapshot["id"])
+            step_files = await run_files.turn_items(db, row, agent_row)
+            refs = agent_files.agent_refs(agent_row)
+        # The files of the flow and of the run (already named in the prompt) …
+        flow_names, missing = await asyncio.to_thread(run_files.copy_in, step_files, cwd)
+        if missing:
+            user_prompt = user_prompt.rstrip() + "\n\n" + "\n".join(missing)
+        # … and the agent's own, which last as long as the turn (`_run_job` removes them).
+        attached, undelivered, copies = await asyncio.to_thread(agent_files.deliver, refs, cwd)
+        self._agent_copies[turn_id] = copies
+        attached = attachment_hints(attached)
+        if attached or undelivered:
+            user_prompt = user_prompt.rstrip() + "\n\n" + "\n".join(attached + undelivered)
 
         version = await engine_version(engine.name)
         schema = None
@@ -539,14 +684,14 @@ class Runner:
             extra_env=env_resolution.values,
         )
         argv = engine.build_command(request)
-        env = engine.build_env(request)
 
         log_path = settings.logs_dir / f"{turn_id}.jsonl"
-        state = ParserState()
         sink = EventSink(turn_id)
         warnings: list[str] = []
-        rollout_task: asyncio.Task | None = None
-        rollout_stop = asyncio.Event()
+        # A leftover of an earlier attempt must not pass for this run's answer.
+        if opts.get("last_message_path"):
+            with contextlib.suppress(OSError):
+                Path(opts["last_message_path"]).unlink(missing_ok=True)
 
         if agent_snapshot["permission_preset"] == "autonomous" and not settings.allow_yolo:
             warnings.append("Preset 'autonomous' blocked (ALLOW_YOLO=0) — limited permissions used instead.")
@@ -557,92 +702,50 @@ class Runner:
             "cwd": cwd, "engine": engine.name, "seq": seq,
             "env_keys": env_resolution.keys})
 
+        if attached or flow_names:     # shown in the transcript of the turn
+            names = [line.removeprefix("[attachment] ")
+                     for line in attached + attachment_hints([(n, "") for n in flow_names])]
+            await sink.add(NormalizedEvent(
+                "info", {"message": "Attached files: " + ", ".join(names),
+                         "attached": names}, "internal"))
+        for note in undelivered:
+            await sink.add(NormalizedEvent(
+                "info", {"message": note.strip("[]"), "level": "warning"}, "internal"))
+
         started = time.monotonic()
         timeout = agent_snapshot["turn_timeout_s"] or settings.default_turn_timeout_s
-        stderr_tail: list[str] = []
         exit_code: int | None = None
         timed_out = False
-        cancelled = False
 
         with open(log_path, "a", encoding="utf-8") as log_file:
-            log_file.write(json.dumps({"ts": utcnow().isoformat(), "cmd": argv}) + "\n")
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *argv, cwd=cwd, env=env,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    start_new_session=True)          # own process group = a clean ^C
-            except FileNotFoundError:
-                await self._finalize(turn_id, "failed",
-                                     f"Executable not found: {argv[0]}. "
-                                     f"Install the CLI or set the path in the agent options.")
-                return "failed", "executable not found"
-            except PermissionError as exc:
-                await self._finalize(turn_id, "failed", f"No permission to run: {exc}")
-                return "failed", str(exc)
+            while True:
+                state = ParserState()
+                stderr_tail: list[str] = []
+                argv = engine.build_command(request)
+                env = engine.build_env(request)
+                log_file.write(json.dumps({"ts": utcnow().isoformat(), "cmd": argv}) + "\n")
+                try:
+                    exit_code, timed_out = await self._run_cli(
+                        turn_id, session_snapshot["id"], engine, request, argv, env,
+                        timeout, sink, state, stderr_tail, log_file)
+                except _SpawnError as exc:
+                    message, reason = exc.args
+                    await self._finalize(turn_id, "failed", message)
+                    return "failed", reason
 
-            self._procs[turn_id] = proc
-            # request_cancel() can arrive after the turn is marked running but before
-            # create_subprocess_exec() returns and registers the process. In that race
-            # it records the cancellation without being able to signal a PID. Recheck
-            # immediately after registration so the newly-started CLI is stopped too.
-            if turn_id in self._cancel:
-                self._interrupt_process(proc)
-            async with session_scope() as s:
-                job = (await s.execute(sa.select(Job).where(
-                    Job.ref_id == turn_id, Job.state == "running"))).scalars().first()
-                if job:
-                    job.pid = proc.pid
-            await bus.publish("global", {"kind": "process.started", "turn_id": turn_id,
-                                         "pid": proc.pid})
+                # A stop that was too early (or a CLI that cleaned up old transcripts)
+                # leaves us with an id nothing can resume — every later turn of the
+                # chat would fail the same way. Nothing ran, so start afresh.
+                if not (exit_code not in (0, None) and not timed_out and not state.text
+                        and turn_id not in self._cancel
+                        and lost_session(request.session_ref, [state.error, *stderr_tail])):
+                    break
+                await self._forget_engine_session(session_snapshot["id"], request.session_ref)
+                await sink.add(NormalizedEvent(
+                    "info", {"message": LOST_SESSION_NOTE, "level": "warning"}, "internal"))
+                request = replace(request, session_ref=None)
 
-            async def read_stderr() -> None:
-                assert proc.stderr is not None
-                async for line in iter_lines(proc.stderr):
-                    text = line.decode("utf-8", "replace")
-                    if text.strip():
-                        stderr_tail.append(text[:500])
-                        del stderr_tail[:-40]
-                        log_file.write(json.dumps({"stderr": text[:2000]}) + "\n")
-
-            async def read_stdout() -> None:
-                nonlocal rollout_task
-                assert proc.stdout is not None
-                async for line in iter_lines(proc.stdout):
-                    text = line.decode("utf-8", "replace")
-                    if not text.strip():
-                        continue
-                    log_file.write(text[:20000] + "\n")
-                    for event in engine.parse_line(text, state):
-                        await sink.add(event)
-                    if engine.name == "codex" and state.session_id and rollout_task is None:
-                        rollout_task = asyncio.create_task(tail_rollout_reasoning(
-                            state.session_id, sink.add, rollout_stop, state.warnings))
-
-            readers = asyncio.gather(read_stdout(), read_stderr())
-            try:
-                await asyncio.wait_for(readers, timeout=timeout)
-                exit_code = await proc.wait()
-            except TimeoutError:
-                timed_out = True
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGTERM)
-                await asyncio.sleep(3)
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                # `await` on a cancelled future raises CancelledError — a BaseException,
-                # so the old `suppress(Exception)` never caught it. The turn then left
-                # this function as "cancelled / interrupted (application shutdown)"
-                # instead of the "timeout" it actually was.
-                await _drain(readers)
-            finally:
-                if turn_id in self._cancel:
-                    cancelled = True
-                rollout_stop.set()
-                if rollout_task is not None:
-                    await _drain(rollout_task, cancel=False)
-                await sink.flush()
+        cancelled = turn_id in self._cancel
 
         duration = time.monotonic() - started
         if warnings:
@@ -693,6 +796,123 @@ class Runner:
             worktree_path=worktree_path, engine_version=version)
         log.info("turn %s -> %s (%.1fs, exit=%s)", turn_id, status, duration, exit_code)
         return status, error
+
+    async def _run_cli(self, turn_id: str, session_id: str, engine, request: TurnRequest,
+                       argv: list[str], env: dict[str, str], timeout: float,
+                       sink: EventSink, state: ParserState, stderr_tail: list[str],
+                       log_file) -> tuple[int | None, bool]:
+        """One run of the engine CLI: (exit code, timed out). Output goes to `sink`."""
+        rollout_task: asyncio.Task | None = None
+        rollout_stop = asyncio.Event()
+        # Built before the spawn: what a resumed thread's rollout holds now is history.
+        tail = RolloutTail(request.session_ref, new_thread=not request.session_ref,
+                           home=env.get("CODEX_HOME")) if engine.name == "codex" else None
+        exit_code: int | None = None
+        timed_out = False
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, cwd=request.cwd, env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True)          # own process group = a clean ^C
+        except FileNotFoundError:
+            raise _SpawnError(f"Executable not found: {argv[0]}. "
+                              f"Install the CLI or set the path in the agent options.",
+                              "executable not found") from None
+        except PermissionError as exc:
+            raise _SpawnError(f"No permission to run: {exc}", str(exc)) from None
+
+        self._procs[turn_id] = proc
+        # request_cancel() can arrive after the turn is marked running but before
+        # create_subprocess_exec() returns and registers the process. In that race
+        # it records the cancellation without being able to signal a PID. Recheck
+        # immediately after registration so the newly-started CLI is stopped too.
+        if turn_id in self._cancel:
+            self._interrupt_process(proc)
+        async with session_scope() as s:
+            job = (await s.execute(sa.select(Job).where(
+                Job.ref_id == turn_id, Job.state == "running"))).scalars().first()
+            if job:
+                job.pid = proc.pid
+        await bus.publish("global", {"kind": "process.started", "turn_id": turn_id,
+                                     "pid": proc.pid})
+
+        async def read_stderr() -> None:
+            assert proc.stderr is not None
+            async for line in iter_lines(proc.stderr):
+                text = line.decode("utf-8", "replace")
+                if text.strip():
+                    stderr_tail.append(text[:500])
+                    del stderr_tail[:-40]
+                    log_file.write(json.dumps({"stderr": text[:2000]}) + "\n")
+
+        async def read_stdout() -> None:
+            nonlocal rollout_task
+            remembered = False
+            assert proc.stdout is not None
+            async for line in iter_lines(proc.stdout):
+                text = line.decode("utf-8", "replace")
+                if not text.strip():
+                    continue
+                log_file.write(text[:20000] + "\n")
+                events = engine.parse_line(text, state)
+                if state.session_id and not remembered:
+                    remembered = True
+                    await self._remember_engine_session(session_id, state.session_id)
+                if tail is None:
+                    for event in events:
+                        await sink.add(event)
+                    continue
+                tail.attach(state.session_id)
+                await tail.forward(events, sink.add)
+                if state.session_id and rollout_task is None:
+                    rollout_task = asyncio.create_task(tail_rollout_reasoning(
+                        state.session_id, sink.add, rollout_stop, state.warnings, tail))
+
+        readers = asyncio.gather(read_stdout(), read_stderr())
+        try:
+            await asyncio.wait_for(readers, timeout=timeout)
+            exit_code = await proc.wait()
+        except TimeoutError:
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            await asyncio.sleep(3)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            # `await` on a cancelled future raises CancelledError — a BaseException,
+            # so the old `suppress(Exception)` never caught it. The turn then left
+            # this function as "cancelled / interrupted (application shutdown)"
+            # instead of the "timeout" it actually was.
+            await _drain(readers)
+        finally:
+            rollout_stop.set()
+            if rollout_task is not None:
+                await _drain(rollout_task, cancel=False)
+            await sink.flush()
+        return exit_code, timed_out
+
+    async def _remember_engine_session(self, session_id: str, ref: str) -> None:
+        """Keep the CLI's conversation id as soon as it is known.
+
+        Waiting for the end of the turn lost it whenever the turn did not get there
+        (the app stopped, an error on the way), and the next message started a new
+        conversation instead of continuing this one.
+        """
+        try:
+            async with session_scope() as s:
+                session = await s.get(ChatSession, session_id)
+                if session is not None and not session.engine_session_id:
+                    session.engine_session_id = str(ref)[:120]
+        except Exception:            # bookkeeping never costs a turn
+            log.exception("could not store the engine session of chat %s", session_id)
+
+    async def _forget_engine_session(self, session_id: str, ref: str) -> None:
+        async with session_scope() as s:
+            session = await s.get(ChatSession, session_id)
+            if session is not None and session.engine_session_id == ref:
+                session.engine_session_id = None
 
     async def _execute_remote(self, turn_id: str, agent: dict, session: dict,
                               user_prompt: str, seq: int, turn_schema: dict | None,
@@ -751,21 +971,59 @@ class Runner:
             "command": f"[zdalnie] {engine_name}", "cwd": workdir or project_root,
             "seq": seq, "env_keys": env_resolution.keys, "runner_id": runner_id})
 
+        async with session_scope() as s:
+            row = await s.get(Turn, turn_id)
+            definition = await s.get(Agent, agent["id"]) if agent.get("id") else None
+            skipped = (agent_files.agent_refs(definition)
+                       or await run_files.turn_items(s, row, definition))
+        if skipped:
+            await sink.add(NormalizedEvent(
+                "info", {"message": "Attached files are not sent to remote machines — "
+                                    "this agent runs without them.",
+                         "level": "warning"}, "internal"))
+
         async def on_event(event: dict) -> None:
             # The worker sends the same normalized events as the local parser.
+            content = event.get("payload") or {}
+            if event.get("type") == "session.init" and content.get("session_id"):
+                await self._remember_engine_session(session["id"], content["session_id"])
             await sink.add(NormalizedEvent(type=event.get("type", "message"),
-                                           payload=event.get("payload") or {},
+                                           payload=content,
                                            raw_type=event.get("raw_type")))
+
+        async def stopped() -> tuple[str, str]:
+            await sink.flush()
+            await self._finalize(turn_id, "cancelled", "cancelled by the user")
+            return "cancelled", "cancelled by the user"
+
+        # "Stop" pressed before the job left this machine: there is nothing to tell
+        # the worker yet, so do not send it the job at all. No `await` may come
+        # between this check and the dispatch.
+        if turn_id in self._cancel:
+            return await stopped()
 
         timeout = float(payload["timeout_s"]) + 60
         started = time.monotonic()
         try:
             result = await self._dispatch_with_retry(runner_id, payload, on_event, timeout, sink)
+            ref = payload["session_ref"]
+            if (result.get("status") == "failed" and not result.get("text")
+                    and turn_id not in self._cancel
+                    and lost_session(ref, [result.get("error"),
+                                           *(result.get("stderr_tail") or [])])):
+                await self._forget_engine_session(session["id"], ref)
+                await sink.add(NormalizedEvent(
+                    "info", {"message": LOST_SESSION_NOTE, "level": "warning"}, "internal"))
+                payload["session_ref"] = None
+                result = await self._dispatch_with_retry(
+                    runner_id, payload, on_event, timeout, sink)
         except TimeoutError:
             await sink.flush()
             await self._finalize(turn_id, "timeout", "the remote machine did not answer in time")
             return "timeout", "timeout"
         except Exception as exc:  # noqa: BLE001 — offline, busy, dropped connection
+            if turn_id in self._cancel:
+                return await stopped()
             await sink.flush()
             await self._finalize(turn_id, "failed", str(exc))
             return "failed", str(exc)
@@ -827,6 +1085,8 @@ class Runner:
                 raise
             if not await self._wait_online(runner_id, self.RETRY_WAIT_S):
                 raise
+            if payload.get("turn_id") in self._cancel:
+                raise                                  # stopped while we were waiting
             log.info("machine %s came back — retrying the dispatch", runner_id)
             await bus.publish(f"turn:{payload.get('turn_id')}", {
                 "kind": "info", "turn_id": payload.get("turn_id"),
@@ -919,6 +1179,10 @@ class Runner:
                 if value is not None and hasattr(turn, key):
                     # Result text, structured output and stderr tails land in JSON
                     # columns — the same U+0000 that broke `run_events` breaks these.
+                    if key == "output" and (turn.output or {}).get("base_root"):
+                        # Recorded with the worktree; merging a chat or a run
+                        # without a project has nothing else to go by.
+                        value = {**value, "base_root": turn.output["base_root"]}
                     setattr(turn, key, clean(value))
             if fields.get("cost") is None:
                 turn.cost_usd = turn.cost_usd or 0.0
@@ -934,13 +1198,15 @@ class Runner:
             node_run_id = turn.node_run_id
             if node_run_id:
                 node_run = await s.get(NodeRun, node_run_id)
-                if node_run:
-                    node_run.turn_id = turn_id
+                # Only the turn the node is waiting for speaks for it: a "Retry" of
+                # an older attempt (before a rerun) must not overwrite the node.
+                if node_run and node_run.turn_id == turn_id:
                     node_run.status = ("succeeded" if status == "succeeded" else
                                        "failed" if status in ("failed", "timeout") else
                                        "cancelled")
                     node_run.finished_at = utcnow()
                     node_run.outputs = clean({
+                        **(node_run.outputs or {}),       # keeps the prompt that was sent
                         "text": (turn.result_text or "")[:20000],
                         "structured": (turn.output or {}).get("structured"),
                     })

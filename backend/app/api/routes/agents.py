@@ -1,6 +1,9 @@
 """Agents: definitions, env-set attachment, smoke test."""
 from __future__ import annotations
 
+import asyncio
+import copy
+
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,11 +12,22 @@ from ...db import session_scope
 from ...engines.registry import engine_names
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
+from ...services import agent_files
+from ...services.capabilities import MAX_ATTACHMENTS, takes_files
 from ...services.envs import agent_env_summary
-from .common import _log, _rows, _slugify
-from .schemas import AgentIn
+from .common import _log, _rows, _slugify, copy_name
+from .schemas import AgentFilesIn, AgentIn
 
 router = APIRouter()
+_files_lock = asyncio.Lock()     # two uploads finishing at once must not drop one
+NO_ATTACHMENTS = "turn on \"Attachments\" for this agent before attaching files to it"
+
+
+def _new_files(refs: list, have: list | None) -> list[dict]:
+    """The references the agent does not have yet."""
+    known = {(ref["batch"], ref["path"]) for ref in agent_files.clean_refs(have)}
+    return [ref for ref in agent_files.clean_refs(refs)
+            if (ref["batch"], ref["path"]) not in known]
 
 
 # --------------------------------------------------------------------------- #
@@ -73,10 +87,41 @@ async def create_agent(body: AgentIn):
         if payload.get("runner_id") and await db.get(Runner, payload["runner_id"]) is None:
             raise HTTPException(400, "the selected machine does not exist")
         agent = Agent(**payload, slug=slug)
+        if agent.files and not takes_files(agent):
+            raise HTTPException(400, NO_ATTACHMENTS)
         db.add(agent)
         await db.flush()
         await _apply_env_sets(db, agent.id, env_ids)
         _log(db, "agent.created", "agent", agent.id, {"engine": agent.engine})
+        await db.flush()
+        return _rows(agent)
+
+
+@router.post("/agents/{agent_id}/duplicate")
+async def duplicate_agent(agent_id: str):
+    """A copy of the definition with its env sets — chats and history stay behind."""
+    async with session_scope() as db:
+        source = await db.get(Agent, agent_id)
+        if not source:
+            raise HTTPException(404, "agent does not exist")
+        taken = set((await db.execute(sa.select(Agent.name))).scalars().all())
+        name = copy_name(source.name, taken, 120)
+        slugs = set((await db.execute(sa.select(Agent.slug))).scalars().all())
+        base = slug = _slugify(name)
+        number = 2
+        while slug in slugs:
+            slug, number = f"{base}-{number}", number + 1
+        skip = ("id", "name", "slug", "is_archived", "created_at", "updated_at")
+        fields = {column.name: copy.deepcopy(getattr(source, column.name))
+                  for column in Agent.__table__.columns if column.name not in skip}
+        agent = Agent(**fields, name=name, slug=slug)
+        db.add(agent)
+        await db.flush()
+        env_ids = (await db.execute(sa.select(AgentEnvSet.env_set_id)
+                                    .where(AgentEnvSet.agent_id == source.id)
+                                    .order_by(AgentEnvSet.position))).scalars().all()
+        await _apply_env_sets(db, agent.id, list(env_ids))
+        _log(db, "agent.duplicated", "agent", agent.id, {"from": source.id})
         await db.flush()
         return _rows(agent)
 
@@ -108,8 +153,11 @@ async def update_agent(agent_id: str, body: AgentIn):
             raise HTTPException(422, "the project does not exist")
         if payload.get("runner_id") and await db.get(Runner, payload["runner_id"]) is None:
             raise HTTPException(400, "the selected machine does not exist")
+        added = _new_files(payload.get("files") or [], agent.files)
         for key, value in payload.items():
             setattr(agent, key, value)
+        if added and not takes_files(agent):     # keeping what it has is fine
+            raise HTTPException(400, NO_ATTACHMENTS)
         if env_ids is not None:
             await _apply_env_sets(db, agent.id, env_ids)
         if agent.engine == "custom" and not str(
@@ -119,6 +167,30 @@ async def update_agent(agent_id: str, body: AgentIn):
         _log(db, "agent.updated", "agent", agent.id)
         await db.flush()
         return _rows(agent)
+
+
+@router.patch("/agents/{agent_id}/files")
+async def update_agent_files(agent_id: str, body: AgentFilesIn):
+    """Attach or detach files in place — the flow editor edits an agent's files
+    without the rest of its definition."""
+    async with _files_lock, session_scope() as db:
+        agent = await db.get(Agent, agent_id)
+        if not agent:
+            raise HTTPException(404, "agent does not exist")
+        gone = {(ref["batch"], ref["path"]) for ref in agent_files.clean_refs(body.remove)}
+        kept = [ref for ref in agent_files.clean_refs(agent.files)
+                if (ref["batch"], ref["path"]) not in gone]
+        have = {(ref["batch"], ref["path"]) for ref in kept}
+        new = [ref for ref in agent_files.clean_refs(body.add)
+               if (ref["batch"], ref["path"]) not in have]
+        if new and not takes_files(agent):
+            raise HTTPException(400, NO_ATTACHMENTS)
+        if len(kept) + len(new) > MAX_ATTACHMENTS:
+            raise HTTPException(400, f"an agent takes at most {MAX_ATTACHMENTS} files")
+        agent.files = kept + new
+        _log(db, "agent.files", "agent", agent.id, {"added": len(new), "removed": len(gone)})
+        await db.flush()
+        return {"files": agent.files}
 
 
 @router.delete("/agents/{agent_id}")

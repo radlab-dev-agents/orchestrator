@@ -48,9 +48,11 @@ async def index_turn(db: AsyncSession, turn: Turn) -> None:
         await db.flush()
         if settings.is_sqlite:
             # Standalone FTS table: keep it in step by delete + insert.
+            # `rowid` too: SQLite reuses ids of deleted rows, and a stale entry
+            # under ours would make the insert fail and the turn unsearchable.
             await db.execute(sa.text(
-                "DELETE FROM search_fts WHERE turn_id = :tid"),
-                {"tid": turn.id})
+                "DELETE FROM search_fts WHERE turn_id = :tid OR rowid = :rid"),
+                {"tid": turn.id, "rid": doc.id})
             if text:
                 await db.execute(sa.text(
                     "INSERT INTO search_fts (rowid, text, turn_id) "
@@ -58,6 +60,24 @@ async def index_turn(db: AsyncSession, turn: Turn) -> None:
                     {"rid": doc.id, "text": text, "tid": turn.id})
     except Exception:
         log.exception("could not index turn %s", turn.id)
+
+
+async def forget_turns(db: AsyncSession, turn_ids: list[str]) -> None:
+    """Drops the index entries of turns that are about to be deleted.
+
+    `search_docs` follows its turn by foreign key; the FTS table knows nothing of
+    that and has to be cleared by hand.
+    """
+    if not settings.is_sqlite:
+        return
+    for start in range(0, len(turn_ids), 500):
+        chunk = turn_ids[start:start + 500]
+        try:
+            await db.execute(
+                sa.text("DELETE FROM search_fts WHERE turn_id IN :ids")
+                .bindparams(sa.bindparam("ids", expanding=True)), {"ids": chunk})
+        except Exception:
+            log.warning("could not clear the search index", exc_info=True)
 
 
 def _match_expr(query: str) -> str:

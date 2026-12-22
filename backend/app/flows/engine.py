@@ -28,11 +28,13 @@ import sqlalchemy as sa
 
 from ..config import settings
 from ..db import session_scope
+from ..engines.base import clean_effort
 from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..sanitize import clean, clean_text
-from ..services import worktrees
+from ..services import run_check, run_files, worktrees
 from ..services.capabilities import CapabilityError, prepare_prompt
+from ..services.limits import get_limits
 from ..services.notifications import notify
 from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
@@ -77,7 +79,10 @@ def turn_effort(node: dict) -> str | None:
     value = node.get("effort")
     if not isinstance(value, str) or value == "__agent__":
         return None
-    return value
+    if not value:
+        return ""
+    # a level no CLI knows (a hand-written or imported graph) pins nothing
+    return clean_effort(value) or None
 
 
 class FlowSupervisor:
@@ -89,11 +94,15 @@ class FlowSupervisor:
         # rerun possible: "cancel THAT node and nothing else" needs to find it.
         self._node_tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._stopping = False
+        self._admission = asyncio.Lock()
+        self._waiting: list[str] = []      # runs being let in, oldest first
+        self._relaunch: set[str] = set()   # asked for while the loop was still alive
 
     async def start(self) -> None:
         async with session_scope() as s:
             active = (await s.execute(sa.select(FlowRun).where(
-                FlowRun.status.in_(("pending", "running"))))).scalars().all()
+                FlowRun.status.in_(("pending", "running")))
+                .order_by(FlowRun.created_at))).scalars().all()
             ids = [fr.id for fr in active]
         for flow_run_id in ids:
             log.info("wznawiam flow_run %s", flow_run_id)
@@ -123,14 +132,26 @@ class FlowSupervisor:
 
     def launch(self, flow_run_id: str) -> None:
         if flow_run_id in self._tasks and not self._tasks[flow_run_id].done():
+            # it may be on its way out (cancel, finish) — look again when it is gone
+            self._relaunch.add(flow_run_id)
             return
         task = asyncio.create_task(self._run(flow_run_id), name=f"flow-{flow_run_id}")
         self._tasks[flow_run_id] = task
-        task.add_done_callback(lambda _t: self._tasks.pop(flow_run_id, None))
+        task.add_done_callback(lambda done: self._ended(flow_run_id, done))
+
+    def _ended(self, flow_run_id: str, task: asyncio.Task) -> None:
+        if self._tasks.get(flow_run_id) is task:
+            del self._tasks[flow_run_id]
+        asked = flow_run_id in self._relaunch
+        self._relaunch.discard(flow_run_id)
+        if asked and not self._stopping:
+            self.launch(flow_run_id)       # returns at once if nothing is left to do
 
     # ------------------------------------------------------------------ main loop
     async def _run(self, flow_run_id: str) -> None:
         try:
+            if not await self._admit(flow_run_id):
+                return
             await self._prepare(flow_run_id)
             while not self._stopping:
                 async with session_scope() as s:
@@ -147,6 +168,7 @@ class FlowSupervisor:
                                 await self._cancel_tree(flow_run_id)
                             except Exception:
                                 log.exception("cancel tree failed for %s", flow_run_id)
+                            await _drop_waiting_scripts(s, flow_run_id)
                         return
                     flow = await s.get(Flow, flow_run.flow_id)
                     graph = (flow.graph or {}) if flow else {}
@@ -155,6 +177,12 @@ class FlowSupervisor:
                     runs = (await s.execute(sa.select(NodeRun).where(
                         NodeRun.flow_run_id == flow_run_id))).scalars().all()
                     states = {r.node_key: _state(r) for r in runs}
+                    queued = flow_run.status == "pending"
+
+                if queued:      # a rerun put the run back in line while this loop lived
+                    if await self._admit(flow_run_id):
+                        await self._prepare(flow_run_id)
+                    continue
 
                 busy = any(st["status"] in ("pending", "running", "waiting")
                            for st in states.values())
@@ -171,6 +199,44 @@ class FlowSupervisor:
         except Exception as exc:
             log.exception("flow_run %s crashed", flow_run_id)
             await self._fail(flow_run_id, f"{type(exc).__name__}: {exc}")
+
+    async def _admit(self, flow_run_id: str) -> bool:
+        """Hold a new run as `pending` while the limit of running flows is reached.
+
+        Sub-flows never wait: their parent holds a place and waits for them. Runs
+        are let in oldest first. False = cancelled, deleted or already finished.
+        """
+        self._waiting.append(flow_run_id)
+        try:
+            while not self._stopping:
+                async with self._admission, session_scope() as s:
+                    run = await s.get(FlowRun, flow_run_id)
+                    if run is None or run.status not in ("pending", "running"):
+                        return False               # nothing to drive
+                    if run.status == "running" or run.parent_run_id:
+                        return True
+                    limit = (await get_limits(s)).max_flows
+                    if not limit:
+                        return True
+                    if self._waiting[0] == flow_run_id and await _running_flows(s) < limit:
+                        run.status = "running"             # counted from now on
+                        run.started_at = utcnow()          # the wait is not run time
+                        return True
+                await asyncio.sleep(0.6)
+            return False
+        finally:
+            self._waiting.remove(flow_run_id)
+
+    async def waiting_reason(self, db, run: FlowRun) -> str:
+        """Why a `pending` run has not started ("" = it is about to)."""
+        if run.status != "pending" or run.parent_run_id:
+            return ""
+        limit = (await get_limits(db)).max_flows
+        running = await _running_flows(db) if limit else 0
+        if not limit or running < limit:
+            return ""
+        return (f"the limit of running flows is reached ({running} of {limit}) — "
+                "this run starts when another one finishes")
 
     async def _prepare(self, flow_run_id: str) -> None:
         """Creates node_run records and (optionally) one shared worktree for the flow."""
@@ -361,17 +427,27 @@ class FlowSupervisor:
             # variable does not kill the node (typos in node keys are caught by
             # graph validation) — and the sections appended last.
             overrides = node.get("capabilities")
+            overrides = dict(overrides) if isinstance(overrides, dict) else {}
+            # [[KEY]] values typed in the Run window, for this run only.
+            typed = (ctx.get("vars") or {}).get(run_check.step_id(flow_run.flow_id, node["key"]))
+            if typed:
+                overrides["vars"] = {**(overrides.get("vars") or {}), **typed}
             try:
                 prepared = await prepare_prompt(
                     s, session, agent, node.get("prompt") or "",
-                    overrides=overrides if isinstance(overrides, dict) else {},
+                    overrides=overrides,
                     node_schema=node.get("output_schema"),
-                    render_fn=lambda text: render(text, context, strict=False))
+                    render_fn=lambda text: render(text, context, strict=False),
+                    empty_is_missing=True)
+                attached = run_files.prompt_lines(
+                    ctx.get("files"), await run_files.flow_refs(s, flow_run), agent, node)
             except (TemplateRenderError, CapabilityError) as exc:
                 await self._set_node(node_run_id, flow_run_id, "failed",
                                      error=str(exc))
                 return
             prompt, schema = prepared.prompt, prepared.schema
+            if attached:
+                prompt = prompt.rstrip() + "\n\n" + "\n".join(attached)
 
             s.add(session)
             await s.flush()
@@ -380,7 +456,7 @@ class FlowSupervisor:
             turn = Turn(session_id=session.id, seq=(last or 0) + 1, prompt=prompt,
                         status="queued", node_run_id=node_run_id,
                         effort=turn_effort(node),
-                        output_schema=schema)
+                        output_schema=schema, role_prompts=prepared.role)
             s.add(turn)
             await s.flush()
             turn_id, session_id = turn.id, session.id
@@ -392,7 +468,21 @@ class FlowSupervisor:
         await bus.publish(f"flow:{flow_run_id}", {
             "kind": "node.turn", "node": node["key"], "turn_id": turn_id})
         await runner.enqueue_turn(turn_id, priority=50)
+        await self._follow_turn(node_run_id, flow_run_id, turn_id)
 
+    def follow(self, flow_run_id: str, node_key: str, node_run_id: str,
+               turn_id: str) -> None:
+        """Watch a node's turn that was queued again (the chat's "Retry").
+
+        `_finalize` reports a turn that ran, but not one stopped while still
+        queued — without a watcher the node would stay `running` for good.
+        """
+        slot = (flow_run_id, node_key)
+        task = asyncio.create_task(self._follow_turn(node_run_id, flow_run_id, turn_id))
+        self._node_tasks[slot] = task
+        task.add_done_callback(lambda _t: self._node_tasks.pop(slot, None))
+
+    async def _follow_turn(self, node_run_id: str, flow_run_id: str, turn_id: str) -> None:
         # wait for the terminal turn state (restart-safe: we read it from the database)
         status = await self._await_turn(turn_id)
         async with session_scope() as s:
@@ -421,15 +511,28 @@ class FlowSupervisor:
                         node_run_id, flow_run_id, "failed",
                         error="the referenced predefined command no longer exists")
                     return
-        cwd = ctx.get("worktree_path") or ctx.get("base_root") or str(settings.data_dir)
+        cwd = ctx.get("worktree_path") or ctx.get("base_root")
+        if not cwd:
+            # A run without a project (a global flow) gets its own empty directory —
+            # never the orchestrator's data directory, where the database lives.
+            scratch = settings.data_dir / "scratch" / flow_run_id
+            scratch.mkdir(parents=True, exist_ok=True)
+            cwd = str(scratch)
         try:
             command, timeout_s, runner_id = resolve_script(node, definition, context)
         except ValueError as exc:      # also TemplateRenderError — a broken template
             await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
             return
+        if not runner_id:
+            async with session_scope() as s:
+                refs = await run_files.flow_refs(s, await s.get(FlowRun, flow_run_id))
+            step_files = run_files.items(ctx.get("files"), refs, None, node)
+            if step_files:
+                await asyncio.to_thread(run_files.copy_in, step_files, cwd)
         result = await run_script(command, cwd=cwd, timeout_s=timeout_s,
                                   runner_id=runner_id,
-                                  project_root=ctx.get("base_root") or "")
+                                  project_root=ctx.get("base_root") or "",
+                                  job_id=f"script-{node_run_id}-{uuid.uuid4().hex[:6]}")
         ok = result.get("status") == "succeeded"
         structured: dict[str, Any] = {"exit_code": result.get("exit_code")}
         structured["runner"] = (result.get("runner_name") or "remote") if runner_id \
@@ -502,14 +605,21 @@ class FlowSupervisor:
             parent = await s.get(FlowRun, parent_run_id)
             if parent is None:
                 raise RuntimeError("the parent run disappeared")
-            if await s.get(Flow, flow_id) is None:
+            target = await s.get(Flow, flow_id)
+            if target is None:
                 raise RuntimeError(f"the sub-flow {flow_id} does not exist")
             pctx = parent.context or {}
             child_ctx = {k: pctx[k] for k in
                          ("worktree_path", "worktree_branch", "base_root",
-                          "base_commit")
+                          "base_commit", "files", "vars")
                          if k in pctx}
-            child = FlowRun(flow_id=flow_id, project_id=parent.project_id,
+            project_id = parent.project_id
+            if not project_id:
+                # a global flow run without a project: a sub-flow that has one works there
+                caller = await s.get(Flow, parent.flow_id)
+                if caller is not None and not caller.project_id:
+                    project_id = target.project_id
+            child = FlowRun(flow_id=flow_id, project_id=project_id,
                             status="running", inputs=inputs or {},
                             context=child_ctx, started_at=utcnow(),
                             parent_run_id=parent_run_id,
@@ -857,6 +967,15 @@ class FlowSupervisor:
                 ctx = dict(fr.context or {})
                 ctx["result"] = result
                 fr.context = ctx
+        await self._announce(flow_run_id, status, result)
+
+    async def refuse(self, flow_run_id: str) -> None:
+        """A run that was created already failed (missing values): the same
+        events, notification and follow-ups as for any run that failed."""
+        await self._announce(flow_run_id, "failed", {"nodes": {}, "status": "failed"})
+
+    async def _announce(self, flow_run_id: str, status: str, result: dict) -> None:
+        """Tell everyone a run ended: the run view, notifications, chained flows."""
         await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.finished",
                                                  "status": status, "result": result})
         await bus.publish("global", {"kind": "flow.finished", "flow_run_id": flow_run_id,
@@ -926,14 +1045,16 @@ def resolve_script(node: dict, definition: CommandDef | None,
 
 
 async def run_script(command: str, *, cwd: str, timeout_s: float,
-                     runner_id: str | None = None, project_root: str = "") -> dict:
+                     runner_id: str | None = None, project_root: str = "",
+                     job_id: str = "") -> dict:
     """Runs one shell command — locally, or on a remote machine when the command's
     definition says so. Both paths return the same shape, so the caller never
     cares where the work happened: {status, text, exit_code, error, runner_name?}.
     """
     if runner_id:
         return await _run_remote_script(runner_id, command, cwd=cwd,
-                                        project_root=project_root, timeout_s=timeout_s)
+                                        project_root=project_root, timeout_s=timeout_s,
+                                        job_id=job_id)
     return await _run_local_script(command, cwd=cwd, timeout_s=timeout_s)
 
 
@@ -975,7 +1096,8 @@ def supports_script_jobs(conn: Any) -> bool:
 
 
 async def _run_remote_script(runner_id: str, command: str, *, cwd: str,
-                             project_root: str, timeout_s: float) -> dict:
+                             project_root: str, timeout_s: float,
+                             job_id: str = "") -> dict:
     """Dispatches a `script` job to a remote worker (`run-worker.sh`).
 
     The worker runs the shell command on its machine and sends the output back;
@@ -997,7 +1119,7 @@ async def _run_remote_script(runner_id: str, command: str, *, cwd: str,
     async def _no_events(_event: dict) -> None:
         return None                    # scripts stream no events; the result carries it
 
-    payload = {"kind": "script", "turn_id": f"script-{uuid.uuid4().hex[:24]}",
+    payload = {"kind": "script", "turn_id": job_id or f"script-{uuid.uuid4().hex[:24]}",
                "command": command, "cwd": cwd, "project_root": project_root,
                "timeout_s": timeout_s}
     try:
@@ -1014,6 +1136,21 @@ async def _run_remote_script(runner_id: str, command: str, *, cwd: str,
             "exit_code": result.get("exit_code"),
             "error": (result.get("error") or "")[:2000],
             "runner_name": result.get("runner_name") or ""}
+
+
+async def _running_flows(db) -> int:
+    """Top-level flow runs in progress (sub-flows are part of their parent)."""
+    return await db.scalar(sa.select(sa.func.count()).select_from(FlowRun).where(
+        FlowRun.status == "running", FlowRun.parent_run_id.is_(None))) or 0
+
+
+async def _drop_waiting_scripts(db, flow_run_id: str) -> None:
+    """A cancelled run must not send the scripts still waiting for a busy machine."""
+    from ..runners.hub import hub  # local import: avoids a cycle at module load
+
+    for node_run_id in (await db.execute(sa.select(NodeRun.id).where(
+            NodeRun.flow_run_id == flow_run_id, NodeRun.kind == "script"))).scalars():
+        hub.abort_waiting(f"script-{node_run_id}")
 
 
 def _state(node_run: NodeRun) -> dict[str, Any]:
@@ -1092,7 +1229,8 @@ async def _terminal_turns(turn_ids: list[str], timeout: float = 12.0) -> None:
 TERMINAL_TURNS = {"succeeded", "failed", "cancelled", "timeout"}
 
 
-async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
+async def apply_rerun(flow_run_id: str, node_key: str,
+                      retry_turn_id: str | None = None) -> dict[str, Any]:
     """Run a flow run again **from** `node_key` — that node and everything below it.
 
     The nodes above the chosen one keep their outputs and are not touched: a mistake
@@ -1103,6 +1241,10 @@ async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
     Safe on a finished, failed, cancelled or still running run: the nodes of the
     rerun set are stopped first (their tasks *and* their turns), then their rows are
     cleared.
+
+    `retry_turn_id` is the chat's "Retry" on the node's own turn: the caller queues
+    that turn again, so the node keeps it and goes straight to `running` — the run
+    waits for it instead of creating a second one.
     """
     from ..runner import runner  # local import: avoids a cycle at module load
 
@@ -1123,6 +1265,7 @@ async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
             NodeRun.flow_run_id == flow_run_id))).scalars().all()}
         active_turns = [runs[key].turn_id for key in targets
                         if key in runs and runs[key].turn_id
+                        and runs[key].turn_id != retry_turn_id
                         and runs[key].status in ("pending", "running", "waiting")]
 
     cancelled_nodes = await supervisor.cancel_nodes(flow_run_id, targets)
@@ -1141,16 +1284,30 @@ async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
                 node_run = NodeRun(flow_run_id=flow_run_id, node_key=key,
                                    kind=(nodes.get(key) or {}).get("kind", "agent"))
                 s.add(node_run)
-            node_run.status = "pending"
             node_run.outputs = {}
             node_run.error = ""
-            node_run.started_at = None
             node_run.finished_at = None
+            if retry_turn_id and key == node_key:
+                node_run.status = "running"
+                node_run.started_at = utcnow()
+                node_run.attempt += 1
+                continue
+            node_run.status = "pending"
+            node_run.started_at = None
             node_run.turn_id = None
             node_run.session_id = None
-        flow_run.status = "running"
+        if flow_run.status != "running":
+            # with a limit on running flows a finished run queues up again (a chat
+            # "Retry" does not: its turn is queued already and runs on its own)
+            limited = (not retry_turn_id and not flow_run.parent_run_id
+                       and (await get_limits(s)).max_flows)
+            flow_run.status = "pending" if limited else "running"
         flow_run.finished_at = None
         flow_run.error = ""
+        retried = await _get_node_run(s, flow_run_id, node_key) if retry_turn_id else None
+        retried_id = retried.id if retried else None
+    if retried_id:
+        supervisor.follow(flow_run_id, node_key, retried_id, retry_turn_id)
     supervisor.launch(flow_run_id)
     await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.rerun", "node": node_key,
                                              "nodes": targets})

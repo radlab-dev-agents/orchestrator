@@ -129,9 +129,14 @@ class Settings:
         """Attachments awaiting delivery into a workspace (sessions/{id}/…)."""
         return self.data_dir / "uploads"
 
+    @property
+    def agent_files_dir(self) -> Path:
+        """Files attached to agents and flow steps (att-<id>/…)."""
+        return self.data_dir / "agent-files"
+
     def ensure_dirs(self) -> None:
         for d in (self.data_dir, self.logs_dir, self.worktrees_dir,
-                  self.artifacts_dir, self.uploads_dir):
+                  self.artifacts_dir, self.uploads_dir, self.agent_files_dir):
             d.mkdir(parents=True, exist_ok=True)
 
 

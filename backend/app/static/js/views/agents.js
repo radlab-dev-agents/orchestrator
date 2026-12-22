@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle } from '../ui.js';
+import { attachedFilesHtml, attachmentBoxes, fileEntries } from '../attached-files.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
 
@@ -43,7 +44,7 @@ export async function agentsView(_args, ctx) {
     const engine = engines[agent.engine] || {};
     const ready = engine.installed;
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
-    return `<div class="card" data-agent="${agent.id}">
+    return `<div class="card" data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
       <div class="row">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
@@ -67,12 +68,18 @@ export async function agentsView(_args, ctx) {
         ${(agent.env_sets || []).length
           ? `<span class="badge ok" title="${esc((agent.env_sets || []).map((e) => e.name).join(', '))}">${icon('env', 11)} ${(agent.env_sets || []).length} env</span>`
           : ''}
+        ${(agent.files || []).length
+          ? `<span class="badge${agent.capabilities?.ingest ? '' : ' warn'}" title="${esc(fileEntries(agent.files).map((e) => e.name).join(', '))}${
+            agent.capabilities?.ingest ? '' : ' — not sent: Attachments is off'}">${icon('attach', 11)} ${agent.files.length} file${agent.files.length === 1 ? '' : 's'}${
+            agent.capabilities?.ingest ? '' : ' · off'}</span>`
+          : ''}
         <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'session' : 'sessions'}</span>
       </div>
       <div class="row wrap card-foot">
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
+        <button class="btn small ico-only" data-act="duplicate" title="Duplicate this agent" aria-label="Duplicate this agent">${icon('copy', 12)}</button>
         <button class="btn small ghost right" data-act="archive">Archive</button>
         <button class="btn small danger" data-act="delete" title="Delete the agent and its sessions">Delete</button>
       </div>
@@ -84,7 +91,7 @@ export async function agentsView(_args, ctx) {
   const listRows = agents.filter((a) => !a.is_archived).map((agent) => {
     const engine = engines[agent.engine] || {};
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
-    return `<tr data-agent="${agent.id}">
+    return `<tr data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
       <td><div class="row" style="gap:8px;align-items:center">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
         <div><b>${esc(agent.name)}</b>
@@ -104,6 +111,7 @@ export async function agentsView(_args, ctx) {
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
+        <button class="btn small ico-only" data-act="duplicate" title="Duplicate this agent" aria-label="Duplicate this agent">${icon('copy', 12)}</button>
         <button class="btn small ghost" data-act="archive">Archive</button>
         <button class="btn small danger" data-act="delete">Delete</button>
       </td>
@@ -118,6 +126,7 @@ export async function agentsView(_args, ctx) {
         ? `Showing the agents of <b>${esc(projectName)}</b> and every <b>global</b> agent — a project's own agent lives only in its context.`
         : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}
     </div>
+    ${agents.length ? filterBox('agents') : ''}
     ${agents.filter((a) => !a.is_archived).length
       ? (mode === 'list'
         ? `<table class="table">
@@ -128,15 +137,26 @@ export async function agentsView(_args, ctx) {
     ${agents.some((a) => a.is_archived)
       ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Archived (${agents.filter((a) => a.is_archived).length})</h3>
          <div class="row wrap">${agents.filter((a) => a.is_archived)
-            .map((a) => `<span class="chip">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
+            .map((a) => `<span class="chip" data-filter-name="${esc(a.name)}">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
       : ''}
   `;
 
   document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
+  wireFilter(ctx.view, 'agents');
 
   ctx.view.querySelectorAll('[data-agent]').forEach((card) => {
     const agent = agents.find((a) => a.id === card.dataset.agent);
     card.querySelector('[data-act="edit"]').onclick = () => openAgentForm(agent, projects, engines, ctx, envSets, runners);
+    card.querySelector('[data-act="duplicate"]').onclick = async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        const copy = await api.post(`/api/agents/${agent.id}/duplicate`);
+        toast(`Created “${copy.name}”`, 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not duplicate the agent', 'err');
+      }
+      agentsView(_args, ctx);
+    };
     card.querySelector('[data-act="archive"]').onclick = async () => {
       if (!await confirmAction(`Archive agent "${agent.name}"?`, 'Archive')) return;
       await api.del(`/api/agents/${agent.id}`);
@@ -308,6 +328,12 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <input type="number" id="f-timeout" value="${a.turn_timeout_s}" min="30">
       </label>
     </div>
+    <label class="field"><span class="lbl">Chats working at once</span>
+      <input type="number" id="f-concurrency" value="${a.concurrency_limit || 1}" min="1" max="100"
+             style="max-width:140px">
+      <span class="hint">How many chats of this agent may run a turn at the same time. Flow steps
+        are not held back by this — their limits are in Settings → Parallel work.</span>
+    </label>
     <label class="field" style="display:flex;gap:9px;align-items:flex-start">
       <input type="checkbox" id="f-bridge" ${a.approval_bridge ? 'checked' : ''} style="width:auto;margin-top:3px">
       <span>Ask me before every new command <span class="tiny faint">(MCP bridge, Claude Code only)</span>
@@ -330,12 +356,23 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <input type="checkbox" id="f-cap-ingest" ${caps.ingest ? 'checked' : ''} style="width:auto;margin-top:2px">
         <span><b>Attachments</b>
           <span class="hint" style="display:block">Files picked next to Send are copied into the working
-            directory (the folder below, created when missing) before the turn runs.</span></span>
+            directory (the folder below, created when missing) before the turn runs. Only an agent
+            with this on gets files at all: its own attached files and those of a flow or a run.</span></span>
       </label>
-      <label class="field" id="ingest-folder-field" style="display:${caps.ingest ? '' : 'none'};margin-top:4px">
-        <span class="lbl">…inside folder (empty = the working directory itself)</span>
-        <input id="f-ingest-folder" value="${esc(caps.ingest ? (caps.ingest.folder || '') : '')}" placeholder="docs">
-      </label>
+      <div id="ingest-fields" style="display:${caps.ingest ? '' : 'none'}">
+        <label class="field" style="margin-top:4px">
+          <span class="lbl">…inside folder (empty = the working directory itself)</span>
+          <input id="f-ingest-folder" value="${esc(caps.ingest ? (caps.ingest.folder || '') : '')}" placeholder="docs">
+        </label>
+        <div class="field">
+          <span class="lbl">Attached files <span class="tiny faint">— optional</span></span>
+          ${attachedFilesHtml('agent-form')}
+          <span class="hint">Every chat and flow step of this agent gets them: copied into
+            <span class="mono">agent-files/</span> in the working directory for the turn (git ignores
+            that folder) and removed after it, named in the prompt. Remote machines do not receive
+            them.</span>
+        </div>
+      </div>
       <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
         <input type="checkbox" id="f-cap-review" ${caps.review ? 'checked' : ''} style="width:auto;margin-top:2px">
         <span><b>PR review</b>
@@ -382,6 +419,10 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <span class="hint">The selected sets are exported into the process on every run.</span>
     </div>`;
 
+  const savedFiles = a.files || [];
+  let files = [...savedFiles];
+  let fileBoxes = null;
+
   modal({
     title: isNew ? 'New agent' : `Edit: ${a.name}`,
     body,
@@ -392,7 +433,13 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         label: isNew ? 'Create agent' : 'Save',
         kind: 'primary',
         onClick: async (overlay) => {
+          await fileBoxes.settle();          // files still uploading belong to the agent
+          if (!overlay.isConnected) return;  // cancelled while they were on their way
+          // Attachments unticked: nothing new is attached; the saved files stay saved.
+          const attach = overlay.querySelector('#f-cap-ingest').checked
+            ? files : files.filter((ref) => savedFiles.includes(ref));
           const payload = {
+            files: attach,
             name: overlay.querySelector('#f-name').value.trim(),
             emoji: overlay.querySelector('#f-emoji').value.trim() || '🤖',
             description: overlay.querySelector('#f-desc').value.trim(),
@@ -412,7 +459,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             turn_timeout_s: Number(overlay.querySelector('#f-timeout').value) || 1800,
             isolate_worktree: overlay.querySelector('#f-isolate').checked,
             approval_bridge: overlay.querySelector('#f-bridge').checked,
-            concurrency_limit: a.concurrency_limit || 1,
+            concurrency_limit: Math.min(100, Math.max(1, Math.round(
+              Number(overlay.querySelector('#f-concurrency').value) || 1))),
             engine_opts: overlay.querySelector('#f-engine').value === 'custom'
               ? { ...(a.engine_opts || {}),
                   command: overlay.querySelector('#f-command').value.trim() }
@@ -453,6 +501,12 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       },
     ],
     onMount: (overlay) => {
+      fileBoxes = attachmentBoxes(overlay);
+      fileBoxes.wire('agent-form', {
+        list: () => files,
+        add: (refs) => { files = [...files, ...refs]; },
+        remove: (gone) => { files = files.filter((ref) => !gone.includes(ref)); },
+      });
       // --- custom engine: the command field follows the engine select ---
       const engineSel = overlay.querySelector('#f-engine');
       const customField = overlay.querySelector('#custom-engine-field');
@@ -463,7 +517,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       }
       // --- capabilities: each detail field follows its checkbox ---
       for (const [boxSel, fieldSel] of [
-        ['#f-cap-ingest', '#ingest-folder-field'],
+        ['#f-cap-ingest', '#ingest-fields'],
         ['#f-cap-review', '#review-base-field'],
         ['#f-cap-output', '#output-schema-field'],
       ]) {

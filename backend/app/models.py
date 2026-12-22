@@ -97,6 +97,8 @@ class Agent(Base, TimestampMixin):
     # Optional behaviours, composed independently (see services/capabilities.py):
     # {input_vars: true} | {ingest: {folder}} | {review: {base}} | {output: {schema}}
     capabilities: Mapped[dict] = mapped_column(JSONType, default=dict)
+    # Files attached to the agent: [{batch, path, size}] — see services/agent_files.py.
+    files: Mapped[list] = mapped_column(JSONType, default=list)
 
     runner_id: Mapped[str | None] = mapped_column(
         sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine
@@ -164,6 +166,9 @@ class Turn(Base, TimestampMixin):
     worktree_branch: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
     result_text: Mapped[str] = mapped_column(sa.Text, default="")
     output_schema: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    # The agent's system / skill prompt with [[KEY]] bound at queue time, like `prompt`
+    # itself; NULL — the agent's own, as defined.
+    role_prompts: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     output: Mapped[dict] = mapped_column(JSONType, default=dict)   # structured_output / metadata
 
 
@@ -253,6 +258,8 @@ class Flow(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(sa.String(160))
     description: Mapped[str] = mapped_column(sa.Text, default="")
     graph: Mapped[dict] = mapped_column(JSONType, default=dict)   # {nodes:[...], edges:[...]}
+    # Files of the flow, used by every run: [{batch, path, size}] — services/agent_files.py.
+    files: Mapped[list] = mapped_column(JSONType, default=list)
 
 
 class FlowRun(Base, TimestampMixin):
@@ -528,3 +535,12 @@ class ApprovalRule(Base):
     tool_name: Mapped[str] = mapped_column(sa.String(120))
     decision: Mapped[str] = mapped_column(sa.String(16), default="allow")  # allow|deny
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+
+
+class AppSetting(Base):
+    """Settings changed from the UI (Settings page) — one JSON object per key."""
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(sa.String(60), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONType, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)

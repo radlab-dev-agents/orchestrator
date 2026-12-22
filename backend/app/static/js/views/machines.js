@@ -1,6 +1,6 @@
 import { api, openSocket } from '../api.js';
-import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState,
-         viewMode, viewToggle, wireViewToggle } from '../ui.js';
+import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
+         filterBox, wireFilter } from '../ui.js';
 
 // The "Machines" view — remote computers on which the agents should run (workers).
 // The worker connects TO us (pull), so no ports need to be opened on the remote machine.
@@ -17,7 +17,7 @@ function card(runner) {
   ).join(' ');
   const busy = runner.online
     ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : '';
-  return `<div class="card machine" data-runner="${runner.id}">
+  return `<div class="card machine" data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
     <div class="row">
       <div class="agent-avatar">${icon('machine', 18)}</div>
       <div class="flex1">
@@ -56,7 +56,7 @@ export async function machinesView(_args, ctx) {
   // The same machines as one row each — both action buttons live in the row,
   // so the bindings below work in either layout.
   const live = runners.filter((r) => r.status !== 'revoked');
-  const listRows = live.map((runner) => `<tr data-runner="${runner.id}">
+  const listRows = live.map((runner) => `<tr data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
     <td><b>${esc(runner.name)}</b>
       <div class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</div></td>
     <td>${statusPill(runner)}</td>
@@ -83,6 +83,7 @@ export async function machinesView(_args, ctx) {
       (no ports to open, it works through NAT too). The client secret is shown
       <b>once</b>, only its hash stays in the database; "Revoke" drops the connection instantly.
     </div>
+    ${live.length ? filterBox('machines') : ''}
     ${live.length
       ? (mode === 'list'
         ? `<table class="table">
@@ -93,10 +94,11 @@ export async function machinesView(_args, ctx) {
     ${runners.some((r) => r.status === 'revoked')
       ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
          <div class="row wrap">${runners.filter((r) => r.status === 'revoked')
-            .map((r) => `<span class="chip">${esc(r.name)}</span>`).join('')}</div>` : ''}
+            .map((r) => `<span class="chip" data-filter-name="${esc(r.name)}">${esc(r.name)}</span>`).join('')}</div>` : ''}
   `;
 
   document.getElementById('new-machine').onclick = () => openNewMachine(ctx);
+  wireFilter(ctx.view, 'machines');
 
   ctx.view.querySelectorAll('[data-revoke]').forEach((btn) => {
     btn.onclick = async () => {

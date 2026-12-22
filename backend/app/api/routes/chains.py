@@ -24,11 +24,11 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import worktrees
+from ...services import run_check, run_files, worktrees
 from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
 from .common import _log, _rows
 from .planned import _chain_row, _chain_steps, _planned_payload
-from .schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn, PlanRunIn
+from .schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn, PlanRunIn, RunFormIn
 from .triggers import _check_no_cycle, _check_source
 
 router = APIRouter()
@@ -476,13 +476,18 @@ async def list_planned_runs(project_id: str | None = None):
         plan_runs = list((await db.execute(
             sa.select(PlanRun).order_by(PlanRun.created_at.desc()).limit(40))).scalars().all())
         if project_id:
-            flows = {fid: flow for fid, flow in flows.items()
-                     if flow.project_id == project_id}
-            triggers = [t for t in triggers if t.flow_id in flows]
-            runs = [r for r in runs if r.flow_id in flows]
             chain_ids = {c.id for c in chains if c.project_id == project_id}
             chains = [c for c in chains if c.id in chain_ids]
             plan_runs = [p for p in plan_runs if p.chain_id in chain_ids]
+            # The project's flows, plus the global ones its plans are drawn with.
+            drawn = {step.get("flow_id") for chain in chains
+                     for step in chain.steps or [] if isinstance(step, dict)}
+            flows = {fid: flow for fid, flow in flows.items()
+                     if flow.project_id == project_id
+                     or (flow.project_id is None and fid in drawn)}
+            triggers = [t for t in triggers if t.flow_id in flows]
+            runs = [r for r in runs if r.flow_id in flows
+                    and (flows[r.flow_id].project_id or r.project_id == project_id)]
         return await _planned_payload(db, flows, triggers, runs, chains, list(plan_runs))
 
 
@@ -510,10 +515,45 @@ async def _plan_out(db, plan: PlanRun) -> dict:
             "missing": step.flow_id not in known,
             "trigger_id": step.trigger_id,
         } for step in steps],
+        "vars": ctx.get("vars") or {},        # [[KEY]] values typed in its Run window
         "worktree": {key: ctx.get(key) for key in ("worktree_path", "worktree_branch",
                                                    "base_root", "worktree_error")
                      if ctx.get(key)},
     }
+
+
+async def _plan_flows(db, chain: FlowChain) -> list[tuple[Flow, dict]]:
+    """The flows of the chain's steps, in order, with their trigger's inputs."""
+    out = []
+    for step in chain.steps or []:
+        flow = await db.get(Flow, str((step or {}).get("flow_id") or ""))
+        if flow is not None:
+            trigger = await db.get(Trigger, step.get("trigger_id") or "")
+            out.append((flow, dict((trigger.inputs or {}) if trigger else {})))
+    return out
+
+
+async def _plan_refusal(db, chain: FlowChain, inputs: dict, typed: dict) -> str:
+    """Why this plan must not start: [[KEY]] values some of its steps miss."""
+    missing = []
+    for index, (flow, own) in enumerate(await _plan_flows(db, chain)):
+        found = await run_check.steps(db, flow, {**own, **inputs}, typed,
+                                      unknown={"upstream"} if index else set())
+        if text := run_check.describe_missing(found):
+            missing.append(f"«{flow.name}»: {text}")
+    return f"Missing [[KEY]] values — {'; '.join(dict.fromkeys(missing))}" if missing else ""
+
+
+@router.post("/flow-chains/{chain_id}/run-form")
+async def chain_run_form(chain_id: str, body: RunFormIn | None = None):
+    """What the plan's Run window asks for (see the flow's run-form)."""
+    body = body or RunFormIn()
+    async with session_scope() as db:
+        chain = await db.get(FlowChain, chain_id)
+        if chain is None:
+            raise HTTPException(404, "chain does not exist")
+        return await run_check.form(db, await _plan_flows(db, chain), body.inputs,
+                                    run_check.clean_vars(body.vars))
 
 
 @router.post("/flow-chains/{chain_id}/run")
@@ -539,8 +579,17 @@ async def run_chain(chain_id: str, body: PlanRunIn | None = None):
             raise HTTPException(
                 409, f"this chain is already running ({active.id[:8]}) — wait for it or "
                      f"cancel it in Planned")
+        try:
+            files = await run_files.for_plan(
+                db, payload.files.model_dump() if payload.files else None, chain.steps)
+        except run_files.RunFilesError as exc:
+            raise HTTPException(400, str(exc)) from None
+        typed = run_check.clean_vars(payload.vars)
+        if problem := await _plan_refusal(db, chain, payload.inputs, typed):
+            raise HTTPException(400, problem)
         plan = await plans.create_plan_run(db, chain, inputs=payload.inputs,
-                                           isolate=payload.isolate, source="ui")
+                                           isolate=payload.isolate, source="ui", files=files,
+                                           typed=typed)
         _log(db, "plan.started", "plan_run", plan.id,
              {"chain": chain.id, "steps": plan.total, "isolated": plan.isolated})
         plan_id, total, name = plan.id, plan.total, chain.name

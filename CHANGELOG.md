@@ -11,8 +11,59 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Files that stay with an agent or a flow.** Pick files or a folder from disk in the agent
+  form (*Attached files*, shown with *Attachments* on) or in the flow editor (*Files of the
+  flow*). A flow's files reach every run of it, in the steps of agents with *Attachments* and
+  in script steps; an agent's own files go to all its chats and steps. They are copied into
+  the working directory (ignored by git there; an agent's own only for the length of the turn)
+  and named in the prompt; the transcript lists them as links. Stored in `data/agent-files/`,
+  carried by Backup, not sent to remote machines (`POST /api/agent-files`,
+  `PATCH /api/agents/{id}/files`, `files` on agents and flows; files an earlier build pinned
+  to a single step move to its flow). Two new columns (`agents.files`, `flows.files`) arrive
+  with the startup migration.
+- **`[[KEY]]` values in the Run window.** The Run window of a flow and of a plan lists every
+  `[[KEY]]` the steps need, by agent and step, prefilled with the values set on the steps;
+  what you change applies to that run (`vars` in the run requests,
+  `POST /api/{flows,flow-chains}/{id}/run-form`). A run missing a value does not start: 400,
+  or — started by a plan, a schedule, a webhook or another flow — it is recorded as failed
+  with the reason (the webhook and **Fire** answer `ok: false`) and its steps show as *not
+  run*. One new column (`turns.role_prompts`) arrives with the startup migration.
+- **Limits for parallel work, with a queue.** *Settings → Parallel work*: agents working at
+  once (total), agents per flow run, flow runs at once. Work over a limit stays queued — it
+  never fails — and the chat, the run timeline and the run header say what it waits for
+  (`PATCH /api/system/limits`). `MAX_CONCURRENT_TURNS` is now the default until a total is
+  saved. One new table (`app_settings`) arrives with the startup migration.
+- **Files for a flow or plan run.** The Run window has *Add files* / *Add a folder*, and file
+  and folder buttons next to the input fields (`POST /api/run-files`, `files` in the run
+  request). They go to agents with *Attachments* and to script steps, and a flow or plan
+  without such an agent offers none. Each batch goes into a new folder; uploads no run uses
+  are deleted after 24 hours. Not sent to remote machines.
+- **File paths in answers are links.** Paths that exist in the turn's directories open in a
+  viewer with line numbers, Markdown, images, folders and download
+  (`/api/turns/{id}/files…`). This makes those directories readable through the API — set
+  `APP_TOKEN` if others can reach it.
+- **Chats working at once** — the agent's `concurrency_limit` can be set in the agent form.
+- **Delete many chats at once.** *Select* in the session list picks several chats
+  (Shift+click picks a range, *All* respects the name filter) and deletes them
+  (`POST /api/sessions/bulk-delete`). Running turns are stopped first; approvals, artifacts,
+  search entries and staged uploads go with the chats — single delete does the same now.
+- **Global flows.** A flow no longer has to belong to a project: a global one is listed in
+  every project and runs in the project chosen in the Run dialog (plans and chained triggers
+  pass theirs on). A project-less run's script nodes work in an empty `data/scratch/<run>`
+  directory, not in the data directory.
+- **Duplicate agents and flows** — `Name (copy 00)`, `01`, …
+  (`POST /api/agents/{id}/duplicate`, `POST /api/flows/{id}/duplicate`).
+- **Filter by name** on every list (agents, flows, runs, sessions, plans, projects, commands,
+  groups, environments, machines).
+- **Attach several files or a whole directory.** The structure is kept, nothing in the
+  workspace is overwritten, and the prompt names a directory once.
+- **Variables as fields, not JSON.** Run inputs, plan inputs, node `[[KEY]]` overrides and
+  sub-flow / fan-out inputs are edited as one field per name, pre-filled with the names the
+  templates read.
+
 - **The capabilities reach the flow canvas.** A node whose agent has capabilities grows the
-  matching fields in the inspector: `[[KEY]]` values as a JSON object (values may contain
+  matching fields in the inspector: `[[KEY]]` values, one field each, right under *Prompt*
+  and appearing as it is typed (values may contain
   `{{ inputs.x }}`, so each run binds them from its payload), the attachments folder and the
   review base ref — each an optional per-run override, empty = the agent's value. The run
   prepares its prompt with the same queue-time code as `POST …/turns`: review diff first,
@@ -159,6 +210,42 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **`[[KEY]]` in an agent's System prompt and Extra context is filled in.** It reached the
+  engine literally; and where a flow step's *Prompt* was the agent's own (the editor fills it
+  in), the role was sent twice — once filled in, once with the placeholders. A `[[KEY]]` name
+  may now use letters of any alphabet (`[[język]]` was not recognised).
+- **A finished run no longer shows steps as `queued`.** A step the run never reached is
+  labelled *not run* in the run's diagram.
+- **Parallel flow steps were shown as running while they waited.** Steps sharing one agent
+  ran one after another; on a remote machine at its `--max-concurrency` the extra steps
+  failed. They now run side by side, or show `queued` with the reason, and wait for a busy
+  machine.
+- **Markdown in answers:** tables showed as raw pipes, numbered lists and links were not
+  formatted, and code in a block that began with a heading or a list was lost.
+- **A finished flow step shows the prompt that was sent**, not the template.
+- A rerun pressed right after *Cancel* could leave the run `running` with nothing driving it.
+- **Retry** now shows the new attempt: the old events made the new ones look like duplicates
+  (same sequence numbers), so the page kept the old answer. A turn stopped while still queued
+  no longer gets cancelled again the moment it is retried (local and remote), verdict/extract
+  artifacts no longer pile up, attachments are delivered again, and retrying a failed flow
+  step reopens the flow run. The node *Retry* button on a finished run did nothing; it now
+  runs from that node.
+- **Continuing after Stop:** the engine session id is stored as soon as the CLI reports it
+  (not only when the turn ends), and a chat whose CLI conversation is gone starts a new one
+  instead of failing every following message.
+- **Chat composer:** after a message was sent, Enter sent the next one twice; a redraw no
+  longer wipes what is being typed.
+- **Codex reasoning** appears above the answer it led to, not below it.
+- **Reasoning effort:** an env set or host `CLAUDE_CODE_EFFORT_LEVEL` no longer overrides the
+  level chosen on the agent or node; unknown node levels are ignored; a remote worker now
+  builds the engine's environment like a local turn (this also gives remote custom engines
+  their `ORCH_*` variables) and keeps "unlimited" turns unlimited (`WORKER_VERSION` 1.6 —
+  **update and restart `run-worker.sh` on every machine**).
+- Attachment names with spaces were refused at send time.
+- **Merge** answered "cannot tell which repository to merge into" for a chat or a flow run
+  without a project: finishing the turn overwrote the repository recorded with its worktree.
+- Deleting chats could leave search-index rows behind that stopped later turns from being
+  indexed.
 - **Saving a flow no longer drops per-kind node fields.** The graph save rebuilds every node
   from a whitelist of keys, and `flow_id` + `inputs` (sub-flow), `items` + `max_parallel`
   (fan-out) were not on it — a save through the API silently stripped them (the tests never
@@ -167,6 +254,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **An agent's own limit applies to its chats only.** Flow steps that share an agent run in
+  parallel, bounded by the limits in Settings. With a limit on flow runs, a rerun of a
+  finished run waits its turn like a new one.
 - **The UI says *plan*, everywhere.** The card that used to be *Chains* is **Plans**, the
   card of executions is **Plan runs**, and the buttons follow (*+ New plan*, *Delete the
   plan*, *Draw the plan*). The API, the tables and the code keep `flow_chain`: same row,

@@ -4,6 +4,8 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, field_validator
 
 from ...engines.base import clean_effort
+from ...services.agent_files import clean_refs
+from ...services.limits import MAX_LIMIT
 
 
 # --------------------------------------------------------------------------- #
@@ -46,7 +48,7 @@ class AgentIn(BaseModel):
     max_turns: int = Field(default=40, ge=0, le=10000)   # 0 = unlimited
     max_budget_usd: float | None = None
     turn_timeout_s: int = 1800
-    concurrency_limit: int = 1
+    concurrency_limit: int = Field(default=1, ge=1, le=100)    # chats; flows have their own
     engine_opts: dict = Field(default_factory=dict)
     env_set_ids: list[str] = Field(default_factory=list)
     runner_id: str | None = None      # NULL = the local machine
@@ -54,6 +56,13 @@ class AgentIn(BaseModel):
     # Optional behaviours — input_vars / ingest / review / output; see
     # services/capabilities.py for the exact shape of each key.
     capabilities: dict = Field(default_factory=dict)
+    # Files attached to the agent (uploaded through /api/agent-files first).
+    files: list[dict] = Field(default_factory=list)
+
+    @field_validator("files")
+    @classmethod
+    def _known_files(cls, value: list) -> list:
+        return clean_refs(value)
 
     @field_validator("effort")
     @classmethod
@@ -62,6 +71,12 @@ class AgentIn(BaseModel):
         # client (or a backup from a newer installation) may send one this build
         # does not know, and a flag the CLI refuses would fail every turn.
         return clean_effort(value)
+
+
+class AgentFilesIn(BaseModel):
+    """Attach and detach files of an agent (references from /api/agent-files)."""
+    add: list[dict] = Field(default_factory=list)
+    remove: list[dict] = Field(default_factory=list)
 
 
 class ApprovalIn(BaseModel):
@@ -138,6 +153,10 @@ class TurnIn(BaseModel):
     attachment_ids: list[str] = Field(default_factory=list)
 
 
+class BulkDeleteIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
 class SessionVarsIn(BaseModel):
     """The `[[KEY]]` map of one session — full replace, not a merge."""
     vars: dict[str, str] = Field(default_factory=dict)
@@ -156,6 +175,13 @@ class FlowIn(BaseModel):
     edges: list[dict] = Field(default_factory=list)
     # Named groups of nodes drawn as frames on the canvas (purely organisational).
     groups: list[dict] = Field(default_factory=list)
+    # Files of the flow (from /api/agent-files); left out = keep what it has.
+    files: list[dict] | None = None
+
+    @field_validator("files")
+    @classmethod
+    def _known_files(cls, value: list | None) -> list | None:
+        return None if value is None else clean_refs(value)
 
 
 class GroupTemplateIn(BaseModel):
@@ -176,11 +202,36 @@ class GroupTemplatePatchIn(BaseModel):
     project_id: str | None = None
 
 
+class RunFilesIn(BaseModel):
+    """Files uploaded in the Run window (POST /api/run-files), by their ids."""
+    batch: str = ""
+    attach: list[str] = Field(default_factory=list, max_length=500)      # named in prompts
+    for_fields: list[str] = Field(default_factory=list, max_length=500)  # held by an input
+
+
+class LimitsIn(BaseModel):
+    """Concurrency limits (Settings page); a field left out keeps its value."""
+    max_agents: int | None = Field(default=None, ge=1, le=MAX_LIMIT)
+    max_agents_per_flow: int | None = Field(default=None, ge=0, le=MAX_LIMIT)  # 0 = none
+    max_flows: int | None = Field(default=None, ge=0, le=MAX_LIMIT)            # 0 = none
+
+
 class FlowRunIn(BaseModel):
     """Start a flow run. `isolate` is opt-in: by default the run works in the project's
     own tree, so a chain of runs never piles up worktrees."""
     inputs: dict = Field(default_factory=dict)
     isolate: bool = False
+    # Where a global flow (one without a project) should work; ignored otherwise.
+    project_id: str | None = None
+    files: RunFilesIn | None = None
+    # [[KEY]] values typed for this run: {"<flow id>:<node key>": {KEY: value}}.
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class RunFormIn(BaseModel):
+    """What a Run window holds so far — to mark the [[KEY]] values still missing."""
+    inputs: dict = Field(default_factory=dict)
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class FlowRerunIn(BaseModel):
@@ -264,10 +315,13 @@ class PlanRunIn(BaseModel):
 
     `inputs` reach every step (and `inputs.upstream` carries the result of the flow
     before); `isolate` gives the whole line a single git worktree, so the second flow
-    sees what the first one changed and the plan is one branch to merge.
+    sees what the first one changed and the plan is one branch to merge. `files`
+    reach every step too.
     """
     inputs: dict = Field(default_factory=dict)
     isolate: bool = False
+    files: RunFilesIn | None = None
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)     # as in FlowRunIn
 
 
 class TransferImportIn(BaseModel):

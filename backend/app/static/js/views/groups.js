@@ -1,6 +1,6 @@
 import { api } from '../api.js';
-import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, toast,
-         viewMode, viewToggle, wireViewToggle } from '../ui.js';
+import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, toast, viewMode, viewToggle, wireViewToggle,
+         filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 
 // The "Groups" view — the library of reusable pieces of a flow.
@@ -46,7 +46,7 @@ function groupCard(template, projectName = null) {
   const scope = template.project_id
     ? `<span class="chip proj" title="Belongs to a project">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName || 'project')}</span></span>`
     : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
-  return `<div class="card" data-group="${esc(template.id)}">
+  return `<div class="card" data-group="${esc(template.id)}" data-filter-name="${esc(template.name)}">
     <div class="row">
       <div class="agent-avatar">${icon('flow', 18)}</div>
       <div class="flex1">
@@ -78,11 +78,15 @@ function groupCard(template, projectName = null) {
 async function openFlowPicker(template, ctx) {
   let flows = [];
   try {
-    // Inside a project, only its flows are offered (a global group drops into
-    // any of them; a project group stays with its own project's flows).
+    // Inside a project, only its flows and the global ones are offered. A global
+    // group drops into any of them; a project group stays with its own project's
+    // flows — the editor of any other flow does not list it.
     const projectId = currentProjectId();
     flows = await api.get(projectId
       ? `/api/flows?project_id=${encodeURIComponent(projectId)}` : '/api/flows');
+    if (template.project_id) {
+      flows = flows.filter((flow) => flow.project_id === template.project_id);
+    }
   } catch (err) {
     toast(err.message || 'Error', 'err');
     return;
@@ -134,7 +138,7 @@ export async function groupsView(_args, ctx) {
     const scope = t.project_id
       ? `<span class="chip proj" title="Belongs to a project">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(t.project_id))}</span></span>`
       : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
-    return `<tr data-group="${esc(t.id)}">
+    return `<tr data-group="${esc(t.id)}" data-filter-name="${esc(t.name)}">
       <td><b>${esc(t.name)}</b>
         <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px">${esc(t.description || 'no description')}</div></td>
       <td class="tiny" style="white-space:nowrap">${esc((t.kinds || []).join(' · ') || 'agent')}
@@ -161,6 +165,7 @@ export async function groupsView(_args, ctx) {
       copied, not linked.
     </div>
     ${projectId ? '' : '<div class="notice warn" style="margin-bottom:14px"><b>Global library</b> — project groups are visible inside their project.</div>'}
+    ${templates.length ? filterBox('groups') : ''}
     ${templates.length
       ? (mode === 'list'
         ? `<table class="table">
@@ -172,6 +177,7 @@ export async function groupsView(_args, ctx) {
   `;
 
   document.getElementById('to-flows').onclick = () => ctx.navigate('#/flows');
+  wireFilter(ctx.view, 'groups');
 
   ctx.view.querySelectorAll('[data-group]').forEach((card) => {
     const template = templates.find((t) => t.id === card.dataset.group);

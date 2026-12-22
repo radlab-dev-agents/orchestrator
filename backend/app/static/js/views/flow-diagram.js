@@ -30,6 +30,8 @@ export const NODE_STATUS = {
   failed: { icon: icon('x', 12), color: 'var(--st-failed)', label: 'failed' },
   cancelled: { icon: icon('stop', 12), color: 'var(--st-cancelled)', label: 'cancelled' },
   skipped: { icon: icon('skip', 12), color: 'var(--st-skipped)', label: 'skipped' },
+  // The run is over and never got to this node.
+  unrun: { icon: icon('skip', 12), color: 'var(--st-skipped)', label: 'not run' },
   // A note is not part of the run: “queued” would suggest it is about to start.
   annotation: { icon: icon('note', 12), color: 'var(--kind-note)', label: 'note — not a step' },
 };
@@ -114,7 +116,7 @@ function pathBetween(a, sideA, b, sideB) {
 // `steps`     — node key -> step number (the order the run executes them in);
 // `onRerun`   — when given, every executable node gets a "run again from here" button.
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
-                                        steps = {}, onRerun = null }) {
+                                        steps = {}, onRerun = null, over = false }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -212,9 +214,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const run = runsByKey[node.key];
     const step = steps[node.key];
     const canRerun = Boolean(onRerun) && RERUNNABLE.has(node.kind || 'agent');
-    const status = node.kind === 'note'
-      ? NODE_STATUS.annotation
-      : NODE_STATUS[run?.status] || NODE_STATUS.pending;
+    const state = node.kind === 'note' ? 'annotation' : run?.status || (over ? 'unrun' : 'pending');
+    const status = NODE_STATUS[state] || NODE_STATUS.pending;
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
     const subtitle = node.kind === 'agent'
       ? (agent ? `${agent.emoji || '🤖'} ${agent.name}` : 'agent')
@@ -229,7 +230,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       ? `${Math.max(1, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000))} s`
       : '';
     const p = positions[node.key];
-    return `<div class="fd-node st-${esc(node.kind === 'note' ? 'annotation' : run?.status || 'pending')}"
+    return `<div class="fd-node st-${esc(state)}"
         data-node="${esc(node.key)}" data-kind="${esc(node.kind || 'agent')}"
         style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"
         title="${esc(status.label)}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">

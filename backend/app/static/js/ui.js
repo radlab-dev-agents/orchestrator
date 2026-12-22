@@ -1,4 +1,4 @@
-// Small UI helpers: escaping, inline SVG icons, mini-markdown, modal dialogs, toasts.
+// Small UI helpers: escaping, inline SVG icons, modal dialogs, toasts.
 export function esc(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -44,40 +44,13 @@ const ICONS = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>',
   list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3.5" y1="6" x2="3.51" y2="6"/><line x1="3.5" y1="12" x2="3.51" y2="12"/><line x1="3.5" y1="18" x2="3.51" y2="18"/>',
   chevronDown: '<polyline points="6 9 12 15 18 9"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   git: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5.5-9.5 7"/>',
 };
 
 export function icon(name, size = 15, cls = '') {
   const body = ICONS[name] || ICONS.agent;
   return `<svg class="svg-ico ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-}
-
-// Minimal Markdown renderer — enough for agent answers, zero dependencies.
-export function md(text) {
-  if (!text) return '';
-  const codeBlocks = [];
-  let out = esc(text).replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_m, code) => {
-    codeBlocks.push(code.replace(/\n$/, ''));
-    return `\u0000${codeBlocks.length - 1}\u0000`;
-  });
-  out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|\s)_([^_\n]+)_/g, '$1<em>$2</em>')
-    .replace(/^#### (.+)$/gm, '<h5>$1</h5>')
-    .replace(/^### (.+)$/gm, '<h4>$1</h4>')
-    .replace(/^## (.+)$/gm, '<h3>$1</h3>')
-    .replace(/^# (.+)$/gm, '<h3>$1</h3>');
-  out = out.split(/\n{2,}/).map((block) => {
-    if (/^\s*(<h[3-5]|<\/?ul|<\/?ol|<pre|<blockquote)/.test(block)) return block;
-    if (/^\s*[-*] /.test(block)) {
-      const items = block.split('\n').map((line) => line.replace(/^\s*[-*] /, ''));
-      return `<ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>`;
-    }
-    const withBlocks = block.replace(/\u0000(\d+)\u0000/g,
-      (_m, i) => `</p><pre><code>${codeBlocks[Number(i)]}</code></pre><p>`);
-    return `<p>${withBlocks.replace(/\n/g, '<br>')}</p>`;
-  }).join('');
-  return out.replace(/<pre><code><\/code><\/pre>/g, '');
 }
 
 export function h(html) {
@@ -216,6 +189,7 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
       try {
         const keep = await action.onClick?.(overlay);
         if (keep !== false) closeModal();
+        else btn.disabled = false;              // the window stays: so does the button
       } catch (err) {
         toast(err.message || 'Error', 'err');
         btn.disabled = false;
@@ -446,4 +420,68 @@ export function jsonBlock(value) {
 
 export function emptyState(title, hint) {
   return `<div class="empty"><b>${esc(title)}</b>${esc(hint || '')}</div>`;
+}
+
+// --- filter a list by name -----------------------------------------------------
+// The text outlives re-renders (a delete or a live refresh redraws the view), and so
+// does the focus of the box while you are typing in it.
+const filterText = new Map();
+let filterFocus = null;                 // {key, start, end}
+globalThis.addEventListener?.('hashchange', () => { filterFocus = null; });
+
+/** A name as it is compared: case, accents and the Polish "ł" make no difference. */
+export function foldName(value) {
+  return String(value ?? '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+}
+
+export function filterBox(key, placeholder = 'Filter by name…') {
+  return `<div class="list-filter">
+    <input type="search" data-list-filter="${esc(key)}" value="${esc(filterText.get(key) || '')}"
+      placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off">
+    <span class="tiny faint" data-filter-count></span></div>`;
+}
+
+/**
+ * Wire the box of `filterBox(key)`: every `[data-filter-name]` element under `root`
+ * whose name does not contain the typed text is hidden. A second row of the same
+ * item carries `data-filter-extra` so it is not counted twice. Returns a function
+ * that applies the filter again (after rows were removed).
+ */
+export function wireFilter(root, key, onChange) {
+  const input = root.querySelector(`[data-list-filter="${key}"]`);
+  if (!input) return;
+  const counter = input.parentElement.querySelector('[data-filter-count]');
+  const apply = () => {
+    const wanted = foldName(input.value.trim());
+    let shown = 0;
+    let total = 0;
+    root.querySelectorAll('[data-filter-name]').forEach((item) => {
+      item.hidden = Boolean(wanted) && !foldName(item.dataset.filterName).includes(wanted);
+      if (item.hasAttribute('data-filter-extra')) return;
+      total += 1;
+      if (!item.hidden) shown += 1;
+    });
+    if (counter) counter.textContent = wanted ? `${shown} of ${total}` : '';
+    onChange?.();
+  };
+  const remember = () => {
+    filterFocus = { key, start: input.selectionStart, end: input.selectionEnd };
+  };
+  input.addEventListener('input', () => {
+    filterText.set(key, input.value);
+    remember();
+    apply();
+  });
+  input.addEventListener('focus', remember);
+  // Left on purpose? A box that was removed by a re-render does not count.
+  input.addEventListener('blur', () => queueMicrotask(() => {
+    if (input.isConnected) filterFocus = null;
+  }));
+  if (filterFocus?.key === key) {
+    input.focus();
+    input.setSelectionRange(filterFocus.start, filterFocus.end);
+  }
+  apply();
+  return apply;
 }

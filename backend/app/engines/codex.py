@@ -18,14 +18,17 @@ Flag state: December 2026. The facts this code relies on:
     `show_raw_agent_reasoning=true` — which `codex exec --json` drops from stdout
     anyway. The rollout JSONL under `~/.codex/sessions/` always records it, so
     `tail_rollout_reasoning()` watches the rollout file while the turn runs and
-    re-emits reasoning events for the UI.
+    re-emits reasoning events for the UI. `RolloutTail.forward()` is also called in
+    front of every stdout event, so reasoning stays above the answer it led to.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
+from collections import Counter
 from pathlib import Path
 from typing import ClassVar
 
@@ -66,11 +69,14 @@ def reasoning_text(item: dict) -> str:
     return ""
 
 
-def find_rollout(thread_id: str) -> Path | None:
-    """Locate the rollout file for a thread id under $CODEX_HOME/sessions (YYYY/MM/DD)."""
+def find_rollout(thread_id: str, home: str | None = None) -> Path | None:
+    """Locate the rollout file for a thread id under $CODEX_HOME/sessions (YYYY/MM/DD).
+
+    `home` is the CODEX_HOME of the CLI process when it differs from ours.
+    """
     if not thread_id:
         return None
-    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    root = Path(home or os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
     pattern = f"rollout-*{thread_id}*.jsonl"
     for glob in (f"*/*/*/{pattern}", f"*/*/{pattern}", f"*/{pattern}", pattern):
         try:
@@ -112,49 +118,104 @@ def _rollout_reasoning_event(line: str, seen: set[str]) -> NormalizedEvent | Non
                            raw_type="item_completed")
 
 
+class RolloutTail:
+    """What one turn appends to its thread's rollout file: the reasoning.
+
+    `codex exec --json` leaves raw reasoning out of stdout, while the rollout records
+    it *before* the answer it led to. So the caller drains the rollout in front of
+    every stdout event (`forward`): reasoning can no longer land below the answer
+    only because the background poll had not come round yet.
+
+    Build it before the process starts. A resumed thread already has a file and only
+    what gets appended from now on belongs to this turn; the file of a new thread
+    (`new_thread=True`) is this turn's from the first byte.
+    """
+
+    def __init__(self, thread_id: str | None = None, *, new_thread: bool = False,
+                 home: str | None = None) -> None:
+        self.thread_id = thread_id
+        self.new_thread = new_thread
+        self.home = home
+        self.path: Path | None = None
+        self.offset = 0
+        self._partial = b""
+        self._ids: set[str] = set()
+        self._shown: Counter[str] = Counter()          # reasoning texts already emitted
+        self._seen: dict[str, Counter[str]] = {"stdout": Counter(), "rollout": Counter()}
+        self._lock = asyncio.Lock()
+        self.locate()
+
+    def attach(self, thread_id: str | None) -> None:
+        """The thread id, once stdout has announced it."""
+        if thread_id and not self.thread_id:
+            self.thread_id = thread_id
+
+    def locate(self) -> bool:
+        if self.path is None and self.thread_id:
+            self.path = find_rollout(self.thread_id, self.home)
+            if self.path is not None and not self.new_thread:
+                with contextlib.suppress(OSError):
+                    self.offset = self.path.stat().st_size      # skip the history
+        return self.path is not None
+
+    def _read(self) -> list[NormalizedEvent]:
+        if not self.locate():
+            return []
+        try:
+            with self.path.open("rb") as fh:
+                fh.seek(self.offset)
+                chunk = fh.read()
+                self.offset = fh.tell()
+        except OSError:
+            return []
+        *lines, self._partial = (self._partial + chunk).split(b"\n")
+        events = (_rollout_reasoning_event(line.decode("utf-8", "replace"), self._ids)
+                  for line in lines)
+        return [event for event in events if event is not None]
+
+    def _first_time(self, source: str, event: NormalizedEvent) -> bool:
+        """A text that both streams carry is shown once, by whichever is first."""
+        text = str(event.payload.get("text") or "").strip()
+        self._seen[source][text] += 1
+        if self._seen[source][text] <= self._shown[text]:
+            return False
+        self._shown[text] += 1
+        return True
+
+    async def forward(self, events, emit) -> None:
+        """Emit what the rollout has by now, then the stdout `events`."""
+        async with self._lock:
+            for event in self._read():
+                if self._first_time("rollout", event):
+                    await emit(event)
+            for event in events:
+                if event.type != "reasoning" or self._first_time("stdout", event):
+                    await emit(event)
+
+
 async def tail_rollout_reasoning(thread_id: str, emit, stop: asyncio.Event,
-                                 warnings: list[str]) -> None:
+                                 warnings: list[str],
+                                 tail: RolloutTail | None = None) -> None:
     """Emit `reasoning` events for a Codex thread by tailing its rollout JSONL.
 
-    Starts at the end of the file (a resumed thread's history is not re-sent) and
-    polls until `stop` is set. Never raises: problems land in `warnings`.
+    Polls until `stop` is set, then drains one last time. Without a `tail` it starts
+    at the end of the file (a thread's history is not re-sent). Never raises:
+    problems land in `warnings`.
     """
     try:
+        tail = tail or RolloutTail(thread_id)
+        tail.attach(thread_id)
         deadline = time.monotonic() + ROLLOUT_DISCOVERY_S
-        rollout: Path | None = None
         while not stop.is_set():
-            rollout = find_rollout(thread_id)
-            if rollout is not None:
-                break
-            if time.monotonic() >= deadline:
+            if tail.locate():
+                await tail.forward((), emit)
+            elif time.monotonic() >= deadline:
                 warnings.append(f"codex rollout tailer: no rollout file for {thread_id} "
                                 f"after {int(ROLLOUT_DISCOVERY_S)} s")
                 return
-            await asyncio.sleep(ROLLOUT_POLL_S)
-        if rollout is None:
-            return
-        try:
-            offset = rollout.stat().st_size
-        except OSError:
-            offset = 0
-        seen: set[str] = set()
-        remainder = ""
-        while not stop.is_set():
-            try:
-                with rollout.open("r", encoding="utf-8", errors="replace") as fh:
-                    fh.seek(offset)
-                    chunk = fh.read()
-                    offset = fh.tell()
-            except OSError:
-                await asyncio.sleep(ROLLOUT_POLL_S)
-                continue
-            lines = (remainder + chunk).split("\n")
-            remainder = lines.pop()
-            for line in lines:
-                event = _rollout_reasoning_event(line, seen)
-                if event is not None:
-                    await emit(event)
-            await asyncio.sleep(ROLLOUT_POLL_S)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), ROLLOUT_POLL_S)
+        await tail.forward((), emit)
     except Exception as exc:  # noqa: BLE001
         warnings.append(f"codex rollout tailer: {type(exc).__name__}: {exc}")
 

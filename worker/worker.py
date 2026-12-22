@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.5"   # 1.5 engine output read in chunks — a line of any length survives
+WORKER_VERSION = "1.6"   # 1.6 engine environment as for a local turn, session id sent at once
 
 # A single stream-json line (a big tool result, a base64 image, a long reasoning
 # item) can be many megabytes; `readline()` stops at asyncio's stream limit and
@@ -47,8 +47,8 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from app.engines.base import ParserState, TurnRequest, compose_env  # noqa: E402
-from app.engines.codex import tail_rollout_reasoning  # noqa: E402
+from app.engines.base import ParserState, TurnRequest  # noqa: E402
+from app.engines.codex import RolloutTail, tail_rollout_reasoning  # noqa: E402
 from app.engines.registry import discover, get_engine  # noqa: E402
 from app.lines import iter_lines  # noqa: E402
 
@@ -354,7 +354,7 @@ class Worker:
                 permission_preset=payload.get("permission_preset") or "safe-edit",
                 session_ref=payload.get("session_ref"),
                 new_session_id=None,
-                max_turns=payload.get("max_turns") or 40,
+                max_turns=40 if payload.get("max_turns") is None else payload["max_turns"],
                 max_budget_usd=payload.get("max_budget_usd"),
                 effort=payload.get("effort") or "",
                 output_schema=schema if isinstance(schema, dict) else None,
@@ -363,7 +363,9 @@ class Worker:
                 extra_env={str(k): str(v) for k, v in (payload.get("env") or {}).items()},
             )
             argv = engine.build_command(request)
-            env = compose_env(request)
+            # The engine's own environment (effort level, non-interactive switches,
+            # the custom engine's ORCH_* variables) — the same as a local turn gets.
+            env = engine.build_env(request)
 
             state = ParserState()
             batch: list[dict] = []
@@ -373,15 +375,21 @@ class Worker:
             async def emit(event) -> None:
                 batch.append({"type": event.type, "payload": event.payload,
                               "raw_type": event.raw_type})
-                if len(batch) >= 20:
-                    await self.send("event", {"turn_id": turn_id, "events": batch[:]})
+                # The session id goes at once: the server keeps it to continue the
+                # conversation, even if the link drops before the next full batch.
+                if len(batch) >= 20 or event.type == "session.init":
+                    chunk = batch[:]
                     batch.clear()
+                    await self.send("event", {"turn_id": turn_id, "events": chunk})
 
             log_lines = [json.dumps({"cmd": argv})]
             stderr_tail: list[str] = []
             timeout = float(payload.get("timeout_s") or 1800)
             exit_code = None
             timed_out = False
+            # Before the spawn: what a resumed thread's rollout holds now is history.
+            tail = RolloutTail(request.session_ref, new_thread=not request.session_ref,
+                               home=env.get("CODEX_HOME")) if engine.name == "codex" else None
 
             proc = await asyncio.create_subprocess_exec(
                 *argv, cwd=cwd, env=env,
@@ -402,11 +410,16 @@ class Worker:
                     if not text.strip():
                         continue
                     log_lines.append(text[:20000])
-                    for event in engine.parse_line(text, state):
-                        await emit(event)
-                    if engine.name == "codex" and state.session_id and rollout_task is None:
+                    events = engine.parse_line(text, state)
+                    if tail is None:
+                        for event in events:
+                            await emit(event)
+                        continue
+                    tail.attach(state.session_id)
+                    await tail.forward(events, emit)
+                    if state.session_id and rollout_task is None:
                         rollout_task = asyncio.create_task(tail_rollout_reasoning(
-                            state.session_id, emit, rollout_stop, state.warnings))
+                            state.session_id, emit, rollout_stop, state.warnings, tail))
 
             async def read_stderr() -> None:
                 assert proc.stderr is not None
@@ -542,6 +555,10 @@ async def session(args) -> None:
                 kind = message.get("type")
                 if kind == "job":
                     payload = message.get("payload") or {}
+                    # A new job under an old id is a retry: the "cancel" of the
+                    # previous attempt does not apply. (Not in `run_job`: a cancel
+                    # may arrive while this job still waits for a free slot.)
+                    worker.cancelled.discard(payload.get("turn_id", ""))
                     if payload.get("kind") == "script":
                         log(f"command {payload.get('turn_id', '')[:8]}")
                     else:

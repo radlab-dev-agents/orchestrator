@@ -349,7 +349,9 @@ def main() -> int:
         print("✓ flow built from the example and validated")
 
         page.click("#btn-run")
-        page.wait_for_selector("#r-inputs", timeout=15000)
+        # one field per input the flow reads — the example reads inputs.task
+        page.fill('[data-kv="run-inputs"] .kv-row:has([data-kv-name="task"]) textarea',
+                  "UI smoke task", timeout=15000)
         page.click("button:has-text('START')")
         page.wait_for_selector("[data-approve]", timeout=90000)
         page.screenshot(path=str(SCREENS / "04-flow-gate.png"))

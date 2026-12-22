@@ -1,6 +1,7 @@
 """Shared helpers of the REST API: row serialization, audit log, slugs."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +29,24 @@ def _log(db: AsyncSession, action: str, entity: str, entity_id: str,
 
 
 def _slugify(text: str) -> str:
-    import re
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return slug[:50] or "agent"
+
+
+_COPY_SUFFIX = re.compile(r" \(copy \d{2,}\)$")
+
+
+def copy_name(name: str, taken: set[str], limit: int) -> str:
+    """The name of a duplicate: "Name (copy 00)", then 01, 02, … — the first free one.
+
+    A copy of a copy counts on instead of stacking suffixes; `limit` is the
+    column's length, the base name gives way to the suffix.
+    """
+    base = _COPY_SUFFIX.sub("", name)
+    number = 0
+    while True:
+        suffix = f" (copy {number:02d})"
+        candidate = base[:limit - len(suffix)].rstrip() + suffix
+        if candidate not in taken:
+            return candidate
+        number += 1

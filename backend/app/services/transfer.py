@@ -13,6 +13,9 @@ What travels in the file — the **definitions**, not the history:
   * `flow_chains` — the lines of flows drawn in **Planned**: the flows in order, each
     with the trigger that starts it (both references remapped, like everything else).
 
+The files attached to agents, flow steps and groups travel along too, base64 in a
+top-level `files` list (not a section, so older versions still read the file).
+
 Chat history, turns, runs and events are NOT exported — this is a configuration
 backup, not a database dump.
 
@@ -51,6 +54,7 @@ from ..models import (
     new_id,
     utcnow,
 )
+from . import agent_files
 from .secretbox import decrypt, encrypt, preview
 from .triggers import CronError, parse_cron
 
@@ -69,7 +73,7 @@ AGENT_FIELDS = (
     "name", "description", "emoji", "color", "engine", "model", "effort", "system_prompt",
     "skill_prompt", "working_dir", "permission_preset", "engine_opts",
     "approval_bridge", "isolate_worktree", "max_turns", "max_budget_usd",
-    "turn_timeout_s", "concurrency_limit", "is_archived", "capabilities",
+    "turn_timeout_s", "concurrency_limit", "is_archived", "capabilities", "files",
 )
 
 _VAR_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -100,7 +104,7 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
     for name in SECTIONS:
         if name in wanted:
             sections[name] = await builders[name](db)
-    return {
+    document = {
         "format": FORMAT,
         "version": FORMAT_VERSION,
         "exported_at": utcnow().isoformat(),
@@ -108,6 +112,16 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
         "options": {"include_secrets": bool(include_secrets)},
         "sections": sections,
     }
+    refs = [ref for item in sections.get("agents") or []
+            for ref in agent_files.clean_refs(item.get("files"))]
+    for flow in sections.get("flows") or []:
+        refs += agent_files.flow_files(flow.get("files"),
+                                       (flow.get("graph") or {}).get("nodes"))[0]
+    for group in sections.get("node_groups") or []:
+        refs += agent_files.node_refs(group.get("nodes"))
+    if refs:
+        document["files"] = agent_files.export_contents(refs)
+    return document
 
 
 def _wanted_sections(only: list[str] | None) -> list[str]:
@@ -173,7 +187,8 @@ async def _export_commands(db: AsyncSession) -> list[dict]:
 
 async def _export_flows(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "description", "project_id", "graph") for item in rows]
+    return [_rows(item, "id", "name", "description", "project_id", "graph", "files")
+            for item in rows]
 
 
 async def _export_node_groups(db: AsyncSession) -> list[dict]:
@@ -234,6 +249,8 @@ async def apply_import(db: AsyncSession, document: dict, only: list[str] | None 
         "sections": {},
         "total": {"created": 0, "updated": 0, "skipped": 0, "failed": 0},
     }
+    if document.get("files") and {"agents", "flows", "node_groups"} & set(wanted):
+        report["files"] = agent_files.restore(document["files"])
     for name in wanted:
         stats = {"created": 0, "updated": 0, "skipped": 0, "failed": 0, "errors": []}
         for item in sections.get(name) or []:
@@ -446,6 +463,8 @@ async def _import_agents(db, item, on_match, id_map):
         # absent in backups from before the capabilities existed → switched off
         "capabilities": item.get("capabilities") or {},
     }
+    if "files" in item:      # absent in older backups → the agent keeps its own
+        data["files"] = agent_files.clean_refs(item["files"])
     project_id = await _ref(db, id_map, "projects", Project, item.get("project_id"))
     runner_id = await _ref(db, id_map, "runners", Runner, item.get("runner_id"))
     env_ids = [mapped for mapped in
@@ -530,6 +549,11 @@ async def _import_flows(db, item, on_match, id_map):
             "project_id": await _ref(db, id_map, "projects", Project,
                                      item.get("project_id")),
             "graph": _remap_graph(item.get("graph"), id_map)}
+    # Older backups pinned files to single steps: they become the flow's.
+    files, nodes = agent_files.flow_files(item.get("files"), data["graph"]["nodes"])
+    if "files" in item or files:     # absent in older backups → the flow keeps its own
+        data["files"] = files
+    data["graph"]["nodes"] = nodes
     row = await _find(db, Flow, item)
     if row is not None:
         if on_match == "skip":

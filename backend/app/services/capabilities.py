@@ -3,10 +3,10 @@
 They are composed independently (a dict on `agents.capabilities`, no exclusive
 "kind"), so an agent may bind `[[KEY]]` variables *and* accept attachments:
 
-1. `input_vars: true` — `[[KEY]]` placeholders in the prompt are bound from the
-   session map (`PATCH /api/sessions/{id}/vars`) when the turn is queued; a
-   missing key refuses the turn instead of sending the literal `[[KEY]]` to the
-   engine.
+1. `input_vars: true` — `[[KEY]]` placeholders in the prompt and in the agent's own
+   System prompt / Extra context are bound from the session map
+   (`PATCH /api/sessions/{id}/vars`) when the turn is queued; a missing key refuses
+   the turn instead of sending the literal `[[KEY]]` to the engine.
 2. `ingest: {folder}` — files uploaded with the turn are copied into the working
    directory (a subfolder, created when missing) right before the turn runs, and
    the prompt gets a line saying where they landed.
@@ -25,10 +25,12 @@ exercise the logic without HTTP.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -39,11 +41,15 @@ from ..db import session_scope
 
 # [[KEY]] — deliberately not `{{ … }}`: that spelling already belongs to the
 # flow engine's input rendering, and `{prompt}` to the custom engine's shell
-# substitution. Three syntaxes, three layers, no collisions.
-VAR_PATTERN = re.compile(r"\[\[([A-Za-z0-9_]+)\]\]")
+# substitution. Three syntaxes, three layers, no collisions. Letters of any
+# alphabet count ([[język]]).
+VAR_PATTERN = re.compile(r"\[\[(\w+)\]\]")
+REVIEW_KEYS = ("DIFF", "BASE", "HEAD")     # bound by the review capability itself
 
 MAX_DIFF_CHARS = 120_000
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_ATTACHMENTS = 500          # files of one turn — an uploaded directory counts each
+MAX_UPLOAD_DEPTH = 20
 MAX_VARS = 50
 MAX_VAR_VALUE = 4000
 
@@ -92,6 +98,87 @@ def safe_folder(folder: str) -> str:
 
 def upload_root() -> Path:
     return settings.uploads_dir
+
+
+def takes_files(agent) -> bool:
+    """Files reach an agent only while it has "Attachments"."""
+    return bool(agent is not None and (agent.capabilities or {}).get("ingest"))
+
+
+def keep_out_of_git(folder: Path) -> None:
+    """A folder of copied files ignores itself: no diff shows it, no merge commits it."""
+    with contextlib.suppress(FileExistsError), \
+            (folder / ".gitignore").open("x", encoding="utf-8") as handle:
+        handle.write("*\n")
+
+
+def safe_name(name: str) -> str:
+    """A file or directory name that is safe to create (no separators, no dot-dirs)."""
+    cleaned = re.sub(r"[^\w.\- ]+", "_", name or "").strip()[:120]
+    return "attachment" if cleaned in ("", ".", "..") else cleaned
+
+
+def safe_upload_path(path: str) -> list[str]:
+    """The segments of a file's path inside an uploaded directory.
+
+    This is the browser's `webkitRelativePath` ("project/src/app.py"). It has to
+    stay inside that directory, and may not plant files into a `.git`.
+    """
+    parts = path.replace("\\", "/").split("/")
+    if len(parts) > MAX_UPLOAD_DEPTH or any(part in ("", ".", "..", ".git") for part in parts):
+        raise CapabilityError(f"unsafe upload path: {path[:200]}")
+    return [safe_name(part) for part in parts]
+
+
+def _upload_meta(session_id: str, upload_id: str) -> Path:
+    return upload_root() / session_id / ".meta" / f"{upload_id}.json"
+
+
+def remember_upload_dir(session_id: str, upload_id: str, subdir: str) -> None:
+    """Where inside an uploaded directory a staged file sits (kept beside it)."""
+    meta = _upload_meta(session_id, upload_id)
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps({"subdir": subdir}), encoding="utf-8")
+
+
+def upload_dir_of(session_id: str, upload_id: str) -> str:
+    try:
+        data = json.loads(_upload_meta(session_id, upload_id).read_text(encoding="utf-8"))
+        return safe_folder(str(data["subdir"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""                      # a single file (or an unreadable note)
+
+
+def planned_attachment(folder: str, subdir: str, name: str) -> tuple[str, str]:
+    """(path, uploaded directory or "") of a staged file, relative to the workspace."""
+    tree = str(Path(folder) / Path(subdir).parts[0]) if subdir else ""
+    return str(Path(folder) / subdir / name), tree
+
+
+def attachment_hints(files: list[tuple[str, str]]) -> list[str]:
+    """Prompt lines for uploads: one per single file, one per uploaded directory —
+    a directory of 300 files must not become 300 lines of the prompt."""
+    counts = Counter(tree for _, tree in files if tree)
+    lines: list[str] = []
+    listed: set[str] = set()
+    for path, tree in files:
+        if not tree:
+            lines.append(f"[attachment] {path}")
+        elif tree not in listed:
+            listed.add(tree)
+            plural = "s" if counts[tree] != 1 else ""
+            lines.append(f"[attachment] {tree}/ (directory, {counts[tree]} file{plural})")
+    return lines
+
+
+def free_name(directory: Path, name: str, *, is_dir: bool = False) -> str:
+    """`name`, or `name-1`, `name-2`, … — the first one not taken in `directory`."""
+    stem, suffix = (name, "") if is_dir else (Path(name).stem, Path(name).suffix)
+    candidate, counter = name, 1
+    while (directory / candidate).exists():
+        candidate = f"{stem}-{counter}{suffix}"
+        counter += 1
+    return candidate
 
 
 # --------------------------------------------------------------------------- #
@@ -242,15 +329,32 @@ def append_capability_sections(prompt: str, *, referenced: list[str],
     return prompt
 
 
+def role_prompts(agent) -> dict[str, str]:
+    """The agent's own prompts, which go to the engine besides the task."""
+    return {name: (getattr(agent, name, "") or "") for name in ("system_prompt", "skill_prompt")}
+
+
+def _rendered(value: str, render_fn) -> str:
+    """One [[KEY]] value as the {{ }} render of the flow would leave it."""
+    if render_fn is None or ("{{" not in value and "{%" not in value):
+        return value
+    try:
+        return render_fn(value)
+    except ValueError:          # broken template: the render of the prompt reports it
+        return value
+
+
 class PreparedPrompt(NamedTuple):
     prompt: str
     schema: dict | None
+    role: dict | None = None    # the agent's prompts with [[KEY]] bound; None = as defined
 
 
 async def prepare_prompt(db, session, agent, raw_prompt: str, *,
                          overrides: dict | None = None,
                          node_schema: Any = None,
-                         render_fn=None) -> PreparedPrompt:
+                         render_fn=None,
+                         empty_is_missing: bool = False) -> PreparedPrompt:
     """Everything that happens to a prompt at queue time, in one order:
 
     1. the review diff (node base > agent base), 2. `[[KEY]]` binding (node
@@ -258,6 +362,9 @@ async def prepare_prompt(db, session, agent, raw_prompt: str, *,
     `{{ }}` render — a flow node's templates, so a var value may itself
     contain `{{ inputs.x }}` and bind per run —, 4. the diff section,
     review instructions and output block, appended last.
+
+    With `input_vars` the agent's own prompts are bound too (returned as `role`).
+    A flow step passes `empty_is_missing`: a value that renders to nothing is no value.
 
     Raises CapabilityError (review) or UnboundVarsError (variables); a
     render_fn may raise whatever it raises (TemplateRenderError).
@@ -270,15 +377,26 @@ async def prepare_prompt(db, session, agent, raw_prompt: str, *,
         base_dir = await review_base_dir(db, session, agent)
         auto = await compute_review(base_dir, review_cfg["base"])
     values = capability_values(session, agent, overrides)
-    prompt, referenced = bind_prompt(raw_prompt, {**values, **auto},
-                                     require=bool(caps.get("input_vars")))
+    require = bool(caps.get("input_vars"))
+    own = role_prompts(agent) if require else {}
+    role = None
+    if require:
+        filled = {key: _rendered(value, render_fn) for key, value in values.items()} | auto
+        if empty_is_missing:
+            filled = {key: value for key, value in filled.items()
+                      if value.strip() or key in auto}
+        # One refusal for the task and for the agent's own prompts.
+        bind_prompt("\n".join([raw_prompt, *own.values()]), filled, require=True)
+        role = {name: render_prompt(text, filled) for name, text in own.items()}
+    prompt, referenced = bind_prompt(raw_prompt, {**values, **auto}, require=False)
+    referenced = list(dict.fromkeys(referenced + extract_keys("\n".join(own.values()))))
     schema = output_schema_for(node_schema, caps)
     if render_fn is not None:
         prompt = render_fn(prompt)
     prompt = append_capability_sections(prompt, referenced=referenced,
                                         auto=auto, review_cfg=review_cfg,
                                         schema=schema)
-    return PreparedPrompt(prompt, schema)
+    return PreparedPrompt(prompt, schema, role)
 
 
 # --------------------------------------------------------------------------- #
@@ -340,59 +458,74 @@ def validate_schema(data: Any, schema: dict) -> list[str]:
 # --------------------------------------------------------------------------- #
 async def deliver_attachments(turn_id: str, cwd: str, prompt: str) -> str:
     """Copy this turn's uploads into the working directory (the folder the
-    agent had when the turn was queued), then append one hint line per file.
+    agent had when the turn was queued), then name them in the prompt.
 
     Runs after `_resolve_cwd`, so the directory — and any worktree — exists.
-    Re-entrant: a resumed turn skips files already delivered.
+    Re-entrant: a resumed or retried turn keeps the copies it already has, and
+    copies the staged file again only when its copy is gone.
     """
     from ..models import Artifact
 
-    hints: list[str] = []
+    planned: list[tuple[str, str]] = []      # what the queued prompt names
+    files: list[tuple[str, str]] = []        # where the files really are
+    notes: list[str] = []
     async with session_scope() as db:
         rows = (await db.execute(
             sa.select(Artifact).where(Artifact.turn_id == turn_id,
                                       Artifact.kind == "attachment")
             .order_by(Artifact.created_at))).scalars().all()
         root = Path(cwd).resolve()
+        trees: dict[tuple[str, str], str] = {}   # (folder, directory) -> name used here
         for row in rows:
             meta = dict(row.meta or {})
-            if meta.get("copied_to"):
-                continue
-            name = meta.get("name") or Path(row.path).name
+            name = safe_name(meta.get("name") or Path(row.path).name)
             try:
                 folder = safe_folder(meta.get("folder") or "")
+                subdir = safe_folder(meta.get("subdir") or "")
             except CapabilityError as exc:
-                hints.append(f"[attachment skipped: {exc}]")
+                notes.append(f"[attachment skipped: {exc}]")
                 continue
-            target_dir = (root / folder).resolve() if folder else root
+            planned.append(planned_attachment(folder, subdir, name))
+            done = Path(meta["copied_to"]) if meta.get("copied_to") else None
+            if done and done.is_file() and root in done.resolve().parents:
+                files.append((str(done.resolve().relative_to(root)), meta.get("tree") or ""))
+                continue
+            src = Path(meta.get("staged") or row.path)
+            if not src.is_file():
+                notes.append(f"[attachment missing: {name}]")
+                continue
+            target_dir, tree = root / folder, ""
+            if subdir:
+                top, *rest = Path(subdir).parts
+                if (folder, top) not in trees:
+                    # never mix an uploaded directory into one that is already there
+                    trees[folder, top] = free_name(target_dir, top, is_dir=True)
+                tree = str(Path(folder) / trees[folder, top])
+                target_dir = target_dir.joinpath(trees[folder, top], *rest)
+            target_dir = target_dir.resolve()
             if target_dir != root and root not in target_dir.parents:
-                hints.append(f"[attachment skipped: folder escapes the "
+                notes.append(f"[attachment skipped: folder escapes the "
                              f"working directory: {meta.get('folder')}]")
                 continue
-            src = Path(row.path)
-            if not src.is_file():
-                hints.append(f"[attachment missing: {name}]")
-                continue
             target_dir.mkdir(parents=True, exist_ok=True)
-            target = target_dir / name
-            counter = 1
-            while target.exists() and target.resolve() != src.resolve():
-                stem, suffix = Path(name).stem, Path(name).suffix
-                target = target_dir / f"{stem}-{counter}{suffix}"
-                counter += 1
+            target = target_dir / free_name(target_dir, name)
             shutil.copy2(src, target)
             row.path = str(target)
-            row.meta = meta | {"copied_to": str(target)}
-            try:
-                rel = target.relative_to(root)
-            except ValueError:
-                rel = target
-            hints.append(f"[attachment] {rel}")
-        if hints:
-            await db.flush()
-    if hints:
-        prompt = (prompt or "").rstrip() + "\n\n" + "\n".join(hints)
-    return prompt
+            row.meta = meta | {"staged": str(src), "copied_to": str(target), "tree": tree}
+            files.append((str(target.relative_to(root)), tree))
+        await db.flush()
+    hints = attachment_hints(files) + notes
+    if not hints:
+        return prompt
+    # Replace the queue-time lines: a file may have landed under another name
+    # (never overwrite), and the engine should read the right one.
+    lines = (prompt or "").rstrip().split("\n")
+    for line in attachment_hints(planned):
+        for index in range(len(lines) - 1, -1, -1):
+            if lines[index] == line:
+                del lines[index]
+                break
+    return "\n".join(lines).rstrip() + "\n\n" + "\n".join(hints)
 
 
 # --------------------------------------------------------------------------- #

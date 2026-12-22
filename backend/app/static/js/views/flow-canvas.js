@@ -1,4 +1,5 @@
 import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
+import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
@@ -83,7 +84,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    onNewChain = null, onSaveChain = null,
                                    onDeleteChain = null, onRenameChain = null,
                                    onRunChain = null, singleChain = false,
-                                   onNewPlan = null }) {
+                                   onNewPlan = null, onStepFiles = null }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -1240,8 +1241,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const dx = origin.x - minX;
     const dy = origin.y - minY;
 
+    const files = [];
     const created = payload.nodes.map((node) => {
       const copy = JSON.parse(JSON.stringify(node));
+      // Files belong to the flow; a group saved by an earlier version pins them to a step.
+      if (copy.files && onStepFiles) {
+        files.push(...copy.files);
+        delete copy.files;
+      }
       copy.key = keyMap[node.key];
       copy.x = snap(pos(node).x + dx);
       copy.y = snap(pos(node).y + dy);
@@ -1266,6 +1273,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     created.forEach((n) => selNodes.add(n.key));
     chainChange?.();
     render();
+    if (files.length) onStepFiles(files);
     return created;
   }
 
@@ -3216,6 +3224,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
   }
 
+  /** A field holding several controls (no <label>: a click would jump to the first). */
+  function group(label, inner, hint = '') {
+    return `<div class="field"><span class="lbl">${label}</span>${inner}${
+      hint ? `<span class="hint">${hint}</span>` : ''}</div>`;
+  }
+
+  /** The inputs a sub-flow node hands its child: one field per input the child reads. */
+  function childInputs(id, node) {
+    return kvEditor(id, {
+      values: node.inputs, typed: true,
+      keys: inputKeys(flowsById[node.flow_id]?.graph, commands),
+    });
+  }
+
   /** What the node's effort dropdown means right now — shown under it. */
   function nodeEffortHint(node, agent) {
     const value = nodeEffortValue(node);
@@ -3724,6 +3746,24 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const agentCaps = (node.kind === 'agent' && node.agent_id
       && agentsById[node.agent_id] && agentsById[node.agent_id].capabilities) || {};
 
+    // The [[KEY]] fields sit right under the prompt and follow it as it is typed.
+    const stepKeys = () => {
+      const agent = agentsById[node.agent_id];
+      // review mode binds these three itself
+      const auto = agentCaps.review ? ['DIFF', 'BASE', 'HEAD'] : [];
+      // bound in the agent's own prompts (system prompt, extra context) as well
+      return promptKeys([node.prompt, agent?.system_prompt, agent?.skill_prompt].join('\n'))
+        .filter((key) => !auto.includes(key));
+    };
+    const keyFields = (keys) => (!agentCaps.input_vars ? '' : group('Variables for [[KEY]] (optional)',
+      kvEditor('fc-cap-vars', {
+        values: node.capabilities?.vars, keys, label: (key) => `[[${key}]]`,
+      }),
+      'One field per <span class="mono">[[KEY]]</span> of this prompt and of the agent\'s own. '
+      + 'Values are filled in when the run starts (they may use '
+      + '<span class="mono">{{ inputs.x }}</span>); the Run window can change them for one run.'));
+    let shownKeys = stepKeys();
+
     const kindFields = node.kind === 'agent' ? `
         ${field('Agent', `<select id="fc-agent">
           <option value="">— select —</option>
@@ -3736,6 +3776,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
             `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
+        <div id="fc-cap-keys">${keyFields(shownKeys)}</div>
         ${field('Reasoning effort', effortSelect('fc-effort', nodeEffortValue(node), node.agent_id),
           nodeEffortHint(node, agentsById[node.agent_id]))}
         ${field('Structured output (JSON Schema, optional)',
@@ -3744,23 +3785,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           'When set, the <span class="mono">output</span> of this node is an object available to the following steps.'
           + (agentCaps.output ? ' The agent’s own schema applies when this is empty.' : ''))}
         ${(() => {
-          if (!agentCaps.input_vars && !agentCaps.ingest && !agentCaps.review) return '';
+          if (!agentCaps.ingest && !agentCaps.review) return '';
           const cap = (node.capabilities && typeof node.capabilities === 'object')
             ? node.capabilities : {};
-          const keys = [...new Set((node.prompt || '').match(/\[\[([A-Za-z0-9_]+)\]\]/g) || [])]
-            .map((token) => token.slice(2, -2));
           const rows = [];
-          if (agentCaps.input_vars) {
-            rows.push(field('Variables for [[KEY]] (JSON object, optional)',
-              `<textarea id="fc-cap-vars" class="mono" style="min-height:70px">${esc(
-                cap.vars && typeof cap.vars === 'object'
-                  ? JSON.stringify(cap.vars, null, 2) : '')}</textarea>`,
-              (keys.length
-                ? `In the prompt: <span class="mono">${esc(keys.join(', '))}</span> · `
-                : 'Type <span class="mono">[[KEY]]</span> into the prompt · ')
-              + 'values bind when the run starts and may contain '
-              + '<span class="mono">{{ inputs.x }}</span> — a run fills them per payload.'));
-          }
           if (agentCaps.ingest) {
             const agentFolder = String((agentCaps.ingest.folder || '').trim());
             rows.push(field('Attachments folder (per run)',
@@ -3814,11 +3842,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return `
         ${field('Flow to run', `<select id="fc-subflow">${opts}</select>`,
           'The whole flow runs as one node — this node waits for its result.')}
-        ${field('Inputs (JSON object, optional)',
-          `<textarea id="fc-subflow-inputs" class="mono" style="min-height:80px">${esc(
-            JSON.stringify(node.inputs || {}, null, 2))}</textarea>`,
+        ${group('Inputs (optional)', childInputs('fc-subflow-inputs', node),
           'Rendered into the child flow\u2019s <span class="mono">inputs</span>, e.g. '
-          + '<span class="mono">{"order": "{{ nodes.a.output.id }}"}</span>.')}
+          + '<span class="mono">{{ nodes.a.output.id }}</span>.')}
       `;
     })() : node.kind === 'foreach' ? (() => {
       const opts = `<option value="">— select —</option>`
@@ -3832,9 +3858,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             value="${esc(node.items || '')}" placeholder="{{ inputs.orders }}">`,
           'A list or an expression that produces one. Inside <b>Inputs</b>, '
           + '<span class="mono">{{ item }}</span> and <span class="mono">{{ index }}</span> are available.')}
-        ${field('Inputs (JSON object, optional)',
-          `<textarea id="fc-foreach-inputs" class="mono" style="min-height:80px">${esc(
-            JSON.stringify(node.inputs || {}, null, 2))}</textarea>`,
+        ${group('Inputs (optional)', childInputs('fc-foreach-inputs', node),
           'Rendered once per item — the child flow\u2019s <span class="mono">inputs</span>.')}
         ${field('Max parallel runs',
           `<input type="number" id="fc-foreach-parallel" min="1" max="10"
@@ -3870,7 +3894,6 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       };
     };
     bind('#fc-label', 'label');
-    bind('#fc-prompt', 'prompt');
     bind('#fc-message', 'message');
     bind('#fc-command', 'command');
     bind('#fc-note', 'note');
@@ -3897,45 +3920,45 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const foreachSel = inspector.querySelector('#fc-foreach-flow');
     if (foreachSel) foreachSel.onchange = () => pickFlowTarget(foreachSel.value);
 
-    // Inputs travel as JSON — a broken object must not silently save.
-    for (const id of ['#fc-subflow-inputs', '#fc-foreach-inputs']) {
-      const area = inspector.querySelector(id);
-      if (!area) continue;
-      area.onchange = () => {
-        try {
-          const parsed = JSON.parse(area.value || '{}');
-          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new Error('a JSON object is expected');
-          }
-          node.inputs = parsed;
-          chainChange?.();
-          render();
-        } catch (err) {
-          toast(`Inputs: ${err.message}`, 'err');
-        }
-      };
-    }
+    // Variables and inputs, one field per name. No re-render on change: it would
+    // throw the focus out of the field being tabbed to.
+    const bindFields = (id, store) => wireKv(inspector, id, () => {
+      try {
+        store(readKv(inspector, id));
+        chainChange?.();
+      } catch (err) {
+        toast(err.message, 'err');        // a half-typed name: the model keeps the old map
+      }
+    });
+    bindFields('fc-subflow-inputs', (values) => { node.inputs = values; });
+    bindFields('fc-foreach-inputs', (values) => { node.inputs = values; });
 
     // Capabilities of the picked agent: per-run overrides, stored on the node
     // (an empty field deletes the override so the agent's value applies again).
-    const capVars = inspector.querySelector('#fc-cap-vars');
-    if (capVars) {
-      capVars.onchange = () => {
-        try {
-          const parsed = JSON.parse(capVars.value || '{}');
-          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new Error('a JSON object is expected');
-          }
-          const cap = { ...(node.capabilities || {}) };
-          if (Object.keys(parsed).length) cap.vars = parsed;
-          else delete cap.vars;
-          node.capabilities = cap;
-          chainChange?.();
-          render();
-        } catch (err) {
-          toast(`Variables: ${err.message}`, 'err');
-        }
+    const wireKeyFields = () => bindFields('fc-cap-vars', (values) => {
+      const cap = { ...(node.capabilities || {}) };
+      if (Object.keys(values).length) cap.vars = values;
+      else delete cap.vars;
+      node.capabilities = cap;
+    });
+    wireKeyFields();
+
+    // The prompt does not re-render the panel: no card shows it, and a rebuild would
+    // swallow the very click that left the field (on a [[KEY]] value, say).
+    const promptEl = inspector.querySelector('#fc-prompt');
+    if (promptEl) {
+      const commit = () => {
+        if (promptEl.value === (node.prompt || '')) return;
+        node.prompt = promptEl.value;
+        chainChange?.();
+        const keys = stepKeys();
+        if (String(keys) === String(shownKeys)) return;
+        shownKeys = keys;
+        inspector.querySelector('#fc-cap-keys').innerHTML = keyFields(keys);
+        wireKeyFields();
       };
+      promptEl.oninput = commit;
+      promptEl.onchange = commit;      // `commitFocusedField` dispatches this one
     }
     const capFolder = inspector.querySelector('#fc-cap-folder');
     if (capFolder) {
@@ -4058,9 +4081,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         const snippet = `{{ nodes.${btn.dataset.var}.output }}`;
         const start = area.selectionStart ?? area.value.length;
         area.value = `${area.value.slice(0, start)}${snippet}${area.value.slice(area.selectionEnd ?? start)}`;
-        node.prompt = area.value;
+        area.dispatchEvent(new Event('input'));
         area.focus();
-        chainChange?.();
       };
     });
     inspector.querySelector('#fc-del-node').onclick = deleteSelected;

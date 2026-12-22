@@ -7,34 +7,59 @@ agent's legacy project, or send null for a chat without a project).
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 import re
+import shutil
 from pathlib import Path
+from typing import Annotated
 from uuid import uuid4
 
 import sqlalchemy as sa
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from ...config import settings
 from ...db import session_scope
-from ...models import Agent, Artifact, ChatSession, Project, RunEvent, Turn
+from ...flows.engine import RerunError, apply_rerun
+from ...models import Agent, Approval, Artifact, ChatSession, NodeRun, Project, RunEvent, Turn
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
 from ...services.capabilities import (
+    MAX_ATTACHMENTS,
     MAX_UPLOAD_BYTES,
     MAX_VAR_VALUE,
     MAX_VARS,
     VAR_PATTERN,
     CapabilityError,
     UnboundVarsError,
+    attachment_hints,
+    planned_attachment,
     prepare_prompt,
+    remember_upload_dir,
     safe_folder,
+    safe_name,
+    safe_upload_path,
+    upload_dir_of,
     upload_root,
 )
+from ...services.search import forget_turns
 from .common import _log, _rows
-from .schemas import MergeIn, SessionIn, SessionPatchIn, SessionVarsIn, TurnIn, TurnPatchIn
+from .schemas import (
+    BulkDeleteIn,
+    MergeIn,
+    SessionIn,
+    SessionPatchIn,
+    SessionVarsIn,
+    TurnIn,
+    TurnPatchIn,
+)
 
 router = APIRouter()
+log = logging.getLogger("orchestrator.sessions")
+
+ACTIVE_TURNS = ("queued", "running", "waiting_approval")
 
 
 # --------------------------------------------------------------------------- #
@@ -146,6 +171,8 @@ async def get_session(session_id: str):
         for turn in turns:
             item = _rows(turn)
             item["artifacts"] = artifacts.get(turn.id, [])
+            if turn.status == "queued":
+                item["waiting_for"] = await runner.waiting_reason(db, turn)
             rows.append(item)
         return {
             "session": _rows(session),
@@ -154,30 +181,85 @@ async def get_session(session_id: str):
         }
 
 
+async def _wait_until_stopped(turn_ids: list[str], timeout: float = 12.0) -> None:
+    """Give cancelled turns time to close (the CLI gets SIGINT, then SIGKILL)."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while turn_ids and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.25)
+        async with session_scope() as db:
+            turn_ids = list((await db.execute(sa.select(Turn.id).where(
+                Turn.id.in_(turn_ids), Turn.status.in_(ACTIVE_TURNS)))).scalars().all())
+
+
+async def _delete_sessions(session_ids: list[str]) -> int:
+    """Deletes chats with everything that hangs off them; returns how many existed.
+
+    Running turns are stopped first — an agent must not keep working for a chat
+    that no longer exists. Turns and events follow by foreign key; what has none
+    (approvals, artifacts, the search index, staged uploads) is cleared by hand.
+    """
+    async with session_scope() as db:
+        found = list((await db.execute(sa.select(ChatSession.id).where(
+            ChatSession.id.in_(session_ids)))).scalars().all())
+        active = list((await db.execute(sa.select(Turn.id).where(
+            Turn.session_id.in_(found), Turn.status.in_(ACTIVE_TURNS)))).scalars().all())
+    if not found:
+        return 0
+    for turn_id in active:
+        with contextlib.suppress(Exception):
+            await runner.request_cancel(turn_id)
+    await _wait_until_stopped(active)
+    async with session_scope() as db:
+        turn_ids = list((await db.execute(sa.select(Turn.id).where(
+            Turn.session_id.in_(found)))).scalars().all())
+        for start in range(0, len(turn_ids), 500):
+            chunk = turn_ids[start:start + 500]
+            await db.execute(sa.delete(Approval).where(Approval.turn_id.in_(chunk)))
+            await db.execute(sa.delete(Artifact).where(Artifact.turn_id.in_(chunk)))
+        await forget_turns(db, turn_ids)
+        await db.execute(sa.delete(ChatSession).where(ChatSession.id.in_(found)))
+        for session_id in found:
+            _log(db, "session.deleted", "session", session_id)
+    for session_id in found:
+        shutil.rmtree(upload_root() / session_id, ignore_errors=True)
+    return len(found)
+
+
 @router.delete("/sessions/{session_id}")
 async def delete_session(session_id: str):
-    async with session_scope() as db:
-        session = await db.get(ChatSession, session_id)
-        if not session:
-            raise HTTPException(404, "session does not exist")
-        await db.delete(session)
-        return {"ok": True}
+    if not await _delete_sessions([session_id]):
+        raise HTTPException(404, "session does not exist")
+    return {"ok": True}
+
+
+@router.post("/sessions/bulk-delete")
+async def bulk_delete_sessions(body: BulkDeleteIn):
+    """Delete many chats at once (the list's multi-select). Ids that are already
+    gone are skipped, not an error."""
+    return {"ok": True, "deleted": await _delete_sessions(list(dict.fromkeys(body.ids)))}
 
 
 @router.post("/sessions/{session_id}/uploads")
-async def upload_attachment(session_id: str, file: UploadFile = File(...)):
+async def upload_attachment(session_id: str, file: UploadFile = File(...),
+                            path: Annotated[str, Form()] = ""):
     """Stage one file for an ingest-capable agent (multipart, ≤ 20 MB).
 
     The bytes wait under `data/uploads/{session_id}/` until the turn is queued;
     `create_turn` links them to the turn and the runner copies them into the
-    working directory right before the engine starts.
+    working directory right before the engine starts. A directory is uploaded
+    file by file, each with `path` = its path inside it ("project/src/app.py").
     """
     async with session_scope() as db:
         if not await db.get(ChatSession, session_id):
             raise HTTPException(404, "session does not exist")
-    original = Path(file.filename or "attachment").name       # no paths, ever
-    original = re.sub(r"[^\w.\- ]+", "_", original).strip() or "attachment"
-    original = original[:120]
+    original = safe_name(Path(file.filename or "attachment").name)   # no paths, ever
+    subdir = ""
+    if path:
+        try:
+            parts = safe_upload_path(path)
+        except CapabilityError as exc:
+            raise HTTPException(400, str(exc)) from None
+        original, subdir = parts[-1], "/".join(parts[:-1])
     stored = f"{uuid4().hex[:10]}-{original}"
     destination = upload_root() / session_id / stored
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -190,7 +272,10 @@ async def upload_attachment(session_id: str, file: UploadFile = File(...)):
                 destination.unlink(missing_ok=True)
                 raise HTTPException(413, "attachment is larger than 20 MB")
             handle.write(chunk)
-    return {"id": stored, "name": original, "size": size}
+    if subdir:
+        remember_upload_dir(session_id, stored, subdir)
+    return {"id": stored, "name": original, "size": size,
+            "path": f"{subdir}/{original}" if subdir else original}
 
 
 @router.patch("/sessions/{session_id}/vars")
@@ -248,7 +333,7 @@ async def create_turn(session_id: str, body: TurnIn):
         schema = prepared.schema
 
         # --- ingest: the uploads must exist now; the bytes move at run time.
-        hints: list[str] = []
+        planned: list[tuple[str, str]] = []
         staged: list[tuple[str, dict]] = []
         if body.attachment_ids:
             if not caps.get("ingest"):
@@ -262,27 +347,32 @@ async def create_turn(session_id: str, body: TurnIn):
                 folder = safe_folder((caps.get("ingest") or {}).get("folder") or "")
             except CapabilityError as exc:
                 raise HTTPException(422, f"invalid attachment folder: {exc}") from None
-            for attachment_id in body.attachment_ids:
+            attachment_ids = list(dict.fromkeys(body.attachment_ids))
+            if len(attachment_ids) > MAX_ATTACHMENTS:
+                raise HTTPException(400, f"at most {MAX_ATTACHMENTS} files per turn "
+                                         f"(got {len(attachment_ids)})")
+            for attachment_id in attachment_ids:
                 if (Path(attachment_id).name != attachment_id
-                        or not re.fullmatch(r"[\w.\-]{1,140}", attachment_id)):
+                        or not re.fullmatch(r"[\w.\- ]{1,140}", attachment_id)):
                     raise HTTPException(400, f"bad attachment id: {attachment_id}")
                 source = upload_root() / session_id / attachment_id
                 if not source.is_file():
                     raise HTTPException(400, f"attachment not found: {attachment_id}")
                 original = attachment_id.split("-", 1)[-1]
-                hints.append(f"[attachment] {folder}/{original}" if folder
-                             else f"[attachment] {original}")
+                subdir = upload_dir_of(session_id, attachment_id)
+                planned.append(planned_attachment(folder, subdir, original))
                 staged.append((attachment_id, {
-                    "name": original, "folder": folder,
+                    "name": original, "folder": folder, "subdir": subdir,
                     "size": source.stat().st_size}))
-        if hints:
-            prompt = prompt.rstrip() + "\n\n" + "\n".join(hints)
+        if planned:
+            prompt = prompt.rstrip() + "\n\n" + "\n".join(attachment_hints(planned))
 
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
         turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=prompt,
                     status="queued", working_dir=session.working_dir,
-                    output_schema=schema if isinstance(schema, dict) else None)
+                    output_schema=schema if isinstance(schema, dict) else None,
+                    role_prompts=prepared.role)
         db.add(turn)
         await db.flush()
         artifacts = []
@@ -352,19 +442,51 @@ async def get_events(turn_id: str, since: int = 0, limit: int = 5000):
 
 @router.post("/turns/{turn_id}/retry")
 async def retry_turn(turn_id: str):
-    """Retries a turn (e.g. after the connection to a remote machine dropped)."""
+    """Queues a finished turn again as a clean new attempt: same prompt, same chat.
+
+    Everything the previous attempt left on the turn is cleared, its events too —
+    the new run numbers events from 1 again, and the old ones hid its output.
+    (The raw log file keeps both attempts.) When the turn is the failed step of
+    a flow run, that run reopens and carries on from it.
+    """
     async with session_scope() as s:
         turn = await s.get(Turn, turn_id)
         if turn is None:
             raise HTTPException(404, "turn does not exist")
-        if turn.status in ("queued", "running", "waiting"):
+        if turn.status in (*ACTIVE_TURNS, "waiting") or runner.is_busy(turn_id):
             raise HTTPException(409, "the turn is already running")
+        failed = turn.status != "succeeded"
+        await s.execute(sa.delete(RunEvent).where(RunEvent.turn_id == turn_id))
+        await s.execute(sa.delete(Approval).where(Approval.turn_id == turn_id))
+        await s.execute(sa.delete(Artifact).where(
+            Artifact.turn_id == turn_id,
+            Artifact.kind.in_(("review_verdict", "extract"))))
         turn.status = "queued"
         turn.error = ""
-        turn.started_at = None
-        turn.finished_at = None
+        turn.result_text = ""
+        turn.started_at = turn.finished_at = None
+        turn.exit_code = None
+        turn.tokens_in = turn.tokens_out = 0
+        turn.cost_usd = 0.0
+        turn.diff_stat = ""
+        turn.diff_patch_path = turn.log_path = None
+        base_root = (turn.output or {}).get("base_root")
+        turn.output = {"base_root": base_root} if base_root else {}
+        node = await s.get(NodeRun, turn.node_run_id) if turn.node_run_id else None
+        flow_node = ((node.flow_run_id, node.node_key)
+                     if node is not None and node.turn_id == turn_id and failed else None)
         _log(s, "turn.retry", "turn", turn_id)
-    await runner.enqueue_turn(turn_id)
+    runner.clear_cancel(turn_id)
+    if flow_node:
+        try:
+            await apply_rerun(*flow_node, retry_turn_id=turn_id)
+        except RerunError as exc:          # the node left the graph: a plain retry
+            log.warning("retry of turn %s does not reopen its flow run: %s", turn_id, exc)
+        except Exception:                  # the turn is reset: queue it anyway
+            log.exception("retry of turn %s could not reopen its flow run", turn_id)
+    await runner.enqueue_turn(turn_id, priority=50 if flow_node else 100)
+    await bus.publish(f"turn:{turn_id}", {"kind": "status", "turn_id": turn_id,
+                                          "status": "queued"})
     return {"ok": True, "turn_id": turn_id}
 
 
