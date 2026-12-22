@@ -1,0 +1,4 @@
+# Browser tests (tests/drag_smoke.py, tests/ui_smoke.py) — exact pins, like the rest.
+# The browser itself comes separately: python -m playwright install chromium
+-r requirements-dev.txt
+playwright==1.63.0
