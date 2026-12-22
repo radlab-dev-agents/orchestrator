@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon } from '../ui.js';
+import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 
 /**
@@ -24,13 +24,6 @@ function runStatusChip(counts = {}) {
     return `<span class="chip running" title="${activeRuns} active run${activeRuns === 1 ? '' : 's'} in this project">${icon('runs', 11)}<span class="chip-lbl">${label}</span></span>`;
   }
   return `<span class="chip idle" title="No active runs in this project">${icon('clock', 11)}<span class="chip-lbl">not running</span></span>`;
-}
-
-function approvalChip(counts = {}) {
-  const waiting = Number(counts.waiting_approvals || 0);
-  if (waiting <= 0) return '';
-  const label = waiting > 1 ? `awaiting approval (${waiting})` : 'awaiting approval';
-  return `<span class="chip approval" title="${waiting} item${waiting === 1 ? '' : 's'} waiting for approval in this project">${icon('approval', 11)}<span class="chip-lbl">${label}</span></span>`;
 }
 
 export async function projectsView(args, ctx) {
@@ -62,7 +55,7 @@ export async function projectsView(args, ctx) {
             <b>${esc(p.name)}</b>
             ${isActive ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}
             ${runStatusChip(counts)}
-            ${approvalChip(counts)}
+            ${approvalChip(counts.waiting_approvals)}
             ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
             ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
           </div>
@@ -141,15 +134,18 @@ export async function projectsView(args, ctx) {
 //  Detail
 // --------------------------------------------------------------------------- //
 async function projectDetail(projectId, ctx) {
+  stopPoll();                     // this view runs its own poll while something waits
   const project = await api.get(`/api/projects/${projectId}`);
   if (ctx.stale) return;
-  const [flows, sessions, runs, chains, scopedAgents] = await Promise.all([
+  const [flows, sessions, runs, chains, scopedAgents, pending] = await Promise.all([
     api.get(`/api/flows?project_id=${encodeURIComponent(projectId)}`),
     api.get(`/api/sessions?origin=chat&project_id=${encodeURIComponent(projectId)}&limit=8`),
     api.get(`/api/flow-runs?project_id=${encodeURIComponent(projectId)}&limit=8`),
     api.get(`/api/flow-chains?project_id=${encodeURIComponent(projectId)}`),
     // the global library plus this project's own agents
     api.get(`/api/agents?project_id=${encodeURIComponent(projectId)}`),
+    // what is waiting for a human right now — the section below
+    api.get(`/api/approvals/pending?project_id=${encodeURIComponent(projectId)}`),
   ]);
   if (ctx.stale) return;
   const counts = project.counts || {};
@@ -157,6 +153,27 @@ async function projectDetail(projectId, ctx) {
   const repos = (project.repos || []).length
     ? project.repos : [{ path: project.root_path, branch: '' }];
   const isCtx = currentProjectId() === projectId;
+
+  // One row of the "Awaiting approval" section — reused by the live refresh.
+  const approvalRow = (a) => `
+    <div class="row" style="gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-soft)">
+      <span class="badge wait">${a.kind === 'gate' ? 'gate' : 'tool'}</span>
+      <span class="tiny" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+        title="${esc(a.kind === 'gate' ? `${a.flow_name || 'flow'} · ${a.label}` : (a.tool_name || ''))}">
+        <b>${esc(a.kind === 'gate' ? (a.flow_name || 'flow') : (a.tool_name || 'tool call'))}</b>
+        · ${esc(a.kind === 'gate' ? a.label : (a.session_title || a.flow_name || 'chat'))}
+        ${a.kind === 'gate' && a.message ? ` <span class="faint">— ${esc(a.message)}</span>` : ''}
+        ${a.kind === 'tool' && a.note ? ` <span class="faint">— ${esc(a.note)}</span>` : ''}
+      </span>
+      <span class="tiny faint">${fmtTime(a.created_at)}</span>
+      ${a.run_id ? `<button class="btn small ghost" data-open-run="${esc(a.run_id)}">open run</button>` : ''}
+      ${a.session_id ? `<button class="btn small ghost" data-open-chat="${esc(a.session_id)}">open chat</button>` : ''}
+      ${a.kind === 'gate'
+        ? `<button class="btn small primary" data-gate-ok="${esc(a.id)}">Approve</button>
+           <button class="btn small danger" data-gate-no="${esc(a.id)}">Reject</button>`
+        : `<button class="btn small primary" data-tool-ok="${esc(a.id)}">Allow</button>
+           <button class="btn small danger" data-tool-no="${esc(a.id)}">Deny</button>`}
+    </div>`;
 
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
   ctx.setChrome(`Project: ${project.name}`, `
@@ -173,7 +190,7 @@ async function projectDetail(projectId, ctx) {
         <div class="row wrap card-tags" style="margin-top:8px">
           <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
           ${runStatusChip(counts)}
-          ${approvalChip(counts)}
+          <span id="p-approval-chip">${approvalChip(counts.waiting_approvals)}</span>
           ${project.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
           ${project.exists ? '' : '<span class="chip warn">path missing</span>'}
           ${project.default_cwd ? `<span class="chip">cwd: ${esc(project.default_cwd)}</span>` : ''}
@@ -189,6 +206,14 @@ async function projectDetail(projectId, ctx) {
       <div class="tab" data-tab="flows">Flows <span class="n">${counts.flows ?? 0}</span></div>
       <div class="tab" data-tab="plans">Plans <span class="n">${counts.plans ?? 0}</span></div>
       <div class="tab" data-tab="runs">Runs <span class="n">${counts.runs ?? 0}</span></div>
+    </div>
+
+    <div class="card" id="p-approvals" ${pending.length ? '' : 'hidden'}>
+      <div class="row" style="margin-bottom:6px">
+        <b>${icon('approval', 14)}&nbsp;Awaiting approval</b>
+        <span class="tiny faint right">the work stops until a human decides</span>
+      </div>
+      <div id="p-approval-rows">${pending.map(approvalRow).join('')}</div>
     </div>
 
     <div class="proj-grid2">
@@ -340,6 +365,79 @@ async function projectDetail(projectId, ctx) {
   ctx.view.querySelectorAll('[data-run]').forEach((el) => {
     el.onclick = () => ctx.navigate(`#/runs/${el.dataset.run}`);
   });
+
+  // ---- the "Awaiting approval" section: decide here, every chip follows ----
+  const bindApprovalRows = () => {
+    const box = document.getElementById('p-approvals');
+    if (!box) return;
+    box.querySelectorAll('[data-open-run]').forEach((b) => {
+      b.onclick = () => ctx.navigate(`#/runs/${b.dataset.openRun}`);
+    });
+    box.querySelectorAll('[data-open-chat]').forEach((b) => {
+      b.onclick = () => {
+        localStorage.setItem('orch_chat_origin', 'chat');
+        ctx.navigate(`#/chat/${b.dataset.openChat}`);
+      };
+    });
+    box.querySelectorAll('[data-gate-ok]').forEach((b) => {
+      b.onclick = async () => {
+        await api.post(`/api/node-runs/${b.dataset.gateOk}/approve`, { decision: 'approved' });
+        toast('Approved', 'ok');
+        refreshApprovals();
+      };
+    });
+    box.querySelectorAll('[data-gate-no]').forEach((b) => {
+      b.onclick = async () => {
+        await api.post(`/api/node-runs/${b.dataset.gateNo}/approve`, {
+          decision: 'rejected', note: 'rejected from the project page',
+        });
+        toast('Rejected');
+        refreshApprovals();
+      };
+    });
+    box.querySelectorAll('[data-tool-ok]').forEach((b) => {
+      b.onclick = async () => {
+        await api.post(`/api/approvals/${b.dataset.toolOk}/decide`, { decision: 'allow' });
+        toast('Allowed', 'ok');
+        refreshApprovals();
+      };
+    });
+    box.querySelectorAll('[data-tool-no]').forEach((b) => {
+      b.onclick = async () => {
+        await api.post(`/api/approvals/${b.dataset.toolNo}/decide`, { decision: 'deny' });
+        toast('Denied');
+        refreshApprovals();
+      };
+    });
+  };
+
+  const refreshApprovals = async () => {
+    const [items, fresh] = await Promise.all([
+      api.get(`/api/approvals/pending?project_id=${encodeURIComponent(projectId)}`),
+      api.get(`/api/projects/${projectId}`),
+    ]);
+    if (ctx.stale) return;
+    const chip = document.getElementById('p-approval-chip');
+    if (chip) chip.innerHTML = approvalChip(fresh.counts?.waiting_approvals);
+    const box = document.getElementById('p-approvals');
+    const rows = document.getElementById('p-approval-rows');
+    if (box && rows) {
+      box.hidden = !items.length;
+      rows.innerHTML = items.map(approvalRow).join('');
+      bindApprovalRows();
+    }
+  };
+  bindApprovalRows();
+
+  // While something waits or runs, keep the section honest — the same rhythm
+  // as the list page's poll, and it dies with the view.
+  if ((counts.active_runs || 0) > 0 || (counts.waiting_approvals || 0) > 0) {
+    pollTimer = setInterval(() => {
+      if (ctx.stale) { stopPoll(); return; }
+      if (document.querySelector('#modal-root .overlay')) return;
+      refreshApprovals();
+    }, 5000);
+  }
 }
 
 // --------------------------------------------------------------------------- //

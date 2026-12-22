@@ -106,6 +106,19 @@ export function statusBadge(status) {
   return `<span class="badge dot ${cls}">${esc(label)}</span>`;
 }
 
+/**
+ * The amber "waiting for a human" chip. One implementation for every level —
+ * a project row, its detail page, a flow card, a run row — so the same
+ * situation always reads the same way. Returns '' at zero: call sites drop it
+ * in unconditionally.
+ */
+export function approvalChip(waiting) {
+  const n = Number(waiting || 0);
+  if (n <= 0) return '';
+  const label = n > 1 ? `awaiting approval (${n})` : 'awaiting approval';
+  return `<span class="chip approval" title="${n} item${n === 1 ? '' : 's'} waiting for approval">${icon('approval', 11)}<span class="chip-lbl">${label}</span></span>`;
+}
+
 export function fmtTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);

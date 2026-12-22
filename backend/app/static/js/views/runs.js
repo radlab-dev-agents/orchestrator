@@ -1,5 +1,5 @@
 import { api, openSocket } from '../api.js';
-import { esc, h, icon, modal, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
+import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          money, confirmAction } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
@@ -11,11 +11,17 @@ export async function runsView(args, ctx) {
   const projectId = currentProjectId();
   const qs = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
   ctx.setChrome('Runs', '<button class="btn" id="refresh">Refresh</button>');
-  const [runs, flows, projects] = await Promise.all([
+  const [runs, flows, projects, pending] = await Promise.all([
     api.get(`/api/flow-runs?limit=80${qs}`), api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
-    api.get('/api/projects')]);
+    api.get('/api/projects'),
+    // what is still waiting on a human, grouped per run for the status cell
+    api.get(`/api/approvals/pending${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)]);
   if (ctx.stale) return;
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
+  const pendingByRun = {};
+  pending.forEach((a) => {
+    if (a.run_id) (pendingByRun[a.run_id] = pendingByRun[a.run_id] || []).push(a);
+  });
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
   const scopeChip = projectId
@@ -34,7 +40,7 @@ export async function runsView(args, ctx) {
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}</td>
-          <td>${statusBadge(run.status)}</td>
+          <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
@@ -188,8 +194,9 @@ async function detail(runId, ctx) {
       - (orderIndex[b.node_key] ?? Number.MAX_SAFE_INTEGER));
     const graphNodes = (graph.nodes || []);
     const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
-    const [agentCache, cmdCache] = await Promise.all([
+    const [agentCache, cmdCache, pending] = await Promise.all([
       api.get('/api/agents'), api.get('/api/commands'),
+      api.get(`/api/approvals/pending?run_id=${runId}`),
     ]);
     if (ctx.stale) return;
     const agentsById = Object.fromEntries(agentCache.map((a) => [a.id, a]));
@@ -204,7 +211,7 @@ async function detail(runId, ctx) {
     ctx.view.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap">
-          ${statusBadge(run.status)}
+          ${statusBadge(run.status)}${approvalChip(pending.length)}
           <span class="chip">start ${fmtTime(run.started_at)}</span>
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>

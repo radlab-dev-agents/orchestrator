@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, h, icon, md, modal, statusBadge, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { esc, h, icon, md, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -20,12 +20,18 @@ export async function flowsView(args, ctx) {
   const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
   ctx.setChrome('Flows', inProject
     ? '<button class="btn primary" id="new-flow">+ New flow</button>' : '');
-  const [flows, runs, projects] = await Promise.all([
+  const [flows, runs, projects, pending] = await Promise.all([
     api.get(`/api/flows${qs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
+    // everything still waiting on a human — grouped per flow for the chip
+    api.get(`/api/approvals/pending${qs}`),
   ]);
   if (ctx.stale) return;
   const lastRun = {};
   runs.forEach((r) => { if (!lastRun[r.flow_id]) lastRun[r.flow_id] = r; });
+  const pendingByFlow = {};
+  pending.forEach((a) => {
+    if (a.flow_id) (pendingByFlow[a.flow_id] = pendingByFlow[a.flow_id] || []).push(a);
+  });
   const projectName = (id) => projects.find((p) => p.id === id)?.name || 'project';
 
   ctx.view.innerHTML = `
@@ -49,7 +55,7 @@ export async function flowsView(args, ctx) {
         <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
         <div class="row wrap card-tags" style="margin-bottom:10px">
           ${inProject ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flow.project_id))}</span></span>`}
-          ${run ? `${statusBadge(run.status)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
+          ${run ? `${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
         <div class="row card-foot">
           <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
