@@ -3,6 +3,7 @@ import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
+import { createHistory } from './history.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
 // parallel-branch badges. No external libraries — absolute positioning plus SVG for
@@ -112,6 +113,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   // The clipboard lives at module level (`CLIPBOARD`): copy in one flow, paste in another.
   let zoomed = false;
   let linking = null;           // {from, x1, y1}
+  // Undo / redo: a snapshot of the drawing after every edit (`history.js`).
+  const undoStack = createHistory();
+  let savedDrawing = null;      // Planned: the drawing as the server holds it
+  let recording = false;        // a snapshot is about to be taken
+  let typedIn = null;           // the text field behind the change being recorded
+  let pointerHeld = false;      // no undo while something is being dragged
 
   host.innerHTML = `
     <div class="fc-grid">
@@ -181,7 +188,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </div>`}
         <div class="tiny faint" style="margin-top:8px">
           <b>Right-click</b> anything for its menu · <b>Ctrl+click</b> marks several
-          nodes · <b>Shift+drag</b> marks a rectangle${plannedMode ? '' : ' · <b>Ctrl+G</b> groups them'}.
+          nodes · <b>Shift+drag</b> marks a rectangle${plannedMode ? '' : ' · <b>Ctrl+G</b> groups them'} ·
+          <b>Ctrl+Z</b> undoes.
         </div>
       </div>
     </aside>
@@ -203,6 +211,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       </div>
     </div>
     <div class="fc-zoom">
+      <button class="btn small ghost" data-history="undo" title="Undo (Ctrl/Cmd+Z)"
+              aria-label="Undo">↶</button>
+      <button class="btn small ghost" data-history="redo" title="Redo (Ctrl/Cmd+Shift+Z)"
+              aria-label="Redo">↷</button>
+      <span class="fc-zoom-sep"></span>
       <button class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
       <button class="btn small ghost" data-zoom="fit" id="fc-zoom-label" title="Fit to window">100%</button>
       <button class="btn small ghost" data-zoom="in" title="Zoom in">+</button>
@@ -1830,6 +1843,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (isFresh) chainChange?.();
     render();
     if (!isFresh && !onDeleteChain) removedChainIds.add(id);
+    // deleted on the server: nothing drawn before this can be brought back
+    if (!isFresh && onDeleteChain) resetHistory({ saved: !barDirty });
   }
 
   function startChainDrag(event, id) {
@@ -2712,9 +2727,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         if (nameEl) nameEl.textContent = chain.name;
         const inspName = inspector.querySelector('#fc-chain-name');
         if (inspName && document.activeElement !== inspName) inspName.value = chain.name;
-        chainChange?.();
+        chainChange?.(nameIn);
       } else {
         pendingChainName = nameIn.value;
+        undoStack.amend(snapshot());
       }
     };
     nameIn.onchange = () => {
@@ -2722,10 +2738,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (chain) {
         chain.name = nameIn.value.trim() || chain.name;
         nameIn.value = chain.name;
-        chainChange?.();
+        chainChange?.(nameIn);
         render();
       } else {
         pendingChainName = nameIn.value.trim();
+        undoStack.amend(snapshot());
       }
     };
     const descIn = bar.querySelector('#fc-bar-desc');
@@ -2735,18 +2752,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         chain.description = descIn.value;
         const inspDesc = inspector.querySelector('#fc-chain-desc');
         if (inspDesc && document.activeElement !== inspDesc) inspDesc.value = chain.description;
-        chainChange?.();
+        chainChange?.(descIn);
       } else {
         pendingChainDescription = descIn.value;
+        undoStack.amend(snapshot());
       }
     };
     descIn.onchange = () => {
       const chain = barChain();
       if (chain) {
         chain.description = descIn.value;
-        chainChange?.();
+        chainChange?.(descIn);
       } else {
         pendingChainDescription = descIn.value;
+        undoStack.amend(snapshot());
       }
     };
     // Ctrl/Cmd+S saves the lines — the same key the flow editor listens on.
@@ -2791,11 +2810,124 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (badge) badge.textContent = '● unsaved changes';
   }
 
-  /** The onChange the canvas hands to every edit — the bar knows about them all. */
-  const chainChange = () => {
+  /**
+   * The onChange the canvas hands to every edit — the bar and the history know about them
+   * all. `typing` is the text field the change comes from, when it is being typed.
+   */
+  const chainChange = (typing = null) => {
     if (plannedMode) markBar();
     onChange?.();
+    record(typing);
   };
+
+  // ------------------------------------------------------------------ undo / redo
+  /** The drawing as one string — what an undo brings back. */
+  function snapshot() {
+    return JSON.stringify({
+      nodes: graph.nodes, edges: graph.edges, groups: graph.groups,
+      ...(plannedMode ? {
+        chains: graph.chains, removed: [...removedChainIds],
+        name: pendingChainName, description: pendingChainDescription,
+      } : {}),
+    });
+  }
+
+  /** A snapshot without what is only typed into the bar — comparable with the saved one. */
+  function drawingOf(doc) {
+    const { name, description, ...drawing } = JSON.parse(doc);
+    return JSON.stringify(drawing);
+  }
+
+  /** Take a snapshot once the whole action is done — one action may report twice. */
+  function record(typing) {
+    typedIn = typing;
+    if (recording) return;
+    recording = true;
+    queueMicrotask(flushHistory);
+  }
+
+  function flushHistory() {
+    if (!recording) return;
+    recording = false;
+    undoStack.push(snapshot(), typedIn);
+    paintHistory();
+  }
+
+  function paintHistory() {
+    host.querySelector('[data-history="undo"]').disabled = !undoStack.canUndo();
+    host.querySelector('[data-history="redo"]').disabled = !undoStack.canRedo();
+  }
+
+  /**
+   * Start the history over. Planned does this whenever the server changes under the drawing
+   * (a save makes and removes triggers), so an undo never names a trigger that is gone.
+   */
+  function resetHistory({ saved = false } = {}) {
+    recording = false;
+    const doc = snapshot();
+    undoStack.reset(doc);
+    savedDrawing = saved ? drawingOf(doc) : null;
+    paintHistory();
+  }
+
+  /** Show a snapshot again. What still exists stays marked; the view stays where it was. */
+  function restore(doc) {
+    const past = JSON.parse(doc);
+    const ends = (edge) => `${edge.from}>${edge.to}`;
+    const marked = new Set([...selEdges].map((i) => graph.edges[i]).filter(Boolean).map(ends));
+    const lastId = lastChain?.id;
+    graph.nodes = past.nodes;
+    graph.edges = past.edges;
+    graph.groups = past.groups;
+    if (plannedMode) {
+      graph.chains = past.chains;
+      removedChainIds.clear();
+      past.removed.forEach((id) => removedChainIds.add(id));
+      pendingChainName = past.name;
+      pendingChainDescription = past.description;
+      lastChain = graph.chains.find((c) => c.id === lastId) || null;
+    }
+    const keys = new Set(graph.nodes.map((n) => n.key));
+    [...selNodes].filter((key) => !keys.has(key)).forEach((key) => selNodes.delete(key));
+    selEdges.clear();
+    graph.edges.forEach((edge, i) => { if (marked.has(ends(edge))) selEdges.add(i); });
+    // the inspector takes a node or an arrow from the marks; only a plan is picked itself
+    if (selected?.type !== 'chain' || !graph.chains.some((c) => c.id === selected.id)) {
+      selected = null;
+    }
+    render();
+    paintSelection();
+  }
+
+  /** One step back (-1) or forward (1). */
+  function travel(step) {
+    if (!host.isConnected || pointerHeld) return;
+    closeMenu();
+    // What is being typed is an edit too: commit it first, then it can be taken back.
+    if (host.contains(document.activeElement)) document.activeElement.blur();
+    flushHistory();
+    const doc = step < 0 ? undoStack.undo() : undoStack.redo();
+    if (doc === null) return;
+    restore(doc);
+    onChange?.();
+    if (plannedMode) {
+      barDirty = drawingOf(doc) !== savedDrawing;
+      host.querySelector('#fc-bar-dirty').textContent = barDirty ? '● unsaved changes' : '';
+    }
+    paintHistory();
+  }
+
+  host.querySelectorAll('[data-history]').forEach((btn) => {
+    btn.onclick = () => travel(btn.dataset.history === 'undo' ? -1 : 1);
+  });
+  // Leaving a field ends its run of keystrokes: the next one is a step of its own.
+  host.addEventListener('focusout', () => { flushHistory(); undoStack.close(); });
+  const holdPointer = () => { pointerHeld = true; };
+  const releasePointer = () => { pointerHeld = false; };
+  window.addEventListener('pointerdown', holdPointer, true);
+  window.addEventListener('pointerup', releasePointer, true);
+  window.addEventListener('pointercancel', releasePointer, true);
+  window.addEventListener('blur', releasePointer);
 
   /** The name & description fields of the bar follow the line it is about (`barChain`). */
   function syncBar() {
@@ -2887,6 +3019,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         if (lastChain?.id === oldId) lastChain = local;
         if (selected?.type === 'chain' && selected.id === oldId) selected.id = savedChain.id;
         rebuildChainEdges();
+        resetHistory();          // stored now, even if a later plan of this save fails
       },
     });
   }
@@ -3594,6 +3727,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <p class="tiny faint">To reorder, drop a node on another one: the arrows and their
         conditions stay, the steps change places.</p>`}
         <p class="tiny faint">Shortcuts: <b>Delete</b> removes the selection,
+        <b>Ctrl/Cmd+Z</b> undoes and <b>Ctrl/Cmd+Shift+Z</b> redoes,
         <b>Ctrl/Cmd+S</b> saves${plannedMode ? '' : ' the flow'}, <b>Ctrl+click</b> marks several nodes,
         <b>Shift+drag</b> marks a rectangle${plannedMode ? '' : ', <b>Ctrl+G</b> groups them'},
         <b>right-click</b> opens the menu of whatever is under the cursor.</p>
@@ -3677,11 +3811,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         if (nameEl) nameEl.textContent = chain.name;
         const barIn = host.querySelector('#fc-bar-name');
         if (barIn && document.activeElement !== barIn) barIn.value = chain.name;
-        chainChange?.();
+        chainChange?.(nameIn);
       };
       nameIn.onchange = () => {
         chain.name = nameIn.value.trim() || chain.name;
-        chainChange?.();
+        chainChange?.(nameIn);
         render();
         const again = inspector.querySelector('#fc-chain-name');
         if (again) {
@@ -3695,11 +3829,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           chain.description = descIn.value;
           const barDesc = host.querySelector('#fc-bar-desc');
           if (barDesc && document.activeElement !== barDesc) barDesc.value = chain.description;
-          chainChange?.();
+          chainChange?.(descIn);
         };
         descIn.onchange = () => {
           chain.description = descIn.value;
-          chainChange?.();
+          chainChange?.(descIn);
         };
       }
       const headKindSel = inspector.querySelector('#fc-head-kind');
@@ -3722,12 +3856,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (headCronIn && headStep) {
         headCronIn.oninput = () => {
           headStep.trigger = { ...(headStep.trigger || {}), kind: 'cron', schedule: headCronIn.value.trim() };
-          chainChange?.();
+          chainChange?.(headCronIn);
           drawEdges();
         };
         headCronIn.onchange = () => {
           headStep.trigger = { ...(headStep.trigger || {}), kind: 'cron', schedule: headCronIn.value.trim() };
-          chainChange?.();
+          chainChange?.(headCronIn);
           drawEdges();
         };
       }
@@ -3814,11 +3948,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         const outcomeBox = inspector.querySelector('#fc-arrow-outcome');
         const cronBox = inspector.querySelector('#fc-arrow-cron');
         const cronIn = inspector.querySelector('#fc-arrow-cron-in');
-        const apply = (next, rerender = true) => {
+        const apply = (next, rerender = true, typing = null) => {
           arrow.target.trigger = { ...(arrow.target.trigger || {}), ...next };
           if (next.kind) arrow.target.trigger.kind = next.kind;
           edge.condition = arrow.target.trigger.source_outcome || 'any';
-          chainChange?.();
+          chainChange?.(typing);
           drawEdges();
           if (rerender) renderInspector();
         };
@@ -3841,10 +3975,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           apply({ kind: 'flow_run', source_outcome: event.target.value });
         };
         cronIn.oninput = () => {
-          apply({ kind: 'cron', schedule: cronIn.value.trim() }, false);
+          apply({ kind: 'cron', schedule: cronIn.value.trim() }, false, cronIn);
         };
         cronIn.onchange = (event) => {
-          apply({ kind: 'cron', schedule: event.target.value.trim() }, false);
+          apply({ kind: 'cron', schedule: event.target.value.trim() }, false, cronIn);
         };
         const moreBtn = document.createElement('button');
         moreBtn.className = 'btn small ghost';
@@ -4035,12 +4169,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (cronIn && step) {
         cronIn.oninput = () => {
           step.trigger = { ...(step.trigger || {}), kind: 'cron', schedule: cronIn.value.trim() };
-          chainChange?.();
+          chainChange?.(cronIn);
           drawEdges();
         };
         cronIn.onchange = () => {
           step.trigger = { ...(step.trigger || {}), kind: 'cron', schedule: cronIn.value.trim() };
-          chainChange?.();
+          chainChange?.(cronIn);
           drawEdges();
         };
       }
@@ -4270,7 +4404,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const commit = () => {
         if (promptEl.value === (node.prompt || '')) return;
         node.prompt = promptEl.value;
-        chainChange?.();
+        chainChange?.(promptEl);
         const keys = stepKeys();
         if (String(keys) === String(shownKeys)) return;
         shownKeys = keys;
@@ -4434,6 +4568,17 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const active = document.activeElement;
     const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(active?.tagName)
       || Boolean(active?.isContentEditable);
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    // Undo / redo. A text field keeps its own; a checkbox or a select has none.
+    const takesText = Boolean(active?.isContentEditable || active?.matches?.(
+      'textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'));
+    if (mod && (key === 'z' || (key === 'y' && event.ctrlKey)) && !takesText) {
+      if (document.querySelector('#modal-root .overlay')) return;
+      event.preventDefault();
+      travel(key === 'y' || event.shiftKey ? 1 : -1);
+      return;
+    }
     if (typing) {
       // Ctrl+S while typing: the field is about to be replaced — hand its value to
       // the model first, so the save (and Delete) sees what is on the screen.
@@ -4442,8 +4587,6 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       }
       return;
     }
-    const mod = event.ctrlKey || event.metaKey;
-    const key = event.key.toLowerCase();
     if (mod && key === 'a') { event.preventDefault(); selectAll(); return; }
     if (mod && key === 'g') { event.preventDefault(); groupSelectionInteractive(); return; }
     if (mod && key === 'c') { copySelection(); return; }
@@ -4481,6 +4624,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   renderTemplateList();
   if (plannedMode) loadChains(chainList);
   render();
+  resetHistory({ saved: true });
 
   return {
     // `position` is the field the API keeps — the flat `x`/`y` only drive the canvas.
@@ -4501,6 +4645,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       ensurePositions(graph);
       zoomed = false;      // a new graph → fit the view again
       render();
+      record(null);        // the whole replacement is one step to undo
     },
     // The lines of flows, as the canvas holds them (the save step sends these).
     getChains: () => chainsOut(),
@@ -4540,6 +4685,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       rebuildChainEdges();
       zoomed = false;      // a fresh drawing → fit the view again
       render();
+      resetHistory({ saved: true });
     },
     /** Stored chain ids removed or merged on the canvas (pending server deletion). */
     getRemovedChainIds: () => [...removedChainIds],
@@ -4576,6 +4722,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     getSelection: () => ({ nodes: [...selNodes], edges: [...selEdges] }),
     destroy: () => {
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', holdPointer, true);
+      window.removeEventListener('pointerup', releasePointer, true);
+      window.removeEventListener('pointercancel', releasePointer, true);
+      window.removeEventListener('blur', releasePointer);
       closeMenu();
     },
   };

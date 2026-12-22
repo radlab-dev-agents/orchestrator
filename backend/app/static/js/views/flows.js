@@ -555,6 +555,9 @@ async function editor(flowId, ctx) {
   `;
 
   let dirty = false;
+  let stored = null;       // the flow as the server holds it: the JSON of what a save sends
+  const badge = ctx.view.querySelector('#fc-dirty');
+  const showDirty = () => { badge.textContent = dirty ? '● unsaved changes' : ''; };
 
   // Files saved with the flow: every run of it gets them.
   let flowFiles = [...(flow.files || [])];
@@ -576,11 +579,15 @@ async function editor(flowId, ctx) {
         + 'machines do not receive them.';
   };
 
+  const asStored = () => JSON.stringify({ ...payload(), files: flowFiles });
   const markDirty = () => {
     dirty = true;
-    const badge = ctx.view.querySelector('#fc-dirty');
-    if (badge) badge.textContent = '● unsaved changes';
-    queueMicrotask(paintFilesHint);      // the graph may have gained or lost a taker
+    showDirty();
+    queueMicrotask(() => {
+      paintFilesHint();      // the graph may have gained or lost a taker
+      // an undo may have brought the flow back to what is stored
+      if (badge.isConnected && asStored() === stored) { dirty = false; showDirty(); }
+    });
   };
   const wireFlowFiles = () => flowBoxes.wire('flow-files', {
     list: () => flowFiles,
@@ -640,6 +647,7 @@ async function editor(flowId, ctx) {
     },
   });
   paintFilesHint();
+  stored = asStored();
   const autosave = () => {
     if (dirty || flowBoxes.busy()) return save({ silent: true });
     return null;
@@ -662,9 +670,10 @@ async function editor(flowId, ctx) {
     await flowBoxes.settle();        // files still uploading belong to the flow
     Object.assign(body, canvas.getGraph(), { files: flowFiles });
     await api.patch(`/api/flows/${flowId}`, body);
-    dirty = false;
-    const badge = ctx.view.querySelector('#fc-dirty');
-    if (badge) badge.textContent = '';
+    stored = JSON.stringify(body);
+    // something may have changed while the request was on its way
+    dirty = badge.isConnected && asStored() !== stored;
+    showDirty();
     if (!silent) toast('Flow saved', 'ok');
     return body;
   }
