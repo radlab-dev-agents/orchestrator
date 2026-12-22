@@ -367,12 +367,12 @@ hr { border: none; border-top: 1px solid var(--border-soft); margin: 14px 0; }
 .badge.accent { color: var(--text); border-color: var(--border-strong); background: var(--bg-hover); }
 
 /* ---------- forms ---------- */
-label.field { display: block; margin-bottom: 12px; }
-label.field > span.lbl {
+label.field, div.field { display: block; margin-bottom: 12px; }
+label.field > span.lbl, div.field > span.lbl {
   display: block; font-size: 11.5px; font-weight: 600;
   color: var(--text-dim); margin-bottom: 5px;
 }
-label.field .hint { display: block; font-size: 11px; color: var(--text-faint); margin-top: 4px; }
+label.field .hint, div.field .hint { display: block; font-size: 11px; color: var(--text-faint); margin-top: 4px; }
 input[type=text], input[type=number], input[type=password], input[type=search], input[type=url], input[type=email], select, textarea {
   width: 100%; padding: 7px 10px; background: var(--bg-card); color: var(--text);
   border: 1px solid var(--border); border-radius: var(--radius); outline: none;
@@ -1361,3 +1361,30 @@ details.tool .tools-body {
 }
 .proj-list-row:hover { background: var(--bg-hover); }
 .proj-repo-url { display: inline-flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* ---------- filter by name ---------- */
+.list-filter { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.list-filter input[type=search] { max-width: 280px; }
+.chat-list .list-filter { margin: 0; padding: 0 10px 8px; }
+.chat-list .list-filter input[type=search] { max-width: none; }
+.chat-list .list-filter span:empty { display: none; }
+
+/* ---------- variables: one field per name ---------- */
+.kv { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.kv-rows { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.kv-row { display: grid; grid-template-columns: minmax(70px, 32%) 1fr 26px; gap: 6px; align-items: start; }
+.kv-row .kv-key { font-size: 12px; min-width: 0; }
+.kv-row span.kv-key { padding: 7px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv-row textarea.kv-value { min-height: 34px; padding-top: 6px; padding-bottom: 6px; }
+.kv-row button.kv-del { justify-content: center; margin-top: 3px; padding: 0; }
+
+/* ---------- multi-select in the session list ---------- */
+.pick-bar { display: flex; align-items: center; gap: 6px; padding: 0 10px 8px; border-bottom: 1px solid var(--border-soft); }
+.pick-bar #pick-actions { display: flex; gap: 6px; }
+.chat-list .item { position: relative; }
+.chat-list .item .pick { display: none; }
+.chat-list.picking .item[data-session] { padding-left: 34px; user-select: none; }
+.chat-list.picking .item[data-session] .pick {
+  display: block; position: absolute; left: 12px; top: 13px; width: auto; pointer-events: none;
+}
+.chat-list.picking .item.picked { background: var(--bg-hover); }

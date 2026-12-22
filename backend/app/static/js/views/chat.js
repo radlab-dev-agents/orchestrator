@@ -1,9 +1,12 @@
 import { api, openSocket as connectSocket, upload } from '../api.js';
 import { esc, h, icon, md, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
-         emptyState, confirmAction } from '../ui.js';
+         emptyState, confirmAction, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, getProjects } from '../context.js';
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
+const MAX_FILES = 500;                       // per turn — the server's limit too
+// Never worth sending along with a directory (and `.git` is refused by the server).
+const SKIPPED_DIRS = /(^|\/)(\.git|node_modules|__pycache__|\.venv)\//;
 
 // --- capabilities helpers ([[KEY]] variables + ingest attachments) ----------
 
@@ -172,11 +175,21 @@ export async function chatView(args, ctx) {
     <div style="padding:6px 10px 8px">
       <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>
+    ${sessions.length ? filterBox('sessions') : ''}
+    <div class="pick-bar" id="pick-bar" ${sessions.length ? '' : 'hidden'}>
+      <button class="btn small ghost" id="pick-toggle" title="Pick several sessions to delete">Select</button>
+      <span class="right" id="pick-actions" hidden>
+        <button class="btn small ghost" id="pick-all" title="Every session listed (the filter applies)">All</button>
+        <button class="btn small danger" id="pick-delete" disabled>Delete (0)</button>
+      </span>
+    </div>
     <div id="chat-search-hits"></div>
     <div id="session-items">` +
     (sessions.length ? sessions.map((s) => {
     const agent = agentsById[s.agent_id] || {};
-    return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}">
+    return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}"
+        data-filter-name="${esc(s.title || 'Chat')}">
+      <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
       <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
       <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
     </div>`;
@@ -194,6 +207,10 @@ export async function chatView(args, ctx) {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(async () => {
         const q = searchIn.value.trim();
+        // the name filter and "Select" work on the list, which the hits replace
+        const nameFilter = listEl.querySelector('.list-filter');
+        if (nameFilter) nameFilter.hidden = Boolean(q);
+        pickBar.hidden = Boolean(q) || !sessions.length;
         if (!q) {
           hitsEl.innerHTML = '';
           itemsEl.style.display = '';
@@ -225,9 +242,88 @@ export async function chatView(args, ctx) {
       chatView(args, ctx);
     };
   });
-  listEl.querySelectorAll('[data-session]').forEach((item) => {
-    item.onclick = () => ctx.navigate(`#/sessions/${item.dataset.session}`);
+  const refilter = wireFilter(listEl, 'sessions');
+
+  // Multi-select: in "Select" mode a click picks a row instead of opening it,
+  // Shift+click picks the whole range from the previous pick.
+  const pickBar = listEl.querySelector('#pick-bar');
+  const picked = new Set();
+  let picking = false;
+  let anchor = null;
+  const rows = () => [...itemsEl.querySelectorAll('[data-session]')];
+  const syncPicks = () => {
+    rows().forEach((row) => {
+      const on = picked.has(row.dataset.session);
+      row.classList.toggle('picked', on);
+      row.querySelector('.pick').checked = on;
+    });
+    const button = listEl.querySelector('#pick-delete');
+    button.textContent = `Delete (${picked.size})`;
+    button.disabled = !picked.size;
+  };
+  const setPicking = (on) => {
+    picking = on;
+    anchor = null;
+    if (!on) picked.clear();
+    listEl.classList.toggle('picking', on);
+    listEl.querySelector('#pick-toggle').textContent = on ? 'Cancel' : 'Select';
+    listEl.querySelector('#pick-actions').hidden = !on;
+    syncPicks();
+  };
+  listEl.querySelector('#pick-toggle').onclick = () => setPicking(!picking);
+  listEl.querySelector('#pick-all').onclick = () => {
+    rows().filter((row) => !row.hidden).forEach((row) => picked.add(row.dataset.session));
+    syncPicks();
+  };
+  rows().forEach((item) => {
+    item.onclick = (event) => {
+      const id = item.dataset.session;
+      if (!picking) {
+        ctx.navigate(`#/sessions/${id}`);
+        return;
+      }
+      const listed = rows().filter((row) => !row.hidden);
+      const from = listed.findIndex((row) => row.dataset.session === anchor);
+      if (event.shiftKey && from >= 0) {
+        const to = listed.indexOf(item);
+        listed.slice(Math.min(from, to), Math.max(from, to) + 1)
+          .forEach((row) => picked.add(row.dataset.session));
+      } else if (picked.has(id)) {
+        picked.delete(id);
+      } else {
+        picked.add(id);
+      }
+      anchor = id;
+      syncPicks();
+    };
   });
+  listEl.querySelector('#pick-delete').onclick = async () => {
+    const ids = [...picked];
+    const unseen = rows().filter((row) => row.hidden && picked.has(row.dataset.session)).length;
+    if (!await confirmAction(`Delete ${ids.length} session(s) together with their transcripts? `
+      + (unseen ? `${unseen} of them are hidden by the filter. ` : '')
+      + 'Turns still running are stopped.', 'Delete')) return;
+    let result;
+    try {
+      result = await api.post('/api/sessions/bulk-delete', { ids });
+    } catch (err) {
+      toast(err.message || 'Could not delete the sessions', 'err');
+      return;
+    }
+    toast(`Deleted ${result.deleted} session(s)`, 'ok');
+    if (ids.includes(sessionId)) {
+      ctx.navigate('#/sessions');
+      return;
+    }
+    // only the list changes: the open chat (and what is typed in it) stays put
+    rows().filter((row) => picked.has(row.dataset.session)).forEach((row) => row.remove());
+    setPicking(false);
+    refilter?.();
+    if (!rows().length) {
+      itemsEl.innerHTML = '<div class="empty tiny" style="padding:20px">no sessions here</div>';
+      pickBar.hidden = true;
+    }
+  };
 
   document.getElementById('new-session').onclick = () => newSessionModal(agents, ctx);
 

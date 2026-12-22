@@ -138,6 +138,10 @@ class TurnIn(BaseModel):
     attachment_ids: list[str] = Field(default_factory=list)
 
 
+class BulkDeleteIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
 class SessionVarsIn(BaseModel):
     """The `[[KEY]]` map of one session — full replace, not a merge."""
     vars: dict[str, str] = Field(default_factory=dict)

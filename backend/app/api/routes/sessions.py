@@ -7,8 +7,11 @@ agent's legacy project, or send null for a chat without a project).
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import re
+import shutil
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,8 +36,17 @@ from ...services.capabilities import (
     safe_folder,
     upload_root,
 )
+from ...services.search import forget_turns
 from .common import _log, _rows
-from .schemas import MergeIn, SessionIn, SessionPatchIn, SessionVarsIn, TurnIn, TurnPatchIn
+from .schemas import (
+    BulkDeleteIn,
+    MergeIn,
+    SessionIn,
+    SessionPatchIn,
+    SessionVarsIn,
+    TurnIn,
+    TurnPatchIn,
+)
 
 router = APIRouter()
 log = logging.getLogger("orchestrator.sessions")
@@ -159,14 +171,62 @@ async def get_session(session_id: str):
         }
 
 
+async def _wait_until_stopped(turn_ids: list[str], timeout: float = 12.0) -> None:
+    """Give cancelled turns time to close (the CLI gets SIGINT, then SIGKILL)."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while turn_ids and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.25)
+        async with session_scope() as db:
+            turn_ids = list((await db.execute(sa.select(Turn.id).where(
+                Turn.id.in_(turn_ids), Turn.status.in_(ACTIVE_TURNS)))).scalars().all())
+
+
+async def _delete_sessions(session_ids: list[str]) -> int:
+    """Deletes chats with everything that hangs off them; returns how many existed.
+
+    Running turns are stopped first — an agent must not keep working for a chat
+    that no longer exists. Turns and events follow by foreign key; what has none
+    (approvals, artifacts, the search index, staged uploads) is cleared by hand.
+    """
+    async with session_scope() as db:
+        found = list((await db.execute(sa.select(ChatSession.id).where(
+            ChatSession.id.in_(session_ids)))).scalars().all())
+        active = list((await db.execute(sa.select(Turn.id).where(
+            Turn.session_id.in_(found), Turn.status.in_(ACTIVE_TURNS)))).scalars().all())
+    if not found:
+        return 0
+    for turn_id in active:
+        with contextlib.suppress(Exception):
+            await runner.request_cancel(turn_id)
+    await _wait_until_stopped(active)
+    async with session_scope() as db:
+        turn_ids = list((await db.execute(sa.select(Turn.id).where(
+            Turn.session_id.in_(found)))).scalars().all())
+        for start in range(0, len(turn_ids), 500):
+            chunk = turn_ids[start:start + 500]
+            await db.execute(sa.delete(Approval).where(Approval.turn_id.in_(chunk)))
+            await db.execute(sa.delete(Artifact).where(Artifact.turn_id.in_(chunk)))
+        await forget_turns(db, turn_ids)
+        await db.execute(sa.delete(ChatSession).where(ChatSession.id.in_(found)))
+        for session_id in found:
+            _log(db, "session.deleted", "session", session_id)
+    for session_id in found:
+        shutil.rmtree(upload_root() / session_id, ignore_errors=True)
+    return len(found)
+
+
 @router.delete("/sessions/{session_id}")
 async def delete_session(session_id: str):
-    async with session_scope() as db:
-        session = await db.get(ChatSession, session_id)
-        if not session:
-            raise HTTPException(404, "session does not exist")
-        await db.delete(session)
-        return {"ok": True}
+    if not await _delete_sessions([session_id]):
+        raise HTTPException(404, "session does not exist")
+    return {"ok": True}
+
+
+@router.post("/sessions/bulk-delete")
+async def bulk_delete_sessions(body: BulkDeleteIn):
+    """Delete many chats at once (the list's multi-select). Ids that are already
+    gone are skipped, not an error."""
+    return {"ok": True, "deleted": await _delete_sessions(list(dict.fromkeys(body.ids)))}
 
 
 @router.post("/sessions/{session_id}/uploads")
