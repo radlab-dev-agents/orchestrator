@@ -120,11 +120,11 @@ function wireCtxSwitch() {
   window.addEventListener('hashchange', () => { menu.hidden = true; });
   window.addEventListener('orch:ctx', () => {
     renderCtxSwitch();
-    route();            // every view refetches under the new context
+    route({ switched: true });   // every view refetches under the new context
   });
 }
 
-async function route() {
+async function route({ switched = false } = {}) {
   const raw = (location.hash || '#/agents').replace(/^#\/?/, '');
   const [name, ...args] = raw.split('/').filter(Boolean);
   const view = routes[name] || agentsView;
@@ -133,6 +133,7 @@ async function route() {
   });
   closeAllSockets();
   const viewCtx = createViewContext();
+  viewCtx.switched = switched;          // drawn again because the project context changed
   viewEl.className = 'content';
   viewCtx.view.innerHTML = '<div class="empty">loading…</div>';
   try {

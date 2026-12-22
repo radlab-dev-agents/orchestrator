@@ -1,7 +1,7 @@
 import { api, openSocket } from '../api.js';
 import { esc, icon, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          confirmAction, promptText, modal, filterBox, wireFilter } from '../ui.js';
-import { currentProjectId, getProjects } from '../context.js';
+import { currentProjectId, getProjects, setProjectId } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, typedVars, wireRunForm } from '../run-form.js';
@@ -675,6 +675,18 @@ async function editor(ctx, chainId = null) {
   // A plan is drawn from its project's flows: filter both lists by the context
   // so a new plan starts out inside the right project.
   const projectId = currentProjectId();
+  if (chainId && chainId !== 'new' && !ctx.switched) {
+    // A link may lead into another project (from a run, a flow, a bookmark): follow it
+    // there — but never fight a switch the user has just made.
+    const target = await api.get(`/api/flow-chains/${chainId}`).catch(() => null);
+    if (ctx.stale) return;
+    if (target?.project_id && target.project_id !== projectId) {
+      const name = getProjects().find((p) => p.id === target.project_id)?.name;
+      toast(`Switched to ${name ? `the project “${name}”` : 'the project of this plan'}`);
+      setProjectId(target.project_id);            // redraws this route in that context
+      return;
+    }
+  }
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const [flows, stored] = await Promise.all([
     api.get(`/api/flows${qs}`), api.get(`/api/flow-chains${qs}`),
