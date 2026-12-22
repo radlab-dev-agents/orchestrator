@@ -30,23 +30,94 @@ function syncVarsButton(pane, state) {
   if (button) button.textContent = varsLabel(pane, state);
 }
 
+/** The uploaded directory a file came with ("" for a single file). */
+const dirOf = (path) => (path && path.includes('/') ? path.split('/')[0] : '');
+
+/** One chip per single file and one per directory: {dir, name, count, id}. */
+function chipItems(files) {
+  const out = [];
+  const dirs = new Map();
+  files.forEach((file) => {
+    const dir = dirOf(file.path);
+    if (!dir) out.push({ name: file.name, id: file.id, count: 1 });
+    else if (dirs.has(dir)) dirs.get(dir).count += 1;
+    else {
+      dirs.set(dir, { dir, name: `${dir}/`, count: 1 });
+      out.push(dirs.get(dir));
+    }
+  });
+  return out;
+}
+
+const chipLabel = (item) => (item.dir
+  ? `${item.name} · ${item.count} file${item.count === 1 ? '' : 's'}` : item.name);
+
 function attachChipsHtml(state) {
-  return state.attachments.map((item) => `
-    <span class="chip">${icon('attach', 11)}<span class="chip-lbl">${esc(item.name)}</span>
-      <button class="btn small ghost" data-att-del="${esc(item.id)}"
-        title="Remove" style="border:0;background:none;padding:0 0 0 5px;font-size:11px;line-height:1">✕</button></span>`).join('');
+  const remove = (item) => `<button class="btn small ghost" ${item.dir
+    ? `data-att-dir="${esc(item.dir)}"` : `data-att-del="${esc(item.id)}"`}
+    title="Remove" style="border:0;background:none;padding:0 0 0 5px;font-size:11px;line-height:1">✕</button>`;
+  return chipItems(state.attachments).map((item) => `
+    <span class="chip">${icon(item.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(chipLabel(item))}</span>
+      ${remove(item)}</span>`).join('')
+    + (state.uploading ? `<span class="chip">uploading… ${state.uploading} left</span>` : '');
 }
 
 function renderAttachChips(pane, state) {
   const box = pane.querySelector('#attach-chips');
   if (!box) return;
   box.innerHTML = attachChipsHtml(state);
-  box.style.display = state.attachments.length ? '' : 'none';
-  for (const button of box.querySelectorAll('[data-att-del]')) {
+  box.style.display = state.attachments.length || state.uploading ? '' : 'none';
+  for (const button of box.querySelectorAll('[data-att-del], [data-att-dir]')) {
     button.onclick = () => {
-      state.attachments = state.attachments.filter((item) => item.id !== button.dataset.attDel);
+      const { attDel, attDir } = button.dataset;
+      state.attachments = state.attachments.filter((item) => (attDir
+        ? dirOf(item.path) !== attDir : item.id !== attDel));
       renderAttachChips(pane, state);
     };
+  }
+}
+
+/** Stage picked files, or a whole directory, a few requests at a time. */
+async function attachFiles(pane, state, picked) {
+  const wanted = picked.filter((file) => !SKIPPED_DIRS.test(file.webkitRelativePath || ''));
+  if (wanted.length < picked.length) {
+    toast(`Skipped ${picked.length - wanted.length} file(s) in .git, node_modules, `
+      + '__pycache__ or .venv');
+  }
+  if (!wanted.length) return;
+  // picking a directory again replaces it
+  const again = new Set(wanted.map((file) => dirOf(file.webkitRelativePath)).filter(Boolean));
+  const kept = state.attachments.filter((item) => !again.has(dirOf(item.path)));
+  const total = kept.length + state.uploading + wanted.length;
+  if (total > MAX_FILES) {
+    toast(`At most ${MAX_FILES} files per turn — that would be ${total}`, 'err');
+    return;
+  }
+  state.attachments = kept;
+  state.uploading += wanted.length;
+  renderAttachChips(pane, state);
+  const queue = [...wanted];
+  const failed = [];
+  const worker = async () => {
+    for (let file = queue.shift(); file; file = queue.shift()) {
+      try {
+        const staged = await upload(`/api/sessions/${state.sessionId}/uploads`, file,
+          file.webkitRelativePath ? { path: file.webkitRelativePath } : {});
+        state.attachments.push({ id: staged.id, name: staged.name, path: staged.path });
+      } catch (err) {
+        failed.push(`${file.name}: ${err.message || err}`);
+      }
+      state.uploading -= 1;
+      renderAttachChips(pane, state);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  state.attachments.sort((a, b) => (a.path || a.name).localeCompare(b.path || b.name));
+  renderAttachChips(pane, state);
+  if (failed.length) {
+    toast(`${failed.length} file(s) not attached — ${failed[0]}`, 'err');
+  } else {
+    toast(wanted.length === 1 ? 'Attachment added' : `${wanted.length} files added`, 'ok');
   }
 }
 
@@ -101,10 +172,15 @@ function openVarsModal(state, syncVars) {
 
 /** Attachment chips under a sent prompt (the runner hints the same files). */
 function attachChipsForTurn(turn) {
-  const files = (turn.artifacts || []).filter((item) => item.kind === 'attachment');
+  const files = (turn.artifacts || []).filter((item) => item.kind === 'attachment')
+    .map((item) => {
+      const meta = item.meta || {};
+      const name = meta.name || 'file';
+      return { name, path: meta.subdir ? `${meta.subdir}/${name}` : name };
+    });
   if (!files.length) return '';
-  return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:5px">${files.map((item) => `
-    <span class="chip" title="${esc(item.path || '')}">${icon('attach', 11)}<span class="chip-lbl">${esc((item.meta && item.meta.name) || 'file')}</span></span>`).join('')}</div>`;
+  return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:5px">${chipItems(files).map((item) => `
+    <span class="chip">${icon(item.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(chipLabel(item))}</span></span>`).join('')}</div>`;
 }
 
 /** Review verdict + extractor artifacts, under the agent's answer. */
@@ -340,6 +416,8 @@ export async function chatView(args, ctx) {
     sessionId, session: null, agent: null, turns: [], events: new Map(),
     sockets: new Map(), pendingRender: new Set(), approvals: new Map(),
     attachments: [],   // staged uploads (ingest), sent with the next turn
+    uploading: 0,      // files still on their way
+    sending: false,
   };
 
   async function load({ keepScroll = false } = {}) {
@@ -359,6 +437,11 @@ export async function chatView(args, ctx) {
     const agent = state.agent;
     const session = state.session;
     const caps = (agent && agent.capabilities) || {};
+    // A redraw (a turn finished or was stopped, a setting toggled) must not eat
+    // the message being typed.
+    const before = paneEl.querySelector('#prompt');
+    const draft = before && { value: before.value, start: before.selectionStart,
+                              end: before.selectionEnd };
 
     paneEl.innerHTML = `
       <div class="chat-head">
@@ -382,14 +465,17 @@ export async function chatView(args, ctx) {
       <div class="transcript" id="transcript"></div>
       <div class="composer">
         <div class="composer-dock">
-          <div class="row" id="attach-chips" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;${state.attachments.length ? '' : 'display:none'}">${attachChipsHtml(state)}</div>
+          <div class="row" id="attach-chips" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;${state.attachments.length || state.uploading ? '' : 'display:none'}">${attachChipsHtml(state)}</div>
           <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
           <div class="row">
             <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
             <div class="right row">
               ${caps.ingest ? `<button class="btn small ghost" id="btn-attach"
-                title="Attach a file — copied into the working directory before the turn runs">${icon('attach', 13)}</button>
-                <input type="file" id="attach-input" hidden>` : ''}
+                title="Attach files — copied into the working directory before the turn runs">${icon('attach', 13)}</button>
+                <input type="file" id="attach-input" multiple hidden>
+                <button class="btn small ghost" id="btn-attach-dir"
+                  title="Attach a directory — its structure is kept">${icon('folder', 13)}</button>
+                <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               <button class="btn small ghost" id="btn-queue-test">Sample task</button>
@@ -398,6 +484,12 @@ export async function chatView(args, ctx) {
           </div>
         </div>
       </div>`;
+
+    if (draft?.value) {
+      const input = paneEl.querySelector('#prompt');
+      input.value = draft.value;
+      input.setSelectionRange(draft.start, draft.end);
+    }
 
     const transcript = paneEl.querySelector('#transcript');
     if (!state.turns.length) {
@@ -727,34 +819,29 @@ export async function chatView(args, ctx) {
     // --- capabilities: [[KEY]] variables + staged attachments ---
     renderAttachChips(paneEl, state);
     syncVarsButton(paneEl, state);
-    if (input) input.addEventListener('input', () => syncVarsButton(paneEl, state));
+    // `on…` properties, not addEventListener: bind() runs again after every send
+    // and stacked listeners would send the next message twice.
+    if (input) input.oninput = () => syncVarsButton(paneEl, state);
     const varsBtn = paneEl.querySelector('#btn-vars');
     if (varsBtn) varsBtn.onclick = () => openVarsModal(state, () => syncVarsButton(paneEl, state));
-    const attachBtn = paneEl.querySelector('#btn-attach');
-    if (attachBtn) {
-      const fileInput = paneEl.querySelector('#attach-input');
-      attachBtn.onclick = () => fileInput.click();
+    for (const [button, picker] of [['#btn-attach', '#attach-input'], ['#btn-attach-dir', '#attach-dir']]) {
+      const opener = paneEl.querySelector(button);
+      if (!opener) continue;
+      const fileInput = paneEl.querySelector(picker);
+      opener.onclick = () => fileInput.click();
       fileInput.onchange = async () => {
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) return;
-        try {
-          const staged = await upload(`/api/sessions/${state.sessionId}/uploads`, file);
-          state.attachments.push({ id: staged.id, name: staged.name });
-          renderAttachChips(paneEl, state);
-          toast('Attachment added', 'ok');
-        } catch (err) {
-          toast(err.message || String(err), 'err');
-        }
+        const files = [...(fileInput.files || [])];
         fileInput.value = '';
+        await attachFiles(paneEl, state, files);
       };
     }
     if (input) {
-      input.addEventListener('keydown', (event) => {
+      input.onkeydown = (event) => {
         if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault();
           sendTurn();
         }
-      });
+      };
       input.focus();
     }
     if (send) send.onclick = sendTurn;
@@ -935,8 +1022,13 @@ export async function chatView(args, ctx) {
     const input = paneEl.querySelector('#prompt');
     const text = input.value.trim();
     if (!text) return;
-    const send = paneEl.querySelector('#btn-send');
-    send.disabled = true;
+    if (state.uploading) {
+      toast('Wait for the upload to finish');
+      return;
+    }
+    if (state.sending) return;                 // a second Enter while on its way
+    state.sending = true;
+    paneEl.querySelector('#btn-send').disabled = true;
     try {
       const caps = (state.agent && state.agent.capabilities) || {};
       if (caps.input_vars) {
@@ -944,14 +1036,14 @@ export async function chatView(args, ctx) {
         if (missing.length) {
           toast(`Set ${missing.map((key) => `[[${key}]]`).join(', ')} first`, 'err');
           openVarsModal(state, () => syncVarsButton(paneEl, state));
-          send.disabled = false;
           return;
         }
       }
       const attachmentIds = state.attachments.map((item) => item.id);
       const turn = await api.post(`/api/sessions/${sessionId}/turns`,
         { prompt: text, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}) });
-      input.value = '';
+      // the pane may have been redrawn while the request was on its way
+      paneEl.querySelector('#prompt').value = '';
       state.attachments = [];
       renderAttachChips(paneEl, state);
       state.turns.push(turn);
@@ -967,7 +1059,11 @@ export async function chatView(args, ctx) {
     } catch (err) {
       console.error('[chat] sending failed', err);
       toast(err.message, 'err');
-      send.disabled = false;
+    } finally {
+      // sending is never blocked by a running turn — the next one queues
+      state.sending = false;
+      const button = paneEl.querySelector('#btn-send');
+      if (button) button.disabled = false;
     }
   }
 

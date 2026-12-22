@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -44,6 +45,8 @@ VAR_PATTERN = re.compile(r"\[\[([A-Za-z0-9_]+)\]\]")
 
 MAX_DIFF_CHARS = 120_000
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_ATTACHMENTS = 500          # files of one turn — an uploaded directory counts each
+MAX_UPLOAD_DEPTH = 20
 MAX_VARS = 50
 MAX_VAR_VALUE = 4000
 
@@ -92,6 +95,75 @@ def safe_folder(folder: str) -> str:
 
 def upload_root() -> Path:
     return settings.uploads_dir
+
+
+def safe_name(name: str) -> str:
+    """A file or directory name that is safe to create (no separators, no dot-dirs)."""
+    cleaned = re.sub(r"[^\w.\- ]+", "_", name or "").strip()[:120]
+    return "attachment" if cleaned in ("", ".", "..") else cleaned
+
+
+def safe_upload_path(path: str) -> list[str]:
+    """The segments of a file's path inside an uploaded directory.
+
+    This is the browser's `webkitRelativePath` ("project/src/app.py"). It has to
+    stay inside that directory, and may not plant files into a `.git`.
+    """
+    parts = path.replace("\\", "/").split("/")
+    if len(parts) > MAX_UPLOAD_DEPTH or any(part in ("", ".", "..", ".git") for part in parts):
+        raise CapabilityError(f"unsafe upload path: {path[:200]}")
+    return [safe_name(part) for part in parts]
+
+
+def _upload_meta(session_id: str, upload_id: str) -> Path:
+    return upload_root() / session_id / ".meta" / f"{upload_id}.json"
+
+
+def remember_upload_dir(session_id: str, upload_id: str, subdir: str) -> None:
+    """Where inside an uploaded directory a staged file sits (kept beside it)."""
+    meta = _upload_meta(session_id, upload_id)
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps({"subdir": subdir}), encoding="utf-8")
+
+
+def upload_dir_of(session_id: str, upload_id: str) -> str:
+    try:
+        data = json.loads(_upload_meta(session_id, upload_id).read_text(encoding="utf-8"))
+        return safe_folder(str(data["subdir"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""                      # a single file (or an unreadable note)
+
+
+def planned_attachment(folder: str, subdir: str, name: str) -> tuple[str, str]:
+    """(path, uploaded directory or "") of a staged file, relative to the workspace."""
+    tree = str(Path(folder) / Path(subdir).parts[0]) if subdir else ""
+    return str(Path(folder) / subdir / name), tree
+
+
+def attachment_hints(files: list[tuple[str, str]]) -> list[str]:
+    """Prompt lines for uploads: one per single file, one per uploaded directory —
+    a directory of 300 files must not become 300 lines of the prompt."""
+    counts = Counter(tree for _, tree in files if tree)
+    lines: list[str] = []
+    listed: set[str] = set()
+    for path, tree in files:
+        if not tree:
+            lines.append(f"[attachment] {path}")
+        elif tree not in listed:
+            listed.add(tree)
+            plural = "s" if counts[tree] != 1 else ""
+            lines.append(f"[attachment] {tree}/ (directory, {counts[tree]} file{plural})")
+    return lines
+
+
+def _free_name(directory: Path, name: str, *, is_dir: bool = False) -> str:
+    """`name`, or `name-1`, `name-2`, … — the first one not taken in `directory`."""
+    stem, suffix = (name, "") if is_dir else (Path(name).stem, Path(name).suffix)
+    candidate, counter = name, 1
+    while (directory / candidate).exists():
+        candidate = f"{stem}-{counter}{suffix}"
+        counter += 1
+    return candidate
 
 
 # --------------------------------------------------------------------------- #
@@ -340,59 +412,74 @@ def validate_schema(data: Any, schema: dict) -> list[str]:
 # --------------------------------------------------------------------------- #
 async def deliver_attachments(turn_id: str, cwd: str, prompt: str) -> str:
     """Copy this turn's uploads into the working directory (the folder the
-    agent had when the turn was queued), then append one hint line per file.
+    agent had when the turn was queued), then name them in the prompt.
 
     Runs after `_resolve_cwd`, so the directory — and any worktree — exists.
-    Re-entrant: a resumed turn skips files already delivered.
+    Re-entrant: a resumed or retried turn keeps the copies it already has, and
+    copies the staged file again only when its copy is gone.
     """
     from ..models import Artifact
 
-    hints: list[str] = []
+    planned: list[tuple[str, str]] = []      # what the queued prompt names
+    files: list[tuple[str, str]] = []        # where the files really are
+    notes: list[str] = []
     async with session_scope() as db:
         rows = (await db.execute(
             sa.select(Artifact).where(Artifact.turn_id == turn_id,
                                       Artifact.kind == "attachment")
             .order_by(Artifact.created_at))).scalars().all()
         root = Path(cwd).resolve()
+        trees: dict[tuple[str, str], str] = {}   # (folder, directory) -> name used here
         for row in rows:
             meta = dict(row.meta or {})
-            if meta.get("copied_to"):
-                continue
-            name = meta.get("name") or Path(row.path).name
+            name = safe_name(meta.get("name") or Path(row.path).name)
             try:
                 folder = safe_folder(meta.get("folder") or "")
+                subdir = safe_folder(meta.get("subdir") or "")
             except CapabilityError as exc:
-                hints.append(f"[attachment skipped: {exc}]")
+                notes.append(f"[attachment skipped: {exc}]")
                 continue
-            target_dir = (root / folder).resolve() if folder else root
+            planned.append(planned_attachment(folder, subdir, name))
+            done = Path(meta["copied_to"]) if meta.get("copied_to") else None
+            if done and done.is_file() and root in done.resolve().parents:
+                files.append((str(done.resolve().relative_to(root)), meta.get("tree") or ""))
+                continue
+            src = Path(meta.get("staged") or row.path)
+            if not src.is_file():
+                notes.append(f"[attachment missing: {name}]")
+                continue
+            target_dir, tree = root / folder, ""
+            if subdir:
+                top, *rest = Path(subdir).parts
+                if (folder, top) not in trees:
+                    # never mix an uploaded directory into one that is already there
+                    trees[folder, top] = _free_name(target_dir, top, is_dir=True)
+                tree = str(Path(folder) / trees[folder, top])
+                target_dir = target_dir.joinpath(trees[folder, top], *rest)
+            target_dir = target_dir.resolve()
             if target_dir != root and root not in target_dir.parents:
-                hints.append(f"[attachment skipped: folder escapes the "
+                notes.append(f"[attachment skipped: folder escapes the "
                              f"working directory: {meta.get('folder')}]")
                 continue
-            src = Path(row.path)
-            if not src.is_file():
-                hints.append(f"[attachment missing: {name}]")
-                continue
             target_dir.mkdir(parents=True, exist_ok=True)
-            target = target_dir / name
-            counter = 1
-            while target.exists() and target.resolve() != src.resolve():
-                stem, suffix = Path(name).stem, Path(name).suffix
-                target = target_dir / f"{stem}-{counter}{suffix}"
-                counter += 1
+            target = target_dir / _free_name(target_dir, name)
             shutil.copy2(src, target)
             row.path = str(target)
-            row.meta = meta | {"copied_to": str(target)}
-            try:
-                rel = target.relative_to(root)
-            except ValueError:
-                rel = target
-            hints.append(f"[attachment] {rel}")
-        if hints:
-            await db.flush()
-    if hints:
-        prompt = (prompt or "").rstrip() + "\n\n" + "\n".join(hints)
-    return prompt
+            row.meta = meta | {"staged": str(src), "copied_to": str(target), "tree": tree}
+            files.append((str(target.relative_to(root)), tree))
+        await db.flush()
+    hints = attachment_hints(files) + notes
+    if not hints:
+        return prompt
+    # Replace the queue-time lines: a file may have landed under another name
+    # (never overwrite), and the engine should read the right one.
+    lines = (prompt or "").rstrip().split("\n")
+    for line in attachment_hints(planned):
+        for index in range(len(lines) - 1, -1, -1):
+            if lines[index] == line:
+                del lines[index]
+                break
+    return "\n".join(lines).rstrip() + "\n\n" + "\n".join(hints)
 
 
 # --------------------------------------------------------------------------- #

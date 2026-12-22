@@ -42,9 +42,10 @@ export const api = {
 };
 
 /** Multipart upload (attachments) — the JSON request() cannot carry a File. */
-export async function upload(path, file) {
+export async function upload(path, file, fields = {}) {
   const fd = new FormData();
   fd.append('file', file);
+  for (const [name, value] of Object.entries(fields)) fd.append(name, value);
   const headers = {};
   const t = token();
   if (t) headers['X-App-Token'] = t;

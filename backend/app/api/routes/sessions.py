@@ -13,10 +13,11 @@ import logging
 import re
 import shutil
 from pathlib import Path
+from typing import Annotated
 from uuid import uuid4
 
 import sqlalchemy as sa
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from ...config import settings
 from ...db import session_scope
@@ -26,14 +27,21 @@ from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
 from ...services.capabilities import (
+    MAX_ATTACHMENTS,
     MAX_UPLOAD_BYTES,
     MAX_VAR_VALUE,
     MAX_VARS,
     VAR_PATTERN,
     CapabilityError,
     UnboundVarsError,
+    attachment_hints,
+    planned_attachment,
     prepare_prompt,
+    remember_upload_dir,
     safe_folder,
+    safe_name,
+    safe_upload_path,
+    upload_dir_of,
     upload_root,
 )
 from ...services.search import forget_turns
@@ -230,19 +238,26 @@ async def bulk_delete_sessions(body: BulkDeleteIn):
 
 
 @router.post("/sessions/{session_id}/uploads")
-async def upload_attachment(session_id: str, file: UploadFile = File(...)):
+async def upload_attachment(session_id: str, file: UploadFile = File(...),
+                            path: Annotated[str, Form()] = ""):
     """Stage one file for an ingest-capable agent (multipart, ≤ 20 MB).
 
     The bytes wait under `data/uploads/{session_id}/` until the turn is queued;
     `create_turn` links them to the turn and the runner copies them into the
-    working directory right before the engine starts.
+    working directory right before the engine starts. A directory is uploaded
+    file by file, each with `path` = its path inside it ("project/src/app.py").
     """
     async with session_scope() as db:
         if not await db.get(ChatSession, session_id):
             raise HTTPException(404, "session does not exist")
-    original = Path(file.filename or "attachment").name       # no paths, ever
-    original = re.sub(r"[^\w.\- ]+", "_", original).strip() or "attachment"
-    original = original[:120]
+    original = safe_name(Path(file.filename or "attachment").name)   # no paths, ever
+    subdir = ""
+    if path:
+        try:
+            parts = safe_upload_path(path)
+        except CapabilityError as exc:
+            raise HTTPException(400, str(exc)) from None
+        original, subdir = parts[-1], "/".join(parts[:-1])
     stored = f"{uuid4().hex[:10]}-{original}"
     destination = upload_root() / session_id / stored
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -255,7 +270,10 @@ async def upload_attachment(session_id: str, file: UploadFile = File(...)):
                 destination.unlink(missing_ok=True)
                 raise HTTPException(413, "attachment is larger than 20 MB")
             handle.write(chunk)
-    return {"id": stored, "name": original, "size": size}
+    if subdir:
+        remember_upload_dir(session_id, stored, subdir)
+    return {"id": stored, "name": original, "size": size,
+            "path": f"{subdir}/{original}" if subdir else original}
 
 
 @router.patch("/sessions/{session_id}/vars")
@@ -313,7 +331,7 @@ async def create_turn(session_id: str, body: TurnIn):
         schema = prepared.schema
 
         # --- ingest: the uploads must exist now; the bytes move at run time.
-        hints: list[str] = []
+        planned: list[tuple[str, str]] = []
         staged: list[tuple[str, dict]] = []
         if body.attachment_ids:
             if not caps.get("ingest"):
@@ -327,21 +345,25 @@ async def create_turn(session_id: str, body: TurnIn):
                 folder = safe_folder((caps.get("ingest") or {}).get("folder") or "")
             except CapabilityError as exc:
                 raise HTTPException(422, f"invalid attachment folder: {exc}") from None
-            for attachment_id in body.attachment_ids:
+            attachment_ids = list(dict.fromkeys(body.attachment_ids))
+            if len(attachment_ids) > MAX_ATTACHMENTS:
+                raise HTTPException(400, f"at most {MAX_ATTACHMENTS} files per turn "
+                                         f"(got {len(attachment_ids)})")
+            for attachment_id in attachment_ids:
                 if (Path(attachment_id).name != attachment_id
-                        or not re.fullmatch(r"[\w.\-]{1,140}", attachment_id)):
+                        or not re.fullmatch(r"[\w.\- ]{1,140}", attachment_id)):
                     raise HTTPException(400, f"bad attachment id: {attachment_id}")
                 source = upload_root() / session_id / attachment_id
                 if not source.is_file():
                     raise HTTPException(400, f"attachment not found: {attachment_id}")
                 original = attachment_id.split("-", 1)[-1]
-                hints.append(f"[attachment] {folder}/{original}" if folder
-                             else f"[attachment] {original}")
+                subdir = upload_dir_of(session_id, attachment_id)
+                planned.append(planned_attachment(folder, subdir, original))
                 staged.append((attachment_id, {
-                    "name": original, "folder": folder,
+                    "name": original, "folder": folder, "subdir": subdir,
                     "size": source.stat().st_size}))
-        if hints:
-            prompt = prompt.rstrip() + "\n\n" + "\n".join(hints)
+        if planned:
+            prompt = prompt.rstrip() + "\n\n" + "\n".join(attachment_hints(planned))
 
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
