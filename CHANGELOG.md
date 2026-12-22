@@ -11,6 +11,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Inserting a step on an arrow.** Drag a node type (not a note), an agent or a command from
+  the palette of the flow editor onto an arrow: `A → B` becomes `A → new → B`. The first half
+  keeps the arrow's condition; the second runs after the new step succeeded (an `always` arrow
+  stays `always`, except after an approval). On the Planned canvas drop a flow on an arrow of a
+  plan: a scheduled or webhook step keeps its trigger, “after the previous flow” moves to the
+  new one. Cards move apart when there is no room, and one undo takes it all back.
+- **Drag tests.** `tests/drag_smoke.py` (Playwright) drags on the flow editor, the Planned
+  canvas and a run diagram and checks what gets saved (`requirements-ui.txt`). CI runs it as a
+  third job; the workflow is back in `.github/workflows/`, and `ruff check .` is clean.
 - **Undo and redo on the canvas.** `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` (or `Ctrl+Y`), or the
   ↶ ↷ buttons beside the zoom, in the flow editor and on the Planned canvas. What is typed
   into one field is one step. In Planned the history starts over after a save and after a

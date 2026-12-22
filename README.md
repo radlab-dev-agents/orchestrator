@@ -207,6 +207,10 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
 
 * **Adding** — drag a node type from the left column, or a **specific agent**
   (a double click inserts it into a free spot so it does not cover existing nodes).
+* **Inserting** — drop a node type, an agent or a command **on an arrow**: the new step goes
+  between the two, and the cards move apart if there is no room. The first half keeps the
+  arrow's condition; the second runs after the new step succeeded (an `always` arrow stays
+  `always`, except after an approval). A note or a saved group dropped there is just added.
 * **Connecting** — grab the dot on the bottom/right edge of a node and drag it onto another
   node. A cycle is rejected immediately (a flow must be a DAG), and so is a duplicate.
 * **Moving an arrow** — drag it (the end nearer to where you grab it moves), or grab the dot
@@ -495,6 +499,12 @@ renamed, switched off (it leaves the diagram, its triggers keep running) or dele
 list; the drawing carries the ports its arrows were drawn through, so a line comes back the
 way it was drawn. What a chain can do *besides* being a schedule — run as one unit, from the
 top — is the next section.
+
+**Inserting a flow**: drop it **on an arrow** `A → B` of a plan and it goes between the two.
+If `B` started *after the previous one*, the new flow now waits for what `B` waited for, and
+`B` waits for the new flow (for its success, unless the arrow said *any run*). A cron or a
+webhook stays with `B`, so its time and URL do not change; the new flow then follows `A` after
+any run. As everywhere, the plan is stored on **Save**.
 
 **Reordering a plan**: drop a flow on another one of the same plan, use ↑ / ↓ in the plan's
 step list, or draw (or drag) an arrow between two of its flows. Dragging an arrow onto a
@@ -1101,7 +1111,12 @@ python tests/ui_smoke.py                        # Playwright: agent → chat →
 python tests/worker_smoke.py                    # remote machine E2E: hello → job → events → offline
 python tests/commands_smoke.py                  # predefined commands E2E: library → machine → flow → guards
 python tests/approval_smoke.py                  # bridge E2E: request → API decision → allow/deny → rule
+python tests/drag_smoke.py                      # Playwright: dragging on the canvases (running app)
 ```
+
+The Playwright scripts need `pip install -r requirements-ui.txt` and
+`python -m playwright install chromium`. CI (`.github/workflows/ci.yml`) runs ruff and pytest,
+the end-to-end smoke test and `drag_smoke.py` on every push to `main` and every pull request.
 
 `tests/ui_smoke.py` also checks **emoji from the picker**, the **directory browser**, the
 **"unlimited"** checkbox, the thinking block, the **run graph in the run details**
