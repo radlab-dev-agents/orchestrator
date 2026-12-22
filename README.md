@@ -422,7 +422,8 @@ the trigger list:
   `X-Trigger-Secret` header or as `?secret=`. The JSON body (e.g. the GitHub push payload)
   arrives under `inputs.payload`, so a node can use `{{ inputs.payload.ref }}`.
   Non-JSON bodies are accepted too — the hook still fires.
-  **New secret** (in the trigger list and on the trigger's page) replaces the secret: the URL
+  **New secret** (in the trigger list, in **Planned** next to each webhook and on the trigger's
+  page) replaces the secret: the URL
   stays, the old secret stops working at once. A trigger that stops being a webhook (a plan
   step switched to a cron or to *after another flow*) loses its secret, so its URL answers
   404; switched back to a webhook, it gets a new one.
@@ -459,7 +460,9 @@ lists every trigger of every flow — for a cron the upcoming firing times, for 
 trigger the flow it follows and the outcome it waits for — and picking one opens a
 **read-only diagram of the scheduled network**: flow nodes coloured by their latest run,
 arrows labelled with the outcome (*after Plan succeeded*), the next firing time on every
-cron node, and a frame around every line a chain was drawn with.
+cron node, and a frame around every line a chain was drawn with. A plan appears there the way
+it was drawn — the same places and arrow sides; plans whose drawings would overlap are moved
+apart.
 
 ### Plans: a line of flows, drawn or listed
 

@@ -15,7 +15,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   ↶ ↷ buttons beside the zoom, in the flow editor and on the Planned canvas. What is typed
   into one field is one step. In Planned the history starts over after a save and after a
   saved plan is deleted.
-- **A new secret for a webhook.** *New secret* in the Triggers window and on the trigger page
+- **A new secret for a webhook.** *New secret* in the Triggers window, next to every webhook in
+  the Triggers table of Planned and on the trigger page
   (`POST /api/triggers/{id}/secret`): the URL stays, the old secret stops working at once.
   The trigger page now shows the whole URL.
 - **Reordering steps on the canvas.** In the flow editor, drop a node on another one: on the
@@ -242,6 +243,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 - The secret of a webhook added in the **Triggers** window could not be read: the window
   showing it closed the moment it opened.
+- **The network diagram of Planned (a trigger's page) did not look like the drawn plan.** It
+  now keeps the places and arrow sides of the canvas and moves overlapping plans apart. Its
+  cards were taller than the layout assumed, so they stuck out of the frames and could cover
+  the plan's name. Long plan and group names, and long flow names in the canvas palette, end
+  in “…”.
 - The run diagram and timeline showed sub-flow and fan-out steps as notes or agents; they
   have their own icon and label now.
 - The Triggers window shows the new firing time right after **Fire**.
