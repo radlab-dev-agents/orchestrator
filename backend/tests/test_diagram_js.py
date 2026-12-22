@@ -1,0 +1,87 @@
+"""The Planned preview: plans are shown the way they were drawn, frames apart.
+
+Runs the browser module (`static/js/views/flow-diagram.js`) through node, like `test_md_js.py`.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+JS_DIR = Path(__file__).resolve().parent.parent / "app" / "static" / "js"
+
+HARNESS = """
+import { readFileSync } from 'node:fs';
+import { frameBox, planLayout } from './js/views/flow-diagram.js';
+
+const { keys, edges, chains } = JSON.parse(readFileSync(0, 'utf8'));
+const positions = planLayout(keys.map((key) => ({ key })), edges, chains);
+const frames = chains.map((chain) => frameBox(chain.steps.map((s) => positions[s.flow_id])));
+process.stdout.write(JSON.stringify({ positions, frames }));
+"""
+
+
+@pytest.fixture(scope="module")
+def layout(tmp_path_factory):
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    workdir = tmp_path_factory.mktemp("diagram")
+    shutil.copytree(JS_DIR, workdir / "js")
+    (workdir / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    (workdir / "harness.mjs").write_text(HARNESS, encoding="utf-8")
+
+    def call(keys: str, *chains: list, edges: list[str] = ()):
+        payload = {"keys": list(keys), "edges": [{"from": a, "to": b} for a, b in edges],
+                   "chains": [{"id": str(i), "steps": steps} for i, steps in enumerate(chains)]}
+        proc = subprocess.run(["node", str(workdir / "harness.mjs")], input=json.dumps(payload),
+                              capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    return call
+
+
+def step(key: str, x: int | None = None, y: int | None = None) -> dict:
+    return {"flow_id": key, "position": None if x is None else {"x": x, "y": y}}
+
+
+def offsets(result: dict, keys: str) -> list[tuple[int, int]]:
+    first = result["positions"][keys[0]]
+    return [(result["positions"][k]["x"] - first["x"], result["positions"][k]["y"] - first["y"])
+            for k in keys]
+
+
+def apart(a: dict, b: dict) -> bool:
+    return (a["right"] <= b["left"] or b["right"] <= a["left"]
+            or a["bottom"] <= b["top"] or b["bottom"] <= a["top"])
+
+
+def test_a_plan_keeps_the_shape_it_was_drawn_in(layout):
+    result = layout("abc", [step("a", 60, 200), step("b", 100, 370), step("c", 540, 70)],
+                    edges=["ab", "bc"])
+    assert offsets(result, "abc") == [(0, 0), (40, 170), (480, -130)]
+
+
+def test_plans_drawn_on_top_of_each_other_get_apart(layout):
+    # Each plan is drawn on its own canvas, so two of them easily use the same spot.
+    result = layout("abcd", [step("a", 60, 60), step("b", 350, 60)],
+                    [step("c", 60, 60), step("d", 60, 200)], edges=["ab", "cd"])
+    assert apart(*result["frames"])
+    assert offsets(result, "ab") == [(0, 0), (290, 0)]
+    assert offsets(result, "cd") == [(0, 0), (0, 140)]
+
+
+def test_undrawn_steps_follow_their_source_and_loose_flows_stay_clear(layout):
+    result = layout("abxyz", [step("a"), step("b")], edges=["ab", "bx", "yz"])
+    positions, frame = result["positions"], result["frames"][0]
+    assert positions["b"]["x"] > positions["a"]["x"]
+    assert positions["b"]["y"] == positions["a"]["y"]
+    for key in "xyz":                                       # none inside the plan's frame
+        assert positions[key]["y"] >= frame["bottom"]
+    assert positions["x"]["x"] > positions["b"]["x"]        # right of what starts it
+    assert positions["z"]["x"] > positions["y"]["x"]
+    spots = [(p["x"], p["y"]) for p in positions.values()]
+    assert len(set(spots)) == len(spots)

@@ -11,9 +11,11 @@ import { nodeEffortLevel } from './effort.js';
 // pans.
 
 const NODE_W = 210;
-const NODE_H = 66;
+const NODE_H = 78;                 // the height of `.fd-node` — arrows and frames count on it
 const GAP_X = 84;
 const GAP_Y = 34;
+// What a frame (a group, a plan) takes around its cards; its name sits in the top strip.
+const FRAME = { side: 16, top: 28, bottom: 14 };
 
 const KINDS = {
   agent: { icon: icon('agent', 14), color: 'var(--kind-agent)', label: 'Agent' },
@@ -62,8 +64,8 @@ function hasPositions(nodes) {
   });
 }
 
-// Simple layered layout — used when the graph carries no coordinates.
-function layeredLayout(nodes, edges, direction) {
+/** How many arrows lead to each node along the longest path (a cycle stops the walk). */
+function depthOf(nodes, edges) {
   const keys = nodes.map((n) => n.key);
   const depth = {};
   const visiting = new Set();
@@ -78,7 +80,12 @@ function layeredLayout(nodes, edges, direction) {
     return depth[key];
   };
   keys.forEach(walk);
+  return depth;
+}
 
+// Simple layered layout — used when the graph carries no coordinates.
+function layeredLayout(nodes, edges, direction) {
+  const depth = depthOf(nodes, edges);
   const columns = {};
   nodes.forEach((node) => {
     const level = depth[node.key] || 0;
@@ -94,6 +101,96 @@ function layeredLayout(nodes, edges, direction) {
     });
   });
   return positions;
+}
+
+/** What the frame around cards at these positions covers. */
+export function frameBox(points) {
+  return {
+    left: Math.min(...points.map((p) => p.x)) - FRAME.side,
+    top: Math.min(...points.map((p) => p.y)) - FRAME.top,
+    right: Math.max(...points.map((p) => p.x)) + NODE_W + FRAME.side,
+    bottom: Math.max(...points.map((p) => p.y)) + NODE_H + FRAME.bottom,
+  };
+}
+
+const overlap = (a, b) => a.left < b.right && b.left < a.right
+  && a.top < b.bottom && b.top < a.bottom;
+
+/**
+ * Planned: every plan the way it was drawn — a step sits where its plan left it, one that
+ * was never drawn right of the step before it. A plan that would land on another one moves
+ * down, so no frame cuts through another. Flows no plan names follow underneath.
+ */
+export function planLayout(nodes, edges, chains) {
+  const keys = new Set(nodes.map((n) => n.key));
+  const positions = {};
+  const taken = [];                                  // the frames placed so far
+  const floor = () => Math.max(0, ...taken.map((box) => box.bottom + 12));
+
+  chains.forEach((chain) => {
+    const mine = {};
+    let previous = null;
+    (chain.steps || []).filter((step) => keys.has(step.flow_id)).forEach((step) => {
+      const known = positions[step.flow_id] || mine[step.flow_id];
+      if (known) { previous = known; return; }        // a flow two plans share is one card
+      const drawn = step.position;
+      if (Number.isFinite(drawn?.x) && Number.isFinite(drawn?.y)) {
+        mine[step.flow_id] = { x: drawn.x, y: drawn.y };
+      } else {
+        mine[step.flow_id] = previous
+          ? { x: previous.x + NODE_W + GAP_X, y: previous.y }
+          : { x: 0, y: floor() + FRAME.top };
+      }
+      previous = mine[step.flow_id];
+    });
+    const fresh = Object.values(mine);
+    if (!fresh.length) return;
+    let box = frameBox(fresh);
+    for (let hit = taken.find((other) => overlap(box, other)); hit;
+      hit = taken.find((other) => overlap(box, other))) {
+      const down = hit.bottom + 12 - box.top;
+      fresh.forEach((p) => { p.y += down; });
+      box = frameBox(fresh);
+    }
+    taken.push(box);
+    Object.assign(positions, mine);
+  });
+
+  // The loose ones: beside what starts them, else in the column their arrows give them.
+  const below = floor();
+  const left = taken.length ? Math.min(...taken.map((box) => box.left)) + FRAME.side : 0;
+  const depth = depthOf(nodes, edges);
+  nodes.filter((n) => !positions[n.key]).sort((a, b) => depth[a.key] - depth[b.key])
+    .forEach(({ key }) => {
+      const source = positions[edges.find((e) => e.to === key && positions[e.from])?.from];
+      const x = source ? source.x + NODE_W + GAP_X : left + depth[key] * (NODE_W + GAP_X);
+      let y = source && source.y >= below ? source.y : below;
+      const occupied = () => Object.values(positions).some((p) => Math.abs(p.x - x) < NODE_W
+        && Math.abs(p.y - y) < NODE_H);
+      while (occupied()) y += NODE_H + GAP_Y;
+      positions[key] = { x, y };
+    });
+  return positions;
+}
+
+/** The side of the card at `a` that faces the card at `b` — the canvas picks the same. */
+function facing(a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (Math.abs(dx) / NODE_W > Math.abs(dy) / NODE_H) return dx >= 0 ? 'right' : 'left';
+  return dy >= 0 ? 'bottom' : 'top';
+}
+
+/** An arrow of Planned: the sides it was drawn through, else the ones facing each other. */
+function planArrow(edge, chains, positions) {
+  const steps = chains.find((chain) => chain.id === edge.chain)?.steps || [];
+  const step = steps.find((s, i) => i > 0 && s.flow_id === edge.to
+    && steps[i - 1].flow_id === edge.from);
+  const from = positions[edge.from];
+  const to = positions[edge.to];
+  if (!from || !to) return edge;
+  return { ...edge, from_port: step?.from_port || facing(from, to),
+           to_port: step?.to_port || facing(to, from) };
 }
 
 // Edges may store the canvas side each end connects to (the editor's ports); an
@@ -139,9 +236,35 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   const kinds = Object.fromEntries(nodes.map((n) => [n.key, n.kind || 'agent']));
   const isLink = (edge) => kinds[edge.from] === 'note' || kinds[edge.to] === 'note';
   const transitions = edges.filter((edge) => !isLink(edge));
-  const positions = hasPositions(nodes)
-    ? Object.fromEntries(nodes.map((n) => [n.key, coord(n)]))
-    : layeredLayout(nodes, transitions, dir);
+  // Only the Planned network carries `chains`; a disabled plan draws nothing.
+  const chains = graph?.chains ? graph.chains.filter((chain) => chain.enabled) : null;
+  const positions = chains ? planLayout(nodes, transitions, chains)
+    : hasPositions(nodes) ? Object.fromEntries(nodes.map((n) => [n.key, coord(n)]))
+      : layeredLayout(nodes, transitions, dir);
+
+  // Two kinds of frames: the groups a flow carries and the lines of Planned. A step whose
+  // flow left the graph simply does not widen its frame.
+  const frames = [
+    ...(graph?.groups || []).map((group) => ({
+      name: group.name, cls: '', keys: group.nodes || [],
+    })),
+    ...(chains || []).map((chain) => ({
+      name: chain.name, cls: 'fd-chain', keys: (chain.steps || []).map((step) => step.flow_id),
+    })),
+  ].map((frame) => ({ ...frame, boxes: frame.keys.map((key) => positions[key]).filter(Boolean) }))
+    .filter((frame) => frame.boxes.length);
+
+  // A frame needs room above and left of its cards: move the picture rather than clip it.
+  // Planned is also pulled into the corner — a plan may be drawn anywhere on the canvas.
+  if (frames.length || chains) {
+    const points = Object.values(positions);
+    const shift = {
+      x: FRAME.side + 4 - Math.min(...points.map((p) => p.x)),
+      y: FRAME.top + 4 - Math.min(...points.map((p) => p.y)),
+    };
+    if (!chains) { shift.x = Math.max(0, shift.x); shift.y = Math.max(0, shift.y); }
+    points.forEach((p) => { p.x += shift.x; p.y += shift.y; });
+  }
 
   let maxX = 0;
   let maxY = 0;
@@ -152,7 +275,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   const width = maxX + 20;
   const height = maxY + 20;
 
-  const edgeSvg = edges.map((edge) => {
+  const arrows = chains ? edges.map((edge) => planArrow(edge, chains, positions)) : edges;
+  const edgeSvg = arrows.map((edge) => {
     const from = positions[edge.from];
     const to = positions[edge.to];
     if (!from || !to) return '';
@@ -187,33 +311,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
 
   // Frames around a set of nodes — the same picture the editor draws, so a run reads
   // the way the flow was built. Collapsed groups open here on purpose: the point of
-  // this view is the status of every single node. Two kinds share the shape: the
-  // groups a flow carries (`graph.groups`) and the chains Planned draws over its flow
-  // nodes (`graph.chains`, each a line of flows with its name).
-  const frameHtml = (name, boxes, cls = '') => {
-    if (!boxes.length) return '';
-    const left = Math.min(...boxes.map((b) => b.x)) - 16;
-    const top = Math.min(...boxes.map((b) => b.y)) - 28;
-    const right = Math.max(...boxes.map((b) => b.x + NODE_W)) + 16;
-    const bottom = Math.max(...boxes.map((b) => b.y + NODE_H)) + 14;
-    const x = Math.max(2, left);
-    const y = Math.max(2, top);
-    return `<div class="fd-group ${cls}" style="left:${x}px;top:${y}px;width:${right - x}px;height:${bottom - y}px">
-      <span class="fd-group-name">${esc(name)}</span>
+  // this view is the status of every single node.
+  const frameHtml = frames.map(({ name, cls, boxes }) => {
+    const box = frameBox(boxes);
+    return `<div class="fd-group ${cls}" style="left:${box.left}px;top:${box.top}px;width:${
+      box.right - box.left}px;height:${box.bottom - box.top}px">
+      <span class="fd-group-name" title="${esc(name)}">${esc(name)}</span>
     </div>`;
-  };
-  const groupFrames = (graph?.groups || []).filter((g) => (g.nodes || []).length)
-    .map((group) => frameHtml(group.name,
-      (group.nodes || []).map((key) => positions[key]).filter(Boolean)))
-    .join('');
-  // A chain is drawn only when it is switched on; a step whose flow left the graph
-  // simply does not widen its frame.
-  const chainFrames = (graph?.chains || []).filter((chain) => chain.enabled)
-    .map((chain) => frameHtml(chain.name,
-      (chain.steps || []).map((step) => positions[step.flow_id] || positions[step.node_key])
-        .filter(Boolean),
-      'fd-chain'))
-    .join('');
+  }).join('');
 
   const RERUNNABLE = new Set(['agent', 'script', 'approval']);
   const nodeHtml = nodes.map((node) => {
@@ -282,8 +387,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
             </defs>
             ${edgeSvg}
           </svg>
-          ${groupFrames}
-          ${chainFrames}
+          ${frameHtml}
           ${nodeHtml}
         </div>
       </div>
