@@ -336,7 +336,8 @@ export async function chatView(args, ctx) {
     try {
       const events = await api.get(`/api/turns/${turn.id}/events`);
       if (ctx.stale) return;
-      state.events.set(turn.id, events.map((e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
+      // merged, not replaced: the socket may already have delivered newer ones
+      mergeEvents(turn.id, events.map((e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
       renderTurnBody(el, turn);
     } catch (err) {
       el.innerHTML = `<div class="notice err">Failed to load the events: ${esc(err.message)}</div>`;
@@ -552,9 +553,12 @@ export async function chatView(args, ctx) {
     const since = events.length ? Math.max(...events.map((e) => e.seq || 0)) : 0;
     const socket = connectSocket(`/ws/turns/${turn.id}?since=${since}`);
     state.sockets.set(turn.id, socket);
+    const turnId = turn.id;
 
     socket.onmessage = (message) => {
       const data = JSON.parse(message.data);
+      // `load()` replaces the turn objects while the socket stays open
+      turn = state.turns.find((t) => t.id === turnId) || turn;
       if (data.kind === 'replay') {
         mergeEvents(turn.id, (data.events || []).map(
           (e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
@@ -585,10 +589,24 @@ export async function chatView(args, ctx) {
       }
     };
     socket.onclose = () => {
-      state.sockets.delete(turn.id);
+      if (state.sockets.get(turnId) === socket) state.sockets.delete(turnId);
       if (ACTIVE.includes(turn.status)) setTimeout(() => load({ keepScroll: true }), 1500);
     };
     socket.onerror = () => socket.close();
+  }
+
+  /** Drop what the page holds of a turn — a retry numbers its events from 1 again,
+   *  so the old ones would hide the new output. */
+  function forgetTurn(turnId) {
+    const socket = state.sockets.get(turnId);
+    if (socket) {
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.close();
+    }
+    state.sockets.delete(turnId);
+    state.events.delete(turnId);
+    state.approvals.delete(turnId);
   }
 
   function scheduleRender(turn) {
@@ -752,9 +770,17 @@ export async function chatView(args, ctx) {
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } else if (btn.dataset.act === 'retry') {
-          await api.post(`/api/turns/${turnId}/retry`);
+          btn.disabled = true;
+          try {
+            await api.post(`/api/turns/${turnId}/retry`);
+          } catch (err) {
+            toast(err.message || 'Could not retry the turn', 'err');
+            btn.disabled = false;
+            return;
+          }
+          forgetTurn(turnId);
           toast('The turn was queued again');
-          setTimeout(() => load({ keepScroll: true }), 400);
+          await load({ keepScroll: true });
         } else if (btn.dataset.act === 'edit-prompt') {
           const turn = state.turns.find((t) => t.id === turnId);
           if (!turn) return;

@@ -509,17 +509,18 @@ async def approve_node(node_run_id: str, body: DecisionIn):
 
 @router.post("/node-runs/{node_run_id}/retry")
 async def retry_node(node_run_id: str):
+    """Run a step again, with everything that depends on it — on a finished run too
+    (marking only this node `pending` did nothing there: the run stayed closed)."""
     async with session_scope() as db:
         node_run = await db.get(NodeRun, node_run_id)
         if not node_run:
             raise HTTPException(404, "node does not exist")
-        node_run.status = "pending"
-        node_run.error = ""
-        node_run.finished_at = None
-        await db.flush()
-        flow_run_id = node_run.flow_run_id
-    supervisor.launch(flow_run_id)
-    return {"ok": True, "flow_run_id": flow_run_id}
+        flow_run_id, node_key = node_run.flow_run_id, node_run.node_key
+    try:
+        result = await apply_rerun(flow_run_id, node_key)
+    except RerunError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "flow_run_id": flow_run_id, "rerun": result["rerun"]}
 
 
 @router.post("/flow-runs/{flow_run_id}/merge")

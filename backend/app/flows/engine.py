@@ -396,7 +396,21 @@ class FlowSupervisor:
         await bus.publish(f"flow:{flow_run_id}", {
             "kind": "node.turn", "node": node["key"], "turn_id": turn_id})
         await runner.enqueue_turn(turn_id, priority=50)
+        await self._follow_turn(node_run_id, flow_run_id, turn_id)
 
+    def follow(self, flow_run_id: str, node_key: str, node_run_id: str,
+               turn_id: str) -> None:
+        """Watch a node's turn that was queued again (the chat's "Retry").
+
+        `_finalize` reports a turn that ran, but not one stopped while still
+        queued — without a watcher the node would stay `running` for good.
+        """
+        slot = (flow_run_id, node_key)
+        task = asyncio.create_task(self._follow_turn(node_run_id, flow_run_id, turn_id))
+        self._node_tasks[slot] = task
+        task.add_done_callback(lambda _t: self._node_tasks.pop(slot, None))
+
+    async def _follow_turn(self, node_run_id: str, flow_run_id: str, turn_id: str) -> None:
         # wait for the terminal turn state (restart-safe: we read it from the database)
         status = await self._await_turn(turn_id)
         async with session_scope() as s:
@@ -1096,7 +1110,8 @@ async def _terminal_turns(turn_ids: list[str], timeout: float = 12.0) -> None:
 TERMINAL_TURNS = {"succeeded", "failed", "cancelled", "timeout"}
 
 
-async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
+async def apply_rerun(flow_run_id: str, node_key: str,
+                      retry_turn_id: str | None = None) -> dict[str, Any]:
     """Run a flow run again **from** `node_key` — that node and everything below it.
 
     The nodes above the chosen one keep their outputs and are not touched: a mistake
@@ -1107,6 +1122,10 @@ async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
     Safe on a finished, failed, cancelled or still running run: the nodes of the
     rerun set are stopped first (their tasks *and* their turns), then their rows are
     cleared.
+
+    `retry_turn_id` is the chat's "Retry" on the node's own turn: the caller queues
+    that turn again, so the node keeps it and goes straight to `running` — the run
+    waits for it instead of creating a second one.
     """
     from ..runner import runner  # local import: avoids a cycle at module load
 
@@ -1127,6 +1146,7 @@ async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
             NodeRun.flow_run_id == flow_run_id))).scalars().all()}
         active_turns = [runs[key].turn_id for key in targets
                         if key in runs and runs[key].turn_id
+                        and runs[key].turn_id != retry_turn_id
                         and runs[key].status in ("pending", "running", "waiting")]
 
     cancelled_nodes = await supervisor.cancel_nodes(flow_run_id, targets)
@@ -1145,16 +1165,25 @@ async def apply_rerun(flow_run_id: str, node_key: str) -> dict[str, Any]:
                 node_run = NodeRun(flow_run_id=flow_run_id, node_key=key,
                                    kind=(nodes.get(key) or {}).get("kind", "agent"))
                 s.add(node_run)
-            node_run.status = "pending"
             node_run.outputs = {}
             node_run.error = ""
-            node_run.started_at = None
             node_run.finished_at = None
+            if retry_turn_id and key == node_key:
+                node_run.status = "running"
+                node_run.started_at = utcnow()
+                node_run.attempt += 1
+                continue
+            node_run.status = "pending"
+            node_run.started_at = None
             node_run.turn_id = None
             node_run.session_id = None
         flow_run.status = "running"
         flow_run.finished_at = None
         flow_run.error = ""
+        retried = await _get_node_run(s, flow_run_id, node_key) if retry_turn_id else None
+        retried_id = retried.id if retried else None
+    if retried_id:
+        supervisor.follow(flow_run_id, node_key, retried_id, retry_turn_id)
     supervisor.launch(flow_run_id)
     await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.rerun", "node": node_key,
                                              "nodes": targets})

@@ -130,6 +130,22 @@ def shell_preview(argv: list[str]) -> str:
     return " ".join(shlex.quote(a if len(a) < 300 else a[:300] + "…") for a in argv)
 
 
+# What the CLIs print when the conversation we ask them to resume no longer exists
+# (Claude Code, Codex): the resume fails before the model runs.
+_LOST_SESSION_MARKERS = ("no conversation found with session id",
+                         "no rollout found for thread id",
+                         "no rollout found for conversation id")
+
+
+def lost_session(ref: str | None, texts: list) -> bool:
+    """Did the CLI fail because it no longer has the conversation `ref`?"""
+    if not ref:
+        return False
+    needle = ref.lower()
+    return any(needle in line and any(marker in line for marker in _LOST_SESSION_MARKERS)
+               for line in (str(text).lower() for text in texts if text))
+
+
 def compose_env(req: TurnRequest, defaults: dict[str, str] | None = None) -> dict[str, str]:
     """Process environment: scrubbed base env + variables from the env library.
 

@@ -21,6 +21,7 @@ import socket
 import tempfile
 import time
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,8 +30,15 @@ import sqlalchemy as sa
 
 from .config import settings
 from .db import session_scope
-from .engines.base import NormalizedEvent, ParserState, TurnRequest, compose_prompt, shell_preview
-from .engines.codex import tail_rollout_reasoning
+from .engines.base import (
+    NormalizedEvent,
+    ParserState,
+    TurnRequest,
+    compose_prompt,
+    lost_session,
+    shell_preview,
+)
+from .engines.codex import RolloutTail, tail_rollout_reasoning
 from .engines.registry import engine_version, get_engine
 from .lines import iter_lines
 from .models import Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent, Turn, utcnow
@@ -45,6 +53,13 @@ from .services.envs import resolve_agent_env
 log = logging.getLogger("orchestrator.runner")
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timeout"}
+
+LOST_SESSION_NOTE = ("The CLI no longer has this conversation — a new one was started. "
+                     "The agent does not see the earlier messages of this chat.")
+
+
+class _SpawnError(Exception):
+    """The CLI could not be started: (message for the turn, short reason)."""
 
 
 class EventSink:
@@ -257,6 +272,18 @@ class Runner:
         await bus.publish(f"turn:{turn_id}", {"kind": "status", "turn_id": turn_id,
                                              "status": "cancelled"})
         return False
+
+    def is_busy(self, turn_id: str) -> bool:
+        """Is this process still working on the turn (its wind-down included)?"""
+        return turn_id in self._active_sessions.values()
+
+    def clear_cancel(self, turn_id: str) -> None:
+        """Forget an earlier "Stop" before the turn is queued again.
+
+        A turn stopped while it was still queued never ran, so nothing else would
+        remove the flag — and the retried CLI got SIGINT the moment it started.
+        """
+        self._cancel.discard(turn_id)
 
     async def _stop_work(self, turn_id: str) -> None:
         """Stop the *actual* work of a turn, not just its bookkeeping.
@@ -539,14 +566,14 @@ class Runner:
             extra_env=env_resolution.values,
         )
         argv = engine.build_command(request)
-        env = engine.build_env(request)
 
         log_path = settings.logs_dir / f"{turn_id}.jsonl"
-        state = ParserState()
         sink = EventSink(turn_id)
         warnings: list[str] = []
-        rollout_task: asyncio.Task | None = None
-        rollout_stop = asyncio.Event()
+        # A leftover of an earlier attempt must not pass for this run's answer.
+        if opts.get("last_message_path"):
+            with contextlib.suppress(OSError):
+                Path(opts["last_message_path"]).unlink(missing_ok=True)
 
         if agent_snapshot["permission_preset"] == "autonomous" and not settings.allow_yolo:
             warnings.append("Preset 'autonomous' blocked (ALLOW_YOLO=0) — limited permissions used instead.")
@@ -559,90 +586,38 @@ class Runner:
 
         started = time.monotonic()
         timeout = agent_snapshot["turn_timeout_s"] or settings.default_turn_timeout_s
-        stderr_tail: list[str] = []
         exit_code: int | None = None
         timed_out = False
-        cancelled = False
 
         with open(log_path, "a", encoding="utf-8") as log_file:
-            log_file.write(json.dumps({"ts": utcnow().isoformat(), "cmd": argv}) + "\n")
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *argv, cwd=cwd, env=env,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    start_new_session=True)          # own process group = a clean ^C
-            except FileNotFoundError:
-                await self._finalize(turn_id, "failed",
-                                     f"Executable not found: {argv[0]}. "
-                                     f"Install the CLI or set the path in the agent options.")
-                return "failed", "executable not found"
-            except PermissionError as exc:
-                await self._finalize(turn_id, "failed", f"No permission to run: {exc}")
-                return "failed", str(exc)
+            while True:
+                state = ParserState()
+                stderr_tail: list[str] = []
+                argv = engine.build_command(request)
+                env = engine.build_env(request)
+                log_file.write(json.dumps({"ts": utcnow().isoformat(), "cmd": argv}) + "\n")
+                try:
+                    exit_code, timed_out = await self._run_cli(
+                        turn_id, session_snapshot["id"], engine, request, argv, env,
+                        timeout, sink, state, stderr_tail, log_file)
+                except _SpawnError as exc:
+                    message, reason = exc.args
+                    await self._finalize(turn_id, "failed", message)
+                    return "failed", reason
 
-            self._procs[turn_id] = proc
-            # request_cancel() can arrive after the turn is marked running but before
-            # create_subprocess_exec() returns and registers the process. In that race
-            # it records the cancellation without being able to signal a PID. Recheck
-            # immediately after registration so the newly-started CLI is stopped too.
-            if turn_id in self._cancel:
-                self._interrupt_process(proc)
-            async with session_scope() as s:
-                job = (await s.execute(sa.select(Job).where(
-                    Job.ref_id == turn_id, Job.state == "running"))).scalars().first()
-                if job:
-                    job.pid = proc.pid
-            await bus.publish("global", {"kind": "process.started", "turn_id": turn_id,
-                                         "pid": proc.pid})
+                # A stop that was too early (or a CLI that cleaned up old transcripts)
+                # leaves us with an id nothing can resume — every later turn of the
+                # chat would fail the same way. Nothing ran, so start afresh.
+                if not (exit_code not in (0, None) and not timed_out and not state.text
+                        and turn_id not in self._cancel
+                        and lost_session(request.session_ref, [state.error, *stderr_tail])):
+                    break
+                await self._forget_engine_session(session_snapshot["id"], request.session_ref)
+                await sink.add(NormalizedEvent(
+                    "info", {"message": LOST_SESSION_NOTE, "level": "warning"}, "internal"))
+                request = replace(request, session_ref=None)
 
-            async def read_stderr() -> None:
-                assert proc.stderr is not None
-                async for line in iter_lines(proc.stderr):
-                    text = line.decode("utf-8", "replace")
-                    if text.strip():
-                        stderr_tail.append(text[:500])
-                        del stderr_tail[:-40]
-                        log_file.write(json.dumps({"stderr": text[:2000]}) + "\n")
-
-            async def read_stdout() -> None:
-                nonlocal rollout_task
-                assert proc.stdout is not None
-                async for line in iter_lines(proc.stdout):
-                    text = line.decode("utf-8", "replace")
-                    if not text.strip():
-                        continue
-                    log_file.write(text[:20000] + "\n")
-                    for event in engine.parse_line(text, state):
-                        await sink.add(event)
-                    if engine.name == "codex" and state.session_id and rollout_task is None:
-                        rollout_task = asyncio.create_task(tail_rollout_reasoning(
-                            state.session_id, sink.add, rollout_stop, state.warnings))
-
-            readers = asyncio.gather(read_stdout(), read_stderr())
-            try:
-                await asyncio.wait_for(readers, timeout=timeout)
-                exit_code = await proc.wait()
-            except TimeoutError:
-                timed_out = True
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGTERM)
-                await asyncio.sleep(3)
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                # `await` on a cancelled future raises CancelledError — a BaseException,
-                # so the old `suppress(Exception)` never caught it. The turn then left
-                # this function as "cancelled / interrupted (application shutdown)"
-                # instead of the "timeout" it actually was.
-                await _drain(readers)
-            finally:
-                if turn_id in self._cancel:
-                    cancelled = True
-                rollout_stop.set()
-                if rollout_task is not None:
-                    await _drain(rollout_task, cancel=False)
-                await sink.flush()
+        cancelled = turn_id in self._cancel
 
         duration = time.monotonic() - started
         if warnings:
@@ -693,6 +668,123 @@ class Runner:
             worktree_path=worktree_path, engine_version=version)
         log.info("turn %s -> %s (%.1fs, exit=%s)", turn_id, status, duration, exit_code)
         return status, error
+
+    async def _run_cli(self, turn_id: str, session_id: str, engine, request: TurnRequest,
+                       argv: list[str], env: dict[str, str], timeout: float,
+                       sink: EventSink, state: ParserState, stderr_tail: list[str],
+                       log_file) -> tuple[int | None, bool]:
+        """One run of the engine CLI: (exit code, timed out). Output goes to `sink`."""
+        rollout_task: asyncio.Task | None = None
+        rollout_stop = asyncio.Event()
+        # Built before the spawn: what a resumed thread's rollout holds now is history.
+        tail = RolloutTail(request.session_ref, new_thread=not request.session_ref,
+                           home=env.get("CODEX_HOME")) if engine.name == "codex" else None
+        exit_code: int | None = None
+        timed_out = False
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, cwd=request.cwd, env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True)          # own process group = a clean ^C
+        except FileNotFoundError:
+            raise _SpawnError(f"Executable not found: {argv[0]}. "
+                              f"Install the CLI or set the path in the agent options.",
+                              "executable not found") from None
+        except PermissionError as exc:
+            raise _SpawnError(f"No permission to run: {exc}", str(exc)) from None
+
+        self._procs[turn_id] = proc
+        # request_cancel() can arrive after the turn is marked running but before
+        # create_subprocess_exec() returns and registers the process. In that race
+        # it records the cancellation without being able to signal a PID. Recheck
+        # immediately after registration so the newly-started CLI is stopped too.
+        if turn_id in self._cancel:
+            self._interrupt_process(proc)
+        async with session_scope() as s:
+            job = (await s.execute(sa.select(Job).where(
+                Job.ref_id == turn_id, Job.state == "running"))).scalars().first()
+            if job:
+                job.pid = proc.pid
+        await bus.publish("global", {"kind": "process.started", "turn_id": turn_id,
+                                     "pid": proc.pid})
+
+        async def read_stderr() -> None:
+            assert proc.stderr is not None
+            async for line in iter_lines(proc.stderr):
+                text = line.decode("utf-8", "replace")
+                if text.strip():
+                    stderr_tail.append(text[:500])
+                    del stderr_tail[:-40]
+                    log_file.write(json.dumps({"stderr": text[:2000]}) + "\n")
+
+        async def read_stdout() -> None:
+            nonlocal rollout_task
+            remembered = False
+            assert proc.stdout is not None
+            async for line in iter_lines(proc.stdout):
+                text = line.decode("utf-8", "replace")
+                if not text.strip():
+                    continue
+                log_file.write(text[:20000] + "\n")
+                events = engine.parse_line(text, state)
+                if state.session_id and not remembered:
+                    remembered = True
+                    await self._remember_engine_session(session_id, state.session_id)
+                if tail is None:
+                    for event in events:
+                        await sink.add(event)
+                    continue
+                tail.attach(state.session_id)
+                await tail.forward(events, sink.add)
+                if state.session_id and rollout_task is None:
+                    rollout_task = asyncio.create_task(tail_rollout_reasoning(
+                        state.session_id, sink.add, rollout_stop, state.warnings, tail))
+
+        readers = asyncio.gather(read_stdout(), read_stderr())
+        try:
+            await asyncio.wait_for(readers, timeout=timeout)
+            exit_code = await proc.wait()
+        except TimeoutError:
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            await asyncio.sleep(3)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            # `await` on a cancelled future raises CancelledError — a BaseException,
+            # so the old `suppress(Exception)` never caught it. The turn then left
+            # this function as "cancelled / interrupted (application shutdown)"
+            # instead of the "timeout" it actually was.
+            await _drain(readers)
+        finally:
+            rollout_stop.set()
+            if rollout_task is not None:
+                await _drain(rollout_task, cancel=False)
+            await sink.flush()
+        return exit_code, timed_out
+
+    async def _remember_engine_session(self, session_id: str, ref: str) -> None:
+        """Keep the CLI's conversation id as soon as it is known.
+
+        Waiting for the end of the turn lost it whenever the turn did not get there
+        (the app stopped, an error on the way), and the next message started a new
+        conversation instead of continuing this one.
+        """
+        try:
+            async with session_scope() as s:
+                session = await s.get(ChatSession, session_id)
+                if session is not None and not session.engine_session_id:
+                    session.engine_session_id = str(ref)[:120]
+        except Exception:            # bookkeeping never costs a turn
+            log.exception("could not store the engine session of chat %s", session_id)
+
+    async def _forget_engine_session(self, session_id: str, ref: str) -> None:
+        async with session_scope() as s:
+            session = await s.get(ChatSession, session_id)
+            if session is not None and session.engine_session_id == ref:
+                session.engine_session_id = None
 
     async def _execute_remote(self, turn_id: str, agent: dict, session: dict,
                               user_prompt: str, seq: int, turn_schema: dict | None,
@@ -753,19 +845,46 @@ class Runner:
 
         async def on_event(event: dict) -> None:
             # The worker sends the same normalized events as the local parser.
+            content = event.get("payload") or {}
+            if event.get("type") == "session.init" and content.get("session_id"):
+                await self._remember_engine_session(session["id"], content["session_id"])
             await sink.add(NormalizedEvent(type=event.get("type", "message"),
-                                           payload=event.get("payload") or {},
+                                           payload=content,
                                            raw_type=event.get("raw_type")))
+
+        async def stopped() -> tuple[str, str]:
+            await sink.flush()
+            await self._finalize(turn_id, "cancelled", "cancelled by the user")
+            return "cancelled", "cancelled by the user"
+
+        # "Stop" pressed before the job left this machine: there is nothing to tell
+        # the worker yet, so do not send it the job at all. No `await` may come
+        # between this check and the dispatch.
+        if turn_id in self._cancel:
+            return await stopped()
 
         timeout = float(payload["timeout_s"]) + 60
         started = time.monotonic()
         try:
             result = await self._dispatch_with_retry(runner_id, payload, on_event, timeout, sink)
+            ref = payload["session_ref"]
+            if (result.get("status") == "failed" and not result.get("text")
+                    and turn_id not in self._cancel
+                    and lost_session(ref, [result.get("error"),
+                                           *(result.get("stderr_tail") or [])])):
+                await self._forget_engine_session(session["id"], ref)
+                await sink.add(NormalizedEvent(
+                    "info", {"message": LOST_SESSION_NOTE, "level": "warning"}, "internal"))
+                payload["session_ref"] = None
+                result = await self._dispatch_with_retry(
+                    runner_id, payload, on_event, timeout, sink)
         except TimeoutError:
             await sink.flush()
             await self._finalize(turn_id, "timeout", "the remote machine did not answer in time")
             return "timeout", "timeout"
         except Exception as exc:  # noqa: BLE001 — offline, busy, dropped connection
+            if turn_id in self._cancel:
+                return await stopped()
             await sink.flush()
             await self._finalize(turn_id, "failed", str(exc))
             return "failed", str(exc)
@@ -827,6 +946,8 @@ class Runner:
                 raise
             if not await self._wait_online(runner_id, self.RETRY_WAIT_S):
                 raise
+            if payload.get("turn_id") in self._cancel:
+                raise                                  # stopped while we were waiting
             log.info("machine %s came back — retrying the dispatch", runner_id)
             await bus.publish(f"turn:{payload.get('turn_id')}", {
                 "kind": "info", "turn_id": payload.get("turn_id"),
@@ -919,6 +1040,10 @@ class Runner:
                 if value is not None and hasattr(turn, key):
                     # Result text, structured output and stderr tails land in JSON
                     # columns — the same U+0000 that broke `run_events` breaks these.
+                    if key == "output" and (turn.output or {}).get("base_root"):
+                        # Recorded with the worktree; merging a chat or a run
+                        # without a project has nothing else to go by.
+                        value = {**value, "base_root": turn.output["base_root"]}
                     setattr(turn, key, clean(value))
             if fields.get("cost") is None:
                 turn.cost_usd = turn.cost_usd or 0.0
@@ -934,8 +1059,9 @@ class Runner:
             node_run_id = turn.node_run_id
             if node_run_id:
                 node_run = await s.get(NodeRun, node_run_id)
-                if node_run:
-                    node_run.turn_id = turn_id
+                # Only the turn the node is waiting for speaks for it: a "Retry" of
+                # an older attempt (before a rerun) must not overwrite the node.
+                if node_run and node_run.turn_id == turn_id:
                     node_run.status = ("succeeded" if status == "succeeded" else
                                        "failed" if status in ("failed", "timeout") else
                                        "cancelled")

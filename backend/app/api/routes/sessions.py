@@ -7,6 +7,7 @@ agent's legacy project, or send null for a chat without a project).
 """
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from uuid import uuid4
@@ -16,7 +17,8 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from ...config import settings
 from ...db import session_scope
-from ...models import Agent, Artifact, ChatSession, Project, RunEvent, Turn
+from ...flows.engine import RerunError, apply_rerun
+from ...models import Agent, Approval, Artifact, ChatSession, NodeRun, Project, RunEvent, Turn
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
@@ -35,6 +37,9 @@ from .common import _log, _rows
 from .schemas import MergeIn, SessionIn, SessionPatchIn, SessionVarsIn, TurnIn, TurnPatchIn
 
 router = APIRouter()
+log = logging.getLogger("orchestrator.sessions")
+
+ACTIVE_TURNS = ("queued", "running", "waiting_approval")
 
 
 # --------------------------------------------------------------------------- #
@@ -352,19 +357,51 @@ async def get_events(turn_id: str, since: int = 0, limit: int = 5000):
 
 @router.post("/turns/{turn_id}/retry")
 async def retry_turn(turn_id: str):
-    """Retries a turn (e.g. after the connection to a remote machine dropped)."""
+    """Queues a finished turn again as a clean new attempt: same prompt, same chat.
+
+    Everything the previous attempt left on the turn is cleared, its events too —
+    the new run numbers events from 1 again, and the old ones hid its output.
+    (The raw log file keeps both attempts.) When the turn is the failed step of
+    a flow run, that run reopens and carries on from it.
+    """
     async with session_scope() as s:
         turn = await s.get(Turn, turn_id)
         if turn is None:
             raise HTTPException(404, "turn does not exist")
-        if turn.status in ("queued", "running", "waiting"):
+        if turn.status in (*ACTIVE_TURNS, "waiting") or runner.is_busy(turn_id):
             raise HTTPException(409, "the turn is already running")
+        failed = turn.status != "succeeded"
+        await s.execute(sa.delete(RunEvent).where(RunEvent.turn_id == turn_id))
+        await s.execute(sa.delete(Approval).where(Approval.turn_id == turn_id))
+        await s.execute(sa.delete(Artifact).where(
+            Artifact.turn_id == turn_id,
+            Artifact.kind.in_(("review_verdict", "extract"))))
         turn.status = "queued"
         turn.error = ""
-        turn.started_at = None
-        turn.finished_at = None
+        turn.result_text = ""
+        turn.started_at = turn.finished_at = None
+        turn.exit_code = None
+        turn.tokens_in = turn.tokens_out = 0
+        turn.cost_usd = 0.0
+        turn.diff_stat = ""
+        turn.diff_patch_path = turn.log_path = None
+        base_root = (turn.output or {}).get("base_root")
+        turn.output = {"base_root": base_root} if base_root else {}
+        node = await s.get(NodeRun, turn.node_run_id) if turn.node_run_id else None
+        flow_node = ((node.flow_run_id, node.node_key)
+                     if node is not None and node.turn_id == turn_id and failed else None)
         _log(s, "turn.retry", "turn", turn_id)
-    await runner.enqueue_turn(turn_id)
+    runner.clear_cancel(turn_id)
+    if flow_node:
+        try:
+            await apply_rerun(*flow_node, retry_turn_id=turn_id)
+        except RerunError as exc:          # the node left the graph: a plain retry
+            log.warning("retry of turn %s does not reopen its flow run: %s", turn_id, exc)
+        except Exception:                  # the turn is reset: queue it anyway
+            log.exception("retry of turn %s could not reopen its flow run", turn_id)
+    await runner.enqueue_turn(turn_id, priority=50 if flow_node else 100)
+    await bus.publish(f"turn:{turn_id}", {"kind": "status", "turn_id": turn_id,
+                                          "status": "queued"})
     return {"ok": True, "turn_id": turn_id}
 
 
