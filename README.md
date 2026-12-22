@@ -17,6 +17,9 @@ the agents do.
   of changes. Events stream over WebSocket. Sending while a turn runs **queues the message**
   (the queue survives a restart; a queued prompt can still be edited, a finished one can be
   run again), and the **search box** in the session list finds any transcript by full text.
+- **Tiles or list** — every collection (Flows, Agents, Commands, Groups, Machines, Runs,
+  Projects, Environments) switches between card layout and one-row-per-item with the
+  two-button toggle in the top bar; the choice is remembered per view.
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
   (the same nodes, edges and conditions), only in status colours: running / waiting for
   approval / done / failed / skipped. Clicking a node scrolls to its entry on the timeline.

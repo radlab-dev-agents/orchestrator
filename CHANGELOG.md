@@ -11,6 +11,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Tiles or list, your call.** Every collection view — Flows, Agents, Commands, Groups,
+  Machines, Runs, Projects and Environments — wears a two-button layout toggle in the top
+  bar: cards ↔ one row per item. The choice is remembered per view (`localStorage`), each
+  view keeps the layout it already had until you switch, and both layouts carry the same
+  buttons, so every action works identically in either.
 - **The waiting work shows itself.** `GET /api/approvals/pending` lists everything still
   waiting on a human — approval gates of runs that are open *and* pending tool calls —
   with the flow, run or conversation each belongs to. The project detail gains an
