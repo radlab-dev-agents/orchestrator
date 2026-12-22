@@ -240,8 +240,7 @@ def test_the_drawing_remembers_where_every_flow_sits(db):
     again = _chain(factory, chain["id"])
     assert [step["position"] for step in again["steps"]][1] == {"x": 410.5, "y": 240.0}
     planned = _planned_of(factory)
-    assert [step["position"] for step in planned["chains"][0]["steps"]][0] == {"x": 120.0,
-                                                                              "y": 240.0}
+    assert planned["chains"][0]["steps"][0]["position"] == {"x": 120.0, "y": 240.0}
 
     # a step that says nothing about where it is keeps saying nothing (the canvas lays
     # that line out itself) …

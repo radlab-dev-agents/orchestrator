@@ -209,7 +209,7 @@ class PlanSupervisor:
                 await self._watch(plan_run_id, step)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 — a crashed plan must say so, not hang
+        except Exception as exc:  # a crashed plan must say so, not hang
             log.exception("plan_run %s crashed", plan_run_id)
             await self.close(plan_run_id, "failed", f"{type(exc).__name__}: {exc}")
 
@@ -542,7 +542,7 @@ async def cancel_flow_run(flow_run_id: str) -> int:
     The same two steps the REST route takes: flip the status (the flow engine's loop
     stops on the next tick) and ask the runner to stop the turns that are in flight.
     """
-    from ..runner import runner          # local import: runner pulls in a lot
+    from ..runner import runner  # local import: runner pulls in a lot
 
     async with session_scope() as db:
         run = await db.get(FlowRun, flow_run_id)

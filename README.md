@@ -207,6 +207,10 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
 
 * **Adding** — drag a node type from the left column, or a **specific agent**
   (a double click inserts it into a free spot so it does not cover existing nodes).
+* **Inserting** — drop a node type, an agent or a command **on an arrow**: the new step goes
+  between the two, and the cards move apart if there is no room. The first half keeps the
+  arrow's condition; the second runs after the new step succeeded (an `always` arrow stays
+  `always`, except after an approval). A note or a saved group dropped there is just added.
 * **Connecting** — grab the dot on the bottom/right edge of a node and drag it onto another
   node. A cycle is rejected immediately (a flow must be a DAG), and so is a duplicate.
 * **Moving an arrow** — drag it (the end nearer to where you grab it moves), or grab the dot
@@ -217,6 +221,12 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   of a node). Arrows, conditions, positions and `join` stay with the place; the step (key,
   prompt, agent, group) moves. A `nodes.<key>` reference that now reads a later step raises
   a warning.
+* **Undo / redo** — **Ctrl/Cmd+Z** takes an edit back, **Ctrl/Cmd+Shift+Z** (or **Ctrl+Y**)
+  brings it again; the ↶ ↷ buttons beside the zoom do the same. What you type into one field
+  is one step (while the cursor is in a field, the keys undo its text as usual). Undo only
+  changes the drawing — save as usual afterwards. The same works on the **Planned** canvas;
+  there the history starts over after a save, or after a saved plan is deleted, because both
+  change triggers on the server.
 * **Inspector** (right column) — label, key, agent, prompt with one-click variable insertion
   (`{{ nodes.plan.output.plan }}`), output schema, gate message, script command, edge
   condition.
@@ -416,6 +426,11 @@ the trigger list:
   `X-Trigger-Secret` header or as `?secret=`. The JSON body (e.g. the GitHub push payload)
   arrives under `inputs.payload`, so a node can use `{{ inputs.payload.ref }}`.
   Non-JSON bodies are accepted too — the hook still fires.
+  **New secret** (in the trigger list, in **Planned** next to each webhook and on the trigger's
+  page) replaces the secret: the URL
+  stays, the old secret stops working at once. A trigger that stops being a webhook (a plan
+  step switched to a cron or to *after another flow*) loses its secret, so its URL answers
+  404; switched back to a webhook, it gets a new one.
 * **after another flow** (`kind: flow_run`) — **start this flow when a run of the flow you
   pick finishes**. You can say *any finished run*, *only when it succeeded* or *only when it
   failed* (a cancelled run counts as failed). The easiest way in is the **Run** dialog: pick
@@ -449,7 +464,9 @@ lists every trigger of every flow — for a cron the upcoming firing times, for 
 trigger the flow it follows and the outcome it waits for — and picking one opens a
 **read-only diagram of the scheduled network**: flow nodes coloured by their latest run,
 arrows labelled with the outcome (*after Plan succeeded*), the next firing time on every
-cron node, and a frame around every line a chain was drawn with.
+cron node, and a frame around every line a chain was drawn with. A plan appears there the way
+it was drawn — the same places and arrow sides; plans whose drawings would overlap are moved
+apart.
 
 ### Plans: a line of flows, drawn or listed
 
@@ -483,13 +500,19 @@ list; the drawing carries the ports its arrows were drawn through, so a line com
 way it was drawn. What a chain can do *besides* being a schedule — run as one unit, from the
 top — is the next section.
 
+**Inserting a flow**: drop it **on an arrow** `A → B` of a plan and it goes between the two.
+If `B` started *after the previous one*, the new flow now waits for what `B` waited for, and
+`B` waits for the new flow (for its success, unless the arrow said *any run*). A cron or a
+webhook stays with `B`, so its time and URL do not change; the new flow then follows `A` after
+any run. As everywhere, the plan is stored on **Save**.
+
 **Reordering a plan**: drop a flow on another one of the same plan, use ↑ / ↓ in the plan's
 step list, or draw (or drag) an arrow between two of its flows. Dragging an arrow onto a
 free flow takes that flow into the line. The arrows stay and the flows change
 places — what starts each place (the outcome, a cron, a webhook) stays there, while each flow
 keeps its own trigger (name, inputs, on/off). A webhook at the head of a line therefore gets
-a different URL: update whoever calls it. A trigger keeps its secret, so the old URL still
-starts the flow that owns it.
+a different URL and a new secret, shown after **Save**: update whoever calls it. The old URL
+stops working.
 
 Endpoints:
 
@@ -497,6 +520,7 @@ Endpoints:
 GET|POST /api/flows/{flow_id}/triggers       list / create (kind: cron|webhook|flow_run)
 PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs/source) / remove
 POST /api/triggers/{id}/fire                 manual fire from the UI
+POST /api/triggers/{id}/secret               webhook: replace the secret (shown once)
 POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
 GET /api/planned-runs                        the Planned view — every trigger, the chains
                                              and the graph the diagram draws
@@ -1065,6 +1089,7 @@ POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktre
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
 PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now
+POST /api/triggers/{id}/secret                 replace a webhook's secret (shown once)
 POST /hooks/{trigger_id}                       the hook itself (X-Trigger-Secret, no APP_TOKEN)
 GET  /api/transfer/export?only=&include_secrets  the configuration as one JSON document
 GET  /api/transfer/sections                    section sizes for the export form
@@ -1086,7 +1111,12 @@ python tests/ui_smoke.py                        # Playwright: agent → chat →
 python tests/worker_smoke.py                    # remote machine E2E: hello → job → events → offline
 python tests/commands_smoke.py                  # predefined commands E2E: library → machine → flow → guards
 python tests/approval_smoke.py                  # bridge E2E: request → API decision → allow/deny → rule
+python tests/drag_smoke.py                      # Playwright: dragging on the canvases (running app)
 ```
+
+The Playwright scripts need `pip install -r requirements-ui.txt` and
+`python -m playwright install chromium`. CI (`.github/workflows/ci.yml`) runs ruff and pytest,
+the end-to-end smoke test and `drag_smoke.py` on every push to `main` and every pull request.
 
 `tests/ui_smoke.py` also checks **emoji from the picker**, the **directory browser**, the
 **"unlimited"** checkbox, the thinking block, the **run graph in the run details**

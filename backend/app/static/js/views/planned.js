@@ -6,6 +6,7 @@ import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, typedVars, wireRunForm } from '../run-form.js';
 import { mountFlowDiagram } from './flow-diagram.js';
+import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 // Planned runs — every trigger across all flows in one place, and the *chains* drawn
@@ -565,6 +566,8 @@ export async function plannedView(args, ctx) {
             <td>${item.last_run ? statusBadge(item.last_run.status) : '<span class="tiny faint">—</span>'}</td>
             <td class="tiny">${item.last_fired_at ? fmtTime(item.last_fired_at) : '<span class="faint">never</span>'}</td>
             <td style="text-align:right;white-space:nowrap">
+              ${item.kind === 'webhook' ? `<button class="btn small" data-secret="${esc(item.id)}"
+                title="Replace the secret of this webhook">New secret</button>` : ''}
               <button class="btn small danger" data-del-trigger="${esc(item.id)}"
                 title="Delete this trigger">Delete</button>
             </td>
@@ -635,6 +638,9 @@ export async function plannedView(args, ctx) {
         : 'Plan deleted', 'ok');
       reload();
     };
+  });
+  ctx.view.querySelectorAll('[data-secret]').forEach((el) => {
+    el.onclick = () => renewHookSecret(items.find((t) => t.id === el.dataset.secret));
   });
   ctx.view.querySelectorAll('[data-del-trigger]').forEach((el) => {
     el.onclick = async (event) => {
@@ -733,13 +739,14 @@ async function editor(ctx, chainId = null) {
         ? 'Drag flows from the left onto the canvas (or double-click a flow to add it). '
           + 'Drop one <b>on another flow</b> or drag from a dot to a dot to connect them — '
           + 'click an arrow to set its trigger (after success, failure, any, cron, or webhook). '
-          + 'Drop a flow on another one of this plan to move it there. '
+          + 'Drop a flow on another one of this plan to move it there, or on an arrow to '
+          + 'insert it between two. '
           + 'Press <b>Save</b> (or Ctrl+S) to keep the plan and its connections.'
         : 'Drag a flow onto the canvas. Drop it <b>on another flow</b> (or drag from a dot '
           + 'to a dot) to connect them — the arrow says what starts the second one. '
           + 'Drop it on an empty spot to start a new plan. Click the strip of a plan to '
           + 'rename it or <b>Run</b> it, and <b>Save</b> to keep the whole drawing. Drop a '
-          + 'flow on another one of its plan to reorder it.'}
+          + 'flow on another one of its plan to reorder it, or on an arrow to insert it.'}
     </div>
     <div class="fc-shell planned" id="fc-host"></div>`;
 
@@ -967,6 +974,7 @@ async function detail(triggerId, ctx) {
 
   ctx.setChrome(`Planned · ${item.flow_name || 'flow'}`, `
     <button class="btn" id="back">← list</button>
+    ${item.kind === 'webhook' ? '<button class="btn" id="btn-new-secret">New secret</button>' : ''}
     <button class="btn danger" id="btn-del-trigger">Delete</button>`);
 
   const nextTimes = (item.next_times || []).slice(0, 3);
@@ -991,7 +999,7 @@ async function detail(triggerId, ctx) {
               : `<b>${source}</b>`} finishes (${esc(item.source_outcome || 'any')})`
             : 'starts when you start it by hand — this arrow waits for nothing')
           : ''}
-        ${item.kind === 'webhook' ? `called over HTTP at <code>…/hooks/${esc(item.id.slice(0, 8))}…</code>` : ''}
+        ${item.kind === 'webhook' ? `called with <code>POST ${esc(location.origin)}/hooks/${esc(item.id)}</code>` : ''}
       </div>
       ${nextTimes.length ? `
       <div class="tiny" style="margin-top:6px">
@@ -1024,6 +1032,8 @@ async function detail(triggerId, ctx) {
     </div>`;
 
   document.getElementById('back').onclick = () => ctx.navigate('#/planned');
+  const secretBtn = document.getElementById('btn-new-secret');
+  if (secretBtn) secretBtn.onclick = () => renewHookSecret(item);
   document.getElementById('btn-del-trigger').onclick = async () => {
     if (!await confirmAction(triggerDeleteConfirm(item, data.chains || []),
       'Delete trigger')) return;

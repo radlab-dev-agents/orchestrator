@@ -77,3 +77,49 @@ jobs:
       - name: Server log on failure
         if: failure()
         run: cat /tmp/server.log || true
+
+  ui-drag:
+    # Real drags in a headless browser: the flow editor, the Planned canvas and a run
+    # diagram. No agent engine is needed — the flows it draws are made of script steps.
+    name: dragging in the browser (Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements-ui.txt
+
+      - name: Install dependencies (exact pins) and the browser
+        run: |
+          pip install -r requirements-ui.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Start the app and drag things around
+        run: |
+          cd backend
+          nohup uvicorn app.main:app --host 127.0.0.1 --port 8080 > /tmp/server.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8080/api/system > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/api/system > /dev/null || {
+            echo "server did not start"; cat /tmp/server.log; exit 1; }
+          cd ..
+          python tests/drag_smoke.py http://127.0.0.1:8080
+
+      - name: Keep the screen of a failed drag
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drag-smoke-failure
+          path: /tmp/drag_smoke_failure.png
+          if-no-files-found: ignore
+
+      - name: Server log on failure
+        if: failure()
+        run: cat /tmp/server.log || true

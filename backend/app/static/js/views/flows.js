@@ -7,6 +7,7 @@ import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
+import { renewHookSecret, showHookSecret } from '../webhook.js';
 
 const KINDS = {
   agent: 'Agent',
@@ -351,6 +352,8 @@ async function triggersModal(flowId, ctx) {
       <span class="muted tiny right last-fired">${t.last_fired_at ? 'fired ' + fmtTime(t.last_fired_at) : 'never fired'}</span>
       <button class="btn small" data-fire="${t.id}">Fire</button>
       <button class="btn small" data-toggle="${t.id}" data-on="${t.enabled}">${t.enabled ? 'Disable' : 'Enable'}</button>
+      ${t.kind === 'webhook' ? `<button class="btn small" data-secret="${t.id}"
+        title="Replace the secret of this webhook">New secret</button>` : ''}
       <button class="btn small danger" data-del-t="${t.id}">×</button>
     </div>`).join('')
     : '<p class="muted tiny">No triggers yet — a cron schedule, a webhook, or another flow finishing its run.</p>';
@@ -408,15 +411,13 @@ async function triggersModal(flowId, ctx) {
         try {
           const created = await api.post(`/api/flows/${flowId}/triggers`, body);
           if (created.secret) {
-            const url = `${location.origin}${created.hook_path}`;
-            modal({
+            showHookSecret({
               title: 'Webhook created — secret shown ONCE',
-              body: `<p class="muted tiny">Point your git host at this URL and pass the secret
-                in <code>X-Trigger-Secret</code> (or <code>?secret=</code>):</p>
-                <input readonly value="${esc(url)}" style="width:100%" onclick="this.select()">
-                <input readonly value="${esc(created.secret)}" style="width:100%;margin-top:8px" onclick="this.select()">`,
-              actions: [{ label: 'OK', kind: 'primary' }],
+              hookPath: created.hook_path,
+              secret: created.secret,
+              onClose: () => triggersModal(flowId, ctx),
             });
+            return false;      // the window holds the secret now — it must stay open
           } else if (kind === 'flow_run') {
             toast(`Saved — this flow starts when a run of “${created.source_flow_name}” finishes`);
           } else {
@@ -459,6 +460,10 @@ async function triggersModal(flowId, ctx) {
               `<a class="fired-run tiny" href="#/runs/${esc(r.flow_run_id)}">open run →</a>`);
           } catch (err) { toast(err.message || 'Error', 'err'); }
         };
+      });
+      overlay.querySelectorAll('[data-secret]').forEach((b) => {
+        b.onclick = () => renewHookSecret(triggers.find((t) => t.id === b.dataset.secret),
+          { onClose: () => triggersModal(flowId, ctx) });
       });
       overlay.querySelectorAll('[data-toggle]').forEach((b) => {
         b.onclick = async () => {
@@ -555,6 +560,9 @@ async function editor(flowId, ctx) {
   `;
 
   let dirty = false;
+  let stored = null;       // the flow as the server holds it: the JSON of what a save sends
+  const badge = ctx.view.querySelector('#fc-dirty');
+  const showDirty = () => { badge.textContent = dirty ? '● unsaved changes' : ''; };
 
   // Files saved with the flow: every run of it gets them.
   let flowFiles = [...(flow.files || [])];
@@ -576,11 +584,15 @@ async function editor(flowId, ctx) {
         + 'machines do not receive them.';
   };
 
+  const asStored = () => JSON.stringify({ ...payload(), files: flowFiles });
   const markDirty = () => {
     dirty = true;
-    const badge = ctx.view.querySelector('#fc-dirty');
-    if (badge) badge.textContent = '● unsaved changes';
-    queueMicrotask(paintFilesHint);      // the graph may have gained or lost a taker
+    showDirty();
+    queueMicrotask(() => {
+      paintFilesHint();      // the graph may have gained or lost a taker
+      // an undo may have brought the flow back to what is stored
+      if (badge.isConnected && asStored() === stored) { dirty = false; showDirty(); }
+    });
   };
   const wireFlowFiles = () => flowBoxes.wire('flow-files', {
     list: () => flowFiles,
@@ -640,6 +652,7 @@ async function editor(flowId, ctx) {
     },
   });
   paintFilesHint();
+  stored = asStored();
   const autosave = () => {
     if (dirty || flowBoxes.busy()) return save({ silent: true });
     return null;
@@ -662,9 +675,10 @@ async function editor(flowId, ctx) {
     await flowBoxes.settle();        // files still uploading belong to the flow
     Object.assign(body, canvas.getGraph(), { files: flowFiles });
     await api.patch(`/api/flows/${flowId}`, body);
-    dirty = false;
-    const badge = ctx.view.querySelector('#fc-dirty');
-    if (badge) badge.textContent = '';
+    stored = JSON.stringify(body);
+    // something may have changed while the request was on its way
+    dirty = badge.isConnected && asStored() !== stored;
+    showDirty();
     if (!silent) toast('Flow saved', 'ok');
     return body;
   }

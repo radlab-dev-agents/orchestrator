@@ -386,12 +386,17 @@ async def _kept_trigger(db, step: ChainStepIn, source_flow_id: str | None,
     watched = (_check_source(step.flow_id, source_flow_id, outcome)
                if kind == "flow_run" and source_flow_id else None)
     await _check_no_cycle(db, step.flow_id, watched, ignore_trigger_id=trigger.id)
+    was_hook = trigger.kind == "webhook"
     trigger.kind = kind
     trigger.schedule = step.schedule if kind == "cron" else ""
     trigger.source_outcome = outcome
     trigger.source_flow_id = watched
+    # A secret lives only as long as its hook: leaving "webhook" revokes it, and a
+    # trigger that becomes a webhook (again) always gets a new one.
     secret = ""
-    if kind == "webhook" and not trigger.secret_hash:
+    if kind != "webhook":
+        trigger.secret_hash, trigger.secret_hint = "", ""
+    elif not was_hook or not trigger.secret_hash:
         secret, trigger.secret_hash, trigger.secret_hint = new_secret()
     # A name the chain wrote for itself follows the arrow; a name of its own stays.
     if trigger.name == was:
@@ -685,8 +690,8 @@ __all__ = [
     "get_chain",
     "get_plan_run",
     "list_chains",
-    "list_planned_runs",
     "list_plan_runs",
+    "list_planned_runs",
     "merge_plan_run",
     "plan_run_diff",
     "run_chain",
