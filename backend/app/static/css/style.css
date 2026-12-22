@@ -178,6 +178,8 @@ html[data-theme="dark"] { color-scheme: dark; }
 
 a { color: var(--accent-text); text-decoration: none; }
 a:hover { text-decoration: underline; }
+a.btn:hover, a.chip:hover { text-decoration: none; }
+a.chip:hover { border-color: var(--border-strong); color: var(--text); }
 
 button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
 

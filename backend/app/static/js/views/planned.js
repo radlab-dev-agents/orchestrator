@@ -235,7 +235,9 @@ function stepRow(step, index) {
   const name = step.flow_name || (step.missing ? '⚠ deleted flow' : '—');
   return `<tr>
     <td class="tiny faint">${index + 1}</td>
-    <td><b>${esc(name)}</b>
+    <td>${step.flow_id && !step.missing
+      ? `<a href="#/flows/${esc(step.flow_id)}" title="Open the flow"><b>${esc(name)}</b></a>`
+      : `<b>${esc(name)}</b>`}
       ${step.status === 'running' ? '<span class="live-dot ok" style="margin-left:6px"></span>' : ''}</td>
     <td class="tiny">${esc(arrowLabel(step, index))}</td>
     <td>${statusBadge(step.status)}
@@ -748,6 +750,7 @@ async function editor(ctx, chainId = null) {
     chains: initialChains,
     singleChain: singlePlan,
     onNewPlan: singlePlan ? () => leave('#/planned/chains/new') : null,
+    onOpenFlow: (flowId) => leave(`#/flows/${flowId}`),
     onChange: () => {
       const badge = ctx.view.querySelector('#fc-bar-dirty');
       if (badge) badge.textContent = '● unsaved changes';
@@ -967,6 +970,9 @@ async function detail(triggerId, ctx) {
     <button class="btn danger" id="btn-del-trigger">Delete</button>`);
 
   const nextTimes = (item.next_times || []).slice(0, 3);
+  const plans = (data.chains || [])
+    .filter((chain) => (chain.steps || []).some((step) => step.trigger_id === item.id));
+  const source = esc(item.source_flow_name || 'a deleted flow');
   ctx.view.innerHTML = `
     <div class="card" style="margin-bottom:14px">
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
@@ -980,7 +986,9 @@ async function detail(triggerId, ctx) {
         ${item.kind === 'cron' ? `schedule <code>${esc(item.schedule)}</code>` : ''}
         ${item.kind === 'flow_run'
           ? (item.source_flow_id
-            ? `starts when a run of <b>${esc(item.source_flow_name || 'a deleted flow')}</b> finishes (${esc(item.source_outcome || 'any')})`
+            ? `starts when a run of ${item.source_flow_name
+              ? `<a href="#/flows/${esc(item.source_flow_id)}"><b>${source}</b></a>`
+              : `<b>${source}</b>`} finishes (${esc(item.source_outcome || 'any')})`
             : 'starts when you start it by hand — this arrow waits for nothing')
           : ''}
         ${item.kind === 'webhook' ? `called over HTTP at <code>…/hooks/${esc(item.id.slice(0, 8))}…</code>` : ''}
@@ -997,13 +1005,21 @@ async function detail(triggerId, ctx) {
       </div>` : ''}
       ${item.inputs && Object.keys(item.inputs).length ? `
       <details style="margin-top:8px"><summary class="tiny faint">inputs</summary>${jsonBlock(item.inputs)}</details>` : ''}
+      <div class="row wrap tiny" style="margin-top:10px;gap:14px">
+        ${item.flow_name
+          ? `<a href="#/flows/${esc(item.flow_id)}">open flow “${esc(item.flow_name)}” →</a>` : ''}
+        ${plans.map((chain) =>
+          `<a href="#/planned/chains/${esc(chain.id)}">plan “${esc(chain.name)}” →</a>`).join('')}
+      </div>
     </div>
     <div class="card">
       <div class="tiny faint" style="padding:10px 12px 0">
         The scheduled network — ${icon('flow', 12)} a flow, an arrow a trigger that starts one when the other finishes.
         Nodes are coloured by their latest run${(data.chains || []).length
           ? `, the frames the chains were drawn with (${data.chains.length} ${data.chains.length === 1 ? 'line' : 'lines'})` : ''}.
+        Scroll zooms, drag pans.
       </div>
+      <div class="tiny" id="fd-picked" style="padding:6px 12px 0"></div>
       <div id="fd-host"></div>
     </div>`;
 
@@ -1019,8 +1035,15 @@ async function detail(triggerId, ctx) {
       toast(err.message || 'Could not delete the trigger', 'err');
     }
   };
+  // The nodes of the network are flows: a picked one can be opened (the card above
+  // already links the flow of this trigger).
+  const showPicked = (key) => {
+    const node = key !== item.flow_id && (data.graph?.nodes || []).find((n) => n.key === key);
+    ctx.view.querySelector('#fd-picked').innerHTML = node
+      ? `<a href="#/flows/${esc(key)}">open flow “${esc(node.label || key)}” →</a>` : '';
+  };
   const diagram = mountFlowDiagram(document.getElementById('fd-host'), {
-    graph: data.graph, nodeRuns: data.node_runs || [], onPick: () => {},
+    graph: data.graph, nodeRuns: data.node_runs || [], onPick: showPicked,
   });
   diagram?.pick(item.flow_id);
 }

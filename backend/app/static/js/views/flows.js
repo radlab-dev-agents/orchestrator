@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState,
-         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
+         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal } from '../ui.js';
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
@@ -328,7 +328,7 @@ const OUTCOME_LABEL = { any: 'any finished run', succeeded: 'only when it succee
 function describeTrigger(t) {
   if (t.kind === 'flow_run') {
     if (!t.source_flow_id) return 'when you start it by hand';
-    return `when a run of “${t.source_flow_name || 'a deleted flow'}” finishes `
+    return `when a run of “${esc(t.source_flow_name || 'a deleted flow')}” finishes `
       + `(${OUTCOME_LABEL[t.source_outcome] || 'any finished run'})`;
   }
   if (t.kind === 'cron') return `every ${esc(t.schedule)}`;
@@ -344,11 +344,11 @@ async function triggersModal(flowId, ctx) {
   const listHtml = triggers.length ? triggers.map((t) => `
     <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--border-soft)">
       <span class="badge">${t.kind === 'flow_run' ? 'after flow' : esc(t.kind)}</span>
-      <b>${esc(t.name || t.id.slice(0, 8))}</b>
+      <a href="#/planned/${esc(t.id)}" title="Open this trigger"><b>${esc(t.name || t.id.slice(0, 8))}</b></a>
       <span class="muted tiny">${describeTrigger(t)}</span>
       ${t.enabled ? '<span class="chip">on</span>' : '<span class="chip muted">off</span>'}
       ${t.isolate ? '<span class="chip">worktree</span>' : ''}
-      <span class="muted tiny right">${t.last_fired_at ? 'fired ' + fmtTime(t.last_fired_at) : 'never fired'}</span>
+      <span class="muted tiny right last-fired">${t.last_fired_at ? 'fired ' + fmtTime(t.last_fired_at) : 'never fired'}</span>
       <button class="btn small" data-fire="${t.id}">Fire</button>
       <button class="btn small" data-toggle="${t.id}" data-on="${t.enabled}">${t.enabled ? 'Disable' : 'Enable'}</button>
       <button class="btn small danger" data-del-t="${t.id}">×</button>
@@ -444,11 +444,19 @@ async function triggersModal(flowId, ctx) {
               + 'with the inputs you give it (each finished run starts a new one).';
       };
       kindEl.onchange = sync; sync();
+      overlay.addEventListener('click', (event) => {
+        if (event.target.closest('a[href^="#"]')) closeModal();      // a link leaves the modal
+      });
       overlay.querySelectorAll('[data-fire]').forEach((b) => {
         b.onclick = async () => {
           try { const r = await api.post(`/api/triggers/${b.dataset.fire}/fire`);
             if (r.status === 'failed') toast(r.error, 'err');    // missing [[KEY]] values
-            else toast(`Flow run started: ${r.flow.slice(0, 12)}…`);
+            else toast(`Flow run started: ${r.flow}`);
+            const row = b.closest('.row');
+            row.querySelector('.last-fired').textContent = `fired ${fmtTime(new Date().toISOString())}`;
+            row.querySelector('.fired-run')?.remove();
+            row.insertAdjacentHTML('beforeend',
+              `<a class="fired-run tiny" href="#/runs/${esc(r.flow_run_id)}">open run →</a>`);
           } catch (err) { toast(err.message || 'Error', 'err'); }
         };
       });
@@ -478,10 +486,10 @@ async function editor(flowId, ctx) {
   const scope = flowProject ? `?project_id=${encodeURIComponent(flowProject)}` : '';
   const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id]));
   const usable = (item) => Boolean(flowProject) || !item.project_id || used.has(item.id);
-  const [agents, projects, runs, commands, allFlows] = await Promise.all([
+  const [agents, projects, runs, commands, allFlows, allPlans] = await Promise.all([
     api.get(`/api/agents${scope}`), api.get('/api/projects'),
     api.get(`/api/flow-runs?flow_id=${flowId}`), api.get(`/api/commands${scope}`),
-    api.get('/api/flows'),
+    api.get('/api/flows'), api.get('/api/flow-chains'),
   ]);
   const groupLibrary = flowProject
     ? await api.get(`/api/node-groups?project_id=${encodeURIComponent(flowProject)}`)
@@ -511,6 +519,14 @@ async function editor(flowId, ctx) {
     <button class="btn small" id="btn-save">Save</button>
     <button class="btn small primary" id="btn-run">Run ▶</button>`);
 
+  const usedIn = [
+    ...(allPlans || []).filter((c) => (c.steps || []).some((s) => s.flow_id === flowId))
+      .map((c) => `<a href="#/planned/chains/${esc(c.id)}">plan “${esc(c.name)}” →</a>`),
+    ...(allFlows || []).filter((f) => f.id !== flowId && (f.graph?.nodes || [])
+      .some((n) => ['subflow', 'foreach'].includes(n.kind) && n.flow_id === flowId))
+      .map((f) => `<a href="#/flows/${esc(f.id)}">sub-flow of “${esc(f.name)}” →</a>`),
+  ];
+
   ctx.view.innerHTML = `
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
@@ -529,6 +545,8 @@ async function editor(flowId, ctx) {
     </div>
     <div class="fc-shell" id="fc-host"></div>
     <div id="problems"></div>
+    ${usedIn.length ? `<div class="row wrap tiny" style="margin-top:12px;gap:14px">
+      <span class="faint">Used in:</span> ${usedIn.join('')}</div>` : ''}
     <div class="card" style="margin-top:14px">
       <div class="row" style="margin-bottom:8px"><b>Runs of this flow</b>
         <button class="btn small ghost right" id="refresh-runs">refresh</button></div>
@@ -575,6 +593,8 @@ async function editor(flowId, ctx) {
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
+    // A sub-flow or fan-out node links to the flow it runs; leaving saves the draft.
+    onOpenFlow: (id) => ctx.navigate(`#/flows/${id}`),
     templates: groupTemplates,
     // A pasted step (or a group saved by an earlier version) may bring files of its
     // own: they join the files of the flow.

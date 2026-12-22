@@ -86,7 +86,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    onNewChain = null, onSaveChain = null,
                                    onDeleteChain = null, onRenameChain = null,
                                    onRunChain = null, singleChain = false,
-                                   onNewPlan = null, onStepFiles = null }) {
+                                   onNewPlan = null, onStepFiles = null, onOpenFlow = null }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -3533,6 +3533,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return `Pinned on this node (the agent's level: <b>${esc(agent?.effort || 'the CLI default')}</b>).`;
   }
 
+  /** A way from a sub-flow or a plan block to the flow it runs. */
+  function openFlowButton(flowId) {
+    return onOpenFlow && flowsById[flowId]
+      ? `<button type="button" class="btn small ghost" data-open-flow="${esc(flowId)}"
+           title="Open “${esc(flowsById[flowId].name)}” in the flow editor">Open flow →</button>`
+      : '';
+  }
+
+  function wireOpenFlow() {
+    inspector.querySelectorAll('[data-open-flow]').forEach((btn) => {
+      btn.onclick = () => onOpenFlow(btn.dataset.openFlow);
+    });
+  }
+
   function renderInspector() {
     // A field being typed into (the textarea, the schema) is about to be replaced by
     // this very re-render — commit its value first, or the keystrokes are lost.
@@ -3964,6 +3978,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         `}
         <div class="fc-insp-actions">
           ${chain && stepIdx > 0 ? '<button class="btn small ghost" id="fc-sel-in-arrow">Select arrow</button>' : ''}
+          ${openFlowButton(node.flow_id)}
           <button class="btn small danger" id="fc-del-node">Delete block</button>
         </div>`;
       inspector.querySelector('#fc-flow-sel').onchange = (event) => {
@@ -4038,6 +4053,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         };
       }
       inspector.querySelector('#fc-del-node').onclick = deleteSelected;
+      wireOpenFlow();
       return;
     }
     const incoming = graph.edges.filter((e) => e.to === node.key);
@@ -4143,6 +4159,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return `
         ${field('Flow to run', `<select id="fc-subflow">${opts}</select>`,
           'The whole flow runs as one node — this node waits for its result.')}
+        ${openFlowButton(node.flow_id)}
         ${group('Inputs (optional)', childInputs('fc-subflow-inputs', node),
           'Rendered into the child flow\u2019s <span class="mono">inputs</span>, e.g. '
           + '<span class="mono">{{ nodes.a.output.id }}</span>.')}
@@ -4154,6 +4171,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return `
         ${field('Flow per item', `<select id="fc-foreach-flow">${opts}</select>`,
           'One child run of this flow per item — all of them share this run\u2019s working tree.')}
+        ${openFlowButton(node.flow_id)}
         ${field('Items',
           `<input type="text" id="fc-foreach-items" class="mono"
             value="${esc(node.items || '')}" placeholder="{{ inputs.orders }}">`,
@@ -4216,6 +4234,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       chainChange?.();
       render();
     };
+    wireOpenFlow();
     const subflowSel = inspector.querySelector('#fc-subflow');
     if (subflowSel) subflowSel.onchange = () => pickFlowTarget(subflowSel.value);
     const foreachSel = inspector.querySelector('#fc-foreach-flow');
