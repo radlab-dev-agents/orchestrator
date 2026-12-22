@@ -32,7 +32,7 @@ from ..engines.base import clean_effort
 from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..sanitize import clean, clean_text
-from ..services import run_files, worktrees
+from ..services import run_check, run_files, worktrees
 from ..services.capabilities import CapabilityError, prepare_prompt
 from ..services.limits import get_limits
 from ..services.notifications import notify
@@ -427,12 +427,18 @@ class FlowSupervisor:
             # variable does not kill the node (typos in node keys are caught by
             # graph validation) — and the sections appended last.
             overrides = node.get("capabilities")
+            overrides = dict(overrides) if isinstance(overrides, dict) else {}
+            # [[KEY]] values typed in the Run window, for this run only.
+            typed = (ctx.get("vars") or {}).get(run_check.step_id(flow_run.flow_id, node["key"]))
+            if typed:
+                overrides["vars"] = {**(overrides.get("vars") or {}), **typed}
             try:
                 prepared = await prepare_prompt(
                     s, session, agent, node.get("prompt") or "",
-                    overrides=overrides if isinstance(overrides, dict) else {},
+                    overrides=overrides,
                     node_schema=node.get("output_schema"),
-                    render_fn=lambda text: render(text, context, strict=False))
+                    render_fn=lambda text: render(text, context, strict=False),
+                    empty_is_missing=True)
                 attached = run_files.prompt_lines(
                     ctx.get("files"), await run_files.flow_refs(s, flow_run), agent, node)
             except (TemplateRenderError, CapabilityError) as exc:
@@ -450,7 +456,7 @@ class FlowSupervisor:
             turn = Turn(session_id=session.id, seq=(last or 0) + 1, prompt=prompt,
                         status="queued", node_run_id=node_run_id,
                         effort=turn_effort(node),
-                        output_schema=schema)
+                        output_schema=schema, role_prompts=prepared.role)
             s.add(turn)
             await s.flush()
             turn_id, session_id = turn.id, session.id
@@ -605,7 +611,7 @@ class FlowSupervisor:
             pctx = parent.context or {}
             child_ctx = {k: pctx[k] for k in
                          ("worktree_path", "worktree_branch", "base_root",
-                          "base_commit", "files")
+                          "base_commit", "files", "vars")
                          if k in pctx}
             project_id = parent.project_id
             if not project_id:
@@ -961,6 +967,15 @@ class FlowSupervisor:
                 ctx = dict(fr.context or {})
                 ctx["result"] = result
                 fr.context = ctx
+        await self._announce(flow_run_id, status, result)
+
+    async def refuse(self, flow_run_id: str) -> None:
+        """A run that was created already failed (missing values): the same
+        events, notification and follow-ups as for any run that failed."""
+        await self._announce(flow_run_id, "failed", {"nodes": {}, "status": "failed"})
+
+    async def _announce(self, flow_run_id: str, status: str, result: dict) -> None:
+        """Tell everyone a run ended: the run view, notifications, chained flows."""
         await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.finished",
                                                  "status": status, "result": result})
         await bus.publish("global", {"kind": "flow.finished", "flow_run_id": flow_run_id,

@@ -4,6 +4,7 @@ import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, j
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery, getProjects } from '../context.js';
+import { promptKeys } from '../kv.js';
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
 const MAX_FILES = 500;                       // per turn — the server's limit too
@@ -12,14 +13,19 @@ const SKIPPED_DIRS = /(^|\/)(\.git|node_modules|__pycache__|\.venv)\//;
 
 // --- capabilities helpers ([[KEY]] variables + ingest attachments) ----------
 
-function promptKeys(text) {
-  return [...new Set((text || '').match(/\[\[([A-Za-z0-9_]+)\]\]/g) || [])]
-    .map((token) => token.slice(2, -2));
+/**
+ * The [[KEY]]s a message needs values for: its own and those of the agent's prompts
+ * (system prompt, extra context). Review mode binds DIFF, BASE and HEAD itself.
+ */
+function neededKeys(agent, text) {
+  const auto = agent?.capabilities?.review ? ['DIFF', 'BASE', 'HEAD'] : [];
+  return promptKeys([text, agent?.system_prompt, agent?.skill_prompt].join('\n'))
+    .filter((key) => !auto.includes(key));
 }
 
 function varsLabel(pane, state) {
   const input = pane.querySelector('#prompt');
-  const keys = promptKeys(input ? input.value : '');
+  const keys = neededKeys(state.agent, input ? input.value : '');
   const vars = (state.session && state.session.vars) || {};
   if (!keys.length) return 'vars';
   const bound = keys.filter((key) => key in vars).length;
@@ -126,11 +132,16 @@ async function attachFiles(pane, state, picked) {
 function openVarsModal(state, syncVars) {
   const promptEl = document.getElementById('prompt');
   const text = promptEl ? promptEl.value : '';
-  const keys = promptKeys(text);
+  const keys = neededKeys(state.agent, text);
+  const typed = promptKeys(text);
   const stored = { ...(state.session.vars || {}) };
   const union = [...new Set([...keys, ...Object.keys(stored)])];
+  const note = (key) => {
+    if (!keys.includes(key)) return 'not in the prompt';
+    return typed.includes(key) ? '' : 'in the agent’s prompts';
+  };
   const rows = union.map((key) => `
-    <label class="field"><span class="lbl">[[${esc(key)}]]${keys.includes(key) ? '' : ' <span class="dim">— not in the prompt</span>'}</span>
+    <label class="field"><span class="lbl">[[${esc(key)}]]${note(key) ? ` <span class="dim">— ${note(key)}</span>` : ''}</span>
       <input data-var-key="${esc(key)}" value="${esc(stored[key] === undefined ? '' : stored[key])}"></label>`).join('');
   const body = `
     ${rows || '<p class="hint">No variables yet — type <span class="mono">[[KEY]]</span> into the prompt or add one below.</p>'}
@@ -157,7 +168,7 @@ function openVarsModal(state, syncVars) {
           }
           const newKey = overlay.querySelector('#var-new-key').value.trim();
           if (newKey) {
-            if (!/^[A-Za-z0-9_]+$/.test(newKey)) {
+            if (!/^[\p{L}\p{N}_]+$/u.test(newKey)) {
               throw new Error('Keys use letters, digits and underscores only');
             }
             next[newKey] = overlay.querySelector('#var-new-value').value;
@@ -1075,7 +1086,8 @@ export async function chatView(args, ctx) {
     try {
       const caps = (state.agent && state.agent.capabilities) || {};
       if (caps.input_vars) {
-        const missing = promptKeys(text).filter((key) => !(key in (state.session.vars || {})));
+        const missing = neededKeys(state.agent, text)
+          .filter((key) => !(key in (state.session.vars || {})));
         if (missing.length) {
           toast(`Set ${missing.map((key) => `[[${key}]]`).join(', ')} first`, 'err');
           openVarsModal(state, () => syncVarsButton(paneEl, state));

@@ -166,6 +166,9 @@ class Turn(Base, TimestampMixin):
     worktree_branch: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
     result_text: Mapped[str] = mapped_column(sa.Text, default="")
     output_schema: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    # The agent's system / skill prompt with [[KEY]] bound at queue time, like `prompt`
+    # itself; NULL — the agent's own, as defined.
+    role_prompts: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     output: Mapped[dict] = mapped_column(JSONType, default=dict)   # structured_output / metadata
 
 

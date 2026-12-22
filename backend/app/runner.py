@@ -597,6 +597,8 @@ class Runner:
             user_prompt = turn.prompt
             seq = turn.seq
             turn_schema = turn.output_schema
+            # The agent's own prompts as this turn was queued: [[KEY]] bound.
+            agent_snapshot.update(turn.role_prompts or {})
 
         flow = self._flow_turns.get(turn_id)
         if flow:                       # the run view shows the node as queued until now

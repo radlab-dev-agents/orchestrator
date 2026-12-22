@@ -354,6 +354,7 @@ async function detail(runId, ctx) {
       nodeRuns: nodes,
       agents: agentCache,
       steps: stepOf,
+      over: ['succeeded', 'failed', 'cancelled'].includes(run.status),
       onPick: (key) => {
         const row = ctx.view.querySelector(`.tl-item[data-tl="${key}"]`);
         if (!row) return;

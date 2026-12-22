@@ -15,11 +15,11 @@ JS_DIR = Path(__file__).resolve().parent.parent / "app" / "static" / "js"
 
 HARNESS = """
 import { readFileSync } from 'node:fs';
-import { collect, inputKeys } from './js/kv.js';
+import { collect, inputKeys, kvEditor, promptKeys } from './js/kv.js';
 import { foldName } from './js/ui.js';
 
 const { call, args } = JSON.parse(readFileSync(0, 'utf8'));
-const fns = { collect, inputKeys, foldName };
+const fns = { collect, inputKeys, kvEditor, promptKeys, foldName };
 try {
   process.stdout.write(JSON.stringify({ ok: fns[call](...args) }));
 } catch (err) {
@@ -104,6 +104,20 @@ def test_variable_values_stay_text_and_names_are_checked(js):
                          ([_row("", "value")], "name")):
         with pytest.raises(ValueError, match=reason):
             js("collect", rows, {})
+
+
+def test_names_with_letters_of_any_alphabet(js):
+    graph = {"nodes": [{"prompt": "{{ inputs.język }} {{inputs.żółć_2}} {{ moje_inputs.x }}"},
+                       {"prompt": "{{ łinputs.x }} {{ inputs['nazwa klienta'] }}"}]}
+    assert js("inputKeys", graph) == ["język", "żółć_2", "nazwa klienta"]
+    assert js("promptKeys", "[[JĘZYK]] [[PR]] [[PR]] [[a b]] [[x-y]] [ [z] ]") == ["JĘZYK", "PR"]
+    rows = [{"name": "źródło", "text": "a", "fixed": False}]
+    assert js("collect", rows) == {"źródło": "a"}
+
+
+def test_a_run_window_offers_no_new_fields(js):
+    assert "data-kv-add" not in js("kvEditor", "x", {"keys": ["a"], "add": False})
+    assert "data-kv-add" in js("kvEditor", "x", {"keys": ["a"]})
 
 
 def test_name_filter_ignores_case_and_polish_accents(js):

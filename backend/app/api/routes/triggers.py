@@ -202,7 +202,8 @@ async def fire_now(trigger_id: str):
         result = await svc.fire(trigger_id, source="manual")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, **result}
+    # a run refused for missing [[KEY]] values exists, failed
+    return {"ok": result.get("status") != "failed", **result}
 
 
 # --------------------------------------------------------------------------- #
@@ -235,4 +236,5 @@ async def hook(trigger_id: str, request: Request):
         result = await svc.fire(trigger_id, inputs={"payload": payload}, source="hook")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, **result, "fired_at": utcnow().isoformat()}
+    return {"ok": result.get("status") != "failed", **result,
+            "fired_at": utcnow().isoformat()}

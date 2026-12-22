@@ -224,6 +224,14 @@ class FlowRunIn(BaseModel):
     # Where a global flow (one without a project) should work; ignored otherwise.
     project_id: str | None = None
     files: RunFilesIn | None = None
+    # [[KEY]] values typed for this run: {"<flow id>:<node key>": {KEY: value}}.
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class RunFormIn(BaseModel):
+    """What a Run window holds so far — to mark the [[KEY]] values still missing."""
+    inputs: dict = Field(default_factory=dict)
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class FlowRerunIn(BaseModel):
@@ -313,6 +321,7 @@ class PlanRunIn(BaseModel):
     inputs: dict = Field(default_factory=dict)
     isolate: bool = False
     files: RunFilesIn | None = None
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)     # as in FlowRunIn
 
 
 class TransferImportIn(BaseModel):

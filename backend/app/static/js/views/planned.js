@@ -4,6 +4,7 @@ import { esc, icon, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptySt
 import { currentProjectId, getProjects } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
+import { flowFilesHtml, keysHtml, typedVars, wireRunForm } from '../run-form.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -130,26 +131,32 @@ function plansCard(plans) {
     </div>`;
 }
 
-/** The plan did not start: its uploads are not needed (a run that has them keeps them). */
-const dropRunFiles = (answer) => {
-  if (answer.files) api.del(`/api/run-files/${answer.files.batch}`).catch(() => {});
-};
-
-/** The dialog behind "Run": the plan's inputs and files, and whether it gets its own worktree. */
+/**
+ * The dialog behind "Run": the plan's inputs, [[KEY]] values and files, and whether it
+ * gets its own worktree. It starts the run itself, so a refusal (a missing value) keeps
+ * what was typed; resolves to the server's answer, or null when cancelled.
+ */
 async function runChainDialog(chain) {
   // One field per input any flow of the line reads (script steps read them too,
-  // from their predefined command).
+  // from their predefined command) and per [[KEY]] its steps need.
   let keys = [];
+  let listed = false;                       // could the input names be read?
+  let form = { steps: [], files: [], takes_files: true };
+  const formUrl = `/api/flow-chains/${chain.id}/run-form`;
   try {
-    const [flows, commands] = await Promise.all([api.get('/api/flows'), api.get('/api/commands')]);
+    const [flows, commands, answer] = await Promise.all([
+      api.get('/api/flows'), api.get('/api/commands'), api.post(formUrl, {})]);
     const onLine = new Set((chain.steps || []).map((step) => step.flow_id));
     keys = [...new Set(flows.filter((flow) => onLine.has(flow.id))
       .flatMap((flow) => inputKeys(flow.graph, commands)))];
+    listed = true;
+    form = answer;
   } catch (err) {
-    console.warn('[planned] no input names to offer', err);      // still addable by hand
+    console.warn('[planned] no run form', err);      // inputs stay addable by hand
   }
   return new Promise((resolve) => {
     let decided = false;
+    let sending = false;
     let files = null;
     const settle = (value) => {
       if (decided) return;
@@ -165,10 +172,13 @@ async function runChainDialog(chain) {
           arrow decides whether the next one starts, and the result of the flow that
           finished is handed to the next one as <code>inputs.upstream</code>.
         </p>
-        <div class="field"><span class="lbl">Inputs (optional)</span>
-          ${kvEditor('plan-run-inputs', { keys, typed: true, files: true })}
-          <span class="hint">Given to every flow of the plan; empty ones are not sent.</span></div>
-        ${runFilesHtml()}
+        ${keys.length || !listed ? `<div class="field"><span class="lbl">Inputs (optional)</span>
+          ${kvEditor('plan-run-inputs', {
+    keys, typed: true, files: form.takes_files, add: !listed })}
+          <span class="hint">Given to every flow of the plan; empty ones are not sent.</span></div>` : ''}
+        ${keysHtml(form)}
+        ${flowFilesHtml(form, 'From the flows of the plan')}
+        ${form.takes_files ? runFilesHtml() : ''}
         <label class="row" style="gap:8px;align-items:center;margin-top:8px">
           <input type="checkbox" id="plan-run-isolate">
           <span class="tiny">Isolate the whole plan in one git worktree
@@ -180,23 +190,36 @@ async function runChainDialog(chain) {
         {
           label: 'Run the plan',
           kind: 'primary',
-          onClick: (root) => {
-            // a bad name throws: the dialog shows it and stays open
+          onClick: async (root) => {
+            // a bad name or a refusal throws: the dialog shows it and stays open
             const inputs = readKv(root, 'plan-run-inputs');
-            const answer = {
+            const body = {
               inputs, isolate: Boolean(root.querySelector('#plan-run-isolate')?.checked),
-              files: files.payload(inputs),
+              files: files.payload(inputs), vars: typedVars(root),
             };
-            files.keep();
-            settle(answer);
+            sending = true;
+            try {
+              const started = await api.post(`/api/flow-chains/${chain.id}/run`, body);
+              files.keep();
+              settle(started);
+            } catch (err) {
+              sending = false;
+              if (!root.isConnected) {                   // closed while on its way
+                files.discard();
+                settle(null);
+              }
+              throw err;
+            }
           },
         },
       ],
       onMount: (root) => {
         wireKv(root, 'plan-run-inputs');
         files = wireRunFiles(root);
+        wireRunForm(root, formUrl, form,
+          () => ({ inputs: readKv(root, 'plan-run-inputs'), vars: typedVars(root) }));
       },
-      onClose: () => { files?.discard(); settle(null); },
+      onClose: () => { if (!sending) { files?.discard(); settle(null); } },
     });
   });
 }
@@ -369,6 +392,7 @@ async function planRunView(planRunId, ctx) {
         try {
           const again = await api.post(`/api/flow-chains/${state.plan.chain_id}/run`, {
             inputs: state.plan.inputs || {}, isolate: Boolean(state.plan.isolated),
+            vars: state.plan.vars || {},
           });
           toast('Plan started again', 'ok');
           ctx.navigate(`#/planned/runs/${again.plan_run_id}`);
@@ -569,17 +593,10 @@ export async function plannedView(args, ctx) {
         toast('This plan has no flows to run — draw it first', 'err');
         return;
       }
-      const answer = await runChainDialog(chain);
-      if (!answer) return;
-      try {
-        const started = await api.post(`/api/flow-chains/${chain.id}/run`, answer);
-        toast(`Plan started — ${started.steps} ${started.steps === 1 ? 'flow' : 'flows'}`,
-              'ok');
-        ctx.navigate(`#/planned/runs/${started.plan_run_id}`);
-      } catch (err) {
-        dropRunFiles(answer);
-        toast(err.message || 'Could not start the plan', 'err');
-      }
+      const started = await runChainDialog(chain);
+      if (!started) return;
+      toast(`Plan started — ${started.steps} ${started.steps === 1 ? 'flow' : 'flows'}`, 'ok');
+      ctx.navigate(`#/planned/runs/${started.plan_run_id}`);
     };
   });
   ctx.view.querySelectorAll('[data-plan]').forEach((el) => {
@@ -743,19 +760,12 @@ async function editor(ctx, chainId = null) {
         `Run “${chain.name}” as it was last saved? The changes you just drew are `
         + 'not stored yet — leave them and run the saved plan, or cancel and press Save '
         + 'first.', 'Run the saved plan')) return;
-      const answer = await runChainDialog(chain);
-      if (!answer) return;
-      try {
-        const started = await api.post(`/api/flow-chains/${chain.id}/run`, answer);
-        toast(`Plan started — ${started.steps} ${started.steps === 1 ? 'flow' : 'flows'}`,
-              'ok');
-        canvas.clearBarDirty();
-        quiet();
-        ctx.navigate(`#/planned/runs/${started.plan_run_id}`);
-      } catch (err) {
-        dropRunFiles(answer);
-        toast(err.message || 'Could not start the plan', 'err');
-      }
+      const started = await runChainDialog(chain);
+      if (!started) return;
+      toast(`Plan started — ${started.steps} ${started.steps === 1 ? 'flow' : 'flows'}`, 'ok');
+      canvas.clearBarDirty();
+      quiet();
+      ctx.navigate(`#/planned/runs/${started.plan_run_id}`);
     },
     onSaveChain: async (list, removedIds = [], meta = {}) => {
       if (saving) return null;

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from jinja2 import ChainableUndefined, StrictUndefined, TemplateError
+from jinja2 import ChainableUndefined, StrictUndefined, TemplateError, meta
 from jinja2.sandbox import SandboxedEnvironment
 
 # Two environments that behave identically apart from missing values:
@@ -45,6 +45,14 @@ def render(template: str, context: dict[str, Any], strict: bool = True) -> str:
     env = _env if strict else _env_lenient
     try:
         return env.from_string(template).render(**context).strip()
+    except TemplateError as exc:
+        raise TemplateRenderError(f"template error: {exc}") from exc
+
+
+def free_names(template: str) -> set[str]:
+    """The context variables a template reads (`inputs`, `nodes`, `item`, …)."""
+    try:
+        return meta.find_undeclared_variables(_env_lenient.parse(template or ""))
     except TemplateError as exc:
         raise TemplateRenderError(f"template error: {exc}") from exc
 

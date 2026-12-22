@@ -62,7 +62,7 @@ from ..models import (
     utcnow,
 )
 from ..realtime import bus
-from ..services import run_files, worktrees
+from ..services import run_check, worktrees
 from ..services.triggers import outcome_matches
 from .engine import supervisor as flow_supervisor
 
@@ -97,7 +97,7 @@ def step_condition(trigger: Trigger | None) -> str:
 
 async def create_plan_run(db, chain: FlowChain, *, inputs: dict | None = None,
                           isolate: bool = False, source: str = "ui",
-                          files: dict | None = None) -> PlanRun:
+                          files: dict | None = None, typed: dict | None = None) -> PlanRun:
     """Turns a chain into a plan run (and its step rows) — nothing is launched yet.
 
     Split out of the route so a test (and a future trigger kind) can prepare a run
@@ -120,7 +120,8 @@ async def create_plan_run(db, chain: FlowChain, *, inputs: dict | None = None,
     plan = PlanRun(chain_id=chain.id, chain_name=chain.name, status="pending",
                    inputs=dict(inputs or {}),
                    context={"origin": source, "driven_triggers": driven}
-                   | ({"files": files} if files else {}),
+                   | ({"files": files} if files else {})
+                   | ({"vars": typed} if typed else {}),
                    isolated=bool(isolate), total=len(steps), position=0)
     db.add(plan)
     await db.flush()
@@ -235,7 +236,7 @@ class PlanSupervisor:
     # ------------------------------------------------------------- one step: start
     async def _open_step(self, plan_run_id: str, position: int) -> None:
         """Creates the flow run of one step and hands it to the flow engine."""
-        flow_run_id = ""
+        flow_run_id = problem = ""
         step_view: dict = {}
         async with session_scope() as db:
             plan = await db.get(PlanRun, plan_run_id)
@@ -275,11 +276,18 @@ class PlanSupervisor:
             context.update(tree)
             files = (plan.context or {}).get("files")
             if files:                  # every step of the line gets the plan's uploads
-                context["files"] = await run_files.for_step(db, files, flow.graph)
+                context["files"] = files
+            if typed := (plan.context or {}).get("vars"):
+                context["vars"] = typed
             if upstream is not None:
                 context["upstream"] = upstream
             run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                           inputs=inputs, context=context, started_at=utcnow())
+            # A step missing [[KEY]] values never starts: its run is failed from the start.
+            if problem := await run_check.refusal(db, flow, inputs, context.get("vars")):
+                run.status, run.finished_at = "failed", utcnow()
+                run.error = f"Run not started. {problem}"
+                run.context = {**context, "result": {"nodes": {}, "status": "failed"}}
             db.add(run)
             await db.flush()
             step.flow_run_id = run.id
@@ -295,7 +303,10 @@ class PlanSupervisor:
                          "flow_run_id": run.id, "condition": step.condition}
             await db.flush()
         await self._publish(plan_run_id, {"kind": "step.started", **step_view})
-        flow_supervisor.launch(flow_run_id)
+        if problem:
+            await flow_supervisor.refuse(flow_run_id)
+        else:
+            flow_supervisor.launch(flow_run_id)
 
     # -------------------------------------------------------------- one step: wait
     async def _watch(self, plan_run_id: str, step: PlanStepRun) -> None:

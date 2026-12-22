@@ -1,6 +1,5 @@
 import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
-import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
-import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
+import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
@@ -3770,8 +3769,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           if (!agentCaps.input_vars && !agentCaps.ingest && !agentCaps.review) return '';
           const cap = (node.capabilities && typeof node.capabilities === 'object')
             ? node.capabilities : {};
-          const keys = [...new Set((node.prompt || '').match(/\[\[([A-Za-z0-9_]+)\]\]/g) || [])]
-            .map((token) => token.slice(2, -2));
+          const agent = agentsById[node.agent_id];
+          // bound in the agent's own prompts (system prompt, extra context) as well
+          const keys = promptKeys([node.prompt, agent?.system_prompt, agent?.skill_prompt].join('\n'));
           const rows = [];
           if (agentCaps.input_vars) {
             // review mode binds these three itself
@@ -3782,8 +3782,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                 label: (key) => `[[${key}]]`,
               }),
               (keys.length ? '' : 'Type <span class="mono">[[KEY]]</span> into the prompt · ')
-              + 'values bind when the run starts and may contain '
-              + '<span class="mono">{{ inputs.x }}</span> — a run fills them per payload.'));
+              + 'keys of the step and of the agent\'s own prompts · values bind when the run '
+              + 'starts and may contain <span class="mono">{{ inputs.x }}</span>; the Run window '
+              + 'can change them for one run.'));
           }
           if (agentCaps.ingest) {
             const agentFolder = String((agentCaps.ingest.folder || '').trim());

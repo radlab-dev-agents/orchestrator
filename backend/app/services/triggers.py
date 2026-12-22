@@ -21,6 +21,7 @@ import sqlalchemy as sa
 from ..db import session_scope
 from ..models import Flow, FlowRun, Trigger, utcnow
 from ..realtime import bus
+from . import run_check
 
 log = logging.getLogger("orchestrator.triggers")
 
@@ -189,16 +190,28 @@ async def fire(trigger_id: str, inputs: dict | None = None,
                                                           "kind": trigger.kind,
                                                           "source": source}},
                       started_at=utcnow())
+        # Nobody is here to type missing [[KEY]] values: the run is failed from the
+        # start, so it shows up with the reason.
+        if problem := await run_check.refusal(db, flow, merged):
+            run.status, run.finished_at = "failed", utcnow()
+            run.error = f"Run not started. {problem}"
+            run.context = {**run.context, "result": {"nodes": {}, "status": "failed"}}
         db.add(run)
         await db.flush()             # the id is client-side generated — it exists now
         trigger.last_fired_at = utcnow()
         trigger.last_flow_run_id = run.id
         await db.flush()
         run_id, flow_name = run.id, flow.name
-    supervisor.launch(run_id)
+    if not problem:
+        supervisor.launch(run_id)
     await bus.publish("global", {"kind": "trigger.fired", "trigger_id": trigger_id,
                                  "flow_run_id": run_id, "source": source})
     log.info("trigger %s fired (%s) -> flow_run %s", trigger_id[:8], source, run_id[:8])
+    if problem:
+        log.warning("flow_run %s not started: %s", run_id[:8], problem)
+        await supervisor.refuse(run_id)
+        return {"flow_run_id": run_id, "flow": flow_name, "status": "failed",
+                "error": f"Run not started. {problem}"}
     return {"flow_run_id": run_id, "flow": flow_name}
 
 

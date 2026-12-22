@@ -4,7 +4,13 @@
 // `readKv()` turns them back into the object the API takes.
 import { esc, icon } from './ui.js';
 
-const VAR_NAME = /^[A-Za-z0-9_]+$/;          // a [[KEY]] the server can bind
+// A [[KEY]] the server can bind: letters of any alphabet, digits, underscores.
+const VAR_NAME = /^[\p{L}\p{N}_]+$/u;
+const VAR_TOKEN = /\[\[([\p{L}\p{N}_]+)\]\]/gu;
+
+/** Every [[KEY]] of a text, once each, in order of appearance. */
+export const promptKeys = (text) => [...new Set(
+  Array.from(String(text || '').matchAll(VAR_TOKEN), (match) => match[1]))];
 
 /**
  * The names of `inputs.<name>` that a flow's templates read — the fields a run
@@ -14,10 +20,12 @@ export function inputKeys(graph, commands = []) {
   const found = new Set();
   const byId = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const expression = (text) => {
-    for (const match of text.matchAll(/(?<![\w.])inputs\s*\.\s*([A-Za-z_]\w*)(\s*\()?/g)) {
+    for (const match of text.matchAll(
+      /(?<![\p{L}\p{N}_.])inputs\s*\.\s*([\p{L}_][\p{L}\p{N}_]*)(\s*\()?/gu)) {
       if (!match[2]) found.add(match[1]);          // `inputs.items()` is a method call
     }
-    for (const match of text.matchAll(/(?<![\w.])inputs\s*(?:\[|\.get\()\s*(['"])(.+?)\1/g)) {
+    for (const match of text.matchAll(
+      /(?<![\p{L}\p{N}_.])inputs\s*(?:\[|\.get\()\s*(['"])(.+?)\1/gu)) {
       found.add(match[2]);
     }
   };
@@ -113,10 +121,10 @@ function row(name, text, fixed, label, files) {
 
 /**
  * The editor. `keys` are the names the text asks for (always shown); `values` are
- * the stored ones — names beyond `keys` can be removed, and new ones added.
+ * the stored ones — names beyond `keys` can be removed, and (with `add`) new ones added.
  */
 export function kvEditor(id, {
-  values = {}, keys = [], typed = false, label = (k) => k, files = false,
+  values = {}, keys = [], typed = false, label = (k) => k, files = false, add = true,
 } = {}) {
   const stored = values && typeof values === 'object' && !Array.isArray(values) ? values : {};
   const names = [...new Set([...keys, ...Object.keys(stored)])];
@@ -126,7 +134,7 @@ export function kvEditor(id, {
   return `<div class="kv" data-kv="${esc(id)}" data-kv-typed="${typed ? 1 : ''}"
       data-kv-files="${files ? 1 : ''}" data-kv-stored="${esc(JSON.stringify(stored))}">
     <div class="kv-rows">${rows.join('')}</div>
-    <button type="button" class="btn small ghost" data-kv-add>+ add variable</button>
+    ${add ? '<button type="button" class="btn small ghost" data-kv-add>+ add variable</button>' : ''}
   </div>`;
 }
 
@@ -135,6 +143,7 @@ const find = (root, id) => root.querySelector(`[data-kv="${id}"]`);
 /** The object the fields describe; throws (with a readable reason) on a bad name. */
 export function readKv(root, id) {
   const box = find(root, id);
+  if (!box) return {};                          // no editor: nothing to read
   const rows = [...box.querySelectorAll('[data-kv-row]')].map((el) => {
     const fixed = el.querySelector('[data-kv-name]');
     return {
@@ -151,11 +160,14 @@ export function wireKv(root, id, onChange) {
   const box = find(root, id);
   if (!box) return;
   const list = box.querySelector('.kv-rows');
-  box.querySelector('[data-kv-add]').onclick = () => {
-    list.insertAdjacentHTML('beforeend',
-      row('', '', false, (k) => k, box.dataset.kvFiles === '1'));
-    list.lastElementChild.querySelector('[data-kv-key]').focus();
-  };
+  const add = box.querySelector('[data-kv-add]');
+  if (add) {
+    add.onclick = () => {
+      list.insertAdjacentHTML('beforeend',
+        row('', '', false, (k) => k, box.dataset.kvFiles === '1'));
+      list.lastElementChild.querySelector('[data-kv-key]').focus();
+    };
+  }
   box.addEventListener('click', (event) => {
     const remove = event.target.closest('[data-kv-remove]');
     if (!remove) return;

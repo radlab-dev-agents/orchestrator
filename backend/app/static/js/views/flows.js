@@ -4,6 +4,7 @@ import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, confirm
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
+import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -162,13 +163,15 @@ export async function flowsView(args, ctx) {
  */
 async function runFlowModal(flowId, allFlows, ctx) {
   const others = allFlows.filter((f) => f.id !== flowId);   // a flow cannot start after itself
-  // Read the flow as it is saved now: the dialog offers one field per input it reads.
-  let flow; let commands; let projects;
+  // Read the flow as it is saved now: the dialog offers one field per input it reads
+  // and per [[KEY]] its steps need.
+  let flow; let commands; let projects; let form;
   try {
     flow = await api.get(`/api/flows/${flowId}`);
-    [commands, projects] = await Promise.all([
+    [commands, projects, form] = await Promise.all([
       (flow.graph?.nodes || []).some((n) => n.command_id) ? api.get('/api/commands') : [],
       flow.project_id ? [] : api.get('/api/projects'),
+      api.post(`/api/flows/${flowId}/run-form`, {}),
     ]);
   } catch (err) {
     toast(err.message || 'Could not open the run dialog', 'err');
@@ -177,13 +180,18 @@ async function runFlowModal(flowId, allFlows, ctx) {
   if (ctx.stale) return;
   const keys = inputKeys(flow.graph, commands);
   let files = null;
+  let sending = false;              // closing must not drop the files of a run on its way
   modal({
     title: 'Run flow',
-    body: `<div class="field"><span class="lbl">Inputs — available in templates as {{ inputs.… }}</span>
-        ${kvEditor('run-inputs', { keys, typed: true, files: true })}
-        <span class="hint">${keys.length ? 'One field per input the flow reads; empty ones are not sent.'
-    : 'The flow reads no inputs — add one if you need it.'}</span></div>
-      <div id="r-files">${runFilesHtml()}</div>
+    body: `${keys.length ? `<div class="field">
+        <span class="lbl">Inputs — available in templates as {{ inputs.… }}</span>
+        ${kvEditor('run-inputs', { keys, typed: true, files: form.takes_files, add: false })}
+        <span class="hint">One field per input the flow reads; empty ones are not sent.</span>
+      </div>` : ''}
+      <div id="r-keys">${keysHtml(form)}</div>
+      <div class="notice warn" id="r-keys-note" style="margin-bottom:12px" hidden></div>
+      ${flowFilesHtml(form)}
+      ${form.takes_files ? `<div id="r-files">${runFilesHtml()}</div>` : ''}
       ${flow.project_id ? '' : `<label class="field" id="r-project-row">
         <span class="lbl">Project — where this global flow works</span>
         <select id="r-project">
@@ -238,17 +246,25 @@ async function runFlowModal(flowId, allFlows, ctx) {
             toast(`Saved — this flow starts when a run of “${trigger.source_flow_name}” finishes`);
             return;
           }
-          const run = await api.post(`/api/flows/${flowId}/runs`, {
+          const body = {
             inputs, isolate: overlay.querySelector('#r-isolate').checked,
             project_id: overlay.querySelector('#r-project')?.value || null,
-            files: files.payload(inputs),
-          });
-          files.keep();
-          ctx.navigate(`#/runs/${run.id}`);
+            files: files.payload(inputs), vars: typedVars(overlay),
+          };
+          sending = true;
+          try {
+            const run = await api.post(`/api/flows/${flowId}/runs`, body);
+            files.keep();
+            ctx.navigate(`#/runs/${run.id}`);
+          } catch (err) {
+            sending = false;
+            if (!overlay.isConnected) files.discard();   // closed while on its way
+            throw err;
+          }
         },
       },
     ],
-    onClose: () => files?.discard(),
+    onClose: () => { if (!sending) files?.discard(); },
     onMount: (overlay) => {
       files = wireRunFiles(overlay);
       const whenEl = overlay.querySelector('#r-when');
@@ -257,6 +273,18 @@ async function runFlowModal(flowId, allFlows, ctx) {
       const hint = overlay.querySelector('#r-after-hint');
       const projectRow = overlay.querySelector('#r-project-row');
       wireKv(overlay, 'run-inputs');
+      // A triggered run gets no values typed here: say which keys would stop it.
+      const note = overlay.querySelector('#r-keys-note');
+      wireRunForm(overlay, `/api/flows/${flowId}/run-form`, form, () => ({
+        inputs: readKv(overlay, 'run-inputs'),
+        vars: whenEl.value === 'after' ? {} : typedVars(overlay),
+      }), (fresh) => {
+        const missing = whenEl.value === 'after' ? missingKeys(fresh) : [];
+        note.hidden = !missing.length;
+        note.textContent = missing.length ? `A triggered run would fail at once — no value for `
+          + `${missing.join(', ')}. Set ${missing.length === 1 ? 'it on the step'
+            : 'them on the steps'} in the editor.` : '';
+      });
       // Does the watched flow have something running right now? That is what decides
       // between "it will start the moment this finishes" and "it waits for the next run".
       const explain = async () => {
@@ -282,7 +310,9 @@ async function runFlowModal(flowId, allFlows, ctx) {
         afterEl.style.display = after ? '' : 'none';
         // a chained run takes the project of the run it follows
         if (projectRow) projectRow.hidden = after;
-        overlay.querySelector('#r-files').hidden = after;     // a trigger takes no files
+        overlay.querySelector('#r-keys').hidden = after;      // nor typed [[KEY]] values
+        const extra = overlay.querySelector('#r-files');
+        if (extra) extra.hidden = after;                      // a trigger takes no files
         if (after) explain();
       };
       srcEl.onchange = explain;
@@ -417,7 +447,8 @@ async function triggersModal(flowId, ctx) {
       overlay.querySelectorAll('[data-fire]').forEach((b) => {
         b.onclick = async () => {
           try { const r = await api.post(`/api/triggers/${b.dataset.fire}/fire`);
-            toast(`Flow run started: ${r.flow.slice(0, 12)}…`);
+            if (r.status === 'failed') toast(r.error, 'err');    // missing [[KEY]] values
+            else toast(`Flow run started: ${r.flow.slice(0, 12)}…`);
           } catch (err) { toast(err.message || 'Error', 'err'); }
         };
       });

@@ -1219,7 +1219,7 @@ details.tool .tools-body {
 .fd-node.st-waiting { border-color: var(--st-waiting); }
 .fd-node.st-succeeded { border-left-color: var(--st-succeeded); }
 .fd-node.st-failed { border-color: var(--st-failed); }
-.fd-node.st-skipped { opacity: .5; }
+.fd-node.st-skipped, .fd-node.st-unrun { opacity: .5; }
 .fd-node.st-cancelled { opacity: .65; }
 @keyframes fdPulse { 0%, 100% { opacity: .35 } 50% { opacity: 1 } }
 
@@ -1431,6 +1431,15 @@ details.tool .tools-body {
 .kv-row span.kv-key { padding: 7px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kv-row textarea.kv-value { min-height: 34px; padding-top: 6px; padding-bottom: 6px; }
 .kv-row button.kv-del { justify-content: center; margin-top: 3px; padding: 0; }
+
+/* ---------- Run window: [[KEY]] values, grouped by agent and step ---------- */
+.run-step { border: 1px solid var(--border-soft); border-radius: 6px; padding: 8px 10px 2px; margin-bottom: 8px; }
+.run-step-head { font-size: 12.5px; margin-bottom: 7px; }
+.run-key { display: grid; grid-template-columns: minmax(90px, 30%) minmax(0, 1fr) 82px; gap: 8px; align-items: start; margin-bottom: 6px; }
+.run-key-name { font-size: 12px; padding-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-key textarea { min-height: 34px; padding-top: 6px; padding-bottom: 6px; }
+.run-key-state { font-size: 11px; color: var(--text-faint); padding-top: 9px; white-space: nowrap; }
+.run-key-state.missing { color: var(--amber); }
 
 /* ---------- multi-select in the session list ---------- */
 .pick-bar { display: flex; align-items: center; gap: 6px; padding: 0 10px 8px; border-bottom: 1px solid var(--border-soft); }

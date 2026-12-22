@@ -3,10 +3,10 @@
 They are composed independently (a dict on `agents.capabilities`, no exclusive
 "kind"), so an agent may bind `[[KEY]]` variables *and* accept attachments:
 
-1. `input_vars: true` — `[[KEY]]` placeholders in the prompt are bound from the
-   session map (`PATCH /api/sessions/{id}/vars`) when the turn is queued; a
-   missing key refuses the turn instead of sending the literal `[[KEY]]` to the
-   engine.
+1. `input_vars: true` — `[[KEY]]` placeholders in the prompt and in the agent's own
+   System prompt / Extra context are bound from the session map
+   (`PATCH /api/sessions/{id}/vars`) when the turn is queued; a missing key refuses
+   the turn instead of sending the literal `[[KEY]]` to the engine.
 2. `ingest: {folder}` — files uploaded with the turn are copied into the working
    directory (a subfolder, created when missing) right before the turn runs, and
    the prompt gets a line saying where they landed.
@@ -41,8 +41,10 @@ from ..db import session_scope
 
 # [[KEY]] — deliberately not `{{ … }}`: that spelling already belongs to the
 # flow engine's input rendering, and `{prompt}` to the custom engine's shell
-# substitution. Three syntaxes, three layers, no collisions.
-VAR_PATTERN = re.compile(r"\[\[([A-Za-z0-9_]+)\]\]")
+# substitution. Three syntaxes, three layers, no collisions. Letters of any
+# alphabet count ([[język]]).
+VAR_PATTERN = re.compile(r"\[\[(\w+)\]\]")
+REVIEW_KEYS = ("DIFF", "BASE", "HEAD")     # bound by the review capability itself
 
 MAX_DIFF_CHARS = 120_000
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -327,15 +329,32 @@ def append_capability_sections(prompt: str, *, referenced: list[str],
     return prompt
 
 
+def role_prompts(agent) -> dict[str, str]:
+    """The agent's own prompts, which go to the engine besides the task."""
+    return {name: (getattr(agent, name, "") or "") for name in ("system_prompt", "skill_prompt")}
+
+
+def _rendered(value: str, render_fn) -> str:
+    """One [[KEY]] value as the {{ }} render of the flow would leave it."""
+    if render_fn is None or ("{{" not in value and "{%" not in value):
+        return value
+    try:
+        return render_fn(value)
+    except ValueError:          # broken template: the render of the prompt reports it
+        return value
+
+
 class PreparedPrompt(NamedTuple):
     prompt: str
     schema: dict | None
+    role: dict | None = None    # the agent's prompts with [[KEY]] bound; None = as defined
 
 
 async def prepare_prompt(db, session, agent, raw_prompt: str, *,
                          overrides: dict | None = None,
                          node_schema: Any = None,
-                         render_fn=None) -> PreparedPrompt:
+                         render_fn=None,
+                         empty_is_missing: bool = False) -> PreparedPrompt:
     """Everything that happens to a prompt at queue time, in one order:
 
     1. the review diff (node base > agent base), 2. `[[KEY]]` binding (node
@@ -343,6 +362,9 @@ async def prepare_prompt(db, session, agent, raw_prompt: str, *,
     `{{ }}` render — a flow node's templates, so a var value may itself
     contain `{{ inputs.x }}` and bind per run —, 4. the diff section,
     review instructions and output block, appended last.
+
+    With `input_vars` the agent's own prompts are bound too (returned as `role`).
+    A flow step passes `empty_is_missing`: a value that renders to nothing is no value.
 
     Raises CapabilityError (review) or UnboundVarsError (variables); a
     render_fn may raise whatever it raises (TemplateRenderError).
@@ -355,15 +377,26 @@ async def prepare_prompt(db, session, agent, raw_prompt: str, *,
         base_dir = await review_base_dir(db, session, agent)
         auto = await compute_review(base_dir, review_cfg["base"])
     values = capability_values(session, agent, overrides)
-    prompt, referenced = bind_prompt(raw_prompt, {**values, **auto},
-                                     require=bool(caps.get("input_vars")))
+    require = bool(caps.get("input_vars"))
+    own = role_prompts(agent) if require else {}
+    role = None
+    if require:
+        filled = {key: _rendered(value, render_fn) for key, value in values.items()} | auto
+        if empty_is_missing:
+            filled = {key: value for key, value in filled.items()
+                      if value.strip() or key in auto}
+        # One refusal for the task and for the agent's own prompts.
+        bind_prompt("\n".join([raw_prompt, *own.values()]), filled, require=True)
+        role = {name: render_prompt(text, filled) for name, text in own.items()}
+    prompt, referenced = bind_prompt(raw_prompt, {**values, **auto}, require=False)
+    referenced = list(dict.fromkeys(referenced + extract_keys("\n".join(own.values()))))
     schema = output_schema_for(node_schema, caps)
     if render_fn is not None:
         prompt = render_fn(prompt)
     prompt = append_capability_sections(prompt, referenced=referenced,
                                         auto=auto, review_cfg=review_cfg,
                                         schema=schema)
-    return PreparedPrompt(prompt, schema)
+    return PreparedPrompt(prompt, schema, role)
 
 
 # --------------------------------------------------------------------------- #

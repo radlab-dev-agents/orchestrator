@@ -20,9 +20,9 @@ from ...flows.templates import build_context, referenced_nodes, render
 from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
-from ...services import agent_files, run_files, worktrees
+from ...services import agent_files, run_check, run_files, worktrees
 from .common import _log, _rows, _slugify, copy_name
-from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn
+from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn, RunFormIn
 
 router = APIRouter()
 
@@ -399,6 +399,18 @@ async def validate_flow(flow_id: str):
         return {"ok": not problems, "problems": problems}
 
 
+@router.post("/flows/{flow_id}/run-form")
+async def flow_run_form(flow_id: str, body: RunFormIn | None = None):
+    """What the Run window asks for: [[KEY]] values by step, and the flow's files."""
+    body = body or RunFormIn()
+    async with session_scope() as db:
+        flow = await db.get(Flow, flow_id)
+        if not flow:
+            raise HTTPException(404, "flow does not exist")
+        return await run_check.form(db, [(flow, {})], body.inputs,
+                                    run_check.clean_vars(body.vars))
+
+
 @router.post("/flows/{flow_id}/runs")
 async def run_flow(flow_id: str, body: FlowRunIn):
     async with session_scope() as db:
@@ -412,10 +424,14 @@ async def run_flow(flow_id: str, body: FlowRunIn):
                 db, body.files.model_dump() if body.files else None, flow.graph)
         except run_files.RunFilesError as exc:
             raise HTTPException(400, str(exc)) from None
+        typed = run_check.clean_vars(body.vars)
+        if problem := await run_check.refusal(db, flow, body.inputs, typed):
+            raise HTTPException(400, problem)
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs,
                            context={"isolate": body.isolate}
-                           | ({"files": files} if files else {}),
+                           | ({"files": files} if files else {})
+                           | ({"vars": typed} if typed else {}),
                            started_at=utcnow())
         db.add(flow_run)
         _log(db, "flow_run.started", "flow_run", flow_run.id, {"flow": flow.name})

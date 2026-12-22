@@ -371,7 +371,8 @@ async def create_turn(session_id: str, body: TurnIn):
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
         turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=prompt,
                     status="queued", working_dir=session.working_dir,
-                    output_schema=schema if isinstance(schema, dict) else None)
+                    output_schema=schema if isinstance(schema, dict) else None,
+                    role_prompts=prepared.role)
         db.add(turn)
         await db.flush()
         artifacts = []
