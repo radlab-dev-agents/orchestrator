@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { esc, icon, money, toast } from '../ui.js';
 import { getProjects } from '../context.js';
 
-// The "Analityka" view — cost, token and reliability roll-ups.
+// The Analytics view — cost, token and reliability roll-ups.
 // Read-only: it only GETs /api/stats/overview and draws. No chart library —
 // the trend chart is hand-built SVG so the app stays dependency-free.
 
@@ -164,7 +164,7 @@ export async function statsView(args, ctx) {
       </select>
     </label>
     <button class="btn ghost sm" id="stat-refresh" title="Reload">${icon('rerun', 13)} Reload</button>`;
-  ctx.setChrome('Analityka', actions);
+  ctx.setChrome('Analytics', actions);
 
   // The toolbar lives in the top bar — wire it once, then only re-fetch on change.
   const rangeSel = document.getElementById('stat-range');
