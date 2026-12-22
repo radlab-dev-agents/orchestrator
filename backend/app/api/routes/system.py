@@ -1,6 +1,7 @@
 """System endpoints: directory browser, environment info, audit log."""
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -10,7 +11,9 @@ from ...config import app_version, settings
 from ...db import session_scope
 from ...engines.registry import discover, engine_names, presets
 from ...models import AuditLog
-from .common import _rows
+from ...services.limits import get_limits, set_limits
+from .common import _log, _rows
+from .schemas import LimitsIn
 
 router = APIRouter()
 
@@ -74,15 +77,29 @@ def _is_writable(path: Path) -> bool:
     return os.access(path, os.W_OK)
 
 
+@router.patch("/system/limits")
+async def save_limits(body: LimitsIn):
+    """How many agents and flow runs may work at once. Applies from the next free
+    place on: nothing already running is stopped."""
+    values = body.model_dump(exclude_none=True)
+    async with session_scope() as db:
+        limits = await set_limits(db, **values)
+        _log(db, "limits.changed", "settings", "concurrency", values)
+    return asdict(limits)
+
+
 @router.get("/system")
 async def system_info():
+    async with session_scope() as db:
+        limits = await get_limits(db)
     return {
         "app": "Agent Orchestrator",
         "version": app_version(),
         "database": settings.database_url.split("@")[-1],
         "is_sqlite": settings.is_sqlite,
         "data_dir": str(settings.data_dir),
-        "max_concurrent_turns": settings.max_concurrent_turns,
+        "max_concurrent_turns": limits.max_agents,
+        "limits": asdict(limits),
         "allow_yolo": settings.allow_yolo,
         "engines": engine_names(),
         "presets": presets(),

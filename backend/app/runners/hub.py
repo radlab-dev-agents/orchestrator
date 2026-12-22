@@ -71,9 +71,12 @@ class RunnerConn:
 
 
 class RunnerHub:
+    SLOT_POLL_S = 0.5        # how often a job waiting for a busy machine looks again
+
     def __init__(self) -> None:
         self._conns: dict[str, RunnerConn] = {}
         self._lock = asyncio.Lock()
+        self._waiting: dict[str, bool] = {}   # job waiting for a free slot -> stopped?
 
     # ---------------------------------------------------------------- registration
     async def attach(self, conn: RunnerConn) -> None:
@@ -120,6 +123,13 @@ class RunnerHub:
             for rid, conn in self._conns.items()
         }
 
+    def abort_waiting(self, job_id: str) -> bool:
+        """Drop jobs still waiting for their machine (a "Stop"); `job_id` may be a prefix."""
+        found = [key for key in self._waiting if key.startswith(job_id)]
+        for key in found:
+            self._waiting[key] = True
+        return bool(found)
+
     async def cancel(self, runner_id: str, turn_id: str) -> bool:
         """Tell a worker to stop a job it is running **now**.
 
@@ -128,6 +138,8 @@ class RunnerHub:
         in our database while the agent on the other machine worked to the end —
         and its result went nowhere.
         """
+        if self.abort_waiting(turn_id):
+            return True
         conn = self._conns.get(runner_id)
         if conn is None:
             return False
@@ -142,14 +154,29 @@ class RunnerHub:
     async def dispatch(self, runner_id: str, payload: dict,
                        on_event: Callable[[dict], Awaitable[None]],
                        timeout: float) -> dict:
-        """Sends the job and waits for `result`, forwarding events to `on_event`."""
+        """Sends the job and waits for `result`, forwarding events to `on_event`.
+
+        A machine with no free slot is waited for, not refused: the job goes out
+        as soon as one frees up (`cancel` ends the wait). `timeout` counts from
+        the moment the job is sent.
+        """
         conn = self._conns.get(runner_id)
         if conn is None:
             raise RuntimeError("the machine is offline — start run-worker.sh on it")
         turn_id = payload["turn_id"]
         if conn.busy >= conn.max_concurrency:
-            raise RuntimeError(
-                f"machine {conn.name} is busy ({conn.busy}/{conn.max_concurrency})")
+            self._waiting[turn_id] = False
+            try:
+                while conn.busy >= conn.max_concurrency:
+                    await asyncio.sleep(self.SLOT_POLL_S)
+                    if self._waiting[turn_id]:
+                        raise RuntimeError("stopped while waiting for the machine")
+                    conn = self._conns.get(runner_id)
+                    if conn is None:
+                        raise RuntimeError("the machine disconnected while the job "
+                                           "waited for a free slot")
+            finally:
+                self._waiting.pop(turn_id, None)
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         conn.inflight[turn_id] = future
         conn.handlers[turn_id] = on_event

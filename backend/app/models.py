@@ -528,3 +528,12 @@ class ApprovalRule(Base):
     tool_name: Mapped[str] = mapped_column(sa.String(120))
     decision: Mapped[str] = mapped_column(sa.String(16), default="allow")  # allow|deny
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+
+
+class AppSetting(Base):
+    """Settings changed from the UI (Settings page) — one JSON object per key."""
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(sa.String(60), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONType, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)

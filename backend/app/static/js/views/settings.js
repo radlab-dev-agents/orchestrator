@@ -2,6 +2,50 @@ import { api, setToken, token } from '../api.js';
 import { esc, icon, toast, fmtTime } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 
+// [API field, lowest value, label, hint] — see services/limits.py
+const LIMITS = [
+  ['max_agents', 1, 'Agents working at once (total)',
+   'Chats and flows together. A remote machine also has its own limit '
+   + '(run-worker.sh --max-concurrency).'],
+  ['max_agents_per_flow', 0, 'Agents per flow run',
+   'Parallel steps of one flow, sub-flows included. 0 = only the total limit.'],
+  ['max_flows', 0, 'Flow runs at once',
+   'Further runs stay pending and start in turn. Sub-flows do not count. 0 = no limit.'],
+];
+
+function limitsCard(limits) {
+  return `<div class="card" id="limits-card">
+    <b>Parallel work</b>
+    <p class="tiny faint" style="margin:4px 0 12px">Work over a limit waits in the queue —
+      it does not fail. A change applies at once; nothing already running is stopped.</p>
+    ${LIMITS.map(([key, lowest, label, hint]) => `
+      <label class="field"><span class="lbl">${label}</span>
+        <input type="number" data-limit="${key}" min="${lowest}" max="100" step="1"
+          value="${limits[key]}">
+        <span class="hint">${hint}</span></label>`).join('')}
+    <button class="btn primary" id="save-limits">Save limits</button>
+  </div>`;
+}
+
+async function saveLimits(card) {
+  const values = {};
+  for (const [key, lowest, label] of LIMITS) {
+    const number = Number(card.querySelector(`[data-limit="${key}"]`).value || NaN);
+    if (!Number.isInteger(number) || number < lowest || number > 100) {
+      toast(`${label}: a whole number from ${lowest} to 100`, 'err');
+      return;
+    }
+    values[key] = number;
+  }
+  try {
+    await api.patch('/api/system/limits', values);
+    toast('Limits saved', 'ok');
+    window.dispatchEvent(new Event('orch:system-changed'));
+  } catch (err) {
+    toast(err.message || 'Could not save the limits', 'err');
+  }
+}
+
 const APPEARANCE = [
   ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
   ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
@@ -70,6 +114,8 @@ export async function settingsView(_args, ctx) {
       </div>
 
       <div class="settings-col">
+        ${limitsCard(info.limits)}
+
         <div class="card">
           <b>Appearance</b>
           <p class="tiny faint" style="margin:4px 0 10px">
@@ -91,7 +137,6 @@ export async function settingsView(_args, ctx) {
             <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
             <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
             <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
-            <dt>Concurrent turn limit</dt><dd>${info.max_concurrent_turns}</dd>
             <dt>"No questions" preset</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
             <dt>Version</dt><dd>${esc(info.version)}</dd>
           </dl>
@@ -133,6 +178,8 @@ export async function settingsView(_args, ctx) {
     </div>`;
 
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
+  document.getElementById('save-limits').onclick = () =>
+    saveLimits(document.getElementById('limits-card'));
   ctx.view.querySelectorAll('[data-theme-mode]').forEach((opt) => {
     const pick = () => {
       setThemeMode(opt.dataset.themeMode);

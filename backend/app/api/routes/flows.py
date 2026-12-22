@@ -445,9 +445,19 @@ async def get_flow_run(flow_run_id: str):
         # The order the run executes its nodes in — the run view sorts the steps by it
         # instead of by `created_at` (which says when a row was made, not when it runs).
         order = execution_order(graph)
-        return {"flow_run": _rows(flow_run), "node_runs": [_rows(n) for n in nodes],
+        node_rows = []
+        for node in nodes:
+            row = _rows(node)
+            if node.status == "running" and node.turn_id:
+                turn = await db.get(Turn, node.turn_id)
+                if turn is not None and turn.status == "queued":   # a limit holds it back
+                    row["queued"] = True
+                    row["waiting_for"] = await runner.waiting_reason(db, turn)
+            node_rows.append(row)
+        return {"flow_run": _rows(flow_run), "node_runs": node_rows,
                 "flow": _rows(flow) if flow else None,
-                "execution_order": order, "steps": node_steps(graph)}
+                "execution_order": order, "steps": node_steps(graph),
+                "waiting_for": await supervisor.waiting_reason(db, flow_run)}
 
 
 @router.post("/flow-runs/{flow_run_id}/rerun")

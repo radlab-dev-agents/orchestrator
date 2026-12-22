@@ -171,6 +171,8 @@ async def get_session(session_id: str):
         for turn in turns:
             item = _rows(turn)
             item["artifacts"] = artifacts.get(turn.id, [])
+            if turn.status == "queued":
+                item["waiting_for"] = await runner.waiting_reason(db, turn)
             rows.append(item)
         return {
             "session": _rows(session),

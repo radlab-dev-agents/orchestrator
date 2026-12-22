@@ -418,6 +418,7 @@ export async function chatView(args, ctx) {
     attachments: [],   // staged uploads (ingest), sent with the next turn
     uploading: 0,      // files still on their way
     sending: false,
+    queueTimer: null,  // see watchQueue()
   };
 
   async function load({ keepScroll = false } = {}) {
@@ -508,6 +509,7 @@ export async function chatView(args, ctx) {
 
     bind();
     state.turns.filter((t) => ACTIVE.includes(t.status)).forEach((t) => openSocket(t));
+    watchQueue();
   }
 
   function isNearBottom() {
@@ -681,7 +683,7 @@ export async function chatView(args, ctx) {
         <div class="bubble"><div class="body-text">${md(turn.prompt)}</div>
           ${attachChipsForTurn(turn)}
           ${turn.status === 'queued' ? `<div class="msg-foot row">
-            <span class="tiny faint">waiting in the queue</span>
+            <span class="tiny faint">waiting in the queue${turn.waiting_for ? ` — ${esc(turn.waiting_for)}` : ''}</span>
             <div class="right row"><button class="btn small ghost"
               data-act="edit-prompt" data-turn="${turn.id}">edit</button></div>
           </div>` : ''}
@@ -694,7 +696,8 @@ export async function chatView(args, ctx) {
           ${structuredArtifactsHtml(turn)}
           <div class="turn-flow">
             ${flowHtml}
-            ${isActive && !anyText ? (waitingHtml || '<div class="thinking">agent is working…</div>') : ''}
+            ${isActive && !anyText ? (waitingHtml || `<div class="thinking">${
+              turn.status === 'queued' ? 'waiting to start…' : 'agent is working…'}</div>`) : ''}
           </div>
           ${changes.length ? `<div class="tiny faint" style="margin-top:8px">file changes: ${changes.length}</div>` : ''}
           <div class="msg-foot row wrap">
@@ -719,6 +722,30 @@ export async function chatView(args, ctx) {
           ${turn.error ? `<div class="notice err" style="margin-top:8px">${esc(turn.error)}</div>` : ''}
         </div>
       </div>`;
+  }
+
+  // Why a turn waits (a limit, a busy chat or machine) only the server knows, and
+  // it may change: ask again for as long as something here is queued.
+  function watchQueue(delay = 1200) {
+    clearTimeout(state.queueTimer);
+    if (!state.turns.some((t) => t.status === 'queued')) return;
+    state.queueTimer = setTimeout(async () => {
+      if (ctx.stale) return;
+      try {
+        const data = await api.get(`/api/sessions/${sessionId}`);
+        if (ctx.stale) return;
+        (data.turns || []).forEach((fresh) => {
+          const turn = state.turns.find((t) => t.id === fresh.id);
+          if (turn?.status !== 'queued' || fresh.status !== 'queued') return;
+          if ((turn.waiting_for || '') === (fresh.waiting_for || '')) return;
+          turn.waiting_for = fresh.waiting_for;
+          scheduleRender(turn);
+        });
+      } catch (err) {
+        console.warn('[chat] could not look at the queue', err);
+      }
+      watchQueue(4000);
+    }, delay);
   }
 
   // Events may arrive twice (HTTP + WebSocket replay) — we merge them by `seq`,
@@ -1056,6 +1083,7 @@ export async function chatView(args, ctx) {
       transcript.scrollTop = transcript.scrollHeight;
       bind();
       openSocket(turn);
+      watchQueue();
     } catch (err) {
       console.error('[chat] sending failed', err);
       toast(err.message, 'err');

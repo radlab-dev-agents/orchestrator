@@ -41,7 +41,18 @@ from .engines.base import (
 from .engines.codex import RolloutTail, tail_rollout_reasoning
 from .engines.registry import engine_version, get_engine
 from .lines import iter_lines
-from .models import Agent, AuditLog, ChatSession, Job, NodeRun, Project, RunEvent, Turn, utcnow
+from .models import (
+    Agent,
+    AuditLog,
+    ChatSession,
+    FlowRun,
+    Job,
+    NodeRun,
+    Project,
+    RunEvent,
+    Turn,
+    utcnow,
+)
 from .realtime import bus
 from .sanitize import clean, clean_text
 from .services import worktrees
@@ -49,6 +60,7 @@ from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
 from .services.capabilities import deliver_attachments
 from .services.envs import resolve_agent_env
+from .services.limits import Limits, get_limits
 
 log = logging.getLogger("orchestrator.runner")
 
@@ -187,9 +199,12 @@ def _max_turns(value) -> int:
 class Runner:
     def __init__(self) -> None:
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}"
-        self._sem: asyncio.Semaphore | None = None
         self._active_sessions: dict[str, str] = {}       # session_id -> turn_id
-        self._active_agents: dict[str, int] = defaultdict(int)
+        self._active_agents: dict[str, int] = defaultdict(int)   # chat turns per agent
+        # claimed turns of flow nodes: turn_id -> (root flow run, the node's flow run)
+        self._flow_turns: dict[str, tuple[str, str]] = {}
+        self._machine_turns: dict[str, str] = {}         # turn_id -> runner_id, sent or not yet
+        self._roots: dict[str, tuple[str, str]] = {}     # node_run_id -> (root, own flow run)
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._remotes: dict[str, str] = {}               # turn_id -> runner_id (remote machine)
         self._cancel: set[str] = set()
@@ -199,14 +214,14 @@ class Runner:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
-        self._sem = asyncio.Semaphore(max(1, settings.max_concurrent_turns))
         await self._recover()
         self._loops = [
             asyncio.create_task(self._dispatch_loop(), name="dispatch-loop"),
             asyncio.create_task(self._heartbeat_loop(), name="heartbeat-loop"),
         ]
-        log.info("runner started (worker=%s, limit=%s)",
-                 self.worker_id, settings.max_concurrent_turns)
+        async with session_scope() as s:
+            limits = await get_limits(s)
+        log.info("runner started (worker=%s, limit=%s)", self.worker_id, limits.max_agents)
 
     async def stop(self) -> None:
         self._stopping = True
@@ -345,39 +360,43 @@ class Runner:
                 log.exception("heartbeat")
 
     async def _dispatch_loop(self) -> None:
-        assert self._sem is not None
         while not self._stopping:
-            try:
-                await self._sem.acquire()
-            except asyncio.CancelledError:
-                raise
             try:
                 claimed = await self._claim_next()
             except Exception:
                 log.exception("claim")
                 claimed = None
             if claimed is None:
-                self._sem.release()
                 await asyncio.sleep(0.35)
                 continue
             job_id, turn_id, session_id, agent_id = claimed
-            self._active_sessions[session_id] = turn_id
-            self._active_agents[agent_id] += 1
             task = asyncio.create_task(
                 self._run_job(job_id, turn_id, session_id, agent_id))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
     async def _claim_next(self) -> tuple[str, str, str, str] | None:
+        """Takes the first queued job the concurrency limits let run now.
+
+        A blocked job stays `queued` and is looked at again on the next pass, so it
+        never holds up the ones behind it.
+        """
         now = datetime.now(UTC)
+        claim = None
         async with session_scope() as s:
-            candidates = (await s.execute(
-                sa.select(Job).where(Job.state == "queued")
-                .order_by(Job.priority.asc(), Job.created_at.asc()).limit(25))).scalars().all()
-            for job in candidates:
+            limits = await get_limits(s)
+            if len(self._active_sessions) >= limits.max_agents:
+                return None
+            rows = (await s.execute(
+                sa.select(Job, Turn, ChatSession, Agent)
+                .outerjoin(Turn, Turn.id == Job.ref_id)
+                .outerjoin(ChatSession, ChatSession.id == Turn.session_id)
+                .outerjoin(Agent, Agent.id == ChatSession.agent_id)
+                .where(Job.state == "queued")
+                .order_by(Job.priority.asc(), Job.created_at.asc()))).all()
+            for job, turn, session, agent in rows:
                 if job.run_after and _naive(job.run_after) > now:
                     continue
-                turn = await s.get(Turn, job.ref_id)
                 if turn is None:
                     job.state = "failed"
                     job.error = "the turn does not exist"
@@ -385,20 +404,12 @@ class Runner:
                 if turn.status in TERMINAL:
                     job.state = "done"
                     continue
-                session = await s.get(ChatSession, turn.session_id)
                 if session is None:
                     job.state = "failed"
                     job.error = "the session does not exist"
                     continue
-                # session busy -> defer, never block the queue
-                if session.id in self._active_sessions:
-                    job.run_after = now + timedelta(seconds=2)
-                    continue
-                agent_id = session.agent_id
-                agent = await s.get(Agent, agent_id)
-                limit = max(1, (agent.concurrency_limit if agent else 1))
-                if self._active_agents[agent_id] >= limit:
-                    job.run_after = now + timedelta(seconds=2)
+                flow = await self._flow_of(s, turn)
+                if self._blocker(limits, session.id, agent, flow):
                     continue
                 # atomic job claim (works on SQLite and PostgreSQL)
                 result = await s.execute(
@@ -409,14 +420,92 @@ class Runner:
                             version=Job.version + 1))
                 if result.rowcount != 1:
                     continue
-                await s.flush()
-                return job.id, turn.id, session.id, agent_id
-        return None
+                claim = (job.id, turn.id, session.id, session.agent_id, flow,
+                         agent.runner_id if agent else None)
+                break
+        if claim is None:
+            return None
+        job_id, turn_id, session_id, agent_id, flow, runner_id = claim
+        self._active_sessions[session_id] = turn_id
+        if flow:
+            self._flow_turns[turn_id] = flow
+        else:
+            self._active_agents[agent_id] += 1
+        if runner_id:
+            self._machine_turns[turn_id] = runner_id
+        return job_id, turn_id, session_id, agent_id
+
+    async def _flow_of(self, db, turn: Turn) -> tuple[str, str] | None:
+        """(root flow run, the node's flow run) of a flow node's turn; None for a chat."""
+        if not turn.node_run_id:
+            return None
+        known = self._roots.get(turn.node_run_id)
+        if known:
+            return known
+        node = await db.get(NodeRun, turn.node_run_id)
+        run = await db.get(FlowRun, node.flow_run_id) if node else None
+        if run is None:
+            return None
+        own, seen = run.id, {run.id}
+        while run.parent_run_id and run.parent_run_id not in seen:
+            parent = await db.get(FlowRun, run.parent_run_id)
+            if parent is None:
+                break
+            run = parent
+            seen.add(run.id)
+        if len(self._roots) > 5000:
+            self._roots.clear()
+        self._roots[turn.node_run_id] = (run.id, own)
+        return run.id, own
+
+    def _blocker(self, limits: Limits, session_id: str, agent: Agent | None,
+                 flow: tuple[str, str] | None) -> str:
+        """Why a queued turn cannot start right now ("" = it can).
+
+        The agent's own limit is for its chats only: in a flow run the flow limits
+        decide, so nodes that share an agent run side by side like any others.
+        """
+        if len(self._active_sessions) >= limits.max_agents:
+            slots = ("the only agent slot is" if limits.max_agents == 1
+                     else f"all {limits.max_agents} agent slots are")
+            return f"{slots} in use (total limit)"
+        if session_id in self._active_sessions:
+            return "the previous turn of this chat is still running"
+        if flow:
+            busy = sum(root == flow[0] for root, _ in self._flow_turns.values())
+            if limits.max_agents_per_flow and busy >= limits.max_agents_per_flow:
+                who = "1 agent of this flow run is" if busy == 1 else \
+                    f"{busy} agents of this flow run are"
+                return (f"{who} already working "
+                        f"(limit per flow: {limits.max_agents_per_flow})")
+        elif agent and self._active_agents.get(agent.id, 0) >= max(1, agent.concurrency_limit):
+            return "this agent is working in another chat"
+        if agent and agent.runner_id:
+            from .runners.hub import hub
+            conn = hub.get(agent.runner_id)        # offline: claim it, the turn says why
+            if conn is not None:
+                used = len(set(conn.inflight) | {
+                    turn for turn, machine in self._machine_turns.items()
+                    if machine == agent.runner_id})
+                if used >= conn.max_concurrency:
+                    return (f"machine {conn.name} is busy ({used}/{conn.max_concurrency}, "
+                            "its worker's --max-concurrency)")
+        return ""
+
+    async def waiting_reason(self, db, turn: Turn) -> str:
+        """Why a queued turn has not started yet ("" = it is about to)."""
+        if turn.status != "queued" or turn.id in self._active_sessions.values():
+            return ""
+        session = await db.get(ChatSession, turn.session_id)
+        if session is None:
+            return ""
+        agent = await db.get(Agent, session.agent_id)
+        return self._blocker(await get_limits(db), session.id, agent,
+                             await self._flow_of(db, turn))
 
     # ------------------------------------------------------------------ execution
     async def _run_job(self, job_id: str, turn_id: str,
                        session_id: str, agent_id: str) -> None:
-        assert self._sem is not None
         status, error = "failed", ""
         try:
             status, error = await self._execute_turn(turn_id)
@@ -448,11 +537,12 @@ class Runner:
                 await self._stop_work(turn_id)
         finally:
             self._active_sessions.pop(session_id, None)
-            self._active_agents[agent_id] = max(0, self._active_agents[agent_id] - 1)
+            if self._flow_turns.pop(turn_id, None) is None:
+                self._active_agents[agent_id] = max(0, self._active_agents[agent_id] - 1)
+            self._machine_turns.pop(turn_id, None)
             self._cancel.discard(turn_id)
             self._procs.pop(turn_id, None)
             self._remotes.pop(turn_id, None)
-            self._sem.release()
             with contextlib.suppress(Exception):
                 async with session_scope() as s:
                     job = await s.get(Job, job_id)
@@ -503,6 +593,12 @@ class Runner:
             user_prompt = turn.prompt
             seq = turn.seq
             turn_schema = turn.output_schema
+
+        flow = self._flow_turns.get(turn_id)
+        if flow:                       # the run view shows the node as queued until now
+            with contextlib.suppress(Exception):
+                await bus.publish(f"flow:{flow[1]}",
+                                  {"kind": "node.turn_started", "turn_id": turn_id})
 
         # A flow node may pin its own effort on the turn ("" = the CLI default, a
         # level pins it) — it wins over the agent's; NULL follows the agent.

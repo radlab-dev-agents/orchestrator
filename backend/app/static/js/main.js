@@ -158,12 +158,12 @@ async function bootFooter() {
     const ready = (engines.engines || []).filter((e) => e.installed).map((e) => e.name);
     const dbLabel = info.is_sqlite ? 'sqlite' : 'postgres';
     const foot = document.getElementById('sysfoot');
-    const summary = `${ready.join(', ') || 'no engines'} · ${info.max_concurrent_turns} slots · ${dbLabel} · ${info.version || 'dev'}`;
+    const summary = `${ready.join(', ') || 'no engines'} · ${info.limits.max_agents} slots · ${dbLabel} · ${info.version || 'dev'}`;
     foot.title = summary;
     foot.innerHTML =
       `<div class="sys-status"><span class="live-dot ${ready.length ? 'ok' : ''}"></span>` +
       `<span class="sys-label">${esc(ready.join(', ') || 'no engines')}</span>` +
-      `<span class="sys-slots mono">${info.max_concurrent_turns} slots</span></div>` +
+      `<span class="sys-slots mono">${info.limits.max_agents} slots</span></div>` +
       `<div class="sys-db mono" title="${esc(info.database)}">${dbLabel} · ${esc(info.version || 'dev')}</div>`;
     if (info.auth_required && !localStorage.getItem('orch_token')) {
       toast('The app requires an API token — set it in Settings.', 'err');
@@ -229,5 +229,6 @@ route();
 refreshProjects();          // fills the project switcher as soon as the API answers
 bootFooter();
 setInterval(bootFooter, 60000);
+window.addEventListener('orch:system-changed', bootFooter);
 // The Projects view creates/deletes projects — keep the switcher's list fresh.
 window.addEventListener('orch:projects', () => refreshProjects());

@@ -218,7 +218,9 @@ async function detail(runId, ctx) {
   async function load() {
     const data = await api.get(`/api/flow-runs/${runId}`);
     if (ctx.stale) return;            // the view changed in the meantime — leave the DOM alone
-    const { flow_run: run, node_runs: nodes, flow } = data;
+    const { flow_run: run, flow } = data;
+    // A node whose turn still waits for a free slot is "queued", not "running".
+    const nodes = data.node_runs.map((n) => (n.queued ? { ...n, status: 'queued' } : n));
     const graph = flow?.graph || {};
     const stepOf = data.steps || {};          // node key -> step number, from the server
     const orderIndex = Object.fromEntries((data.execution_order || [])
@@ -249,7 +251,8 @@ async function detail(runId, ctx) {
         <div class="row wrap">
           ${statusBadge(run.status)}${approvalChip(pending.length)}
           <span class="chip">start ${fmtTime(run.started_at)}</span>
-          <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
+          <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
+            : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
           ${ctxInfo.trigger ? `<span class="chip" title="This run was not started by hand">${
             ctxInfo.trigger.kind === 'flow_run'
@@ -272,6 +275,7 @@ async function detail(runId, ctx) {
           </div>
         </div>
         ${run.error ? `<div class="notice err" style="margin-top:10px">${esc(run.error)}</div>` : ''}
+        ${data.waiting_for ? `<div class="notice warn" style="margin-top:10px">${esc(data.waiting_for)}</div>` : ''}
         ${Object.keys(run.inputs || {}).length ? `<details class="tool" style="margin-top:10px">
             <summary>flow inputs</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
         ${ctxInfo.worktree_error ? `<div class="notice warn" style="margin-top:10px">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
@@ -287,7 +291,8 @@ async function detail(runId, ctx) {
               waiting: icon('approval', 12), failed: icon('x', 12),
               pending: icon('clock', 12), skipped: icon('skip', 12),
             })
-              .filter(([key]) => nodes.some((node) => node.status === key))
+              .filter(([key]) => nodes.some((node) => node.status === key
+                || (key === 'pending' && node.status === 'queued')))
               .map(([key, ico]) => `<span class="tiny faint row" style="gap:4px">${ico} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
               .join('')}
           </div>
@@ -329,9 +334,11 @@ async function detail(runId, ctx) {
               </div>
               <div class="meta">
                 ${agent ? `${esc(agent.name)} · ${esc(agent.engine)}` : esc(node.kind)}
-                ${node.started_at ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
+                ${node.started_at && node.status !== 'queued'
+                  ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
                 ${node.session_id ? ` · session <span class="mono">${esc(node.session_id.slice(0, 8))}</span>` : ''}
               </div>
+              ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
               ${preview ? `<div class="tl-preview" hidden>${preview}</div>` : ''}
               ${definition.message && node.kind === 'approval' ? `<div class="notice warn" style="margin-top:8px">${esc(definition.message)}</div>` : ''}
               ${structured ? `<details class="tool" style="margin-top:8px"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}

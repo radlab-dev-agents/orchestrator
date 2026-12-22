@@ -4,6 +4,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, field_validator
 
 from ...engines.base import clean_effort
+from ...services.limits import MAX_LIMIT
 
 
 # --------------------------------------------------------------------------- #
@@ -46,7 +47,7 @@ class AgentIn(BaseModel):
     max_turns: int = Field(default=40, ge=0, le=10000)   # 0 = unlimited
     max_budget_usd: float | None = None
     turn_timeout_s: int = 1800
-    concurrency_limit: int = 1
+    concurrency_limit: int = Field(default=1, ge=1, le=100)    # chats; flows have their own
     engine_opts: dict = Field(default_factory=dict)
     env_set_ids: list[str] = Field(default_factory=list)
     runner_id: str | None = None      # NULL = the local machine
@@ -178,6 +179,13 @@ class GroupTemplatePatchIn(BaseModel):
     nodes: list[dict] | None = None
     edges: list[dict] | None = None
     project_id: str | None = None
+
+
+class LimitsIn(BaseModel):
+    """Concurrency limits (Settings page); a field left out keeps its value."""
+    max_agents: int | None = Field(default=None, ge=1, le=MAX_LIMIT)
+    max_agents_per_flow: int | None = Field(default=None, ge=0, le=MAX_LIMIT)  # 0 = none
+    max_flows: int | None = Field(default=None, ge=0, le=MAX_LIMIT)            # 0 = none
 
 
 class FlowRunIn(BaseModel):

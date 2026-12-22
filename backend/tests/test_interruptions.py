@@ -198,7 +198,6 @@ def _interrupted_turn(monkeypatch, *, stopping: bool) -> list[dict]:
 
     async def scenario():
         r = Runner()
-        r._sem = asyncio.Semaphore(1)
         r._stopping = stopping
         monkeypatch.setattr(r, "_execute_turn", cancelled)
         with pytest.raises(asyncio.CancelledError):
