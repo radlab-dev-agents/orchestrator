@@ -239,7 +239,9 @@ async def hook(trigger_id: str, request: Request):
         raise HTTPException(401, "missing trigger secret (X-Trigger-Secret header)")
     async with session_scope() as db:
         row = await db.get(Trigger, trigger_id)
-    if row is None or not row.secret_hash:
+    # The kind is checked too: a trigger turned into a cron or an arrow is no longer a
+    # hook, whatever an older version or an import left in its secret columns.
+    if row is None or row.kind != "webhook" or not row.secret_hash:
         raise HTTPException(404, "trigger does not exist")
     if not row.enabled:
         raise HTTPException(409, "trigger is disabled")

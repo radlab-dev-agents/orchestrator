@@ -124,14 +124,15 @@ export function triggerNotes(before, after, nameOf) {
     const now = after[i];
     if (now === old || (kind !== 'cron' && kind !== 'webhook')) return [];
     const name = nameOf(now);
-    // A trigger keeps its secret — and its hook — whatever kind it becomes.
+    // The URL belongs to the flow's trigger: it answers only while that is a webhook.
     const called = Boolean(old.trigger.has_secret);
+    const kept = after.find((step) => step.flow_id === old.flow_id)?.trigger?.kind === 'webhook';
     const notes = [kind === 'cron'
       ? { text: `The cron schedule now starts “${name}”`, warn: false }
       : {
         text: `The webhook now starts “${name}”`
-          + (called ? ' at a different URL — update whoever calls it (the old URL still works '
-            + `and starts “${nameOf(old)}”)` : ''),
+          + (called ? ' at a different URL — update whoever calls it (the old URL '
+            + (kept ? `stays with “${nameOf(old)}”)` : 'stops working when you save)') : ''),
         warn: called,
       }];
     if (old.trigger.enabled === false && now.trigger.enabled !== false) {

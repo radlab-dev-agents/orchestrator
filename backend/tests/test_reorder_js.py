@@ -174,8 +174,17 @@ def test_a_moved_webhook_and_a_switched_off_start_are_warned_about(run):
 
     assert [note["warn"] for note in notes] == [True, True]
     assert "update whoever calls it" in notes[0]["text"]
-    assert "the old URL still works and starts “alpha”" in notes[0]["text"]
+    assert "the old URL stops working when you save" in notes[0]["text"]
     assert "switched off" in notes[1]["text"]
+
+
+def test_two_webhooks_trading_places_keep_their_urls(run):
+    steps = [step("alpha", "webhook"), step("beta", "webhook")]
+    steps[0]["trigger"]["has_secret"] = True
+
+    notes = run(steps=steps, order=[1, 0])["notes"]
+
+    assert "the old URL stays with “alpha”" in notes[0]["text"]
 
 
 def test_a_webhook_that_has_no_url_yet_moves_without_a_warning(run):
