@@ -6,7 +6,9 @@ import { nodeEffortLevel } from './effort.js';
 //
 // Why a separate file instead of a `readonly` mode in the editor: the editor drags along the
 // palette, the inspector, dragging and saving. Here we need a small, predictable picture (plus
-// a click that highlights the matching entry on the run timeline).
+// a click that highlights the matching entry on the run timeline). Looking around works as
+// in the editor: the wheel (with or without Ctrl/Cmd, or a trackpad pinch) zooms, dragging
+// pans.
 
 const NODE_W = 210;
 const NODE_H = 66;
@@ -17,6 +19,8 @@ const KINDS = {
   agent: { icon: icon('agent', 14), color: 'var(--kind-agent)', label: 'Agent' },
   approval: { icon: icon('approval', 14), color: 'var(--kind-approval)', label: 'Approval' },
   script: { icon: icon('script', 14), color: 'var(--kind-script)', label: 'Script' },
+  subflow: { icon: icon('subflow', 14), color: 'var(--kind-subflow)', label: 'Sub-flow' },
+  foreach: { icon: icon('repeat', 14), color: 'var(--kind-foreach)', label: 'Fan-out' },
   note: { icon: icon('note', 14), color: 'var(--kind-note)', label: 'Note' },
   flow: { icon: icon('flow', 14), color: 'var(--kind-flow)', label: 'Flow' },
 };
@@ -114,9 +118,12 @@ function pathBetween(a, sideA, b, sideB) {
 }
 
 // `steps`     — node key -> step number (the order the run executes them in);
-// `onRerun`   — when given, every executable node gets a "run again from here" button.
+// `onRerun`   — when given, every executable node gets a "run again from here" button;
+// `view`      — what `view()` of the previous mount returned, so a live refresh keeps the
+//               zoom, the scroll position and the picked node.
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
-                                        steps = {}, onRerun = null, over = false }) {
+                                        steps = {}, onRerun = null, over = false,
+                                        view = null }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -221,8 +228,10 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       ? (agent ? `${agent.emoji || '🤖'} ${agent.name}` : 'agent')
       : node.kind === 'script' ? (node.command || 'command')
         : node.kind === 'approval' ? (node.message || 'a human approves')
-          : node.kind === 'flow' ? (node.summary || 'scheduled flow')
-            : (node.note || 'note');
+          : node.kind === 'subflow' ? 'runs another flow'
+            : node.kind === 'foreach' ? 'runs a flow per item'
+              : node.kind === 'flow' ? (node.summary || 'scheduled flow')
+                : (node.note || 'note');
     // The effort this node runs with: what its own choice gives (the agent's level
     // when it inherits), or "" = the CLI decides — nothing to wear.
     const effort = node.kind === 'agent' ? nodeEffortLevel(node, agent) : '';
@@ -252,6 +261,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   }).join('');
 
   host.innerHTML = `
+    <div class="fd-wrap">
     <div class="fd-stage" id="fd-stage">
       <div class="fd-scaler" id="fd-scaler">
         <div class="fd-canvas" id="fd-canvas" style="width:${width}px;height:${height}px">
@@ -277,50 +287,120 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
           ${nodeHtml}
         </div>
       </div>
-      <div class="fd-zoom">
-        <button type="button" class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
-        <button type="button" class="btn small ghost" data-zoom="fit">fit</button>
-        <button type="button" class="btn small ghost" data-zoom="in" title="Zoom in">+</button>
-      </div>
+    </div>
+    <div class="fd-zoom">
+      <button type="button" class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
+      <button type="button" class="btn small ghost" data-zoom="fit" title="Show the whole graph">fit</button>
+      <button type="button" class="btn small ghost" data-zoom="in" title="Zoom in">+</button>
+    </div>
     </div>`;
 
   const stage = host.querySelector('#fd-stage');
   const scaler = host.querySelector('#fd-scaler');
   const canvas = host.querySelector('#fd-canvas');
   let zoom = 1;
+  let tallest = 0;              // the stage only grows while zooming: the pointer stays on it
+  let touched = false;          // zoomed or scrolled by hand — worth keeping on a refresh
+  const MAX_HEIGHT = 520;
 
   function applyZoom(next) {
-    zoom = Math.min(1.6, Math.max(0.3, Number(next.toFixed(2))));
+    zoom = Math.min(1.6, Math.max(0.3, Number(next.toFixed(3))));
     canvas.style.transform = `scale(${zoom})`;
     canvas.style.transformOrigin = '0 0';
     scaler.style.width = `${width * zoom}px`;
     scaler.style.height = `${height * zoom}px`;
+    // Zooming in grows the window (up to its limit) before it starts to scroll.
+    tallest = Math.max(tallest, Math.min(MAX_HEIGHT + 36, Math.round(height * zoom) + 38));
+    stage.style.height = `${tallest}px`;
+    stage.classList.toggle('can-pan',
+      stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight);
+  }
+
+  /** Zooms so that the point under (`x`, `y`) of the stage stays where it is. */
+  function zoomAt(next, x, y) {
+    const px = (stage.scrollLeft + x) / zoom;
+    const py = (stage.scrollTop + y) / zoom;
+    applyZoom(next);
+    stage.scrollLeft = px * zoom - x;
+    stage.scrollTop = py * zoom - y;
+    touched = true;
   }
 
   function fit() {
     const available = (stage.clientWidth || 800) - 12;
-    const maxHeight = 520;
-    const scale = Math.min(1, available / width, maxHeight / height);
-    applyZoom(scale);
+    const scale = Math.min(1, available / width, MAX_HEIGHT / height);
     // The stage height follows the graph — a single row of nodes does not need 380 px of
     // emptiness, and a large graph scrolls anyway.
-    stage.style.height = `${Math.min(maxHeight + 36, Math.round(height * scale) + 38)}px`;
+    tallest = 0;
+    applyZoom(scale);
+    touched = false;
   }
 
   host.querySelectorAll('[data-zoom]').forEach((btn) => {
     btn.onclick = () => {
       const kind = btn.dataset.zoom;
-      if (kind === 'in') applyZoom(zoom + 0.15);
-      else if (kind === 'out') applyZoom(zoom - 0.15);
-      else fit();
+      if (kind === 'fit') fit();
+      else {
+        zoomAt(zoom + (kind === 'in' ? 0.15 : -0.15),
+               stage.clientWidth / 2, stage.clientHeight / 2);
+      }
     };
   });
 
+  stage.addEventListener('wheel', (event) => {
+    const pinch = event.ctrlKey || event.metaKey;       // also what a trackpad pinch sends
+    // A sideways swipe keeps its native meaning: moving along a wide graph.
+    if (!pinch && Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    const delta = event.deltaY * (event.deltaMode === 1 ? 33 : 1);     // lines → pixels
+    const box = stage.getBoundingClientRect();
+    // A wheel notch is about 100 px (≈ 10 %, as in the editor); a pinch sends small steps.
+    zoomAt(zoom * Math.exp(-Math.max(-100, Math.min(100, delta)) * (pinch ? 0.002 : 0.001)),
+           event.clientX - box.left, event.clientY - box.top);
+  }, { passive: false });
+  stage.addEventListener('scroll', () => { touched = true; });
+
+  // Drag to pan (a mouse or a pen — a finger already scrolls natively). The pointer is
+  // captured only once it really moves, so a plain click still reaches the node.
+  let pan = null;
+  let panned = false;
+  stage.addEventListener('pointerdown', (event) => {
+    panned = false;
+    if (event.button !== 0 || event.pointerType === 'touch'
+        || !stage.classList.contains('can-pan') || event.target.closest('.fd-rerun')) return;
+    pan = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+  });
+  stage.addEventListener('pointermove', (event) => {
+    if (!pan || !(event.buttons & 1)) { pan = null; return; }
+    const dx = event.clientX - pan.x;
+    const dy = event.clientY - pan.y;
+    if (!panned) {
+      if (Math.hypot(dx, dy) < 4) return;
+      panned = true;
+      stage.setPointerCapture(event.pointerId);
+      stage.classList.add('panning');
+    }
+    stage.scrollLeft = pan.left - dx;
+    stage.scrollTop = pan.top - dy;
+  });
+  const endPan = () => { pan = null; stage.classList.remove('panning'); };
+  stage.addEventListener('pointerup', endPan);
+  stage.addEventListener('pointercancel', endPan);
+  stage.addEventListener('click', (event) => {
+    if (panned) event.stopPropagation();               // the end of a drag is not a pick
+    panned = false;
+  }, true);
+
   const nodeEls = [...host.querySelectorAll('.fd-node')];
+  const pick = (key) => {
+    const el = nodeEls.find((other) => other.dataset.node === key);
+    if (!el) return;
+    nodeEls.forEach((other) => other.classList.remove('picked'));
+    el.classList.add('picked');
+  };
   nodeEls.forEach((el) => {
     el.onclick = () => {
-      nodeEls.forEach((other) => other.classList.remove('picked'));
-      el.classList.add('picked');
+      pick(el.dataset.node);
       onPick?.(el.dataset.node);
     };
   });
@@ -334,8 +414,22 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   });
 
   fit();
-  return { fit, applyZoom, pick: (key) => {
-    const el = host.querySelector(`.fd-node[data-node="${key}"]`);
-    if (el) { nodeEls.forEach((o) => o.classList.remove('picked')); el.classList.add('picked'); }
-  } };
+  if (view?.zoom) {
+    applyZoom(view.zoom);
+    stage.scrollLeft = view.left;
+    stage.scrollTop = view.top;
+    touched = true;
+  }
+  if (view?.picked) pick(view.picked);
+  return {
+    fit,
+    applyZoom,
+    pick,
+    view: () => ({
+      zoom: touched ? zoom : null,
+      left: stage.scrollLeft,
+      top: stage.scrollTop,
+      picked: nodeEls.find((el) => el.classList.contains('picked'))?.dataset.node || null,
+    }),
+  };
 }

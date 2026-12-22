@@ -11,6 +11,29 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Reordering steps on the canvas.** In the flow editor, drop a node on another one: on the
+  same straight line it moves there and the rest shift, otherwise the two swap; the menu of a
+  node also has *Move earlier* / *Move later*. Arrows, conditions, positions and *wait for
+  every / first branch* stay with the place, so the drawing keeps its shape and no cycle can
+  appear. A `nodes.<key>` reference that now reads a later step raises a warning. In
+  **Planned → Draw on canvas** the flows of one plan reorder the same way (also ↑ / ↓ in the
+  plan's step list, a new arrow between two of them, or *Reverse direction*): what starts
+  each place — the outcome, a cron, a webhook — stays, and each flow keeps its own trigger.
+  A moved webhook therefore has a different URL; the old one keeps starting the old flow,
+  and the canvas says so.
+- **Dragging arrows** in the flow editor and on the Planned canvas. Drag an arrow (the end
+  nearer to where you grab it moves), or the dot under a lone arrowhead, onto another node
+  or another side of the same one. Cycles and duplicates are refused. In a plan a moved arrow
+  does what drawing it would: the line reorders, or takes a free flow in (with the outcome
+  the arrow waited for).
+- **Zoom and pan in the run and network diagrams.** The wheel (with or without `Ctrl/Cmd`)
+  or the − / fit / + buttons zoom, dragging pans. A live refresh of a run keeps the zoom,
+  the position and the picked node.
+- **Links between flows, plans, triggers and runs.** A run links to its flow, its trigger, the
+  parent run, the sub-flow run and the run of every fan-out item. The flow editor lists the
+  plans and flows that use the flow and opens the flow behind a sub-flow, fan-out or plan
+  block. The Triggers window, the trigger page and the steps of a plan run link to each other
+  and to the flows. A plan opened from another project switches to its project.
 - **Files that stay with an agent or a flow.** Pick files or a folder from disk in the agent
   form (*Attached files*, shown with *Attachments* on) or in the flow editor (*Files of the
   flow*). A flow's files reach every run of it, in the steps of agents with *Attachments* and
@@ -210,6 +233,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- The run diagram and timeline showed sub-flow and fan-out steps as notes or agents; they
+  have their own icon and label now.
+- The Triggers window shows the new firing time right after **Fire**.
 - **`[[KEY]]` in an agent's System prompt and Extra context is filled in.** It reached the
   engine literally; and where a flow step's *Prompt* was the agent's own (the editor fills it
   in), the role was sent twice — once filled in, once with the placeholders. A `[[KEY]]` name

@@ -212,8 +212,31 @@ function previewHtml(blocks) {
     </div>`).join('');
 }
 
+/** What started a run by itself — a link to the trigger, when there is one to open. */
+function triggerChip({ trigger, upstream, plan_step: planStep }) {
+  const what = trigger.kind === 'flow_run'
+    ? `after a run of “${esc(upstream?.flow_name || 'another flow')}”`
+    : trigger.kind === 'plan'
+      ? `step ${Number(planStep?.position ?? 0) + 1} of a plan`
+      : `started by a ${esc(trigger.kind)} trigger`;
+  return trigger.id
+    ? `<a class="chip" href="#/planned/${esc(trigger.id)}" title="Open the trigger">${what} →</a>`
+    : `<span class="chip" title="This run was not started by hand">${what}</span>`;
+}
+
+/** The runs a sub-flow or fan-out step started (one per item), known from their start. */
+function childRuns({ outputs }) {
+  if (outputs?.child_run_id) return [{ id: outputs.child_run_id }];
+  const done = new Map((outputs?.structured?.results || [])
+    .map((result) => [result.flow_run_id, result.status]));
+  return [...(outputs?.children || [])].filter((child) => child?.id)
+    .sort((a, b) => a.index - b.index)
+    .map((child) => ({ id: child.id, index: child.index, status: done.get(child.id) }));
+}
+
 async function detail(runId, ctx) {
   let socket = null;
+  let diagram = null;
 
   async function load() {
     const data = await api.get(`/api/flow-runs/${runId}`);
@@ -246,6 +269,7 @@ async function detail(runId, ctx) {
        ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}
        <button class="btn danger" id="delete-run">Delete</button>`);
 
+    const diagramView = diagram?.view();    // read before the redraw drops the old one
     ctx.view.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap">
@@ -254,23 +278,24 @@ async function detail(runId, ctx) {
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
             : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
-          ${ctxInfo.trigger ? `<span class="chip" title="This run was not started by hand">${
-            ctxInfo.trigger.kind === 'flow_run'
-              ? `after a run of “${esc(ctxInfo.upstream?.flow_name || 'another flow')}”`
-              : ctxInfo.trigger.kind === 'plan'
-                ? `step ${Number(ctxInfo.plan_step?.position ?? 0) + 1} of a plan`
-                : `started by a ${esc(ctxInfo.trigger.kind)} trigger`}</span>` : ''}
+          ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
           ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
           <div class="right row">
             ${ctxInfo.diff_stat ? `<button class="btn small" id="diff-btn">diff</button>` : ''}
             ${ctxInfo.worktree && run.status === 'succeeded'
               ? `<button class="btn small" id="merge-run" title="Merge the worktree of this run into the repository">merge into repo</button>` : ''}
+            ${run.parent_run_id
+              ? `<a class="btn small ghost" href="#/runs/${esc(run.parent_run_id)}"
+                  title="The run whose step “${esc(run.parent_node_id || '')}” runs this one">↑ parent run</a>`
+              : ''}
             ${ctxInfo.upstream?.flow_run_id
               ? '<button class="btn small ghost" id="upstream-run" title="The run whose finish started this one">↑ upstream run</button>'
               : ''}
             ${ctxInfo.plan_run_id
               ? '<button class="btn small ghost" id="plan-run-btn" title="The plan this run is one step of">↑ plan</button>'
               : ''}
+            ${flow ? `<a class="btn small ghost" href="#/flows/${esc(flow.id)}"
+              title="Open “${esc(flow.name)}” in the flow editor">open flow →</a>` : ''}
             <button class="btn small ghost" id="reload-btn">Refresh</button>
           </div>
         </div>
@@ -284,7 +309,7 @@ async function detail(runId, ctx) {
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap" style="margin-bottom:8px">
           <b style="font-size:13px">Flow timeline</b>
-          <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command</span>
+          <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command; scroll over the diagram to zoom, drag it to pan</span>
           <div class="right row wrap" style="gap:10px">
             ${Object.entries({
               succeeded: icon('check', 12), running: icon('runs', 12),
@@ -309,9 +334,12 @@ async function detail(runId, ctx) {
           const structured = outputs.structured;
           const step = stepOf[node.node_key];
           const preview = previewHtml(previewBlocks(node, definition, agent, cmdsById));
+          const children = childRuns(node);
           return `<div class="tl-item" data-tl="${esc(node.node_key)}">
             <div class="tl-ico">${
-              node.kind === 'approval' ? icon('approval', 16) : node.kind === 'script' ? icon('script', 16) : (agent?.emoji ? esc(agent.emoji) : icon('agent', 16))
+              node.kind === 'approval' ? icon('approval', 16) : node.kind === 'script' ? icon('script', 16)
+                : node.kind === 'subflow' ? icon('subflow', 16) : node.kind === 'foreach' ? icon('repeat', 16)
+                  : (agent?.emoji ? esc(agent.emoji) : icon('agent', 16))
             }${step ? `<span class="tl-step" title="step ${step}">${step}</span>` : ''}</div>
             <div class="flex1">
               <div class="row wrap">
@@ -320,6 +348,9 @@ async function detail(runId, ctx) {
                 ${statusBadge(node.status)}
                 <span class="tiny faint">${node.attempt > 1 ? `attempt ${node.attempt}` : ''}</span>
                 <div class="right row">
+                  ${node.kind === 'subflow' && children.length
+                    ? `<a class="btn small ghost" href="#/runs/${esc(children[0].id)}"
+                        title="The run of the sub-flow">sub-flow run →</a>` : ''}
                   ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
                   ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
                   ${node.status === 'waiting' ? `
@@ -339,6 +370,11 @@ async function detail(runId, ctx) {
                 ${node.session_id ? ` · session <span class="mono">${esc(node.session_id.slice(0, 8))}</span>` : ''}
               </div>
               ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
+              ${node.kind === 'foreach' && children.length ? `<div class="row wrap tiny faint" style="gap:4px;margin-top:6px">
+                item runs: ${children.map((child) => `<a class="chip" href="#/runs/${esc(child.id)}"
+                  title="The run of item ${child.index + 1}">#${child.index + 1}${
+                    child.status ? ` · ${esc(child.status)}` : ''} →</a>`).join('')}
+              </div>` : ''}
               ${preview ? `<div class="tl-preview" hidden>${preview}</div>` : ''}
               ${definition.message && node.kind === 'approval' ? `<div class="notice warn" style="margin-top:8px">${esc(definition.message)}</div>` : ''}
               ${structured ? `<details class="tool" style="margin-top:8px"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
@@ -349,7 +385,8 @@ async function detail(runId, ctx) {
         }).join('') || '<div class="tiny faint">no nodes</div>'}
       </div>`;
 
-    mountFlowDiagram(document.getElementById('fd-host'), {
+    diagram = mountFlowDiagram(document.getElementById('fd-host'), {
+      view: diagramView,
       graph,
       nodeRuns: nodes,
       agents: agentCache,

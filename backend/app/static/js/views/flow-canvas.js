@@ -1,6 +1,8 @@
 import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
+import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
+         triggerNotes } from './reorder.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
 // parallel-branch badges. No external libraries — absolute positioning plus SVG for
@@ -84,7 +86,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    onNewChain = null, onSaveChain = null,
                                    onDeleteChain = null, onRenameChain = null,
                                    onRunChain = null, singleChain = false,
-                                   onNewPlan = null, onStepFiles = null }) {
+                                   onNewPlan = null, onStepFiles = null, onOpenFlow = null }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -164,6 +166,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           the arrow says what starts the second one (after the first finishes, on a
           cron, on a webhook). Drag a flow onto an empty spot to start a new chain.
           Click an arrow to change its trigger; click its strip to rename the chain.
+          Drop a flow on another flow <b>of the same plan</b> to move it there.
+          <b>Drag an arrow</b> onto another flow to reorder or extend the plan.
         </div>` : `
         <div><span class="fc-badge par">⟂</span> parallel branches</div>
         <div><span class="fc-badge">Σ all</span> waits for every input</div>
@@ -171,6 +175,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <div class="tiny faint" style="margin-top:8px">
           Drag from a dot on any side of a node to connect — the arrow
           marks the flow direction. Click an edge to change its condition.
+          Drop a node <b>on another node</b> to change the order.
+          <b>Drag an arrow</b> (or its head) to another node to move it.
           Scroll zooms; dragging the background pans.
         </div>`}
         <div class="tiny faint" style="margin-top:8px">
@@ -215,6 +221,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let direction = (stage.clientWidth || 700) < 900 ? 'tb' : 'lr';
   const edgeLayer = host.querySelector('#fc-edge-layer');
   const tempPath = host.querySelector('#fc-temp');
+  let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
 
   graph.nodes = graph.nodes || [];
@@ -406,6 +413,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   // ------------------------------------------------------------------ render
   function drawEdges() {
     const byKey = Object.fromEntries(graph.nodes.map((n) => [n.key, n]));
+    edgeEnds = [];
     edgeLayer.innerHTML = graph.edges.map((edge, index) => {
       const from = byKey[edge.from];
       const to = byKey[edge.to];
@@ -439,6 +447,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         sideB = anchor.side;
       }
       const d = pathBetween(a, sideA, b, sideB);
+      edgeEnds[index] = { from: { ...a, side: sideA }, to: { ...b, side: sideB } };
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const isSel = selEdges.has(index);
       // A link to a note: dashed, no arrowhead (there is no direction), no label
@@ -463,9 +472,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       group.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         event.stopPropagation();
-        const target = { type: 'edge', index: Number(group.dataset.edge) };
-        if (event.ctrlKey || event.metaKey) toggleSelect(target);
-        else select(target);
+        const index = Number(group.dataset.edge);
+        if (event.ctrlKey || event.metaKey) { toggleSelect({ type: 'edge', index }); return; }
+        const at = toCanvas(event.clientX, event.clientY);
+        const { from, to } = edgeEnds[index];
+        const far = (p) => Math.hypot(p.x - at.x, p.y - at.y);
+        startEdgeDrag(event, index, far(from) < far(to) ? 'from' : 'to');
       });
     });
   }
@@ -585,11 +597,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const node = graph.nodes.find((n) => n.key === key);
       el.addEventListener('pointerdown', (event) => startDrag(event, node, el));
       // Only pointerdown lives on the port — the release is resolved by the window
-      // listener of `startLinking`, which finds the port under the cursor itself.
+      // listener of `startLinking` / `startEdgeDrag`, which finds the port under the
+      // cursor itself.
       el.querySelectorAll('.fc-port').forEach((port) => {
         port.addEventListener('pointerdown', (event) => {
           event.stopPropagation();
-          startLinking(event, node, port.dataset.port);
+          if (event.button !== 0) return;
+          const arriving = arrowHeadAt(node.key, port.dataset.port);
+          if (arriving === null) startLinking(event, node, port.dataset.port);
+          else startEdgeDrag(event, arriving, 'to');
         });
       });
     });
@@ -622,6 +638,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     el.classList.add('dragging');
     el.setPointerCapture(event.pointerId);
     let moved = false;
+    let drop = null;            // a single card over another one: a reorder on release
 
     const onMove = (move) => {
       const dx = (move.clientX - startX) / zoom;
@@ -638,13 +655,22 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       });
       syncGroupFrames();
       drawEdges();
+      if (moved && movers.length === 1) {
+        drop = markDrop(el, dropAt(move.clientX, move.clientY, node));
+      }
     };
-    const onUp = () => {
+    const onUp = (up) => {
       el.classList.remove('dragging');
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
-      if (moved) {
+      const reorder = up.type === 'pointerup' ? drop : null;
+      markDrop(el, null);
+      if (reorder) {
+        node.x = origins[node.key].x;      // the places do the moving, not the pointer
+        node.y = origins[node.key].y;
+        applyReorder(reorder.plan, node.key);
+      } else if (moved) {
         render();               // refresh the parallel badge and the canvas size
         chainChange?.();
       } else {
@@ -654,6 +680,122 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
+  }
+
+  // ------------------------------------------------------------------ reorder
+  // Drop a card on another one (or "Move earlier / later"): the steps change places,
+  // arrows and positions stay — see `reorder.js`.
+
+  /** What dropping the card of `node` on `target` would do — null: it is just a move. */
+  function dropPlan(node, target) {
+    if (!plannedMode) return dropOn(graph, node.key, target.key);
+    const chain = chainOfNode(node.key);
+    if (!chain || chain !== chainOfNode(target.key)) return null;
+    const indexOf = (key) => chain.steps.findIndex((step) => step.node_key === key);
+    const range = chain.steps.map((_, i) => i);
+    return { kind: 'move', chain, order: moveItem(range, indexOf(node.key), indexOf(target.key)) };
+  }
+
+  /** The card under the pointer that the dragged one can be dropped on. */
+  function dropAt(clientX, clientY, dragged) {
+    const point = toCanvas(clientX, clientY);
+    const target = [...graph.nodes].reverse().find((n) => {
+      if (n === dragged || hiddenByCollapse(n.key)) return false;
+      const p = pos(n);
+      const { w, h } = nodeSize(n);
+      return point.x >= p.x && point.x <= p.x + w && point.y >= p.y && point.y <= p.y + h;
+    });
+    const plan = target ? dropPlan(dragged, target) : null;
+    return plan ? { key: target.key, plan } : null;
+  }
+
+  /** Lights up the card a release would act on, with what it would do. */
+  function markDrop(el, drop) {
+    canvas.querySelector('.fc-node.fc-drop')?.classList.remove('fc-drop');
+    el.classList.toggle('over-drop', Boolean(drop));
+    const target = drop && canvas.querySelector(`.fc-node[data-key="${CSS.escape(drop.key)}"]`);
+    if (target) {
+      target.dataset.drop = drop.plan.kind === 'swap' ? 'swap places' : 'move here';
+      target.classList.add('fc-drop');
+    }
+    return drop;
+  }
+
+  /** The `nodes.<key>` references that already read a step not running before them. */
+  const brokenNow = () => new Set(brokenRefs(graph).map((b) => `${b.reader}|${b.ref}`));
+
+  /** Says which references a change of order has just broken (`known`: those before). */
+  function warnBroken(known) {
+    brokenRefs(graph).filter((b) => !known.has(`${b.reader}|${b.ref}`)).slice(0, 3)
+      .forEach((b) => toast(`“${labelOf(b.reader)}” reads nodes.${b.ref}, but `
+        + `“${labelOf(b.ref)}” no longer runs before it`, 'err'));
+  }
+
+  function applyReorder(plan, key) {
+    if (plan.chain) {
+      applyPlanOrder(plan.chain, plan.order);
+    } else {
+      const known = brokenNow();
+      permuteFlow(graph, plan.mapping);
+      warnBroken(known);
+    }
+    clearSelection();
+    selected = { type: 'node', key };
+    selNodes.add(key);
+    chainChange?.();
+    render();
+    if (plan.kind === 'swap') {
+      const [a, b] = [...plan.mapping.keys()];
+      toast(`Swapped “${labelOf(a)}” and “${labelOf(b)}”`, 'ok');
+    } else {
+      const line = plan.chain ? plan.chain.steps.map((step) => step.node_key) : plan.line;
+      toast(`New order: ${line.slice(0, 6).map(labelOf).join(' → ')}${
+        line.length > 6 ? ' → …' : ''}`, 'ok');
+    }
+  }
+
+  /** A plan's steps take the order `order` (old indexes) — see `reorderSteps`. */
+  function applyPlanOrder(chain, order) {
+    const before = chain.steps;
+    const autoName = isAutoChainName(chain);
+    const places = before.map((step) => {
+      const node = nodeForStep(step);
+      return node ? pos(node) : storedPosition(step.position);
+    });
+    chain.steps = reorderSteps(before, order);
+    chain.steps.forEach((step, index) => {
+      if (!places[index]) return;
+      step.position = { ...places[index] };
+      const node = nodeForStep(step);
+      if (node) Object.assign(node, places[index]);
+    });
+    if (autoName) chain.name = suggestChainName(chainStepNodes(chain));
+    rebuildChainEdges();
+    triggerNotes(before, chain.steps, (step) => labelOf(step.node_key))
+      .forEach((note) => toast(note.text, note.warn ? 'err' : ''));
+  }
+
+  /** The “Move earlier / later” entries of a step's menu. */
+  function moveEntries(key) {
+    const chain = plannedMode ? chainOfNode(key) : null;
+    const line = plannedMode
+      ? (chain?.steps || []).map((step) => step.node_key)
+      : lineOf(graph, key);
+    const at = line.indexOf(key);
+    if (selNodes.size > 1 || line.length < 2 || at < 0) return [];
+    const move = (to) => () => {
+      if (plannedMode) {
+        applyReorder({ chain, order: moveItem(line.map((_, i) => i), at, to) }, key);
+      } else {
+        const after = moveItem(line, at, to);
+        applyReorder({ mapping: mappingOf(line, after), line: after }, key);
+      }
+    };
+    return [
+      { label: 'Move earlier', disabled: at === 0, onClick: move(at - 1) },
+      { label: 'Move later', disabled: at === line.length - 1, onClick: move(at + 1) },
+      '-',
+    ];
   }
 
   function startLinking(event, node, fromSide) {
@@ -721,7 +863,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }
     const link = isNote(from) || isNote(to);
     if (!link && reachable(to, from)) {
-      toast('This edge would create a cycle — a flow must stay acyclic', 'err');
+      toast('This edge would create a cycle — to change the order, drop one card on the other',
+            'err');
       render();
       return;
     }
@@ -822,12 +965,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (idxB === idxA + 1) {
         toast('This connection already exists', 'err'); render(); return;
       }
-      if (idxB < idxA) {
-        toast('This edge would create a cycle — a plan must stay acyclic', 'err');
-        render(); return;
-      }
-      toast('Both flows are already connected in this plan — delete an arrow first to reorder them', 'err');
-      render(); return;
+      // Both already on this line: the link says "B follows A" — move B there.
+      const order = chainA.steps.map((_, i) => i).filter((i) => i !== idxB);
+      order.splice(order.indexOf(idxA) + 1, 0, idxB);
+      applyPlanOrder(chainA, order);
+      chainChange?.();
+      render();
+      toast(`Moved “${toNode.label}” right after “${fromNode.label}”`, 'ok');
+      const moved = graph.edges.findIndex((e) => e.from === fromKey && e.to === toKey);
+      if (moved >= 0) select({ type: 'edge', index: moved });
+      return;
     } else {
       // Merging two separate chains (`chainA` -> `chainB`)
       const idsA = new Set(chainA.steps.map((step) => step.flow_id));
@@ -871,6 +1018,154 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     toast(notice || `“${toNode.label}” now follows “${fromNode.label}” in “${targetChain.name}”`
           + ' — click the arrow to set its trigger.');
     if (newEdgeIndex >= 0) select({ type: 'edge', index: newEdgeIndex });
+  }
+
+  // ------------------------------------------------------------------ moving an arrow
+  /**
+   * The arrow a press on this port takes by the head instead of drawing a new one: the
+   * selected arrow ending here, or the arrow ending here when it is the only one at this
+   * port. A port that arrows leave from keeps drawing, so a step can still fan out.
+   */
+  function arrowHeadAt(key, side) {
+    const at = (end) => graph.edges.map((edge, index) => ({ edge, index }))
+      .filter(({ edge, index }) => edge[end] === key && edgeEnds[index]?.[end].side === side);
+    const heads = at('to');
+    const picked = heads.find(({ index }) => selEdges.has(index));
+    if (picked) return picked.index;
+    return heads.length === 1 && !at('from').length ? heads[0].index : null;
+  }
+
+  function markArrowTarget(key) {
+    canvas.querySelector('.fc-node.fc-drop')?.classList.remove('fc-drop');
+    const el = key && canvas.querySelector(`.fc-node[data-key="${CSS.escape(key)}"]`);
+    if (!el) return;
+    el.dataset.drop = 'move arrow here';
+    el.classList.add('fc-drop');
+  }
+
+  /**
+   * Drag one end of an arrow (`end`: 'from' | 'to') to another node, or to another side
+   * of the same one. A press without a drag just selects the arrow.
+   */
+  function startEdgeDrag(event, index, end) {
+    const edge = graph.edges[index];
+    const other = end === 'to' ? 'from' : 'to';
+    const fixed = edgeEnds[index][other];
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let moving = false;
+    stage.classList.add('moving-arrow');
+
+    const onMove = (move) => {
+      if (!moving) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < 4) return;
+        moving = true;
+        edgeLayer.querySelector(`[data-edge="${index}"]`)?.classList.add('moving');
+        if (!isLink(edge)) tempPath.setAttribute('marker-end', 'url(#fc-arrow)');
+        tempPath.style.display = 'block';
+      }
+      const point = toCanvas(move.clientX, move.clientY);
+      const target = [...graph.nodes].reverse().find((n) => {
+        if (hiddenByCollapse(n.key)) return false;
+        const p = pos(n);
+        const { w, h } = nodeSize(n);
+        return point.x >= p.x && point.x <= p.x + w && point.y >= p.y && point.y <= p.y + h;
+      });
+      // Over empty space the loose end faces the end that stays.
+      const dx = fixed.x - point.x;
+      const dy = fixed.y - point.y;
+      const side = target ? facingSide(target, point)
+        : Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
+      tempPath.setAttribute('d', end === 'to'
+        ? pathBetween(fixed, fixed.side, point, side)
+        : pathBetween(point, side, fixed, fixed.side));
+      markArrowTarget(target && target.key !== edge[other] ? target.key : null);
+    };
+    const onUp = (up) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      stage.classList.remove('moving-arrow');
+      if (!moving) { select({ type: 'edge', index }); return; }
+      tempPath.style.display = 'none';
+      tempPath.removeAttribute('marker-end');
+      markArrowTarget(null);
+      const element = document.elementFromPoint(up.clientX, up.clientY);
+      const key = element?.closest?.('.fc-node')?.dataset.key;
+      const target = up.type === 'pointerup' && graph.nodes.find((n) => n.key === key);
+      if (!target) { render(); return; }            // dropped on nothing: it stays put
+      moveArrow(index, end, target.key, element.closest('.fc-port')?.dataset.port
+        || facingSide(target, toCanvas(up.clientX, up.clientY)));
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  /** The arrow's `end` was dropped on side `side` of the node `key`. */
+  function moveArrow(index, end, key, side) {
+    const edge = graph.edges[index];
+    if (key === edge[end]) {                        // the same node, maybe another side
+      if (!plannedMode && edge[`${end}_port`] !== side) {
+        edge[`${end}_port`] = side;
+        chainChange?.();
+      }
+      render();
+      select({ type: 'edge', index });
+      return;
+    }
+    const from = end === 'from' ? key : edge.from;
+    const to = end === 'to' ? key : edge.to;
+    if (from === to) { toast('A node cannot be connected to itself', 'err'); render(); return; }
+    if (plannedMode) { movePlanArrow(index, end, from, to, side); return; }
+    if (graph.edges.some((e) => e.from === from && e.to === to)) {
+      toast('This connection already exists', 'err'); render(); return;
+    }
+    const link = isNote(from) || isNote(to);
+    graph.edges.splice(index, 1);                   // the arrow itself closes no cycle
+    const cycle = !link && reachable(to, from);
+    graph.edges.splice(index, 0, edge);
+    if (cycle) {
+      toast('This would create a cycle — to change the order, drop one card on the other', 'err');
+      render();
+      return;
+    }
+    const wasLink = isLink(edge);
+    const known = brokenNow();
+    edge.from = from;
+    edge.to = to;
+    edge[`${end}_port`] = side;
+    if (link) edge.condition = 'always';
+    else if (wasLink) edge.condition = 'on_success';
+    chainChange?.();
+    clearSelection();
+    render();
+    select({ type: 'edge', index });
+    toast(`Arrow moved: “${labelOf(from)}” → “${labelOf(to)}”`, 'ok');
+    warnBroken(known);
+  }
+
+  /**
+   * A plan is a line, so a moved arrow says "`to` follows `from`" — exactly what drawing
+   * that arrow says: the line reorders, or takes the flow in. A flow that joins the line
+   * this way waits for the outcome the moved arrow waited for.
+   */
+  function movePlanArrow(index, end, from, to, side) {
+    const arrow = chainArrow(index);
+    if (!arrow) { render(); return; }
+    const { chain, target } = arrow;
+    const outcome = target.trigger?.source_outcome || 'any';
+    const dropped = end === 'from' ? from : to;
+    const joins = chainOfNode(dropped) !== chain;
+    const edge = graph.edges[index];
+    connectPlannedNodes(from, to, end === 'from' ? side : edge.from_port,
+                        end === 'to' ? side : edge.to_port);
+    const step = joins && chain.steps.find((s) => s.node_key === dropped);
+    if (step?.trigger?.kind === 'flow_run' && step.trigger.source_outcome !== outcome) {
+      step.trigger.source_outcome = outcome;
+      rebuildChainEdges();
+      render();
+    }
   }
 
   // ------------------------------------------------------------------ selection
@@ -2008,6 +2303,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         { header: node.label || key },
         chain ? { label: `Select plan “${chain.name}”`,
                   onClick: () => select({ type: 'chain', id: chain.id }) } : null,
+        ...moveEntries(key),
         { label: 'Disconnect edges', onClick: () => disconnectNode(key) },
         '-',
         { label: count > 1 ? `Delete ${count} blocks` : 'Delete block', hint: 'Del',
@@ -2019,6 +2315,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const count = selNodes.size;
     openMenu(event.clientX, event.clientY, [
       { header: node.label || key },
+      ...moveEntries(key),
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group this node…',
         hint: 'Ctrl+G', onClick: groupSelectionInteractive },
       { label: 'Save selection as a group…', onClick: saveSelectionAsGroup },
@@ -2043,24 +2340,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const { chain, index: stepIdx } = arrow;
       const steps = chain.steps || [];
       if (stepIdx <= 0 || stepIdx >= steps.length) return;
-      const first = steps[stepIdx - 1];
-      const second = steps[stepIdx];
-      steps[stepIdx - 1] = second;
-      steps[stepIdx] = first;
-      // The step now sitting second follows the first one via flow_run; keep each
-      // trigger_id attached to its own flow_id so the server updates it in place.
-      first.trigger = {
-        ...(first.trigger || {}),
-        kind: 'flow_run',
-        source_outcome: first.trigger?.source_outcome || second.trigger?.source_outcome || 'any',
-      };
-      const prevPort = first.from_port;
-      first.from_port = second.to_port;
-      first.to_port = prevPort;
-      if (stepIdx - 1 === 0 && second.trigger?.kind === 'flow_run') {
-        second.trigger = { ...(second.trigger || {}), kind: 'flow_run', source_outcome: 'any' };
-      }
-      rebuildChainEdges();
+      // The two flows swap places; the arrow, and the cron or webhook of a first step,
+      // stay where they are.
+      applyPlanOrder(chain, moveItem(steps.map((_, i) => i), stepIdx, stepIdx - 1));
       chainChange?.();
       render();
       return;
@@ -3251,6 +3533,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return `Pinned on this node (the agent's level: <b>${esc(agent?.effort || 'the CLI default')}</b>).`;
   }
 
+  /** A way from a sub-flow or a plan block to the flow it runs. */
+  function openFlowButton(flowId) {
+    return onOpenFlow && flowsById[flowId]
+      ? `<button type="button" class="btn small ghost" data-open-flow="${esc(flowId)}"
+           title="Open “${esc(flowsById[flowId].name)}” in the flow editor">Open flow →</button>`
+      : '';
+  }
+
+  function wireOpenFlow() {
+    inspector.querySelectorAll('[data-open-flow]').forEach((btn) => {
+      btn.onclick = () => onOpenFlow(btn.dataset.openFlow);
+    });
+  }
+
   function renderInspector() {
     // A field being typed into (the textarea, the schema) is about to be replaced by
     // this very re-render — commit its value first, or the keystrokes are lost.
@@ -3287,12 +3583,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <b>on another flow</b> to connect them with an arrow, or on an empty spot to
         start a new plan.</p>
         <p class="tiny faint">Click an arrow to set what starts the flow it leads into;
-        click the strip of a plan to rename it or delete the line.</p>` : `
+        click the strip of a plan to rename it or delete the line.</p>
+        <p class="tiny faint">To reorder a plan, drop a flow on another one of it — the
+        arrows stay, the flows change places.</p>` : `
         <h4>Nothing selected</h4>
         <p class="tiny faint">Click a node to edit its properties, or an edge to change
         the transition condition.</p>
         <p class="tiny faint">Add nodes by dragging them from the left column —
-        including specific agents.</p>`}
+        including specific agents.</p>
+        <p class="tiny faint">To reorder, drop a node on another one: the arrows and their
+        conditions stay, the steps change places.</p>`}
         <p class="tiny faint">Shortcuts: <b>Delete</b> removes the selection,
         <b>Ctrl/Cmd+S</b> saves${plannedMode ? '' : ' the flow'}, <b>Ctrl+click</b> marks several nodes,
         <b>Shift+drag</b> marks a rectangle${plannedMode ? '' : ', <b>Ctrl+G</b> groups them'},
@@ -3347,6 +3647,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             <span class="fc-chain-step-name">${
               esc((flowsById[step.flow_id] || {}).name || node?.label || '—')}</span>
             <span class="tiny faint">${esc(said)}</span>
+            ${steps.length > 1 ? `<span class="fc-chain-step-move">
+              <button type="button" class="btn small ghost" data-move-step="${index}" data-by="-1"
+                title="Move earlier" ${index ? '' : 'disabled'}>↑</button>
+              <button type="button" class="btn small ghost" data-move-step="${index}" data-by="1"
+                title="Move later" ${index < steps.length - 1 ? '' : 'disabled'}>↓</button>
+            </span>` : ''}
           </div>`;
         }).join('')}
         <p class="tiny faint" style="margin-top:8px">
@@ -3445,6 +3751,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           }
           const node = nodeForStep(step);
           if (node) select({ type: 'node', key: node.key });
+        };
+      });
+      inspector.querySelectorAll('[data-move-step]').forEach((btn) => {
+        btn.onclick = (event) => {
+          event.stopPropagation();                       // move, do not pick the row
+          const from = Number(btn.dataset.moveStep);
+          applyPlanOrder(chain, moveItem(steps.map((_, i) => i), from, from + Number(btn.dataset.by)));
+          chainChange?.();
+          render();
         };
       });
       const runBtn = inspector.querySelector('#fc-chain-run');
@@ -3663,6 +3978,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         `}
         <div class="fc-insp-actions">
           ${chain && stepIdx > 0 ? '<button class="btn small ghost" id="fc-sel-in-arrow">Select arrow</button>' : ''}
+          ${openFlowButton(node.flow_id)}
           <button class="btn small danger" id="fc-del-node">Delete block</button>
         </div>`;
       inspector.querySelector('#fc-flow-sel').onchange = (event) => {
@@ -3737,6 +4053,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         };
       }
       inspector.querySelector('#fc-del-node').onclick = deleteSelected;
+      wireOpenFlow();
       return;
     }
     const incoming = graph.edges.filter((e) => e.to === node.key);
@@ -3842,6 +4159,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return `
         ${field('Flow to run', `<select id="fc-subflow">${opts}</select>`,
           'The whole flow runs as one node — this node waits for its result.')}
+        ${openFlowButton(node.flow_id)}
         ${group('Inputs (optional)', childInputs('fc-subflow-inputs', node),
           'Rendered into the child flow\u2019s <span class="mono">inputs</span>, e.g. '
           + '<span class="mono">{{ nodes.a.output.id }}</span>.')}
@@ -3853,6 +4171,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return `
         ${field('Flow per item', `<select id="fc-foreach-flow">${opts}</select>`,
           'One child run of this flow per item — all of them share this run\u2019s working tree.')}
+        ${openFlowButton(node.flow_id)}
         ${field('Items',
           `<input type="text" id="fc-foreach-items" class="mono"
             value="${esc(node.items || '')}" placeholder="{{ inputs.orders }}">`,
@@ -3915,6 +4234,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       chainChange?.();
       render();
     };
+    wireOpenFlow();
     const subflowSel = inspector.querySelector('#fc-subflow');
     if (subflowSel) subflowSel.onchange = () => pickFlowTarget(subflowSel.value);
     const foreachSel = inspector.querySelector('#fc-foreach-flow');

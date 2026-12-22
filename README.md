@@ -209,7 +209,14 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   (a double click inserts it into a free spot so it does not cover existing nodes).
 * **Connecting** — grab the dot on the bottom/right edge of a node and drag it onto another
   node. A cycle is rejected immediately (a flow must be a DAG), and so is a duplicate.
+* **Moving an arrow** — drag it (the end nearer to where you grab it moves), or grab the dot
+  under a lone arrowhead, and drop it on another node or another side of the same one.
 * **Dragging** — nodes keep their position (stored in the graph), 10 px grid.
+* **Reordering** — drop a node **on another node**: on the same straight line it moves there
+  and the rest shift, otherwise the two swap (also *Move earlier* / *Move later* in the menu
+  of a node). Arrows, conditions, positions and `join` stay with the place; the step (key,
+  prompt, agent, group) moves. A `nodes.<key>` reference that now reads a later step raises
+  a warning.
 * **Inspector** (right column) — label, key, agent, prompt with one-click variable insertion
   (`{{ nodes.plan.output.plan }}`), output schema, gate message, script command, edge
   condition.
@@ -321,8 +328,11 @@ After opening a specific run (Runs → click a row) you see:
 * **groups keep their frames** here too — a run reads the way the flow was built (drawn
   expanded on purpose: this view is about the status of every single node);
 * clicking a node highlights and scrolls to the matching timeline entry below;
+* the run links to its flow, its trigger and its parent run; a sub-flow step to the child
+  run, a fan-out step to the run of every item;
 * a graph without stored positions gets a computed layout (layers by dependency);
-* the drawing scales to the card width; large graphs get zoom buttons.
+* the drawing scales to the card width; the wheel or − / fit / + zoom, dragging pans, and a
+  live refresh keeps the view.
 
 Under the graph come the **steps in execution order** (not in the order the rows were
 created): each entry carries its step number, the same number the node shows on the graph.
@@ -472,6 +482,14 @@ renamed, switched off (it leaves the diagram, its triggers keep running) or dele
 list; the drawing carries the ports its arrows were drawn through, so a line comes back the
 way it was drawn. What a chain can do *besides* being a schedule — run as one unit, from the
 top — is the next section.
+
+**Reordering a plan**: drop a flow on another one of the same plan, use ↑ / ↓ in the plan's
+step list, or draw (or drag) an arrow between two of its flows. Dragging an arrow onto a
+free flow takes that flow into the line. The arrows stay and the flows change
+places — what starts each place (the outcome, a cron, a webhook) stays there, while each flow
+keeps its own trigger (name, inputs, on/off). A webhook at the head of a line therefore gets
+a different URL: update whoever calls it. A trigger keeps its secret, so the old URL still
+starts the flow that owns it.
 
 Endpoints:
 

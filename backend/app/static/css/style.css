@@ -178,6 +178,8 @@ html[data-theme="dark"] { color-scheme: dark; }
 
 a { color: var(--accent-text); text-decoration: none; }
 a:hover { text-decoration: underline; }
+a.btn:hover, a.chip:hover { text-decoration: none; }
+a.chip:hover { border-color: var(--border-strong); color: var(--text); }
 
 button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
 
@@ -831,10 +833,11 @@ details.tool .tools-body {
   background-size: 20px 20px;
 }
 .fc-stage.panning { cursor: grabbing; user-select: none; }
+.fc-stage.moving-arrow, .fc-stage.moving-arrow * { cursor: grabbing; user-select: none; }
 .fc-stage.drop-target { outline: 2px dashed var(--accent); outline-offset: -6px; }
 .fc-canvas { position: relative; min-width: 100%; min-height: 100%; }
 .fc-edges { position: absolute; inset: 0; pointer-events: none; }
-.fc-edge-hit { stroke: transparent; stroke-width: 14; fill: none; pointer-events: stroke; cursor: pointer; }
+.fc-edge-hit { stroke: transparent; stroke-width: 14; fill: none; pointer-events: stroke; cursor: grab; }
 .fc-edge-line { fill: none; stroke: var(--edge); stroke-width: 1.5; transition: stroke .1s; }
 .fc-edge:hover .fc-edge-line { stroke: var(--text); }
 .fc-edge.sel .fc-edge-line { stroke: var(--accent); stroke-width: 2; }
@@ -843,6 +846,7 @@ details.tool .tools-body {
   stroke: var(--edge-halo); stroke-width: 4.5px; stroke-linejoin: round; font-family: var(--mono);
 }
 .fc-edges .fc-edge { pointer-events: all; }
+.fc-edge.moving { opacity: .2; }               /* its end is being dragged elsewhere */
 /* An edge that touches a note is an annotation, not a transition: dashed, and no
    arrowhead is drawn at all — the line has no direction because nothing runs on it. */
 .fc-edge.link .fc-edge-line {
@@ -863,6 +867,16 @@ details.tool .tools-body {
   box-shadow: 0 0 0 1px var(--accent);
 }
 .fc-node.dragging { cursor: grabbing; opacity: .94; z-index: 5; }
+/* Reorder: the card a release would act on says what it will do; the dragged one turns
+   see-through so that card stays readable underneath. */
+.fc-node.dragging.over-drop { opacity: .55; }
+.fc-node.fc-drop { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
+.fc-node.fc-drop::after {
+  content: attr(data-drop); position: absolute; left: 50%; bottom: calc(100% + 7px);
+  transform: translateX(-50%); padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  font-size: 10.5px; font-weight: 600; color: var(--bg-card); background: var(--accent);
+  pointer-events: none; z-index: 6;
+}
 /* A node hidden inside a collapsed group — the tile of the group stands for it. */
 .fc-node.is-hidden { display: none; }
 
@@ -970,6 +984,8 @@ details.tool .tools-body {
 }
 .fc-chain-step .tiny { flex-shrink: 0; max-width: 46%; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
+.fc-chain-step-move { display: flex; flex-shrink: 0; }
+.fc-chain-step-move .btn { padding: 0 5px; min-height: 0; line-height: 18px; }
 
 /* Shift+drag selection rectangle. */
 .fc-marquee {
@@ -1131,12 +1147,16 @@ details.tool .tools-body {
 .approval-card pre { max-height: 220px; overflow: auto; }
 
 /* ---------- flow run diagram (read-only) ---------- */
+.fd-wrap { position: relative; }
 .fd-stage {
   position: relative; height: 380px; overflow: auto; border-radius: var(--radius);
+  user-select: none;
   border: 1px solid var(--border); background-color: var(--bg);
   background-image: radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 0);
   background-size: 20px 20px;
 }
+.fd-stage.can-pan, .fd-stage.can-pan .fd-node { cursor: grab; }
+.fd-stage.panning, .fd-stage.panning .fd-node { cursor: grabbing; }
 .fd-scaler { position: relative; }
 .fd-canvas { position: relative; }
 .fd-edges { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
@@ -1160,7 +1180,7 @@ details.tool .tools-body {
   border: 1px solid var(--border);
   opacity: 0; transition: opacity .15s;
 }
-.fd-stage:hover .fd-zoom, .fd-zoom:focus-within { opacity: 1; }
+.fd-wrap:hover .fd-zoom, .fd-zoom:focus-within { opacity: 1; }
 .fd-zoom .btn { min-width: 26px; padding: 2px 6px; font-size: 11px; }
 
 .fd-node {
