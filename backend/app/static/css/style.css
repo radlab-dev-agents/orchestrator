@@ -1145,12 +1145,16 @@ details.tool .tools-body {
 .approval-card pre { max-height: 220px; overflow: auto; }
 
 /* ---------- flow run diagram (read-only) ---------- */
+.fd-wrap { position: relative; }
 .fd-stage {
   position: relative; height: 380px; overflow: auto; border-radius: var(--radius);
+  user-select: none;
   border: 1px solid var(--border); background-color: var(--bg);
   background-image: radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 0);
   background-size: 20px 20px;
 }
+.fd-stage.can-pan, .fd-stage.can-pan .fd-node { cursor: grab; }
+.fd-stage.panning, .fd-stage.panning .fd-node { cursor: grabbing; }
 .fd-scaler { position: relative; }
 .fd-canvas { position: relative; }
 .fd-edges { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
@@ -1174,7 +1178,7 @@ details.tool .tools-body {
   border: 1px solid var(--border);
   opacity: 0; transition: opacity .15s;
 }
-.fd-stage:hover .fd-zoom, .fd-zoom:focus-within { opacity: 1; }
+.fd-wrap:hover .fd-zoom, .fd-zoom:focus-within { opacity: 1; }
 .fd-zoom .btn { min-width: 26px; padding: 2px 6px; font-size: 11px; }
 
 .fd-node {
