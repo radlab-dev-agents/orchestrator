@@ -38,6 +38,7 @@ from app.engines.claude import ClaudeEngine
 from app.engines.codex import CodexEngine
 from app.flows.engine import turn_effort
 from app.models import Agent, ChatSession, Turn
+from app.services import capabilities as caps_mod
 
 
 def _req(**kwargs) -> TurnRequest:
@@ -78,6 +79,17 @@ def test_claude_without_effort_says_nothing():
     argv = ClaudeEngine().build_command(_req())
     assert "--effort" not in argv
     assert "CLAUDE_CODE_EFFORT_LEVEL" not in ClaudeEngine().build_env(_req())
+
+
+def test_the_chosen_level_beats_an_env_set_and_the_host(monkeypatch):
+    # Claude Code lets the variable override `--effort`
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "max")
+    from_env_set = {"CLAUDE_CODE_EFFORT_LEVEL": "low"}
+    env = ClaudeEngine().build_env(_req(effort="high", extra_env=from_env_set))
+    assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "high"
+    # "CLI default" leaves the CLI's own configuration alone
+    env = ClaudeEngine().build_env(_req(extra_env=from_env_set))
+    assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "low"
 
 
 # --- Codex -------------------------------------------------------------------
@@ -121,6 +133,16 @@ def test_graph_keeps_the_pinned_effort():
 def test_graph_drops_a_broken_effort_value():
     graph = _graph([{"key": "x", "kind": "agent", "effort": {"level": "high"}}], [])
     assert "effort" not in graph["nodes"][0]
+
+
+def test_a_node_level_is_normalised_or_dropped():
+    graph = _graph([{"key": "x", "kind": "agent", "effort": " High "},
+                    {"key": "y", "kind": "agent", "effort": "ultra"}], [])
+    assert graph["nodes"][0]["effort"] == "high"
+    assert "effort" not in graph["nodes"][1]
+    # a graph stored before the cleaning: the unknown level pins nothing
+    assert turn_effort({"effort": "ultra"}) is None
+
 
 # --- the pin reaches the turn ------------------------------------------------
 def test_turn_effort_follows_the_agent_unless_pinned():
@@ -181,6 +203,8 @@ def turn_env(tmp_path, monkeypatch):
     asyncio.run(prepare())
 
     monkeypatch.setattr(runner_mod, "session_scope", scope)
+    # attachments are delivered through the capabilities module's own scope
+    monkeypatch.setattr(caps_mod, "session_scope", scope)
     monkeypatch.setattr(realtime.bus, "publish", _async_none)
     # `Settings` is a frozen dataclass and `logs_dir` a property — a proxy keeps
     # everything else (timeouts, flush interval) as the real settings has it.

@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
+from ...engines.base import clean_effort
 from ...flows.engine import RerunError, apply_rerun, supervisor
 from ...flows.order import execution_order
 from ...flows.order import steps as node_steps
@@ -85,11 +86,15 @@ def _groups(groups: list[dict], keys: set[str]) -> list[dict]:
 def _node_effort(node: dict) -> str | None:
     """The effort pinned on an agent node, or None (not pinned — follow the agent).
 
-    Stored verbatim: `"__agent__"` is the editor's "from the agent" marker, a level
-    pins it on the node, `""` pins the CLI default. Anything else is dropped.
+    `"__agent__"` is the editor's "from the agent" marker, a level pins it on the
+    node, `""` pins the CLI default. Anything else is dropped.
     """
     value = node.get("effort")
-    return value if isinstance(value, str) else None
+    if not isinstance(value, str):
+        return None
+    if value in ("", "__agent__"):
+        return value
+    return clean_effort(value) or None
 
 
 def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None) -> dict:

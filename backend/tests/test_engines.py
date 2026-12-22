@@ -10,9 +10,14 @@ import json
 
 import pytest
 from app.engines import codex as codex_mod
-from app.engines.base import ParserState, TurnRequest, compose_prompt
+from app.engines.base import NormalizedEvent, ParserState, TurnRequest, compose_prompt
 from app.engines.claude import ClaudeEngine
-from app.engines.codex import CodexEngine, reasoning_text, tail_rollout_reasoning
+from app.engines.codex import (
+    CodexEngine,
+    RolloutTail,
+    reasoning_text,
+    tail_rollout_reasoning,
+)
 
 # --- Claude: a realistic stream-json fragment --------------------------------
 CLAUDE_LINES = [
@@ -263,3 +268,64 @@ def test_tailer_warns_when_no_rollout(tmp_path, monkeypatch):
 
     asyncio.run(drive())
     assert any("no rollout file" in warning for warning in warnings)
+
+
+# --- reasoning stays above the answer it led to --------------------------------
+def _ordering(tail, events):
+    seen = []
+
+    async def emit(event):
+        seen.append((event.type, event.payload.get("text")))
+
+    asyncio.run(tail.forward(events, emit))
+    return seen
+
+
+def test_rollout_reasoning_is_drained_before_the_stdout_answer(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    rollout = _make_session(tmp_path, "thr-new")
+    tail = RolloutTail(new_thread=True)
+    tail.attach("thr-new")
+    rollout.write_text(_rollout_line("r1", ["why"]) + "\n", encoding="utf-8")
+    answer = NormalizedEvent("message", {"text": "answer"})
+    # the background poll has not run: the answer still comes second
+    assert _ordering(tail, [answer]) == [("reasoning", "why"), ("message", "answer")]
+
+
+def test_a_resumed_thread_skips_what_was_there_before_the_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    rollout = _make_session(tmp_path, "thr-old")
+    rollout.write_text(_rollout_line("r0", ["history"]) + "\n", encoding="utf-8")
+    tail = RolloutTail("thr-old")                  # built before the CLI starts
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write(_rollout_line("r1", ["fresh"]) + "\n")
+        fh.write(_rollout_line("r2", ["half"])[:20])          # still being written
+    assert _ordering(tail, []) == [("reasoning", "fresh")]
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write(_rollout_line("r2", ["half"])[20:] + "\n")
+    assert _ordering(tail, []) == [("reasoning", "half")]
+
+
+def test_reasoning_both_streams_carry_is_shown_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    rollout = _make_session(tmp_path, "thr-dup")
+    tail = RolloutTail("thr-dup", new_thread=True)
+    rollout.write_text(_rollout_line("r1", ["same"]) + "\n", encoding="utf-8")
+    stdout = NormalizedEvent("reasoning", {"text": "same"})
+    assert _ordering(tail, [stdout]) == [("reasoning", "same")]
+    # a second, identical thought is a new one — stdout first this time
+    assert _ordering(tail, [stdout]) == [("reasoning", "same")]
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write(_rollout_line("r2", ["same"]) + "\n")
+    assert _ordering(tail, []) == []
+
+
+def test_claude_init_after_a_hook_line_and_error_list():
+    events, state = parse_all(ClaudeEngine(), [
+        {"type": "system", "subtype": "hook_started", "session_id": "s1"},
+        {"type": "system", "subtype": "init", "session_id": "s1", "model": "m"},
+        {"type": "result", "subtype": "error_during_execution", "is_error": True,
+         "errors": ["No conversation found with session ID: s1"]},
+    ])
+    assert [e.payload["session_id"] for e in events if e.type == "session.init"] == ["s1"]
+    assert state.error == "No conversation found with session ID: s1"

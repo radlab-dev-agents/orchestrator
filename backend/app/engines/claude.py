@@ -110,11 +110,14 @@ class ClaudeEngine:
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "FORCE_COLOR": "0",
         }
+        env = compose_env(req, env)
         if req.effort:
             # Belt and suspenders: `--effort` is the primary path, the env variable
-            # keeps the level on a build that does not know the flag yet.
+            # keeps the level on a build that does not know the flag yet. Set last:
+            # Claude Code lets this variable override `--effort`, so a value coming
+            # from the host or an env set would silently beat the level picked here.
             env[EFFORT_ENV] = req.effort
-        return compose_env(req, env)
+        return env
 
     # ---------------------------------------------------------------- parser
     def parse_line(self, line: str, state: ParserState) -> list[NormalizedEvent]:
@@ -127,15 +130,16 @@ class ClaudeEngine:
 
         if (sid := obj.get("session_id")) and not state.session_id:
             state.session_id = sid
-            if kind == "system" and sub == "init":
-                return [NormalizedEvent("session.init", {
-                    "session_id": sid,
-                    "model": obj.get("model"),
-                    "tools": obj.get("tools", [])[:40],
-                    "cwd": obj.get("cwd"),
-                    "mcp_servers": obj.get("mcp_servers", []),
-                    "permissionMode": obj.get("permissionMode"),
-                }, raw_type="system/init")]
+        # Not necessarily the first line that names the session (hooks may run first).
+        if kind == "system" and sub == "init" and state.session_id:
+            return [NormalizedEvent("session.init", {
+                "session_id": state.session_id,
+                "model": obj.get("model"),
+                "tools": obj.get("tools", [])[:40],
+                "cwd": obj.get("cwd"),
+                "mcp_servers": obj.get("mcp_servers", []),
+                "permissionMode": obj.get("permissionMode"),
+            }, raw_type="system/init")]
 
         # --- text deltas (partial) ---
         if kind == "stream_event":
@@ -206,7 +210,9 @@ class ClaudeEngine:
             if usage.get("output_tokens"):
                 state.tokens_out = max(state.tokens_out, int(usage["output_tokens"]))
             if obj.get("is_error") or sub not in ("success", ""):
-                state.error = str(obj.get("result") or obj.get("error") or f"result/{sub}")
+                state.error = str(obj.get("result") or obj.get("error")
+                                  or "; ".join(map(str, obj.get("errors") or []))
+                                  or f"result/{sub}")
             if obj.get("structured_output") is not None:
                 state.structured_output = obj["structured_output"]
             if (result_text := obj.get("result")) and not state.text_parts:

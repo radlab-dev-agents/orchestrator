@@ -28,6 +28,7 @@ import sqlalchemy as sa
 
 from ..config import settings
 from ..db import session_scope
+from ..engines.base import clean_effort
 from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..sanitize import clean, clean_text
@@ -77,7 +78,10 @@ def turn_effort(node: dict) -> str | None:
     value = node.get("effort")
     if not isinstance(value, str) or value == "__agent__":
         return None
-    return value
+    if not value:
+        return ""
+    # a level no CLI knows (a hand-written or imported graph) pins nothing
+    return clean_effort(value) or None
 
 
 class FlowSupervisor:
