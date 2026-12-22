@@ -2,6 +2,7 @@ import { api, openSocket } from '../api.js';
 import { esc, icon, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          confirmAction, promptText, modal } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
+import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -128,7 +129,18 @@ function plansCard(plans) {
 }
 
 /** The dialog behind "Run": the plan's inputs, and whether it gets its own worktree. */
-function runChainDialog(chain) {
+async function runChainDialog(chain) {
+  // One field per input any flow of the line reads (script steps read them too,
+  // from their predefined command).
+  let keys = [];
+  try {
+    const [flows, commands] = await Promise.all([api.get('/api/flows'), api.get('/api/commands')]);
+    const onLine = new Set((chain.steps || []).map((step) => step.flow_id));
+    keys = [...new Set(flows.filter((flow) => onLine.has(flow.id))
+      .flatMap((flow) => inputKeys(flow.graph, commands)))];
+  } catch (err) {
+    console.warn('[planned] no input names to offer', err);      // still addable by hand
+  }
   return new Promise((resolve) => {
     let decided = false;
     const settle = (value) => {
@@ -145,11 +157,9 @@ function runChainDialog(chain) {
           arrow decides whether the next one starts, and the result of the flow that
           finished is handed to the next one as <code>inputs.upstream</code>.
         </p>
-        <label class="field"><span class="lbl">Inputs (JSON, optional)</span>
-          <textarea id="plan-run-inputs" class="mono" rows="4"
-            style="width:100%;min-height:80px"
-            placeholder='{"task": "what this plan is about"}'></textarea>
-          <span class="hint">Given to every flow of the plan. Empty = none.</span></label>
+        <div class="field"><span class="lbl">Inputs (optional)</span>
+          ${kvEditor('plan-run-inputs', { keys, typed: true })}
+          <span class="hint">Given to every flow of the plan; empty ones are not sent.</span></div>
         <label class="row" style="gap:8px;align-items:center;margin-top:8px">
           <input type="checkbox" id="plan-run-isolate">
           <span class="tiny">Isolate the whole plan in one git worktree
@@ -162,24 +172,13 @@ function runChainDialog(chain) {
           label: 'Run the plan',
           kind: 'primary',
           onClick: (root) => {
-            const raw = (root.querySelector('#plan-run-inputs')?.value || '').trim();
-            let inputs = {};
-            if (raw) {
-              try {
-                inputs = JSON.parse(raw);
-              } catch {
-                toast('The inputs have to be JSON', 'err');
-                return false;
-              }
-              if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) {
-                toast('The inputs have to be a JSON object', 'err');
-                return false;
-              }
-            }
+            // a bad name throws: the dialog shows it and stays open
+            const inputs = readKv(root, 'plan-run-inputs');
             settle({ inputs, isolate: Boolean(root.querySelector('#plan-run-isolate')?.checked) });
           },
         },
       ],
+      onMount: (root) => wireKv(root, 'plan-run-inputs'),
       onClose: () => settle(null),
     });
   });
