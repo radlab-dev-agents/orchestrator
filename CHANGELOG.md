@@ -11,6 +11,28 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Four agent capabilities, composed freely.** The agent form grows a *Capabilities*
+  block whose switches combine (an agent may bind variables **and** accept files):
+  **`[[KEY]]` variables** — a per-session map (`PATCH /api/sessions/{id}/vars`) binds
+  every placeholder when the turn is queued, the composer shows a live
+  `vars 2/3 ✓/⚠` indicator next to a modal editor, and an unbound key refuses the
+  turn (400 + modal) instead of shipping the literal `[[PR]]` to the engine;
+  **attachments** — a paperclip in the composer stages files
+  (`POST /api/sessions/{id}/uploads`, ≤ 20 MB) that are copied into the working
+  directory (the agent's folder, created when missing) right before the engine
+  starts, with a hint line per file; **PR review** — `git diff base..HEAD` is
+  computed at queue time and bound as `[[DIFF]]` / `[[BASE]]` / `[[HEAD]]`
+  (injected as a section when the prompt never says `[[DIFF]]`), the answer is
+  asked to end with a JSON verdict that lands as a `review_verdict` artifact and
+  is pushed through the notification webhook (`review.verdict`); **structured
+  output** — an agent-level JSON schema rides the turn as `output_schema`
+  (Claude gets `--json-schema`, Codex a schema file — enforced natively where
+  possible, an instruction block everywhere else), the answer is parsed and
+  checked on finalize and, when clean, merged into the session map so the next
+  turn binds `[[field]]`, with the fields kept as an `extract` artifact.
+  Backup export/import carries `capabilities`; the two new columns
+  (`agents.capabilities`, `sessions.vars`) arrive with the startup migration
+  (`./migrate.sh` by hand, if you run it yourself).
 - **Tiles or list, your call.** Every collection view — Flows, Agents, Commands, Groups,
   Machines, Runs, Projects and Environments — wears a two-button layout toggle in the top
   bar: cards ↔ one row per item. The choice is remembered per view (`localStorage`), each
