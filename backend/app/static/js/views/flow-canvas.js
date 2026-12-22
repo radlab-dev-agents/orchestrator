@@ -157,7 +157,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       <div class="fc-agents" id="fc-tpls"></div>`}
       <div class="fc-legend">
         ${plannedMode ? `
-        <div>${icon('flow', 12)} a flow · an arrow a trigger that starts it</div>
+        <div class="fc-legend-row">${icon('flow', 12)} <span>A flow; each arrow sets its trigger</span></div>
         <div class="tiny faint" style="margin-top:8px">
           Drag a flow onto the canvas — drop it <b>on another flow</b> to connect:
           the arrow says what starts the second one (after the first finishes, on a
@@ -178,6 +178,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </div>
       </div>
     </aside>
+    <div class="fc-stage-wrap">
     <div class="fc-stage" id="fc-stage">
       <div class="fc-scaler" id="fc-scaler">
       <div class="fc-canvas" id="fc-canvas">
@@ -193,12 +194,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </svg>
       </div>
       </div>
-      <div class="fc-zoom">
-        <button class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
-        <button class="btn small ghost" data-zoom="fit" id="fc-zoom-label" title="Fit to window">100%</button>
-        <button class="btn small ghost" data-zoom="in" title="Zoom in">+</button>
-        <button class="btn small ghost" data-dir title="Switch layout direction">↕</button>
-      </div>
+    </div>
+    <div class="fc-zoom">
+      <button class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
+      <button class="btn small ghost" data-zoom="fit" id="fc-zoom-label" title="Fit to window">100%</button>
+      <button class="btn small ghost" data-zoom="in" title="Zoom in">+</button>
+      <button class="btn small ghost" data-dir title="Switch layout direction">↕</button>
+    </div>
     </div>
     <aside class="fc-inspector" id="fc-inspector"></aside>
     </div>
@@ -518,7 +520,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       <div class="fc-node-head">
         <span class="fc-node-icon">${isFlowNode ? icon('flow', 14) : meta.icon}</span>
         <span class="fc-node-title">${esc(node.label || node.key)}</span>
-        ${effort ? `<span class="fc-badge effort" title="Reasoning effort for this node">⚡ ${esc(effort)}</span>` : ''}
+        ${effort ? `<span class="fc-badge effort" title="Reasoning effort for this node">${icon('bolt', 9)} ${esc(effort)}</span>` : ''}
         ${isNoteNode ? '<span class="fc-badge note" title="Sticky note — not a step">not a step</span>' : ''}
         ${isFlowNode && node.flow_id && !flow ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
         ${missingTarget ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
@@ -2397,7 +2399,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           <textarea id="fc-bar-desc" rows="1" placeholder="What this plan does"></textarea></label>
       </div>
       <span class="fc-dirty" id="fc-bar-dirty"></span>
-      <span class="right" style="display:flex;gap:8px">
+      <span class="right fc-bar-actions">
         ${singleChain && !onNewPlan ? '' : '<button class="btn small ghost" id="fc-bar-new">+ New plan</button>'}
         <button class="btn small primary" id="fc-bar-save">Save</button>
       </span>`;
@@ -3742,16 +3744,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     ` : node.kind === 'script' ? (() => {
       const def = node.command_id ? commandsById[node.command_id] : null;
       const machineHint = def
-        ? `Runs on: <b>${def.runner_id ? `🖥️ ${esc(def.runner_name || 'a remote machine')}` : 'this machine'}</b>`
+        ? `Runs on: <b>${def.runner_id ? `${icon('machine', 11)} ${esc(def.runner_name || 'a remote machine')}` : 'this machine'}</b>`
           + ` · timeout ${def.timeout_s}s · the definition in the Commands tab is the source of truth.`
         : node.command_id
-          ? '⚠ The referenced command no longer exists — pick another one or detach this node.'
+          ? 'The referenced command no longer exists — pick another one or detach this node.'
           : 'Runs inside the working tree of the flow run (shell), on this machine.';
       return `
         ${field('Predefined command', `<select id="fc-cmdbase">
           <option value="" ${node.command_id ? '' : 'selected'}>— this node's own command —</option>
           ${node.command_id && !def ? `<option value="${esc(node.command_id)}" selected>⚠ missing command</option>` : ''}
-          ${(commands || []).map((c) => `<option value="${c.id}" ${node.command_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.runner_id ? ' 🖥' : ''}</option>`).join('')}
+          ${(commands || []).map((c) => `<option value="${c.id}" ${node.command_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.runner_id ? ' (remote)' : ''}</option>`).join('')}
         </select>`, def
           ? 'The text, the timeout and <b>the machine</b> come from the definition.'
           : 'Pick a command from the library — or type an ad-hoc one below.')}

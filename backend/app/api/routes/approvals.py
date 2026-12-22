@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from ...config import settings
 from ...db import session_scope
-from ...models import Approval, ApprovalRule, ChatSession, Turn, utcnow
+from ...models import Approval, ApprovalRule, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...services import approvals as approvals_svc
 from ...services.notifications import notify
@@ -60,6 +60,82 @@ async def create_approval(turn_id: str, body: ApprovalIn):
                     {"turn_id": turn_id, "approval_id": payload.get("id"),
                      "tool": body.tool_name, "reason": (body.reason or "")[:300]})
     return payload
+
+
+# Registered before /approvals/{approval_id} on purpose: FastAPI resolves in
+# order, and the literal "pending" would otherwise be eaten as an approval id.
+@router.get("/approvals/pending")
+async def pending_approvals(project_id: str | None = None,
+                            run_id: str | None = None,
+                            flow_id: str | None = None,
+                            limit: int = 100):
+    """Everything still waiting on a human, in one list.
+
+    Two kinds share the amber chip across the UI: approval gates of runs that
+    are still open (a node_run parked on ``waiting``) and pending tool
+    approvals from the MCP bridge — whether they hang off a chat turn or a
+    flow node. The project page reads it for its section, the flows and runs
+    lists for their status chips.
+    """
+    items: list[dict] = []
+    async with session_scope() as db:
+        # --- gates: approval nodes of runs that are still open ---------------
+        gates = (sa.select(NodeRun, FlowRun.flow_id, Flow)
+                 .join(FlowRun, NodeRun.flow_run_id == FlowRun.id)
+                 .join(Flow, FlowRun.flow_id == Flow.id)
+                 .where(NodeRun.status == "waiting",
+                        FlowRun.status.in_(("pending", "running", "waiting"))))
+        if project_id:
+            gates = gates.where(FlowRun.project_id == project_id)
+        if run_id:
+            gates = gates.where(NodeRun.flow_run_id == run_id)
+        if flow_id:
+            gates = gates.where(FlowRun.flow_id == flow_id)
+        gates = gates.order_by(NodeRun.created_at).limit(limit)
+        for node, _flow_id, flow in (await db.execute(gates)).all():
+            nodes = {n.get("key"): n
+                     for n in ((flow.graph or {}).get("nodes") or [])}
+            definition = nodes.get(node.node_key) or {}
+            items.append({
+                "kind": "gate", "id": node.id, "run_id": node.flow_run_id,
+                "flow_id": flow.id, "flow_name": flow.name,
+                "node_key": node.node_key,
+                "label": definition.get("label") or node.node_key,
+                "message": definition.get("message") or "",
+                "created_at": node.created_at.isoformat() if node.created_at else None,
+            })
+
+        # --- tool approvals: the bridge, on a chat turn or a flow node -------
+        tools = (sa.select(Approval, Turn.session_id, ChatSession.title,
+                           NodeRun.flow_run_id, FlowRun.flow_id, Flow.name)
+                 .outerjoin(Turn, Approval.turn_id == Turn.id)
+                 .outerjoin(ChatSession, Turn.session_id == ChatSession.id)
+                 .outerjoin(NodeRun, Approval.node_run_id == NodeRun.id)
+                 .outerjoin(FlowRun, NodeRun.flow_run_id == FlowRun.id)
+                 .outerjoin(Flow, FlowRun.flow_id == Flow.id)
+                 .where(Approval.status == "pending"))
+        if project_id:
+            tools = tools.where(sa.or_(ChatSession.project_id == project_id,
+                                       FlowRun.project_id == project_id))
+        if run_id:
+            tools = tools.where(NodeRun.flow_run_id == run_id)
+        if flow_id:
+            tools = tools.where(FlowRun.flow_id == flow_id)
+        tools = tools.order_by(Approval.created_at).limit(limit)
+        for row in (await db.execute(tools)).all():
+            approval, session_id, session_title, run_id_, flow_id_, flow_name = row
+            items.append({
+                "kind": "tool", "id": approval.id,
+                "tool_name": approval.tool_name, "note": approval.note,
+                "turn_id": approval.turn_id, "session_id": session_id,
+                "session_title": session_title, "run_id": run_id_,
+                "flow_id": flow_id_, "flow_name": flow_name,
+                "created_at": approval.created_at.isoformat() if approval.created_at else None,
+            })
+
+    # oldest first — the longest wait is the most urgent
+    items.sort(key=lambda item: item["created_at"] or "")
+    return items[:limit]
 
 
 @router.get("/approvals/{approval_id}")

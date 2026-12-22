@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...models import Agent, ChatSession, Flow, FlowChain, FlowRun, Project
+from ...models import Agent, Approval, ChatSession, Flow, FlowChain, FlowRun, NodeRun, Project, Turn
 from ...services import worktrees
 from .common import _log, _rows
 from .schemas import ProjectIn, ProjectPatchIn
@@ -39,11 +39,33 @@ async def _counts(project_id: str) -> dict:
                                   .where(FlowChain.project_id == project_id))).scalar() or 0
         runs = (await db.execute(sa.select(sa.func.count()).select_from(FlowRun)
                                  .where(FlowRun.project_id == project_id))).scalar() or 0
+        active_runs = (await db.execute(
+            sa.select(sa.func.count()).select_from(FlowRun)
+            .where(FlowRun.project_id == project_id,
+                   FlowRun.status.in_(("pending", "running", "waiting"))))).scalar() or 0
+        waiting_gates = (await db.execute(
+            sa.select(sa.func.count()).select_from(NodeRun)
+            .join(FlowRun, NodeRun.flow_run_id == FlowRun.id)
+            .where(FlowRun.project_id == project_id,
+                   FlowRun.status.in_(("pending", "running", "waiting")),
+                   NodeRun.status == "waiting"))).scalar() or 0
+        pending_tool_approvals = (await db.execute(
+            sa.select(sa.func.count(sa.distinct(Approval.id))).select_from(Approval)
+            .outerjoin(Turn, Approval.turn_id == Turn.id)
+            .outerjoin(ChatSession, Turn.session_id == ChatSession.id)
+            .outerjoin(NodeRun, Approval.node_run_id == NodeRun.id)
+            .outerjoin(FlowRun, NodeRun.flow_run_id == FlowRun.id)
+            .where(Approval.status == "pending",
+                   sa.or_(ChatSession.project_id == project_id,
+                          FlowRun.project_id == project_id)))).scalar() or 0
+        waiting_approvals = waiting_gates + pending_tool_approvals
         agents = (await db.execute(sa.select(sa.func.count()).select_from(Agent)
                                    .where(Agent.project_id == project_id,
                                           Agent.is_archived.is_(False)))).scalar() or 0
         return {"sessions": sessions, "chats": chats, "flow_sessions": flow_sessions,
-                "flows": flows, "plans": plans, "runs": runs, "agents": agents}
+                "flows": flows, "plans": plans, "runs": runs,
+                "active_runs": active_runs, "waiting_approvals": waiting_approvals,
+                "agents": agents}
 
 
 async def _enrich(item: dict) -> dict:

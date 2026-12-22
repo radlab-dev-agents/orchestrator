@@ -39,13 +39,16 @@ export function ctxQuery() {
   return id ? `project_id=${encodeURIComponent(id)}` : 'project_id=global';
 }
 
-/** The chip that marks an entity's scope — `📁 Project` or `🌐 global`. */
+const MINI_FOLDER = '<svg class="svg-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const MINI_GLOBE = '<svg class="svg-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+
+/** The chip that marks an entity's scope — project folder or global globe. */
 export function scopeChip(projectId, { projects: list } = {}) {
-  if (!projectId) return '<span class="chip glob" title="global — usable in every project">🌐 global</span>';
+  if (!projectId) return `<span class="chip glob" title="global — usable in every project">${MINI_GLOBE}<span class="chip-lbl">global</span></span>`;
   const name = (list || projects).find((p) => p.id === projectId)?.name || 'project';
   // The chip itself truncates long names (see .chip in the CSS) — the full
   // name stays in the tooltip.
-  return `<span class="chip proj" title="belongs to project ${esc(name)} — visible only in its context">📁 ${esc(name)}</span>`;
+  return `<span class="chip proj" title="belongs to project ${esc(name)} — visible only in its context">${MINI_FOLDER}<span class="chip-lbl">${esc(name)}</span></span>`;
 }
 
 // Tiny local esc — ui.js exports one too, but context.js must stay import-free

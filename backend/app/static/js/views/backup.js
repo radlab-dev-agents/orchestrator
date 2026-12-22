@@ -46,10 +46,12 @@ export async function backupView(_args, ctx) {
           stays in the database.
         </p>
         <div>${SECTIONS.map((row) => sectionRow(row, counts[row[0]] ?? 0, false)).join('')}</div>
-        <label class="check-row" style="margin-top:4px">
-          <input type="checkbox" id="inc-secrets" checked>
-          <span><b>Secret values</b> <small class="faint">— environment variable values in plain text</small></span>
-        </label>
+        <div class="backup-secrets">
+          <label class="check-row">
+            <input type="checkbox" id="inc-secrets" checked>
+            <span><b>Secret values</b> <small class="faint">— environment variable values in plain text</small></span>
+          </label>
+        </div>
         <div class="notice warn tiny" id="secrets-note" style="margin-top:8px">
           With this on, the file carries the env secrets readable — store it where you
           store passwords. Turn it off and the sets travel as keys only; importing
@@ -164,9 +166,9 @@ export async function backupView(_args, ctx) {
         · format v${esc(doc.version)}
         ${withSecrets ? '· <span class="chip warn">contains secret values</span>' : ''}
       </div>
-      <table class="table"><tbody>
+      <div>
         ${rows.map((row) => sectionRow(row, (sections[row[0]] || []).length, true)).join('')}
-      </tbody></table>
+      </div>
       ${'runners' in sections ? '<div class="tiny faint" style="margin-top:8px">Machines keep their secret hash — a worker that still has its secret file keeps working.</div>' : ''}
       ${'triggers' in sections ? '<div class="tiny faint" style="margin-top:4px">Webhook triggers keep their hash too — outside callers keep working; cron rules start firing on their own.</div>' : ''}`;
     el('on-match').style.display = '';

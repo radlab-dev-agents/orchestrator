@@ -17,6 +17,9 @@ the agents do.
   of changes. Events stream over WebSocket. Sending while a turn runs **queues the message**
   (the queue survives a restart; a queued prompt can still be edited, a finished one can be
   run again), and the **search box** in the session list finds any transcript by full text.
+- **Tiles or list** — every collection (Flows, Agents, Commands, Groups, Machines, Runs,
+  Projects, Environments) switches between card layout and one-row-per-item with the
+  two-button toggle in the top bar; the choice is remembered per view.
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
   (the same nodes, edges and conditions), only in status colours: running / waiting for
   approval / done / failed / skipped. Clicking a node scrolls to its entry on the timeline.
@@ -545,6 +548,14 @@ What happens:
 "Remember" rules land in the `approval_rules` table and apply to the *agent + session* pair;
 the **rules** button in the chat header lists them for the conversation and forgets them
 one by one.
+
+**Waiting in the open.** `GET /api/approvals/pending` collects everything still waiting on
+a human — these tool calls *and* the approval gates of runs that are open — with the flow,
+run or conversation each belongs to. The UI reads it at every level: the project page gets
+an **Awaiting approval** section that decides straight from the page (Approve/Reject for
+gates, Allow/Deny for tool calls, each with a jump to the run or chat, refreshing while
+something waits), and the flows list, the runs list and the run header wear the same amber
+*awaiting approval* chip next to the status, with a count.
 
 ## Outbound notifications
 

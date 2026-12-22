@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle } from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -7,7 +7,7 @@ import { esc, icon, modal, toast, confirmAction } from '../ui.js';
 function varRow(v) {
   const badges = [
     v.is_secret ? '<span class="chip">secret</span>' : '<span class="chip">plain</span>',
-    v.reserved ? '<span class="chip warn" title="Key used by the orchestrator itself — the agent does not need it">⚠ reserved</span>' : '',
+    v.reserved ? `<span class="chip warn" title="Key used by the orchestrator itself — the agent does not need it">${icon('warning', 11)} reserved</span>` : '',
   ].join(' ');
   const value = v.is_secret
     ? `<span class="mono dim">${esc(v.preview)}</span>`
@@ -16,7 +16,7 @@ function varRow(v) {
     <td class="mono">${esc(v.key)}</td>
     <td>${value}</td>
     <td>${badges}</td>
-    <td class="right"><button class="btn ghost sm" data-del-var="${v.id}" title="Delete variable">✕</button></td>
+    <td class="right" style="width:44px"><button class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete variable" aria-label="Delete variable">${icon('x', 13)}</button></td>
   </tr>`;
 }
 
@@ -42,9 +42,37 @@ function setCard(set) {
 }
 
 export async function envsView(args, ctx) {
-  ctx.setChrome('Environments', '<button class="btn primary" id="new-env-set">+ New set</button>');
+  const mode = viewMode('envs', 'grid');
+  ctx.setChrome('Environments', viewToggle('envs', mode)
+    + '<button class="btn primary" id="new-env-set">+ New set</button>');
+  wireViewToggle(() => envsView(args, ctx));
   const sets = await api.get('/api/env-sets');
   if (ctx.stale) return;
+
+  // One row per set, its variables folded into a <details> underneath — the
+  // same varRow (and the same data-del-var binding) as inside the card.
+  const listHtml = `<table class="table">
+    <thead><tr><th>Set</th><th>Variables</th><th>Used by</th><th></th></tr></thead>
+    <tbody>${sets.map((set) => {
+      const vars = set.vars || [];
+      return `<tr data-set="${set.id}">
+        <td><b>${icon('env', 13)} ${esc(set.name)}</b>
+          <div class="tiny faint">${esc(set.description || 'no description')}</div></td>
+        <td class="tiny" style="white-space:nowrap">${vars.length} var.
+          <button class="btn small ghost" data-add-var="${set.id}" style="margin-left:6px">+ variable</button></td>
+        <td class="tiny">${set.agents} agent(s)</td>
+        <td class="right"><button class="btn small danger" data-del-set="${set.id}">Delete set</button></td>
+      </tr>
+      ${vars.length ? `<tr><td colspan="4" style="padding-top:0">
+        <details style="margin:0 0 8px">
+          <summary class="tiny faint" style="cursor:pointer">show ${vars.length} variable(s)</summary>
+          <table class="table" style="margin-top:6px">
+            <thead><tr><th>Key</th><th>Value</th><th>Kind</th><th></th></tr></thead>
+            <tbody>${vars.map(varRow).join('')}</tbody>
+          </table>
+        </details>
+      </td></tr>` : ''}`;
+    }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
     <div class="notice">
@@ -53,7 +81,9 @@ export async function envsView(args, ctx) {
       (key: <span class="mono">ORCH_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)
       and never travel back to the browser in plain text.
     </div>
-    ${sets.length ? sets.map(setCard).join('') : '<p class="empty">No sets yet. Start with "+ New set".</p>'}
+    ${sets.length
+      ? (mode === 'list' ? listHtml : sets.map(setCard).join(''))
+      : '<p class="empty">No sets yet. Start with "+ New set".</p>'}
   `;
 
   ctx.view.querySelectorAll('[data-del-var]').forEach((btn) => {

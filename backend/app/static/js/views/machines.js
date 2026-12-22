@@ -1,5 +1,6 @@
 import { api, openSocket } from '../api.js';
-import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState,
+         viewMode, viewToggle, wireViewToggle } from '../ui.js';
 
 // The "Machines" view — remote computers on which the agents should run (workers).
 // The worker connects TO us (pull), so no ports need to be opened on the remote machine.
@@ -15,7 +16,7 @@ function card(runner) {
     `<span class="chip ${e.installed ? 'ok' : 'dim'}" title="${esc(e.version || '')}">${esc(e.name)}${e.installed ? '' : ' ✗'}</span>`
   ).join(' ');
   const busy = runner.online
-    ? `<span class="chip">${runner.busy}/${runner.max_concurrency} tur</span>` : '';
+    ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : '';
   return `<div class="card machine" data-runner="${runner.id}">
     <div class="row">
       <div class="agent-avatar">${icon('machine', 18)}</div>
@@ -25,7 +26,7 @@ function card(runner) {
       </div>
       ${statusPill(runner)}
     </div>
-    <div class="row wrap" style="margin:10px 0">
+    <div class="row wrap card-tags" style="margin:10px 0">
       ${engines || '<span class="chip dim">no engines reported</span>'}
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
@@ -36,8 +37,7 @@ function card(runner) {
         ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
         : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
     </p>
-    <div class="row">
-      <button class="btn small" data-rename="${runner.id}">Rename</button>
+    <div class="row card-foot">
       ${runner.status !== 'revoked'
         ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
       <button class="btn small danger right" data-del="${runner.id}">Delete</button>
@@ -46,9 +46,35 @@ function card(runner) {
 }
 
 export async function machinesView(_args, ctx) {
-  ctx.setChrome('Machines', '<button class="btn primary" id="new-machine">+ New machine</button>');
+  const mode = viewMode('machines', 'grid');
+  ctx.setChrome('Machines', viewToggle('machines', mode)
+    + '<button class="btn primary" id="new-machine">+ New machine</button>');
+  wireViewToggle(() => machinesView(_args, ctx));
   const runners = await api.get('/api/runners');
   if (ctx.stale) return;
+
+  // The same machines as one row each — both action buttons live in the row,
+  // so the bindings below work in either layout.
+  const live = runners.filter((r) => r.status !== 'revoked');
+  const listRows = live.map((runner) => `<tr data-runner="${runner.id}">
+    <td><b>${esc(runner.name)}</b>
+      <div class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</div></td>
+    <td>${statusPill(runner)}</td>
+    <td class="tiny">${(runner.engines || []).map((e) =>
+      `<span class="chip ${e.installed ? 'ok' : 'dim'}" title="${esc(e.version || '')}">${esc(e.name)}${e.installed ? '' : ' ✗'}</span>`).join(' ') || '<span class="chip dim">no engines reported</span>'}</td>
+    <td class="tiny" style="white-space:nowrap">
+      <span class="chip">${runner.agents} agent(s)</span>
+      ${runner.commands ? `<span class="chip">${runner.commands} command(s)</span>` : ''}
+      ${runner.online ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : ''}</td>
+    <td class="tiny faint" style="white-space:nowrap">${runner.online
+      ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
+      : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}</td>
+    <td class="right" style="white-space:nowrap">
+      ${runner.status !== 'revoked'
+        ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
+      <button class="btn small danger" data-del="${runner.id}">Delete</button>
+    </td>
+  </tr>`).join('');
 
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
@@ -57,8 +83,12 @@ export async function machinesView(_args, ctx) {
       (no ports to open, it works through NAT too). The client secret is shown
       <b>once</b>, only its hash stays in the database; "Revoke" drops the connection instantly.
     </div>
-    ${runners.filter((r) => r.status !== 'revoked').length
-      ? `<div class="grid">${runners.filter((r) => r.status !== 'revoked').map(card).join('')}</div>`
+    ${live.length
+      ? (mode === 'list'
+        ? `<table class="table">
+            <thead><tr><th>Machine</th><th>Status</th><th>Engines</th><th>Load</th><th>Seen</th><th></th></tr></thead>
+            <tbody>${listRows}</tbody></table>`
+        : `<div class="grid">${live.map(card).join('')}</div>`)
       : emptyState('No remote machines', 'Everything runs locally. Add a machine if you want to dispatch work to another computer.')}
     ${runners.some((r) => r.status === 'revoked')
       ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
@@ -156,7 +186,7 @@ function showSecret(created, ctx) {
   modal({
     title: 'Save this secret now',
     wide: true,
-    body: `<div class="notice" style="border-color:#b45309">
+    body: `<div class="notice warn" style="margin-bottom:12px">
         This is the only moment you see the client secret. Only its hash stays in the database —
         after closing this window (including the <b>Esc</b> key or a click on the backdrop) it cannot
         be recovered. Your only option then is to revoke the secret and create a new one.

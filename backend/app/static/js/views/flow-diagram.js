@@ -10,7 +10,7 @@ import { nodeEffortLevel } from './effort.js';
 
 const NODE_W = 210;
 const NODE_H = 66;
-const GAP_X = 70;
+const GAP_X = 84;
 const GAP_Y = 34;
 
 const KINDS = {
@@ -237,7 +237,6 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
         <span class="fd-node-icon">${meta.icon}</span>
         ${step ? `<span class="fd-node-step" title="step ${step} of the run">${step}</span>` : ''}
         <span class="fd-node-title">${esc(node.label || node.key)}</span>
-        ${effort ? `<span class="fd-node-effort" title="Reasoning effort">⚡ ${esc(effort)}</span>` : ''}
         <span class="fd-node-st">${status.icon}</span>
         ${canRerun ? `<button type="button" class="fd-rerun" data-rerun="${esc(node.key)}"
             title="Run again from this node — it and everything that depends on it">${icon('rerun', 12)}</button>` : ''}
@@ -245,6 +244,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       <div class="fd-node-sub">${esc(subtitle.length > 32 ? `${subtitle.slice(0, 32)}…` : subtitle)}</div>
       <div class="fd-node-foot">
         <span class="fd-node-key mono">${esc(node.key)}</span>
+        ${effort ? `<span class="fd-node-effort" title="Reasoning effort">${icon('bolt', 9)} ${esc(effort)}</span>` : ''}
         <span class="fd-node-status">${esc(status.label)}${duration ? ` · ${duration}` : ''}</span>
       </div>
     </div>`;

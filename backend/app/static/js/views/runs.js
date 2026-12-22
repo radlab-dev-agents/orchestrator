@@ -1,6 +1,6 @@
 import { api, openSocket } from '../api.js';
-import { esc, h, icon, modal, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
-         money, confirmAction } from '../ui.js';
+import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
+         money, confirmAction, viewMode, viewToggle, wireViewToggle } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 
@@ -10,39 +10,74 @@ export async function runsView(args, ctx) {
 
   const projectId = currentProjectId();
   const qs = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
-  ctx.setChrome('Runs', '<button class="btn" id="refresh">Refresh</button>');
-  const [runs, flows, projects] = await Promise.all([
+  const mode = viewMode('runs', 'list');
+  ctx.setChrome('Runs', viewToggle('runs', mode)
+    + '<button class="btn" id="refresh">Refresh</button>');
+  wireViewToggle(() => runsView(args, ctx));
+  const [runs, flows, projects, pending] = await Promise.all([
     api.get(`/api/flow-runs?limit=80${qs}`), api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
-    api.get('/api/projects')]);
+    api.get('/api/projects'),
+    // what is still waiting on a human, grouped per run for the status cell
+    api.get(`/api/approvals/pending${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)]);
   if (ctx.stale) return;
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
+  const pendingByRun = {};
+  pending.forEach((a) => {
+    if (a.run_id) (pendingByRun[a.run_id] = pendingByRun[a.run_id] || []).push(a);
+  });
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
   const scopeChip = projectId
-    ? `<span class="chip proj">📁 ${esc(projectName(projectId))}</span>`
-    : '<span class="chip glob">🌐 all projects</span>';
+    ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
+    : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">all projects</span></span>`;
 
-  ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
-    ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
-    (runs.length ? `
+  const listTable = `
     <table class="table">
       <thead><tr><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
         <tr data-run="${run.id}" style="cursor:pointer">
           <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
-            ${projectId ? '' : `<span class="chip proj" style="margin-left:6px">📁 ${esc(projectName(flowsById[run.flow_id]?.project_id))}</span>`}
+            ${projectId ? '' : `<span class="chip proj" style="margin-left:6px">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flowsById[run.flow_id]?.project_id))}</span></span>`}
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}</td>
-          <td>${statusBadge(run.status)}</td>
+          <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
           <td class="tiny" style="text-align:right;white-space:nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
         </tr>`).join('')}</tbody>
-    </table>` : emptyState('No runs yet', projectId
-      ? 'Run a flow from the editor to see the history node by node.'
-      : 'Runs live inside projects — pick a project first.'));
+    </table>`;
+
+  // Tiles: the same runs as cards — data-run opens, data-del deletes, exactly
+  // like the rows above (the delete handler stops the propagation itself).
+  const gridHtml = `<div class="grid">${runs.map((run) => `
+    <div class="card" data-run="${run.id}" style="cursor:pointer">
+      <div class="row"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
+        ${projectId ? '' : `<span class="chip proj right">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flowsById[run.flow_id]?.project_id))}</span></span>`}
+        ${run.context?.plan_run_id
+          ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
+          : ''}</div>
+      <div class="row wrap card-tags" style="margin:8px 0 10px">
+        <div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div>
+        <span class="chip">${fmtTime(run.started_at || run.created_at)}</span>
+        <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
+        ${run.error ? '<span class="badge err">error</span>' : ''}
+      </div>
+      <p class="tiny faint" style="margin:0 0 10px;min-height:30px">${esc((run.inputs?.task || '').slice(0, 140))}</p>
+      <div class="row card-foot">
+        <span class="tiny faint">click to open the run</span>
+        <button class="btn small ghost right" data-del="${run.id}" title="Delete this run">Delete</button>
+      </div>
+    </div>`).join('')}</div>`;
+
+  ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
+    ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
+    (runs.length
+      ? (mode === 'list' ? listTable : gridHtml)
+      : emptyState('No runs yet', projectId
+        ? 'Run a flow from the editor to see the history node by node.'
+        : 'Runs live inside projects — pick a project first.'));
 
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
     row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);
@@ -188,8 +223,9 @@ async function detail(runId, ctx) {
       - (orderIndex[b.node_key] ?? Number.MAX_SAFE_INTEGER));
     const graphNodes = (graph.nodes || []);
     const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
-    const [agentCache, cmdCache] = await Promise.all([
+    const [agentCache, cmdCache, pending] = await Promise.all([
       api.get('/api/agents'), api.get('/api/commands'),
+      api.get(`/api/approvals/pending?run_id=${runId}`),
     ]);
     if (ctx.stale) return;
     const agentsById = Object.fromEntries(agentCache.map((a) => [a.id, a]));
@@ -204,7 +240,7 @@ async function detail(runId, ctx) {
     ctx.view.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap">
-          ${statusBadge(run.status)}
+          ${statusBadge(run.status)}${approvalChip(pending.length)}
           <span class="chip">start ${fmtTime(run.started_at)}</span>
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
@@ -225,7 +261,7 @@ async function detail(runId, ctx) {
             ${ctxInfo.plan_run_id
               ? '<button class="btn small ghost" id="plan-run-btn" title="The plan this run is one step of">↑ plan</button>'
               : ''}
-            <button class="btn small ghost" id="reload-btn">refresh</button>
+            <button class="btn small ghost" id="reload-btn">Refresh</button>
           </div>
         </div>
         ${run.error ? `<div class="notice err" style="margin-top:10px">${esc(run.error)}</div>` : ''}

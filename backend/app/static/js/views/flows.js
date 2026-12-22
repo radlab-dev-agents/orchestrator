@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { esc, h, icon, md, modal, statusBadge, toast, fmtTime, confirmAction, emptyState } from '../ui.js';
+import { esc, h, icon, md, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState,
+         viewMode, viewToggle, wireViewToggle } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -18,15 +19,72 @@ export async function flowsView(args, ctx) {
   const inProject = !!projectId;
   // In a project: its flows. In Global: the cross-project index (read-only).
   const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
-  ctx.setChrome('Flows', inProject
-    ? '<button class="btn primary" id="new-flow">+ New flow</button>' : '');
-  const [flows, runs, projects] = await Promise.all([
+  const mode = viewMode('flows', 'grid');
+  ctx.setChrome('Flows', viewToggle('flows', mode)
+    + (inProject ? '<button class="btn primary" id="new-flow">+ New flow</button>' : ''));
+  wireViewToggle(() => flowsView(args, ctx));
+  const [flows, runs, projects, pending] = await Promise.all([
     api.get(`/api/flows${qs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
+    // everything still waiting on a human — grouped per flow for the chip
+    api.get(`/api/approvals/pending${qs}`),
   ]);
   if (ctx.stale) return;
   const lastRun = {};
   runs.forEach((r) => { if (!lastRun[r.flow_id]) lastRun[r.flow_id] = r; });
+  const pendingByFlow = {};
+  pending.forEach((a) => {
+    if (a.flow_id) (pendingByFlow[a.flow_id] = pendingByFlow[a.flow_id] || []).push(a);
+  });
   const projectName = (id) => projects.find((p) => p.id === id)?.name || 'project';
+
+  const gridHtml = `<div class="grid">${flows.map((flow) => {
+      const run = lastRun[flow.id];
+      const nodes = (flow.graph?.nodes || []).length;
+      const edges = (flow.graph?.edges || []).length;
+      return `<div class="card">
+        <div class="row"><b>${esc(flow.name)}</b>
+          <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
+        <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
+        <div class="row wrap card-tags" style="margin-bottom:10px">
+          ${inProject ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flow.project_id))}</span></span>`}
+          ${run ? `${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
+        </div>
+        <div class="row card-foot">
+          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
+          <button class="btn small" data-open="${flow.id}">Edit</button>
+          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
+          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+          <button class="btn small danger right" data-del="${flow.id}">Delete</button>
+        </div>
+      </div>`;
+    }).join('')}</div>`;
+
+  // The same flows as one row each — same buttons, so every binding below
+  // keeps working in either layout.
+  const listHtml = `<table class="table">
+    <thead><tr><th>Flow</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <tbody>${flows.map((flow) => {
+      const run = lastRun[flow.id];
+      const nodes = (flow.graph?.nodes || []).length;
+      const edges = (flow.graph?.edges || []).length;
+      return `<tr>
+        <td><b>${esc(flow.name)}</b>
+          ${inProject ? '' : `<span class="chip proj" style="margin-left:6px">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flow.project_id))}</span></span>`}
+          <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div></td>
+        <td>${run
+          ? `<div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}</div>
+             <span class="tiny faint">${fmtTime(run.created_at)}</span>`
+          : '<span class="chip">never run</span>'}</td>
+        <td class="tiny" style="white-space:nowrap">${nodes} nodes / ${edges} edges</td>
+        <td class="right" style="white-space:nowrap">
+          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
+          <button class="btn small" data-open="${flow.id}">Edit</button>
+          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
+          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+          <button class="btn small danger" data-del="${flow.id}">Delete</button>
+        </td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
     ${inProject ? `
@@ -39,29 +97,11 @@ export async function flowsView(args, ctx) {
       <b>Global index</b> — flows live inside projects. Pick a project in the switcher
       (top right) to create or edit one; clicking a flow below opens it in its project.
     </div>`}
-    ${flows.length ? `<div class="grid">${flows.map((flow) => {
-      const run = lastRun[flow.id];
-      const nodes = (flow.graph?.nodes || []).length;
-      const edges = (flow.graph?.edges || []).length;
-      return `<div class="card">
-        <div class="row"><b>${esc(flow.name)}</b>
-          <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
-        <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
-        <div class="row wrap" style="margin-bottom:10px">
-          ${inProject ? '' : `<span class="chip proj">📁 ${esc(projectName(flow.project_id))}</span>`}
-          ${run ? `${statusBadge(run.status)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
-        </div>
-        <div class="row">
-          <button class="btn small primary" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
-          <button class="btn small" data-open="${flow.id}">Edit</button>
-          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
-          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
-          <button class="btn small danger right" data-del="${flow.id}">Delete</button>
-        </div>
-      </div>`;
-    }).join('')}</div>` : emptyState('No flows yet', inProject
-      ? 'Create a flow and chain agents into a sequence.'
-      : 'Flows live inside projects — pick a project first.')}
+    ${flows.length
+      ? (mode === 'list' ? listHtml : gridHtml)
+      : emptyState('No flows yet', inProject
+        ? 'Create a flow and chain agents into a sequence.'
+        : 'Flows live inside projects — pick a project first.')}
   `;
 
   const newFlowBtn = document.getElementById('new-flow');
@@ -223,7 +263,7 @@ async function triggersModal(flowId, ctx) {
   if (ctx.stale) return;
   const others = flows.filter((f) => f.id !== flowId);      // a flow cannot wait for itself
   const listHtml = triggers.length ? triggers.map((t) => `
-    <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--line)">
+    <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--border-soft)">
       <span class="badge">${t.kind === 'flow_run' ? 'after flow' : esc(t.kind)}</span>
       <b>${esc(t.name || t.id.slice(0, 8))}</b>
       <span class="muted tiny">${describeTrigger(t)}</span>
