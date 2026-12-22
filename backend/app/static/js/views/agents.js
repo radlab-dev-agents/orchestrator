@@ -185,10 +185,13 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     system_prompt: '', skill_prompt: '', project_id: null, working_dir: '',
     permission_preset: 'safe-edit', isolate_worktree: true, max_turns: 40,
     max_budget_usd: null, turn_timeout_s: 1800, concurrency_limit: 1, engine_opts: {},
-    env_sets: [], runner_id: null,
+    env_sets: [], runner_id: null, capabilities: {},
   };
   const attached = new Set((a.env_sets || []).map((e) => e.id));
   const turnsUnlimited = a.max_turns === 0;
+  const caps = a.capabilities || {};
+  const schemaText = caps.output && caps.output.schema
+    ? JSON.stringify(caps.output.schema, null, 2) : '';
   // A new agent joins the context you are working in (the switcher, top
   // right); an existing one keeps the scope it was saved with.
   const scopeDefault = isNew ? currentProjectId() : (a.project_id || '');
@@ -315,6 +318,48 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <input type="checkbox" id="f-isolate" ${a.isolate_worktree ? 'checked' : ''} style="width:auto">
       <span>Isolate the work in a git worktree (recommended)</span>
     </label>
+    <div class="field">
+      <span class="lbl">Capabilities <span class="tiny faint">— optional, composed freely</span></span>
+      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start">
+        <input type="checkbox" id="f-cap-vars" ${caps.input_vars ? 'checked' : ''} style="width:auto;margin-top:2px">
+        <span><b>[[KEY]] variables</b>
+          <span class="hint" style="display:block">The composer shows a variables button; every [[KEY]]
+            in the prompt is bound from the session map, and an unbound key refuses the turn.</span></span>
+      </label>
+      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
+        <input type="checkbox" id="f-cap-ingest" ${caps.ingest ? 'checked' : ''} style="width:auto;margin-top:2px">
+        <span><b>Attachments</b>
+          <span class="hint" style="display:block">Files picked next to Send are copied into the working
+            directory (the folder below, created when missing) before the turn runs.</span></span>
+      </label>
+      <label class="field" id="ingest-folder-field" style="display:${caps.ingest ? '' : 'none'};margin-top:4px">
+        <span class="lbl">…inside folder (empty = the working directory itself)</span>
+        <input id="f-ingest-folder" value="${esc(caps.ingest ? (caps.ingest.folder || '') : '')}" placeholder="docs">
+      </label>
+      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
+        <input type="checkbox" id="f-cap-review" ${caps.review ? 'checked' : ''} style="width:auto;margin-top:2px">
+        <span><b>PR review</b>
+          <span class="hint" style="display:block">The git diff against the base ref rides along as
+            [[DIFF]] / [[BASE]] / [[HEAD]]; the answer must end with a JSON verdict — stored on the
+            turn and pushed to the notification webhook.</span></span>
+      </label>
+      <label class="field" id="review-base-field" style="display:${caps.review ? '' : 'none'};margin-top:4px">
+        <span class="lbl">Base ref</span>
+        <input id="f-review-base" value="${esc(caps.review ? (caps.review.base || 'main') : 'main')}" placeholder="main">
+      </label>
+      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
+        <input type="checkbox" id="f-cap-output" ${caps.output ? 'checked' : ''} style="width:auto;margin-top:2px">
+        <span><b>Structured output</b>
+          <span class="hint" style="display:block">A JSON schema — enforced natively where the engine can,
+            via an instruction everywhere else; the parsed object merges into the session variables
+            (so the next turn binds [[field]]) and lands as an artifact.</span></span>
+      </label>
+      <label class="field" id="output-schema-field" style="display:${caps.output ? '' : 'none'};margin-top:4px">
+        <span class="lbl">JSON Schema (object)</span>
+        <textarea id="f-output-schema" rows="4" style="font-family:var(--mono,monospace);font-size:12px"
+          placeholder='{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}'>${esc(schemaText)}</textarea>
+      </label>
+    </div>
     <label class="field"><span class="lbl">Where this agent should run</span>
       <select id="f-runner">
         <option value="" ${a.runner_id ? '' : 'selected'}>This machine (local)</option>
@@ -375,6 +420,29 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             env_set_ids: [...overlay.querySelectorAll('.env-opt input:checked')]
               .map((input) => input.value),
             runner_id: overlay.querySelector('#f-runner').value || null,
+            // Capabilities — an absent key means the behaviour is off.
+            capabilities: (() => {
+              const built = {};
+              if (overlay.querySelector('#f-cap-vars').checked) built.input_vars = true;
+              if (overlay.querySelector('#f-cap-ingest').checked) {
+                built.ingest = { folder: overlay.querySelector('#f-ingest-folder').value.trim() };
+              }
+              if (overlay.querySelector('#f-cap-review').checked) {
+                built.review = { base: overlay.querySelector('#f-review-base').value.trim() || 'main' };
+              }
+              if (overlay.querySelector('#f-cap-output').checked) {
+                const raw = overlay.querySelector('#f-output-schema').value.trim();
+                let schema = null;
+                try { schema = JSON.parse(raw); } catch (err) {
+                  throw new Error(`Output schema is not valid JSON — ${err.message}`);
+                }
+                if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+                  throw new Error('Output schema must be a JSON object');
+                }
+                built.output = { schema };
+              }
+              return built;
+            })(),
           };
           if (!payload.name) throw new Error('Name is required');
           if (isNew) await api.post('/api/agents', payload);
@@ -392,6 +460,18 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         engineSel.onchange = () => {
           customField.style.display = engineSel.value === 'custom' ? '' : 'none';
         };
+      }
+      // --- capabilities: each detail field follows its checkbox ---
+      for (const [boxSel, fieldSel] of [
+        ['#f-cap-ingest', '#ingest-folder-field'],
+        ['#f-cap-review', '#review-base-field'],
+        ['#f-cap-output', '#output-schema-field'],
+      ]) {
+        const box = overlay.querySelector(boxSel);
+        const field = overlay.querySelector(fieldSel);
+        if (box && field) {
+          box.onchange = () => { field.style.display = box.checked ? '' : 'none'; };
+        }
       }
       // --- emoji: the picker panel ---
       const emojiPanel = overlay.querySelector('#emoji-panel');
