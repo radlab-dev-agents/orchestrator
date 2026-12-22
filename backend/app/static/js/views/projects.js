@@ -1,6 +1,6 @@
 import { api } from '../api.js';
-import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip,
-         viewMode, viewToggle, wireViewToggle } from '../ui.js';
+import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
+         filterBox, wireFilter } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 
 /**
@@ -46,7 +46,7 @@ export async function projectsView(args, ctx) {
     const counts = p.counts || {};
     const firstRepo = (p.repos || [])[0];
     const isActive = p.id === active;
-    return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}">
+    return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
       <div class="proj-row-ico">${icon('folder', 16)}</div>
         <div class="proj-row-main">
           <div class="proj-row-title">
@@ -87,7 +87,7 @@ export async function projectsView(args, ctx) {
     const counts = p.counts || {};
     const firstRepo = (p.repos || [])[0];
     const isActive = p.id === active;
-    return `<div class="card" data-open="${esc(p.id)}" style="cursor:pointer">
+    return `<div class="card" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}" style="cursor:pointer">
       <div class="row"><b>${esc(p.name)}</b>
         ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
       <p class="muted tiny" style="margin:6px 0 8px;min-height:18px">${esc(p.description || 'no description')}</p>
@@ -122,15 +122,17 @@ export async function projectsView(args, ctx) {
 
   ctx.view.innerHTML = `
     <div class="notice" style="margin-bottom:14px">
-      A project is the basis of work: <b>flows, runs and plans live only inside a project</b>,
-      and sessions are created in the project the switcher (top right) points at — or without
+      A project is the basis of work: <b>plans live inside a project</b>, a flow belongs to
+      one or is <b>global</b> (it then runs in the project you pick when you start it), and
+      sessions are created in the project the switcher (top right) points at — or without
       one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
       or <b>bound to one project</b> — visible only while that project is the context.
       Environments stay a global library.
     </div>
-    ${projects.length ? (mode === 'list' ? listHtml : gridHtml) : emptyState('No projects yet',
+    ${projects.length ? filterBox('projects') + (mode === 'list' ? listHtml : gridHtml) : emptyState('No projects yet',
       'Create the first one — a directory with a git repository the agents work in.')}`;
 
+  wireFilter(ctx.view, 'projects');
   const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
   ctx.view.querySelectorAll('[data-open]').forEach((card) => {
     card.onclick = (event) => {
@@ -220,6 +222,8 @@ async function projectDetail(projectId, ctx) {
     </div>`;
 
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
+  // the list and its count are about the project's own flows (not the global ones)
+  const ownFlows = flows.filter((f) => f.project_id === projectId);
   ctx.setChrome(`Project: ${project.name}`, `
     <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} In context` : 'Use as context'}</button>
     <button class="btn" id="p-edit">Edit</button>
@@ -282,7 +286,7 @@ async function projectDetail(projectId, ctx) {
         <div class="card">
           <div class="row" style="margin-bottom:6px"><b>Flows</b>
             <button class="btn small ghost right" id="p-all-flows">open in Flows →</button></div>
-          ${flows.length ? flows.slice(0, 6).map((f) => `
+          ${ownFlows.length ? ownFlows.slice(0, 6).map((f) => `
             <div class="proj-list-row" data-flow="${esc(f.id)}">
               ${icon('flow', 14)} <b class="tiny">${esc(f.name)}</b>
               <span class="tiny faint right">${(f.graph?.nodes || []).length} nodes</span>

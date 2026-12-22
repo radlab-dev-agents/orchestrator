@@ -439,7 +439,13 @@ class FlowSupervisor:
                         node_run_id, flow_run_id, "failed",
                         error="the referenced predefined command no longer exists")
                     return
-        cwd = ctx.get("worktree_path") or ctx.get("base_root") or str(settings.data_dir)
+        cwd = ctx.get("worktree_path") or ctx.get("base_root")
+        if not cwd:
+            # A run without a project (a global flow) gets its own empty directory —
+            # never the orchestrator's data directory, where the database lives.
+            scratch = settings.data_dir / "scratch" / flow_run_id
+            scratch.mkdir(parents=True, exist_ok=True)
+            cwd = str(scratch)
         try:
             command, timeout_s, runner_id = resolve_script(node, definition, context)
         except ValueError as exc:      # also TemplateRenderError — a broken template
@@ -520,14 +526,21 @@ class FlowSupervisor:
             parent = await s.get(FlowRun, parent_run_id)
             if parent is None:
                 raise RuntimeError("the parent run disappeared")
-            if await s.get(Flow, flow_id) is None:
+            target = await s.get(Flow, flow_id)
+            if target is None:
                 raise RuntimeError(f"the sub-flow {flow_id} does not exist")
             pctx = parent.context or {}
             child_ctx = {k: pctx[k] for k in
                          ("worktree_path", "worktree_branch", "base_root",
                           "base_commit")
                          if k in pctx}
-            child = FlowRun(flow_id=flow_id, project_id=parent.project_id,
+            project_id = parent.project_id
+            if not project_id:
+                # a global flow run without a project: a sub-flow that has one works there
+                caller = await s.get(Flow, parent.flow_id)
+                if caller is not None and not caller.project_id:
+                    project_id = target.project_id
+            child = FlowRun(flow_id=flow_id, project_id=project_id,
                             status="running", inputs=inputs or {},
                             context=child_ctx, started_at=utcnow(),
                             parent_run_id=parent_run_id,

@@ -255,7 +255,12 @@ class PlanSupervisor:
                                                   "status": "failed"})
                 return
             inputs, upstream = await _step_inputs(db, plan, steps, step)
-            tree = await _plan_worktree(db, plan, flow)
+            # A global flow has no project of its own: it runs in the plan's.
+            project_id = flow.project_id
+            if not project_id and plan.chain_id:
+                chain = await db.get(FlowChain, plan.chain_id)
+                project_id = chain.project_id if chain else None
+            tree = await _plan_worktree(db, plan, project_id)
             context: dict = {
                 "isolate": False,          # the plan owns the tree, a step never makes one
                 "plan_run_id": plan.id,
@@ -268,7 +273,7 @@ class PlanSupervisor:
             context.update(tree)
             if upstream is not None:
                 context["upstream"] = upstream
-            run = FlowRun(flow_id=flow.id, project_id=flow.project_id, status="pending",
+            run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                           inputs=inputs, context=context, started_at=utcnow())
             db.add(run)
             await db.flush()
@@ -485,7 +490,7 @@ async def _step_inputs(db, plan: PlanRun, steps: list[PlanStepRun],
     return inputs, upstream
 
 
-async def _plan_worktree(db, plan: PlanRun, flow: Flow) -> dict:
+async def _plan_worktree(db, plan: PlanRun, project_id: str | None) -> dict:
     """The one worktree of an isolated plan — created on the first step, reused after.
 
     Passing `worktree_path` into every step's run context is what makes the second flow
@@ -498,7 +503,7 @@ async def _plan_worktree(db, plan: PlanRun, flow: Flow) -> dict:
                 if ctx.get(key)}
     if not plan.isolated:
         return {}
-    project = await db.get(Project, flow.project_id) if flow.project_id else None
+    project = await db.get(Project, project_id) if project_id else None
     if project is None or not await worktrees.is_git_repo(project.root_path):
         return {}
     try:

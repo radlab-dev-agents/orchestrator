@@ -176,7 +176,13 @@ async def fire(trigger_id: str, inputs: dict | None = None,
         if flow is None:
             raise ValueError("the flow of this trigger no longer exists")
         merged = {**(trigger.inputs or {}), **(inputs or {})}
-        run = FlowRun(flow_id=flow.id, project_id=flow.project_id, status="pending",
+        # A global flow chained after another one works where that run worked.
+        project_id = flow.project_id
+        upstream_id = ((context or {}).get("upstream") or {}).get("flow_run_id")
+        if not project_id and upstream_id:
+            upstream = await db.get(FlowRun, upstream_id)
+            project_id = upstream.project_id if upstream else None
+        run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                       inputs=merged, context={**(context or {}),
                                               "isolate": bool(trigger.isolate),
                                               "trigger": {"id": trigger.id,

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
+import shutil
 from pathlib import Path
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
+from ...config import settings
 from ...db import session_scope
 from ...engines.base import clean_effort
 from ...flows.engine import RerunError, apply_rerun, supervisor
@@ -18,19 +21,17 @@ from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Pr
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
-from .common import _log, _rows, _slugify
+from .common import _log, _rows, _slugify, copy_name
 from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn
 
 router = APIRouter()
 
 
-async def _require_project(db, body_project: str | None) -> str:
-    """A flow always belongs to a project — the body says which; no project at
-    all is refused (the project context in the browser always fills it in)."""
+async def _checked_project(db, body_project: str | None) -> str | None:
+    """The project a flow (or a run) is put in; None = global, without a project."""
     project_id = (body_project or "").strip()
     if not project_id:
-        raise HTTPException(422, "flows require a project — create the flow "
-                                 "inside a project (project_id)")
+        return None
     if await db.get(Project, project_id) is None:
         raise HTTPException(422, "the project does not exist")
     return project_id
@@ -152,11 +153,15 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
 
 @router.get("/flows")
 async def list_flows(project_id: str | None = None):
-    """All flows (the cross-project index) or the flows of one project."""
+    """`project_id` — a project id = that project's flows plus the global ones;
+    the literal `global` = only flows without a project; absent = every flow."""
     async with session_scope() as db:
         stmt = sa.select(Flow).order_by(Flow.created_at)
-        if project_id:
-            stmt = stmt.where(Flow.project_id == project_id)
+        if project_id == "global":
+            stmt = stmt.where(Flow.project_id.is_(None))
+        elif project_id:
+            stmt = stmt.where(sa.or_(Flow.project_id == project_id,
+                                     Flow.project_id.is_(None)))
         rows = (await db.execute(stmt)).scalars().all()
         return [_rows(f) for f in rows]
 
@@ -164,7 +169,7 @@ async def list_flows(project_id: str | None = None):
 @router.post("/flows")
 async def create_flow(body: FlowIn):
     async with session_scope() as db:
-        project_id = await _require_project(db, body.project_id)
+        project_id = await _checked_project(db, body.project_id)
         flow = Flow(name=body.name, description=body.description, project_id=project_id,
                     graph=_graph(body.nodes, body.edges, body.groups))
         db.add(flow)
@@ -188,11 +193,11 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
-        # A flow never loses its project: an explicit new one wins, otherwise the
-        # current one stays — `— none —` in the editor is refused.
         flow.name = body.name
         flow.description = body.description
-        flow.project_id = await _require_project(db, body.project_id or flow.project_id)
+        # An explicit null makes the flow global; a body without the key keeps it.
+        if "project_id" in body.model_fields_set:
+            flow.project_id = await _checked_project(db, body.project_id)
         flow.graph = _graph(body.nodes, body.edges, body.groups)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
@@ -207,6 +212,23 @@ async def delete_flow(flow_id: str):
             raise HTTPException(404, "flow does not exist")
         await db.delete(flow)
         return {"ok": True}
+
+
+@router.post("/flows/{flow_id}/duplicate")
+async def duplicate_flow(flow_id: str):
+    """A copy of the definition — the graph and the project, not the runs or triggers."""
+    async with session_scope() as db:
+        source = await db.get(Flow, flow_id)
+        if not source:
+            raise HTTPException(404, "flow does not exist")
+        taken = set((await db.execute(sa.select(Flow.name))).scalars().all())
+        flow = Flow(name=copy_name(source.name, taken, 160),
+                    description=source.description, project_id=source.project_id,
+                    graph=copy.deepcopy(source.graph or {}))
+        db.add(flow)
+        await db.flush()
+        _log(db, "flow.duplicated", "flow", flow.id, {"from": source.id})
+        return _rows(flow)
 
 
 @router.post("/flows/{flow_id}/validate")
@@ -246,6 +268,12 @@ async def validate_flow(flow_id: str):
         agents = {a.id: a for a in (await db.execute(sa.select(Agent))).scalars().all()}
         commands = {c.id: c for c in (await db.execute(
             sa.select(CommandDef))).scalars().all()}
+        if not flow.project_id:
+            owners = {agents[n["agent_id"]].project_id for n in nodes.values()
+                      if n.get("agent_id") in agents and agents[n["agent_id"]].project_id}
+            if len(owners) > 1:
+                problems.append("this global flow uses agents of different projects — "
+                                "one run works in one project; use global agents")
         for key, node in nodes.items():
             if node["kind"] == "agent":
                 if not node.get("agent_id"):
@@ -371,7 +399,9 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
-        flow_run = FlowRun(flow_id=flow.id, project_id=flow.project_id, status="pending",
+        # A project's flow runs in its project; a global one where the caller says.
+        project_id = flow.project_id or await _checked_project(db, body.project_id)
+        flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs, context={"isolate": body.isolate},
                            started_at=utcnow())
         db.add(flow_run)
@@ -390,7 +420,9 @@ async def list_flow_runs(flow_id: str | None = None, limit: int = 50,
         stmt = sa.select(FlowRun).order_by(FlowRun.created_at.desc()).limit(limit)
         if flow_id:
             stmt = stmt.where(FlowRun.flow_id == flow_id)
-        if project_id:
+        if project_id == "global":
+            stmt = stmt.where(FlowRun.project_id.is_(None))
+        elif project_id:
             # Runs carry a snapshot of the project too, but the flow's project is
             # the source of truth (a run of a legacy row may have none).
             flow_ids = sa.select(Flow.id).where(Flow.project_id == project_id)
@@ -468,6 +500,8 @@ async def delete_flow_run(flow_run_id: str):
             await db.delete(run)
             _log(db, "flow_run.deleted", "flow_run", flow_run_id,
                  {"nodes": len(node_ids), "sessions": len(session_ids)})
+    # the empty directory a run without a project worked in (see the flow engine)
+    shutil.rmtree(settings.data_dir / "scratch" / flow_run_id, ignore_errors=True)
     await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.deleted"})
     return {"ok": True}
 

@@ -185,6 +185,8 @@ class FlowRunIn(BaseModel):
     own tree, so a chain of runs never piles up worktrees."""
     inputs: dict = Field(default_factory=dict)
     isolate: bool = False
+    # Where a global flow (one without a project) should work; ignored otherwise.
+    project_id: str | None = None
 
 
 class FlowRerunIn(BaseModel):

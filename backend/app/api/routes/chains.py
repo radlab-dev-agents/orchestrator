@@ -476,13 +476,18 @@ async def list_planned_runs(project_id: str | None = None):
         plan_runs = list((await db.execute(
             sa.select(PlanRun).order_by(PlanRun.created_at.desc()).limit(40))).scalars().all())
         if project_id:
-            flows = {fid: flow for fid, flow in flows.items()
-                     if flow.project_id == project_id}
-            triggers = [t for t in triggers if t.flow_id in flows]
-            runs = [r for r in runs if r.flow_id in flows]
             chain_ids = {c.id for c in chains if c.project_id == project_id}
             chains = [c for c in chains if c.id in chain_ids]
             plan_runs = [p for p in plan_runs if p.chain_id in chain_ids]
+            # The project's flows, plus the global ones its plans are drawn with.
+            drawn = {step.get("flow_id") for chain in chains
+                     for step in chain.steps or [] if isinstance(step, dict)}
+            flows = {fid: flow for fid, flow in flows.items()
+                     if flow.project_id == project_id
+                     or (flow.project_id is None and fid in drawn)}
+            triggers = [t for t in triggers if t.flow_id in flows]
+            runs = [r for r in runs if r.flow_id in flows
+                    and (flows[r.flow_id].project_id or r.project_id == project_id)]
         return await _planned_payload(db, flows, triggers, runs, chains, list(plan_runs))
 
 

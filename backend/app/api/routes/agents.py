@@ -1,6 +1,8 @@
 """Agents: definitions, env-set attachment, smoke test."""
 from __future__ import annotations
 
+import copy
+
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +12,7 @@ from ...engines.registry import engine_names
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
 from ...services.envs import agent_env_summary
-from .common import _log, _rows, _slugify
+from .common import _log, _rows, _slugify, copy_name
 from .schemas import AgentIn
 
 router = APIRouter()
@@ -77,6 +79,35 @@ async def create_agent(body: AgentIn):
         await db.flush()
         await _apply_env_sets(db, agent.id, env_ids)
         _log(db, "agent.created", "agent", agent.id, {"engine": agent.engine})
+        await db.flush()
+        return _rows(agent)
+
+
+@router.post("/agents/{agent_id}/duplicate")
+async def duplicate_agent(agent_id: str):
+    """A copy of the definition with its env sets — chats and history stay behind."""
+    async with session_scope() as db:
+        source = await db.get(Agent, agent_id)
+        if not source:
+            raise HTTPException(404, "agent does not exist")
+        taken = set((await db.execute(sa.select(Agent.name))).scalars().all())
+        name = copy_name(source.name, taken, 120)
+        slugs = set((await db.execute(sa.select(Agent.slug))).scalars().all())
+        base = slug = _slugify(name)
+        number = 2
+        while slug in slugs:
+            slug, number = f"{base}-{number}", number + 1
+        skip = ("id", "name", "slug", "is_archived", "created_at", "updated_at")
+        fields = {column.name: copy.deepcopy(getattr(source, column.name))
+                  for column in Agent.__table__.columns if column.name not in skip}
+        agent = Agent(**fields, name=name, slug=slug)
+        db.add(agent)
+        await db.flush()
+        env_ids = (await db.execute(sa.select(AgentEnvSet.env_set_id)
+                                    .where(AgentEnvSet.agent_id == source.id)
+                                    .order_by(AgentEnvSet.position))).scalars().all()
+        await _apply_env_sets(db, agent.id, list(env_ids))
+        _log(db, "agent.duplicated", "agent", agent.id, {"from": source.id})
         await db.flush()
         return _rows(agent)
 

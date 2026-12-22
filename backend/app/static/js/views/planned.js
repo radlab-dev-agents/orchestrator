@@ -1,6 +1,6 @@
 import { api, openSocket } from '../api.js';
 import { esc, icon, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
-         confirmAction, promptText, modal } from '../ui.js';
+         confirmAction, promptText, modal, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { mountFlowDiagram } from './flow-diagram.js';
@@ -112,7 +112,8 @@ function plansCard(plans) {
         <thead><tr><th>Plan</th><th>Status</th><th>Progress</th><th>Started</th>
           <th>Duration</th></tr></thead>
         <tbody>${plans.map((plan) => `
-          <tr data-plan="${esc(plan.id)}" style="cursor:pointer">
+          <tr data-plan="${esc(plan.id)}" data-filter-name="${esc(plan.chain_name || 'a deleted plan')}"
+              style="cursor:pointer">
             <td><b>${esc(plan.chain_name || 'a deleted plan')}</b>
               ${plan.isolated ? '<span class="chip" style="margin-left:6px">worktree</span>' : ''}</td>
             <td>${statusBadge(plan.status)}</td>
@@ -457,9 +458,10 @@ export async function plannedView(args, ctx) {
   ctx.view.innerHTML = `
     ${projectId ? '' : `
     <div class="notice warn" style="margin-bottom:14px">
-      <b>Global index</b> — plans and triggers live inside projects. Pick a project in the
+      <b>Global index</b> — plans live inside projects. Pick a project in the
       switcher (top right) to draw, run or edit one; this page shows what exists where.
     </div>`}
+    ${chains.length || items.length || planRuns.length ? filterBox('planned') : ''}
     ${chains.length ? `
     <div class="card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:6px"><b>Plans</b>
@@ -471,7 +473,8 @@ export async function plannedView(args, ctx) {
         edit it on the canvas — where you leave the flows is where they come back.
       </p>
       ${chains.map((chain) => `
-      <div class="chain-row" style="padding:8px 0;border-bottom:1px solid var(--border-soft)">
+      <div class="chain-row" data-filter-name="${esc(chain.name)}"
+        style="padding:8px 0;border-bottom:1px solid var(--border-soft)">
         <div class="row" style="gap:8px">
           <span class="chain-ico">${icon('flow', 14)}</span>
           <b class="chain-title" ${projectId ? `data-draw="${esc(chain.id)}" style="cursor:pointer"` : ''}>${esc(chain.name)}</b>
@@ -510,7 +513,8 @@ export async function plannedView(args, ctx) {
       <table class="table">
         <thead><tr><th>Flow</th><th>Trigger</th><th>Next</th><th>Enabled</th><th>Last run</th><th>Last fired</th><th></th></tr></thead>
         <tbody>${items.map((item) => `
-          <tr data-trigger="${esc(item.id)}" style="cursor:pointer">
+          <tr data-trigger="${esc(item.id)}" data-filter-name="${esc(`${item.flow_name || 'flow'} ${item.name || ''}`)}"
+              style="cursor:pointer">
             <td><b>${esc(item.flow_name || 'flow')}</b></td>
             <td><span class="badge">${KIND_LABEL[item.kind] || esc(item.kind)}</span>
                 <span class="tiny faint" style="margin-left:6px">${esc(item.name || '')}</span></td>
@@ -529,6 +533,7 @@ export async function plannedView(args, ctx) {
     </div>`;
 
   const reload = () => plannedView([], ctx);
+  wireFilter(ctx.view, 'planned');
   document.getElementById('refresh').onclick = reload;
   const newPlanBtn = document.getElementById('btn-new-plan');
   if (newPlanBtn) newPlanBtn.onclick = () => ctx.navigate('#/planned/chains/new');

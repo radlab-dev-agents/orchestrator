@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
 
@@ -43,7 +43,7 @@ export async function agentsView(_args, ctx) {
     const engine = engines[agent.engine] || {};
     const ready = engine.installed;
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
-    return `<div class="card" data-agent="${agent.id}">
+    return `<div class="card" data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
       <div class="row">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
@@ -73,6 +73,7 @@ export async function agentsView(_args, ctx) {
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
+        <button class="btn small ico-only" data-act="duplicate" title="Duplicate this agent" aria-label="Duplicate this agent">${icon('copy', 12)}</button>
         <button class="btn small ghost right" data-act="archive">Archive</button>
         <button class="btn small danger" data-act="delete" title="Delete the agent and its sessions">Delete</button>
       </div>
@@ -84,7 +85,7 @@ export async function agentsView(_args, ctx) {
   const listRows = agents.filter((a) => !a.is_archived).map((agent) => {
     const engine = engines[agent.engine] || {};
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
-    return `<tr data-agent="${agent.id}">
+    return `<tr data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
       <td><div class="row" style="gap:8px;align-items:center">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
         <div><b>${esc(agent.name)}</b>
@@ -104,6 +105,7 @@ export async function agentsView(_args, ctx) {
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
+        <button class="btn small ico-only" data-act="duplicate" title="Duplicate this agent" aria-label="Duplicate this agent">${icon('copy', 12)}</button>
         <button class="btn small ghost" data-act="archive">Archive</button>
         <button class="btn small danger" data-act="delete">Delete</button>
       </td>
@@ -118,6 +120,7 @@ export async function agentsView(_args, ctx) {
         ? `Showing the agents of <b>${esc(projectName)}</b> and every <b>global</b> agent — a project's own agent lives only in its context.`
         : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}
     </div>
+    ${agents.length ? filterBox('agents') : ''}
     ${agents.filter((a) => !a.is_archived).length
       ? (mode === 'list'
         ? `<table class="table">
@@ -128,15 +131,26 @@ export async function agentsView(_args, ctx) {
     ${agents.some((a) => a.is_archived)
       ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Archived (${agents.filter((a) => a.is_archived).length})</h3>
          <div class="row wrap">${agents.filter((a) => a.is_archived)
-            .map((a) => `<span class="chip">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
+            .map((a) => `<span class="chip" data-filter-name="${esc(a.name)}">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
       : ''}
   `;
 
   document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
+  wireFilter(ctx.view, 'agents');
 
   ctx.view.querySelectorAll('[data-agent]').forEach((card) => {
     const agent = agents.find((a) => a.id === card.dataset.agent);
     card.querySelector('[data-act="edit"]').onclick = () => openAgentForm(agent, projects, engines, ctx, envSets, runners);
+    card.querySelector('[data-act="duplicate"]').onclick = async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        const copy = await api.post(`/api/agents/${agent.id}/duplicate`);
+        toast(`Created “${copy.name}”`, 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not duplicate the agent', 'err');
+      }
+      agentsView(_args, ctx);
+    };
     card.querySelector('[data-act="archive"]').onclick = async () => {
       if (!await confirmAction(`Archive agent "${agent.name}"?`, 'Archive')) return;
       await api.del(`/api/agents/${agent.id}`);

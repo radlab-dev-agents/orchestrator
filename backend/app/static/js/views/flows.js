@@ -1,7 +1,8 @@
 import { api } from '../api.js';
 import { esc, h, icon, md, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState,
-         viewMode, viewToggle, wireViewToggle } from '../ui.js';
-import { currentProjectId, getProjects } from '../context.js';
+         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
+import { currentProjectId, getProjects, scopeChip } from '../context.js';
+import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 const KINDS = {
@@ -17,11 +18,11 @@ export async function flowsView(args, ctx) {
 
   const projectId = currentProjectId();
   const inProject = !!projectId;
-  // In a project: its flows. In Global: the cross-project index (read-only).
+  // In a project: its flows and the global ones. In Global: every flow.
   const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const mode = viewMode('flows', 'grid');
   ctx.setChrome('Flows', viewToggle('flows', mode)
-    + (inProject ? '<button class="btn primary" id="new-flow">+ New flow</button>' : ''));
+    + '<button class="btn primary" id="new-flow">+ New flow</button>');
   wireViewToggle(() => flowsView(args, ctx));
   const [flows, runs, projects, pending] = await Promise.all([
     api.get(`/api/flows${qs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
@@ -36,24 +37,28 @@ export async function flowsView(args, ctx) {
     if (a.flow_id) (pendingByFlow[a.flow_id] = pendingByFlow[a.flow_id] || []).push(a);
   });
   const projectName = (id) => projects.find((p) => p.id === id)?.name || 'project';
+  // Inside a project only the global flows need telling apart.
+  const chip = (flow) => (inProject && flow.project_id ? ''
+    : scopeChip(flow.project_id, { projects }));
 
   const gridHtml = `<div class="grid">${flows.map((flow) => {
       const run = lastRun[flow.id];
       const nodes = (flow.graph?.nodes || []).length;
       const edges = (flow.graph?.edges || []).length;
-      return `<div class="card">
+      return `<div class="card" data-filter-name="${esc(flow.name)}">
         <div class="row"><b>${esc(flow.name)}</b>
           <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
         <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
         <div class="row wrap card-tags" style="margin-bottom:10px">
-          ${inProject ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flow.project_id))}</span></span>`}
+          ${chip(flow)}
           ${run ? `${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
-        <div class="row card-foot">
+        <div class="row wrap card-foot">
           <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
           <button class="btn small" data-open="${flow.id}">Edit</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
           <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+          <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
           <button class="btn small danger right" data-del="${flow.id}">Delete</button>
         </div>
       </div>`;
@@ -67,9 +72,9 @@ export async function flowsView(args, ctx) {
       const run = lastRun[flow.id];
       const nodes = (flow.graph?.nodes || []).length;
       const edges = (flow.graph?.edges || []).length;
-      return `<tr>
+      return `<tr data-filter-name="${esc(flow.name)}">
         <td><b>${esc(flow.name)}</b>
-          ${inProject ? '' : `<span class="chip proj" style="margin-left:6px">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(flow.project_id))}</span></span>`}
+          ${chip(flow)}
           <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div></td>
         <td>${run
           ? `<div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}</div>
@@ -81,40 +86,50 @@ export async function flowsView(args, ctx) {
           <button class="btn small" data-open="${flow.id}">Edit</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
           <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+          <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
           <button class="btn small danger" data-del="${flow.id}">Delete</button>
         </td>
       </tr>`;
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    ${inProject ? `
     <div class="notice" style="margin-bottom:14px">
-      A flow is a graph: when one agent node finishes, the next one starts — and it always
-      lives <b>inside this project</b> (${esc(projectName(projectId))}). All nodes of a single
-      run share the same working tree, so the reviewer sees the author's changes.
-    </div>` : `
-    <div class="notice warn" style="margin-bottom:14px">
-      <b>Global index</b> — flows live inside projects. Pick a project in the switcher
-      (top right) to create or edit one; clicking a flow below opens it in its project.
-    </div>`}
+      A flow is a graph: when one agent node finishes, the next one starts. All nodes of a
+      single run share the same working tree, so the reviewer sees the author's changes.
+      ${inProject
+        ? `Listed: the flows of <b>${esc(projectName(projectId))}</b> and the <b>global</b> ones,
+           which run in whatever project you start them in.`
+        : `A flow created here is <b>global</b> — it has no project of its own, you pick one
+           when you run it.`}
+    </div>
     ${flows.length
-      ? (mode === 'list' ? listHtml : gridHtml)
-      : emptyState('No flows yet', inProject
-        ? 'Create a flow and chain agents into a sequence.'
-        : 'Flows live inside projects — pick a project first.')}
+      ? filterBox('flows') + (mode === 'list' ? listHtml : gridHtml)
+      : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
   `;
+  wireFilter(ctx.view, 'flows');
 
   const newFlowBtn = document.getElementById('new-flow');
   if (newFlowBtn) {
     newFlowBtn.onclick = async () => {
-      const pid = currentProjectId();
-      if (!pid) { toast('Pick a project first — flows live inside a project.', 'err'); return; }
       const flow = await api.post('/api/flows', {
-        name: 'New flow', description: '', nodes: [], edges: [], project_id: pid,
+        name: 'New flow', description: '', nodes: [], edges: [],
+        project_id: currentProjectId() || null,
       });
       ctx.navigate(`#/flows/${flow.id}`);
     };
   }
+  ctx.view.querySelectorAll('[data-dup]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const copy = await api.post(`/api/flows/${b.dataset.dup}/duplicate`);
+        toast(`Created “${copy.name}”`, 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not duplicate the flow', 'err');
+      }
+      flowsView([], ctx);
+    };
+  });
   ctx.view.querySelectorAll('[data-open]').forEach((b) => {
     b.onclick = () => ctx.navigate(`#/flows/${b.dataset.open}`);
   });
@@ -143,12 +158,34 @@ export async function flowsView(args, ctx) {
  * starts a run now or saves an "after another flow finishes" trigger; both paths keep
  * the same inputs, so a triggered run sees exactly what was typed here.
  */
-function runFlowModal(flowId, allFlows, ctx) {
+async function runFlowModal(flowId, allFlows, ctx) {
   const others = allFlows.filter((f) => f.id !== flowId);   // a flow cannot start after itself
+  // Read the flow as it is saved now: the dialog offers one field per input it reads.
+  let flow; let commands; let projects;
+  try {
+    flow = await api.get(`/api/flows/${flowId}`);
+    [commands, projects] = await Promise.all([
+      (flow.graph?.nodes || []).some((n) => n.command_id) ? api.get('/api/commands') : [],
+      flow.project_id ? [] : api.get('/api/projects'),
+    ]);
+  } catch (err) {
+    toast(err.message || 'Could not open the run dialog', 'err');
+    return;
+  }
+  if (ctx.stale) return;
+  const keys = inputKeys(flow.graph, commands);
   modal({
     title: 'Run flow',
-    body: `<label class="field"><span class="lbl">Inputs (JSON) — available in templates as {{ inputs.… }}</span>
-        <textarea id="r-inputs" style="min-height:110px" placeholder=""></textarea></label>
+    body: `<div class="field"><span class="lbl">Inputs — available in templates as {{ inputs.… }}</span>
+        ${kvEditor('run-inputs', { keys, typed: true })}
+        <span class="hint">${keys.length ? 'One field per input the flow reads; empty ones are not sent.'
+    : 'The flow reads no inputs — add one if you need it.'}</span></div>
+      ${flow.project_id ? '' : `<label class="field" id="r-project-row">
+        <span class="lbl">Project — where this global flow works</span>
+        <select id="r-project">
+          <option value="">— none (each agent uses its own working directory) —</option>
+          ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === currentProjectId() ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+        </select></label>`}
       <label class="field" style="display:flex;gap:9px;align-items:center">
         <input type="checkbox" id="r-isolate" style="width:auto">
         <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
@@ -179,12 +216,7 @@ function runFlowModal(flowId, allFlows, ctx) {
       {
         label: 'START', kind: 'primary',
         onClick: async (overlay) => {
-          let inputs = {};
-          try {
-            inputs = JSON.parse(overlay.querySelector('#r-inputs').value || '{}');
-          } catch {
-            throw new Error('Inputs must be valid JSON');
-          }
+          const inputs = readKv(overlay, 'run-inputs');
           if (overlay.querySelector('#r-when').value === 'after') {
             // Not a run now — a trigger. It keeps the same inputs, so the run that
             // starts later sees exactly what you typed here.
@@ -201,6 +233,7 @@ function runFlowModal(flowId, allFlows, ctx) {
           }
           const run = await api.post(`/api/flows/${flowId}/runs`, {
             inputs, isolate: overlay.querySelector('#r-isolate').checked,
+            project_id: overlay.querySelector('#r-project')?.value || null,
           });
           ctx.navigate(`#/runs/${run.id}`);
         },
@@ -211,6 +244,8 @@ function runFlowModal(flowId, allFlows, ctx) {
       const afterEl = overlay.querySelector('#r-after');
       const srcEl = overlay.querySelector('#r-src');
       const hint = overlay.querySelector('#r-after-hint');
+      const projectRow = overlay.querySelector('#r-project-row');
+      wireKv(overlay, 'run-inputs');
       // Does the watched flow have something running right now? That is what decides
       // between "it will start the moment this finishes" and "it waits for the next run".
       const explain = async () => {
@@ -234,6 +269,8 @@ function runFlowModal(flowId, allFlows, ctx) {
       whenEl.onchange = () => {
         const after = whenEl.value === 'after';
         afterEl.style.display = after ? '' : 'none';
+        // a chained run takes the project of the run it follows
+        if (projectRow) projectRow.hidden = after;
         if (after) explain();
       };
       srcEl.onchange = explain;
@@ -393,18 +430,23 @@ async function editor(flowId, ctx) {
   const flow = await api.get(`/api/flows/${flowId}`);
   // The palette shows this project's library plus the global one — agents and
   // commands bound to another project never appear here (same rule as groups).
+  // A global flow offers the global library (and keeps what its nodes already use).
   const flowProject = flow.project_id || '';
   const scope = flowProject ? `?project_id=${encodeURIComponent(flowProject)}` : '';
+  const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id]));
+  const usable = (item) => Boolean(flowProject) || !item.project_id || used.has(item.id);
   const [agents, projects, runs, commands, allFlows] = await Promise.all([
     api.get(`/api/agents${scope}`), api.get('/api/projects'),
     api.get(`/api/flow-runs?flow_id=${flowId}`), api.get(`/api/commands${scope}`),
     api.get('/api/flows'),
   ]);
-  const groupLibrary = await api.get(flowProject
-    ? `/api/node-groups?project_id=${encodeURIComponent(flowProject)}` : '/api/node-groups');
+  const groupLibrary = flowProject
+    ? await api.get(`/api/node-groups?project_id=${encodeURIComponent(flowProject)}`)
+    : (await api.get('/api/node-groups')).filter((g) => !g.project_id);
   if (ctx.stale) return;
-  const activeAgents = agents.filter((a) => !a.is_archived);
-  const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
+  const activeAgents = agents.filter((a) => !a.is_archived && usable(a));
+  const usableCommands = (commands || []).filter(usable);
+  const commandsById = Object.fromEntries(usableCommands.map((c) => [c.id, c]));
   let graph = JSON.parse(JSON.stringify(flow.graph || { nodes: [], edges: [] }));
   graph.nodes = graph.nodes || [];
   graph.edges = graph.edges || [];
@@ -430,8 +472,9 @@ async function editor(flowId, ctx) {
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
         <input type="text" id="f-name" value="${esc(flow.name)}"></label>
-      <label class="field"><span class="lbl">Project (required — flows live in a project)</span>
+      <label class="field"><span class="lbl">Project</span>
         <select id="f-project">
+          <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
       <span class="fc-dirty" id="fc-dirty"></span>
@@ -458,7 +501,7 @@ async function editor(flowId, ctx) {
 
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
-    graph, agents: activeAgents, commands: commands || [], onChange: markDirty,
+    graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
     templates: groupTemplates,
     // Every flow but this one — the sub-flow / fan-out picker in the inspector
     // must not offer the flow itself (validation refuses that too).
@@ -499,8 +542,7 @@ async function editor(flowId, ctx) {
     return {
       name: ctx.view.querySelector('#f-name').value.trim() || 'Flow',
       description: ctx.view.querySelector('#f-desc').value.trim(),
-      // A flow never leaves its project — the select always has a value.
-      project_id: ctx.view.querySelector('#f-project').value || flow.project_id,
+      project_id: ctx.view.querySelector('#f-project').value || null,   // null = global
       nodes: data.nodes,
       edges: data.edges,
       groups: data.groups,

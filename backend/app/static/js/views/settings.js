@@ -113,7 +113,8 @@ export async function settingsView(_args, ctx) {
           <div class="row" style="margin-bottom:10px"><b>Projects</b>
             <a href="#/projects" class="btn small right">open the Projects view</a></div>
           <p class="tiny faint" style="margin-top:0">
-            Projects are units of work: sessions, flows and plans live inside them.
+            Projects are units of work: sessions, flows and plans live inside them (a flow
+            can also be global).
             Creating and editing them moved to its own view.
           </p>
           ${projects.length ? `<table class="table"><tbody>

@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle,
+         filterBox, wireFilter } from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -22,7 +23,7 @@ function varRow(v) {
 
 function setCard(set) {
   const vars = set.vars || [];
-  return `<section class="card env-set" data-set="${set.id}">
+  return `<section class="card env-set" data-set="${set.id}" data-filter-name="${esc(set.name)}">
     <header class="card-head">
       <div>
         <h3 class="row" style="gap:7px">${icon('env', 15)} ${esc(set.name)}</h3>
@@ -55,7 +56,7 @@ export async function envsView(args, ctx) {
     <thead><tr><th>Set</th><th>Variables</th><th>Used by</th><th></th></tr></thead>
     <tbody>${sets.map((set) => {
       const vars = set.vars || [];
-      return `<tr data-set="${set.id}">
+      return `<tr data-set="${set.id}" data-filter-name="${esc(set.name)}">
         <td><b>${icon('env', 13)} ${esc(set.name)}</b>
           <div class="tiny faint">${esc(set.description || 'no description')}</div></td>
         <td class="tiny" style="white-space:nowrap">${vars.length} var.
@@ -63,7 +64,7 @@ export async function envsView(args, ctx) {
         <td class="tiny">${set.agents} agent(s)</td>
         <td class="right"><button class="btn small danger" data-del-set="${set.id}">Delete set</button></td>
       </tr>
-      ${vars.length ? `<tr><td colspan="4" style="padding-top:0">
+      ${vars.length ? `<tr data-filter-name="${esc(set.name)}" data-filter-extra><td colspan="4" style="padding-top:0">
         <details style="margin:0 0 8px">
           <summary class="tiny faint" style="cursor:pointer">show ${vars.length} variable(s)</summary>
           <table class="table" style="margin-top:6px">
@@ -82,7 +83,7 @@ export async function envsView(args, ctx) {
       and never travel back to the browser in plain text.
     </div>
     ${sets.length
-      ? (mode === 'list' ? listHtml : sets.map(setCard).join(''))
+      ? filterBox('envs') + (mode === 'list' ? listHtml : sets.map(setCard).join(''))
       : '<p class="empty">No sets yet. Start with "+ New set".</p>'}
   `;
 
@@ -108,6 +109,7 @@ export async function envsView(args, ctx) {
     btn.onclick = () => openVarForm(btn.dataset.addVar, ctx);
   });
 
+  wireFilter(ctx.view, 'envs');
   const newBtn = document.getElementById('new-env-set');
   if (newBtn) newBtn.onclick = () => openSetForm(ctx);
 }

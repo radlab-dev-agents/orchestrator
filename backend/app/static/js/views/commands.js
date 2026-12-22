@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
+         filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 
 // The "Commands" view — a library of predefined commands (shell scripts) that
@@ -18,7 +19,7 @@ function machineBadge(cmd, runners) {
 }
 
 function commandCard(cmd, runners, projects) {
-  return `<div class="card" data-command="${cmd.id}">
+  return `<div class="card" data-command="${cmd.id}" data-filter-name="${esc(cmd.name)}">
     <div class="row">
       <div class="agent-avatar">${icon('script', 18)}</div>
       <div class="flex1">
@@ -57,7 +58,7 @@ export async function commandsView(_args, ctx) {
 
   // The same commands as one row each — both data-act buttons live in the row,
   // so the bindings below work in either layout.
-  const listRows = commands.map((c) => `<tr data-command="${c.id}">
+  const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}">
     <td><b>${esc(c.name)}</b>
       <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(c.description || 'no description')}</div></td>
     <td class="mono tiny" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
@@ -84,6 +85,7 @@ export async function commandsView(_args, ctx) {
         ? `Scope: commands of <b>${esc(projectName)}</b> and every global command.`
         : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}
     </div>
+    ${commands.length ? filterBox('commands') : ''}
     ${commands.length
       ? (mode === 'list'
         ? `<table class="table">
@@ -95,6 +97,7 @@ export async function commandsView(_args, ctx) {
   `;
 
   document.getElementById('new-command').onclick = () => openCommandForm(null, ctx, runners, projects);
+  wireFilter(ctx.view, 'commands');
 
   ctx.view.querySelectorAll('[data-command]').forEach((card) => {
     const cmd = commands.find((c) => c.id === card.dataset.command);
