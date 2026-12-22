@@ -18,6 +18,15 @@ the agents do.
   (the queue survives a restart; a queued prompt can still be edited, a finished one can be
   run again), and the **search box** in the session list finds any transcript by full text.
   **Select** in the list picks several chats (Shift+click picks a range) and deletes them at once.
+- **Readable answers** — Markdown with tables, lists and code blocks; in a chat the files an
+  answer names are links that open in a viewer ([more](#answers-markdown-and-file-links)).
+- **Parallel work with limits** — how many agents work at once, how many per flow run and how
+  many flow runs go side by side; the rest wait in a queue that says why
+  ([more](#parallel-work-limits-and-the-queue)).
+- **Files for a run** — add files or a folder in the Run window of a flow or a plan
+  ([more](#files-for-a-run)).
+- **Files that stay** — attach files from your computer to an agent or to one step of a flow;
+  every turn gets them ([more](#files-attached-to-agents-and-flow-steps)).
 - **Tiles or list** — every collection (Flows, Agents, Commands, Groups, Machines, Runs,
   Projects, Environments) switches between card layout and one-row-per-item with the
   two-button toggle in the top bar; the choice is remembered per view.
@@ -211,8 +220,9 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   working directory (it must have one), and script nodes get an empty scratch directory of
   the run (`data/scratch/<run id>`) — cron and webhook triggers have no project to pass on.
 * **Parallelism** — nothing to switch on: nodes that do not depend on each other start at
-  the same time (the engine launches everything that is ready). The **⟂** badge shows that a
-  branch may run in parallel.
+  the same time (the engine launches everything that is ready), also when they use the same
+  agent — as far as the [limits](#parallel-work-limits-and-the-queue) allow; the rest wait in
+  the queue. The **⟂** badge shows that a branch may run in parallel.
 * **Waiting for a result** — a node with several inputs has a choice:
   **wait for every branch** (`Σ all`, the default) or **start on the first finished branch**
   (`Σ any`, e.g. a race between two attempts).
@@ -329,6 +339,27 @@ makes chains cheap: a flow started *after another flow* or by a cron trigger doe
 create a worktree per firing. Isolation is still one click away — per run in this dialog,
 and per trigger in the **Triggers** modal (`isolate`, off by default;
 `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+
+### Files for a run
+
+The Run window of a flow and of a plan has **Files (optional)** — *Add files* and *Add a
+folder* (structure kept; `.git`, `node_modules`, `__pycache__` and `.venv` are left out; up to
+500 files per run, 20 MB each). There are two ways to hand them over:
+
+* **Attach them to the run** — they are copied into the working directory the step runs in
+  (`uploads/<id>/…`, or the attachments folder of an agent that accepts files) and named in the
+  prompt with `[attachment] <path>` lines. If some agents of the flow have the *Attachments*
+  capability, only their steps get the lines, otherwise every agent step does.
+* **Put one into an input** — the file and folder buttons next to an input field upload it and
+  write its path (`uploads/<id>/spec.md`) into the field, so `{{ inputs.spec }}` names it;
+  several files become a JSON list.
+
+Every batch gets a new folder, so nothing in the project is overwritten. Remote machines do not
+receive run files (the API answers 400 when every step is remote). *After another flow* starts
+later, so it takes no files. Over the API: `POST /api/run-files` (multipart `batch`, `file`,
+`path`), then pass `"files": {"batch": …, "attach": [ids], "for_fields": [ids]}` to
+`POST /api/flows/{id}/runs` or `POST /api/flow-chains/{id}/run`. Uploads that no run uses are
+deleted after 24 hours.
 
 **Run again from a node** — every executable node (agent, script, approval) has a
 *rerun from here* button, on the graph (hover the node) and in its timeline entry. That
@@ -607,6 +638,38 @@ is logged and swallowed — a notification never breaks the run that triggered i
   `run_events` older than N days and finished jobs older than 7 days. The cleanup runs once
   an hour in the background (the first one a minute after startup).
 
+## Parallel work: limits and the queue
+
+**Settings → Parallel work** holds three limits; changing them stops nothing that is running:
+
+| Limit | Meaning | Default |
+|---|---|---|
+| Agents working at once (total) | chats and flow steps together (1–100) | `MAX_CONCURRENT_TURNS` (3) until saved |
+| Agents per flow run | parallel steps of one run, its sub-flows included (0 = no limit) | no limit |
+| Flow runs at once | further runs wait as `pending`, oldest first (0 = no limit) | no limit |
+
+Work over a limit stays **queued** and starts when a place is free; a limit never fails a step.
+The chat, the run timeline and the run header say what a waiting turn or run waits for. A run
+paused at an approval still counts as running. Sub-flows never wait for the *flow runs* limit —
+their parent already holds a place. A rerun of a finished run queues like a new one (*Retry* of
+a single step's message in its chat does not).
+
+The agent's **Chats working at once** setting (`concurrency_limit`, 1 by default) limits its chats
+only: flow steps that share an agent run side by side under the limits above. A remote machine
+takes as many jobs as its worker's `--max-concurrency`; the rest wait for it.
+
+## Answers: Markdown and file links
+
+Answers are rendered as Markdown: tables, nested and numbered lists, code blocks, quotes,
+links. HTML in an answer is shown as text, and images are offered as links, never loaded.
+
+In a chat, once a turn has finished, the file and folder paths it names that **exist** become
+links. They open a viewer with line numbers (`path:42` jumps to the line), rendered or source
+Markdown, images and folder listings, with *Copy path* and *Download*. Paths are looked up in
+the turn's worktree, the working directory and the project root — also by their tail
+(`cam/PENTESTY.md` finds `docs/cam/PENTESTY.md`); when several match, you choose. Files of
+agents on a remote machine cannot be opened.
+
 ## Agent form: emoji, working directory, turn limit
 
 * **Emoji from a picker** — the 📋 button next to the field opens a grid of ~70 emoji
@@ -619,6 +682,34 @@ is logged and swallowed — a notification never breaks the run that triggered i
 * **Max turns: "unlimited"** — the checkbox zeroes the limit (`max_turns = 0`); the adapters
   then add no `--max-turns` to the CLI command and the queue forces no interruption after N
   turns.
+
+## Files attached to agents and flow steps
+
+Files picked from your computer can stay with an agent or with one step of a flow, and are
+handed over on every turn — no need to add them again for each run.
+
+* **On an agent** — *Attached files* in the agent form (*Add files* / *Add a folder*). Every
+  chat and every flow step of the agent gets them.
+* **On a flow step** — select an agent step in the flow editor. *Files of the agent* edits the
+  agent's own list (saved to the agent at once), *Files for this step only* belongs to the step
+  and is saved with the flow. A badge on the step shows how many files reach it.
+
+Before each turn the files are copied to `agent-files/<id>/…` in the working directory (a
+worktree included). That folder has a `.gitignore` of its own, so the copies never appear in a
+diff and a merge cannot commit them. A copy already there is left as it is, so an agent may
+work on it between turns; copies are not removed afterwards. The prompt gets one
+`[attachment] <path>` line per file (one per folder), and the transcript lists them as links.
+
+Folders keep their structure (`.git`, `node_modules`, `__pycache__` and `.venv` are left out),
+up to 500 files per agent or step, 20 MB each. The files are stored in `data/agent-files/`; a
+duplicated agent or flow, a copied step and a saved group share them. An upload that nothing
+names any more is deleted by the housekeeping once it is 7 days old. Agents on remote machines
+do not receive them — the transcript says so.
+
+Over the API: `POST /api/agent-files` (multipart `batch` — `att-` + 10 hex characters, `file`,
+optional `path` inside a folder) returns a reference; put references in an agent's `files`
+(`PATCH /api/agents/{id}/files` with `{"add": [...], "remove": [...]}` changes only those) or
+in a flow node's `files`.
 
 ## Agent capabilities: variables, attachments, review, structured output
 
@@ -776,7 +867,9 @@ the agents but does not delete the turn history (the key names stay in the audit
 Tab **Backup**. Export writes one JSON document with the definitions — every section is a
 checkbox with its count; Import reads a file back, previews what it carries and merges it in.
 
-What travels: **projects, machines, environment sets, agents, commands, flows, triggers**.
+What travels: **projects, machines, environment sets, agents, commands, flows, triggers** —
+with the files attached to the exported agents, flow steps and groups (inside the document,
+base64), so it grows with them.
 The history — chats, turns, runs, events — stays in the database (this is a configuration
 backup, not a database dump).
 
@@ -824,6 +917,9 @@ POST /api/transfer/import   {"document": …, "only": [...], "on_match": "update
 - Every chat turn happens in an isolated worktree (a flow run only when you tick the box);
   you see the diff before the merge. A directory outside the configured paths is never run.
 - All decisions (creating an agent, starting a flow, approving a gate) land in `audit_log`.
+- **File links read your files.** `GET /api/turns/{id}/files` serves any file under the turn's
+  worktree, working directory and project root — secrets such as `.env` included (symlinks
+  that lead outside are refused). Whoever can call the API can read them: set `APP_TOKEN`.
 
 ## Switching to PostgreSQL
 
@@ -907,6 +1003,12 @@ POST /api/turns/{id}/approvals                 a request to approve a tool call
 GET  /api/approvals?turn_id=&status=           the request list; /{id} and /{id}/wait (long poll)
 POST /api/approvals/{id}/decide                allow|deny + note + remember
 GET  /api/turns/{id}/diff|log                  the diff and the raw process log
+POST /api/turns/{id}/files/resolve             {"paths": […]} — which named files exist
+GET  /api/turns/{id}/files?path=, …/files/raw  one file or folder of the turn | download
+POST /api/run-files, DELETE /api/run-files/{batch}   files for a flow or plan run
+POST /api/agent-files                          store a file to attach to an agent or a step
+PATCH /api/agents/{id}/files                   {"add": [ref], "remove": [ref]}
+PATCH /api/system/limits                       {"max_agents", "max_agents_per_flow", "max_flows"}
 POST /api/flows/{id}/validate|runs             graph validation and start
 GET|POST /api/env-sets                         the env library (values always masked)
 POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
@@ -957,7 +1059,8 @@ regressions.
 | The agent finishes a turn immediately with an error | the CLI is not logged in (`claude login` / `codex login`) or a permission was rejected — check the "log" next to the turn |
 | Codex cannot download packages | the "Edit + network" preset (`sandbox_workspace_write.network_access=true`) |
 | No worktree isolation | the directory is not a git repository — `git init`, or disable isolation for the agent |
-| `database is locked` | SQLite with many parallel turns; lower `MAX_CONCURRENT_TURNS` or move to PostgreSQL |
+| `database is locked` | SQLite with many parallel turns; lower the total in **Settings → Parallel work** or move to PostgreSQL |
+| A step or turn stays `queued` | a limit is reached or a machine is busy — the run or chat says which |
 | A turn "hangs" after a restart | the dispatcher resumes it automatically (45 s heartbeat); if not, cancel it and send it again |
 
 ## Known gaps (next steps)

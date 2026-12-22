@@ -11,6 +11,27 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Files that stay with an agent or a flow step.** Pick files or a folder from disk in the
+  agent form (*Attached files*) or on an agent step in the flow editor (*Files of the agent* /
+  *Files for this step only*). Each turn copies them to `agent-files/` in the working directory
+  (ignored by git there) and names them in the prompt; the transcript lists them as links.
+  Stored in `data/agent-files/`, carried by Backup, not sent to remote machines
+  (`POST /api/agent-files`, `PATCH /api/agents/{id}/files`, `files` on agents and nodes). One
+  new column (`agents.files`) arrives with the startup migration.
+- **Limits for parallel work, with a queue.** *Settings → Parallel work*: agents working at
+  once (total), agents per flow run, flow runs at once. Work over a limit stays queued — it
+  never fails — and the chat, the run timeline and the run header say what it waits for
+  (`PATCH /api/system/limits`). `MAX_CONCURRENT_TURNS` is now the default until a total is
+  saved. One new table (`app_settings`) arrives with the startup migration.
+- **Files for a flow or plan run.** The Run window has *Add files* / *Add a folder*, and file
+  and folder buttons next to the input fields (`POST /api/run-files`, `files` in the run
+  request). Each batch goes into a new folder; uploads no run uses are deleted after 24 hours.
+  Not sent to remote machines.
+- **File paths in answers are links.** Paths that exist in the turn's directories open in a
+  viewer with line numbers, Markdown, images, folders and download
+  (`/api/turns/{id}/files…`). This makes those directories readable through the API — set
+  `APP_TOKEN` if others can reach it.
+- **Chats working at once** — the agent's `concurrency_limit` can be set in the agent form.
 - **Delete many chats at once.** *Select* in the session list picks several chats
   (Shift+click picks a range, *All* respects the name filter) and deletes them
   (`POST /api/sessions/bulk-delete`). Running turns are stopped first; approvals, artifacts,
@@ -177,6 +198,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Parallel flow steps were shown as running while they waited.** Steps sharing one agent
+  ran one after another; on a remote machine at its `--max-concurrency` the extra steps
+  failed. They now run side by side, or show `queued` with the reason, and wait for a busy
+  machine.
+- **Markdown in answers:** tables showed as raw pipes, numbered lists and links were not
+  formatted, and code in a block that began with a heading or a list was lost.
+- **A finished flow step shows the prompt that was sent**, not the template.
+- A rerun pressed right after *Cancel* could leave the run `running` with nothing driving it.
 - **Retry** now shows the new attempt: the old events made the new ones look like duplicates
   (same sequence numbers), so the page kept the old answer. A turn stopped while still queued
   no longer gets cancelled again the moment it is retried (local and remote), verdict/extract
@@ -207,6 +236,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **An agent's own limit applies to its chats only.** Flow steps that share an agent run in
+  parallel, bounded by the limits in Settings. With a limit on flow runs, a rerun of a
+  finished run waits its turn like a new one.
 - **The UI says *plan*, everywhere.** The card that used to be *Chains* is **Plans**, the
   card of executions is **Plan runs**, and the buttons follow (*+ New plan*, *Delete the
   plan*, *Draw the plan*). The API, the tables and the code keep `flow_chain`: same row,
