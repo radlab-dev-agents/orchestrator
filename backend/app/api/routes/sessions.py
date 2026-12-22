@@ -7,19 +7,36 @@ agent's legacy project, or send null for a chat without a project).
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from uuid import uuid4
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from ...config import settings
 from ...db import session_scope
-from ...models import Agent, ChatSession, Project, RunEvent, Turn
+from ...models import Agent, Artifact, ChatSession, Project, RunEvent, Turn
 from ...realtime import bus
 from ...runner import runner
 from ...services import worktrees
+from ...services.capabilities import (
+    MAX_UPLOAD_BYTES,
+    MAX_VAR_VALUE,
+    MAX_VARS,
+    VAR_PATTERN,
+    CapabilityError,
+    compute_review,
+    extract_keys,
+    missing_keys,
+    output_instructions,
+    render_prompt,
+    review_instructions,
+    safe_folder,
+    upload_root,
+)
 from .common import _log, _rows
-from .schemas import MergeIn, SessionIn, SessionPatchIn, TurnIn, TurnPatchIn
+from .schemas import MergeIn, SessionIn, SessionPatchIn, SessionVarsIn, TurnIn, TurnPatchIn
 
 router = APIRouter()
 
@@ -105,6 +122,20 @@ async def update_session(session_id: str, body: SessionPatchIn):
         return _rows(session)
 
 
+async def _artifacts_for(db, turn_ids: list[str]) -> dict[str, list[dict]]:
+    """Attachments, verdicts and extracts of the given turns, grouped by turn."""
+    if not turn_ids:
+        return {}
+    rows = (await db.execute(
+        sa.select(Artifact).where(Artifact.turn_id.in_(turn_ids))
+        .order_by(Artifact.created_at))).scalars().all()
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(row.turn_id, []).append(
+            {"kind": row.kind, "path": row.path, "meta": row.meta or {}})
+    return grouped
+
+
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: str):
     async with session_scope() as db:
@@ -114,10 +145,16 @@ async def get_session(session_id: str):
         agent = await db.get(Agent, session.agent_id)
         turns = (await db.execute(sa.select(Turn).where(Turn.session_id == session_id)
                                   .order_by(Turn.seq))).scalars().all()
+        artifacts = await _artifacts_for(db, [t.id for t in turns])
+        rows = []
+        for turn in turns:
+            item = _rows(turn)
+            item["artifacts"] = artifacts.get(turn.id, [])
+            rows.append(item)
         return {
             "session": _rows(session),
             "agent": _rows(agent) if agent else None,
-            "turns": [_rows(t) for t in turns],
+            "turns": rows,
         }
 
 
@@ -131,22 +168,165 @@ async def delete_session(session_id: str):
         return {"ok": True}
 
 
-@router.post("/sessions/{session_id}/turns")
-async def create_turn(session_id: str, body: TurnIn):
-    """Queues a turn. While another turn of the session runs, this one waits:
-    the dispatcher defers jobs of a busy session (`_claim_next`), so the queue
-    in the UI is the queue in the database — a restart keeps it."""
+@router.post("/sessions/{session_id}/uploads")
+async def upload_attachment(session_id: str, file: UploadFile = File(...)):
+    """Stage one file for an ingest-capable agent (multipart, ≤ 20 MB).
+
+    The bytes wait under `data/uploads/{session_id}/` until the turn is queued;
+    `create_turn` links them to the turn and the runner copies them into the
+    working directory right before the engine starts.
+    """
+    async with session_scope() as db:
+        if not await db.get(ChatSession, session_id):
+            raise HTTPException(404, "session does not exist")
+    original = Path(file.filename or "attachment").name       # no paths, ever
+    original = re.sub(r"[^\w.\- ]+", "_", original).strip() or "attachment"
+    original = original[:120]
+    stored = f"{uuid4().hex[:10]}-{original}"
+    destination = upload_root() / session_id / stored
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    size = 0
+    with destination.open("wb") as handle:
+        while chunk := await file.read(1 << 16):
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                handle.close()
+                destination.unlink(missing_ok=True)
+                raise HTTPException(413, "attachment is larger than 20 MB")
+            handle.write(chunk)
+    return {"id": stored, "name": original, "size": size}
+
+
+@router.patch("/sessions/{session_id}/vars")
+async def update_session_vars(session_id: str, body: SessionVarsIn):
+    """The `[[KEY]]` map of the session — a full replace (the modal owns it)."""
     async with session_scope() as db:
         session = await db.get(ChatSession, session_id)
         if not session:
             raise HTTPException(404, "session does not exist")
+        cleaned: dict[str, str] = {}
+        for key, value in list(body.vars.items())[:MAX_VARS]:
+            if not VAR_PATTERN.fullmatch(f"[[{key}]]"):
+                raise HTTPException(422, f"invalid variable name: {key!r} — "
+                                        "use letters, digits and underscores")
+            cleaned[key] = str(value)[:MAX_VAR_VALUE]
+        session.vars = cleaned
+        _log(db, "session.vars_updated", "session", session_id,
+             {"keys": sorted(cleaned)})
+        await db.flush()
+        return {"vars": session.vars}
+
+
+@router.post("/sessions/{session_id}/turns")
+async def create_turn(session_id: str, body: TurnIn):
+    """Queues a turn. While another turn of the session runs, this one waits:
+    the dispatcher defers jobs of a busy session (`_claim_next`), so the queue
+    in the UI is the queue in the database — a restart keeps it.
+
+    The agent's capabilities are applied here, once, at queue time: `[[KEY]]`
+    variables are bound from the session map (a missing key refuses the turn),
+    review mode computes the diff and appends its instructions, a structured
+    schema rides along on the turn, and staged attachments are validated and
+    hinted — the runner delivers the bytes once the workspace exists.
+    """
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        agent = await db.get(Agent, session.agent_id) if session.agent_id else None
+        caps = (agent.capabilities or {}) if agent is not None else {}
+        prompt = body.prompt
+
+        # --- review: the diff is computed now, against the shared directory
+        # (a worktree made later for this turn checks out the same commit).
+        auto: dict[str, str] = {}
+        review_cfg = caps.get("review") or {}
+        if review_cfg:
+            base_dir = (session.working_dir or
+                        (agent.working_dir if agent is not None else "") or "").strip()
+            if not base_dir and session.project_id:
+                project = await db.get(Project, session.project_id)
+                base_dir = project.root_path if project else ""
+            try:
+                auto = await compute_review(
+                    base_dir, str(review_cfg.get("base") or "main"))
+            except CapabilityError as exc:
+                raise HTTPException(400, f"review mode: {exc}") from None
+
+        # --- input_vars: refuse an unbound [[KEY]] instead of shipping it raw
+        referenced = extract_keys(prompt)
+        if caps.get("input_vars"):
+            missing = missing_keys(prompt, session.vars or {}, auto)
+            if missing:
+                raise HTTPException(
+                    400, "unbound prompt variable(s): "
+                    + ", ".join(f"[[{key}]]" for key in missing)
+                    + " — set them in the session's variables (the button "
+                      "next to the prompt)")
+        if referenced or auto:
+            prompt = render_prompt(prompt, dict(session.vars or {}, **auto))
+
+        # --- review: the diff rides along even when the prompt never says [[DIFF]]
+        if review_cfg:
+            if "DIFF" not in referenced:
+                prompt += (f'\n\n<diff base="{auto["BASE"]}..HEAD">\n'
+                           f"{auto['DIFF']}\n</diff>")
+            prompt += review_instructions(auto["BASE"], auto["HEAD"])
+
+        # --- output: the schema rides on the turn (native where supported,
+        # an instruction block everywhere else) and fills the session map later.
+        schema = (caps.get("output") or {}).get("schema")
+        if isinstance(schema, dict):
+            prompt += output_instructions(schema)
+
+        # --- ingest: the uploads must exist now; the bytes move at run time.
+        hints: list[str] = []
+        staged: list[tuple[str, dict]] = []
+        if body.attachment_ids:
+            if not caps.get("ingest"):
+                raise HTTPException(400, "this agent does not accept attachments "
+                                        "— enable attachments on the agent "
+                                        "definition")
+            if agent is not None and agent.runner_id:
+                raise HTTPException(400, "attachments are not supported for "
+                                        "agents on a remote machine (yet)")
+            try:
+                folder = safe_folder((caps.get("ingest") or {}).get("folder") or "")
+            except CapabilityError as exc:
+                raise HTTPException(422, f"invalid attachment folder: {exc}") from None
+            for attachment_id in body.attachment_ids:
+                if (Path(attachment_id).name != attachment_id
+                        or not re.fullmatch(r"[\w.\-]{1,140}", attachment_id)):
+                    raise HTTPException(400, f"bad attachment id: {attachment_id}")
+                source = upload_root() / session_id / attachment_id
+                if not source.is_file():
+                    raise HTTPException(400, f"attachment not found: {attachment_id}")
+                original = attachment_id.split("-", 1)[-1]
+                hints.append(f"[attachment] {folder}/{original}" if folder
+                             else f"[attachment] {original}")
+                staged.append((attachment_id, {
+                    "name": original, "folder": folder,
+                    "size": source.stat().st_size}))
+        if hints:
+            prompt = prompt.rstrip() + "\n\n" + "\n".join(hints)
+
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
-        turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=body.prompt,
-                    status="queued", working_dir=session.working_dir)
+        turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=prompt,
+                    status="queued", working_dir=session.working_dir,
+                    output_schema=schema if isinstance(schema, dict) else None)
         db.add(turn)
         await db.flush()
+        artifacts = []
+        for attachment_id, meta in staged:
+            db.add(Artifact(turn_id=turn.id, kind="attachment",
+                            path=str(upload_root() / session_id / attachment_id),
+                            meta=meta))
+            artifacts.append({"kind": "attachment", "path": "", "meta": meta})
+        await db.flush()
         turn_row = _rows(turn)
+        if artifacts:
+            turn_row["artifacts"] = artifacts
     await runner.enqueue_turn(turn_row["id"])
     await bus.publish("global", {"kind": "turn.queued", "turn_id": turn_row["id"],
                                  "session_id": session_id})
@@ -188,7 +368,9 @@ async def get_turn(turn_id: str):
         turn = await db.get(Turn, turn_id)
         if not turn:
             raise HTTPException(404, "turn does not exist")
-        return _rows(turn)
+        item = _rows(turn)
+        item["artifacts"] = (await _artifacts_for(db, [turn.id])).get(turn.id, [])
+        return item
 
 
 @router.get("/turns/{turn_id}/events")
