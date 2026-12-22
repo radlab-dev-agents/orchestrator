@@ -7,14 +7,15 @@ import { getProjects } from '../context.js';
 // the trend chart is hand-built SVG so the app stays dependency-free.
 
 // State survives re-renders (a refresh must not reset the range the user picked).
-let state = { range: '30', from: '', to: '', project: '', metric: 'cost_usd' };
+let state = { range: '30', from: '', to: '', project: '', metric: 'turns' };
 
 // Module-level so both the view and load() can reference it.
+// Order matches the toggle: Turns first, Cost last.
 const METRICS = [
-  ['cost_usd', 'Cost'],
   ['turns', 'Turns'],
   ['tokens_in', 'Tokens in'],
   ['tokens_out', 'Tokens out'],
+  ['cost_usd', 'Cost'],
 ];
 
 function todayStr() {
@@ -53,15 +54,18 @@ function rateBadge(rate) {
 
 // ---------------------------------------------------------------------------
 //  Daily trend — a bare SVG bar chart, no dependencies.
+//  Emitted at its real pixel size (no viewBox scaling) so axis labels stay
+//  at their CSS font-size instead of growing with the container width.
 //  yAxisW leaves room on the left for the Y scale labels (max / mid / 0).
 // ---------------------------------------------------------------------------
-function barChart(daily, metric) {
+function barChart(daily, metric, containerW) {
   if (!daily.length) return '<p class="empty">No activity in this range.</p>';
   const H = 160, yAxisW = 44, pad = 6, base = H - 22;
-  const W = Math.max(360 + yAxisW, daily.length * 16 + yAxisW);
+  const W = Math.max(yAxisW + 40, Math.min(containerW || 700, 1400));
   const max = Math.max(1, ...daily.map((d) => d[metric] || 0));
   const bw = (W - yAxisW - pad * 2) / daily.length;
-  const labelEvery = Math.max(1, Math.ceil(daily.length / 8));
+  // Fewer, wider-spaced ticks so full dates (YYYY-MM-DD) never collide.
+  const labelEvery = Math.max(1, Math.ceil(daily.length / 4));
   const bars = daily.map((d, i) => {
     const v = d[metric] || 0;
     const h = Math.round((v / max) * (base - pad));
@@ -73,12 +77,12 @@ function barChart(daily, metric) {
   const labels = daily.map((d, i) => {
     if (i % labelEvery !== 0 && i !== daily.length - 1) return '';
     const x = yAxisW + pad + i * bw + bw / 2;
-    return `<text x="${x.toFixed(1)}" y="${H - 6}" class="axis" text-anchor="middle">${esc(d.date.slice(5))}</text>`;
+    return `<text x="${x.toFixed(1)}" y="${H - 6}" class="axis" text-anchor="middle">${esc(d.date)}</text>`;
   }).join('');
-  const yLabels = [max, max / 2, 0].map((val, idx) =>
+  const yLabels = [0, max / 2, max].map((val, idx) =>
     `<text x="${yAxisW - 6}" y="${(base - idx * (base - pad) / 2 + 4).toFixed(1)}" class="axis ytick" text-anchor="end">${esc(fmtTick(metric, val))}</text>`
   ).join('');
-  return `<svg class="stat-chart" viewBox="0 0 ${W} ${H}" width="100%" role="img" `
+  return `<svg class="stat-chart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" `
     + `aria-label="daily ${metric} trend">`
     + `<line x1="${yAxisW}" y1="${pad}" x2="${yAxisW}" y2="${base}" class="axis"/>`
     + `<line x1="${yAxisW}" y1="${base}" x2="${W - pad}" y2="${base}" class="axis"/>`
@@ -225,9 +229,10 @@ async function load(ctx) {
     `<button class="seg-btn${state.metric === key ? ' on' : ''}" data-metric="${key}">${esc(label)}</button>`).join('')}</div>`;
 
   const metricLabel = (METRICS.find((m) => m[0] === state.metric) || [state.metric, state.metric])[1];
+  const containerW = (ctx.view && ctx.view.clientWidth) || 700;
   const chartCard = `<section class="card">
     <header class="card-head"><h3>Daily trend · ${esc(metricLabel)}</h3>${metricToggle}</header>
-    ${barChart(data.daily || [], state.metric)}
+    ${barChart(data.daily || [], state.metric, containerW)}
   </section>`;
 
   const cols = `<div class="stat-cols">
