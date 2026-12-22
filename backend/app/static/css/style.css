@@ -847,6 +847,9 @@ details.tool .tools-body {
 }
 .fc-edges .fc-edge { pointer-events: all; }
 .fc-edge.moving { opacity: .2; }               /* its end is being dragged elsewhere */
+/* a step dragged from the palette: the arrow it would go into, and a wider target */
+.fc-edge.insert .fc-edge-line { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 7 4; }
+.fc-stage.placing .fc-edge-hit { stroke-width: 26; }
 /* An edge that touches a note is an annotation, not a transition: dashed, and no
    arrowhead is drawn at all — the line has no direction because nothing runs on it. */
 .fc-edge.link .fc-edge-line {

@@ -173,7 +173,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           the arrow says what starts the second one (after the first finishes, on a
           cron, on a webhook). Drag a flow onto an empty spot to start a new chain.
           Click an arrow to change its trigger; click its strip to rename the chain.
-          Drop a flow on another flow <b>of the same plan</b> to move it there.
+          Drop a flow on another flow <b>of the same plan</b> to move it there,
+          or <b>on an arrow</b> to put it between the two.
           <b>Drag an arrow</b> onto another flow to reorder or extend the plan.
         </div>` : `
         <div><span class="fc-badge par">⟂</span> parallel branches</div>
@@ -183,6 +184,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           Drag from a dot on any side of a node to connect — the arrow
           marks the flow direction. Click an edge to change its condition.
           Drop a node <b>on another node</b> to change the order.
+          Drop a block from this list <b>on an arrow</b> to insert it there.
           <b>Drag an arrow</b> (or its head) to another node to move it.
           Scroll zooms; dragging the background pans.
         </div>`}
@@ -2661,24 +2663,48 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                                     item.dataset.command));
   });
 
+  // While a step is dragged the arrows are easier to hit, and the one under it lights up.
+  const palette = host.querySelector('.fc-palette');
+  palette.addEventListener('dragstart', (event) => {
+    const [tag, value] = (event.dataTransfer.getData('text/plain') || '').split(':');
+    stage.classList.toggle('placing', splits(tag, value));
+  });
+  const endPlacing = () => {
+    stage.classList.remove('placing');
+    markArrow(null);
+  };
+  palette.addEventListener('dragend', endPlacing);
+
   stage.addEventListener('dragover', (event) => {
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
     stage.classList.add('drop-target');
+    markArrow(stage.classList.contains('placing')
+      ? arrowAt(event.clientX, event.clientY) : null);
   });
-  stage.addEventListener('dragleave', () => stage.classList.remove('drop-target'));
+  stage.addEventListener('dragleave', (event) => {
+    stage.classList.remove('drop-target');
+    if (!stage.contains(event.relatedTarget)) markArrow(null);
+  });
   stage.addEventListener('drop', (event) => {
     event.preventDefault();
     stage.classList.remove('drop-target');
     const raw = event.dataTransfer.getData('text/plain') || '';
     const [kindTag, value] = raw.split(':');
+    // looked up before the arrows go back to their narrow hit target
+    const arrow = splits(kindTag, value) ? arrowAt(event.clientX, event.clientY) : null;
+    endPlacing();
     const point = toCanvas(event.clientX, event.clientY);
     const x = point.x - NODE_W / 2;
     const y = point.y - NODE_H / 2;
     if (kindTag === 'flow') {
-      // A flow dropped on the canvas — either on another flow (an arrow between the
-      // two, the drop becoming the line's next step) or on an empty spot (a new line).
-      dropFlow(value, point);
+      // A flow dropped on the canvas — on an arrow (it goes between the two), on another
+      // flow (it becomes the line's next step) or on an empty spot (a new line).
+      if (arrow === null || !insertIntoPlan(arrow, value)) dropFlow(value, point);
+      return;
+    }
+    if (arrow !== null) {
+      insertStep(arrow, kindTag, value);
       return;
     }
     if (kindTag === 'agent') addNode('agent', value, x, y);
@@ -3219,6 +3245,17 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function addNode(kind, agentId = null, x = null, y = null, commandId = null) {
+    const node = newNode(kind, agentId, x, y, commandId);
+    chainChange?.();
+    render();
+    select({ type: 'node', key: node.key });
+    // a new node may land outside the view — scroll the canvas to it
+    canvas.querySelector(`.fc-node[data-key="${node.key}"]`)
+      ?.scrollIntoView({ block: 'center', inline: 'center' });
+    return node;
+  }
+
+  function newNode(kind, agentId = null, x = null, y = null, commandId = null) {
     const agent = agentId ? agentsById[agentId] : null;
     const commandDef = commandId ? commandsById[commandId] : null;
     const label = agent ? agent.name
@@ -3267,13 +3304,157 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       node.note = 'A sticky note for humans — it is never executed and the flow does not pass through it.';
     }
     graph.nodes.push(node);
+    return node;
+  }
+
+  // ------------------------------------------------------------------ insert on an arrow
+  /** What the palette drags that can go into an arrow: a step. A note is not one, and a
+   *  group is many. */
+  const splits = (tag, value) => (plannedMode ? tag === 'flow'
+    : tag === 'agent' || tag === 'command' || (tag === 'kind' && value !== 'note'));
+
+  /** The arrow a step dropped here would go into — null when a card is under the pointer
+   *  or the line is only a link to a note. */
+  function arrowAt(clientX, clientY) {
+    for (const el of document.elementsFromPoint(clientX, clientY)) {
+      if (el.closest('.fc-node, .fc-zoom')) return null;
+      const group = el.closest('[data-edge]');
+      if (group && edgeLayer.contains(group)) {
+        const index = Number(group.dataset.edge);
+        return isLink(graph.edges[index]) ? null : index;
+      }
+    }
+    return null;
+  }
+
+  function markArrow(index) {
+    edgeLayer.querySelector('.fc-edge.insert')?.classList.remove('insert');
+    if (index !== null) edgeLayer.querySelector(`[data-edge="${index}"]`)?.classList.add('insert');
+  }
+
+  /** A card's box. A card hidden in a collapsed group keeps its own, not the tile's: the
+   *  layout has to hold when the group is opened again. */
+  function boxOf(key) {
+    const node = graph.nodes.find((n) => n.key === key);
+    return { ...pos(node), ...nodeSize(node) };
+  }
+
+  /**
+   * Puts `node` into the gap between the two ends of an arrow (`from` and `to` are their
+   * boxes). Too small a gap is widened: everything on its far side moves out by the same
+   * step, so rows and columns stay aligned. `movable` says which cards may move — a plan
+   * moves only its own line. The drawn sides of the arrow are not asked: an arrow without
+   * saved sides takes its default ones, whichever way its cards lie.
+   */
+  function placeBetween(node, from, to, movable = () => true) {
+    const size = nodeSize(node);
+    const length = { x: size.w, y: size.h };
+    const extent = { x: 'w', y: 'h' };
+    const [least, most] = [{ x: 40, y: 30 }, { x: 100, y: 70 }];
+    const centre = (box) => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
+    const gapOn = (axis) => {
+      const [low, high] = from[axis] <= to[axis] ? [from, to] : [to, from];
+      const start = low[axis] + low[extent[axis]];
+      return { start, gap: high[axis] - start };
+    };
+    // Where there is room for the card already, else where the two are further apart.
+    const room = (k) => gapOn(k).gap >= length[k] + 2 * least[k];
+    const [wide, narrow] = gapOn('x').gap >= gapOn('y').gap ? ['x', 'y'] : ['y', 'x'];
+    const axis = [wide, narrow].find(room) || (gapOn(wide).gap >= 0 ? wide : null);
+
+    const spot = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    if (axis) {
+      const { start, gap } = gapOn(axis);
+      if (room(axis)) {
+        spot[axis] = start + (gap - length[axis]) / 2;
+      } else {
+        const space = Math.min(most[axis], Math.max(least[axis], gap));
+        const step = Math.ceil((length[axis] + 2 * space - gap) / GRID) * GRID;
+        const beyond = graph.nodes.filter((n) => n !== node && movable(n)
+          && centre(boxOf(n.key))[axis] > start + gap / 2);
+        beyond.map((n) => [n, pos(n)]).forEach(([n, p]) => {
+          n.x = p.x + (axis === 'x' ? step : 0);
+          n.y = p.y + (axis === 'y' ? step : 0);
+        });
+        spot[axis] = start + space;
+      }
+    }
+    node.x = snap(spot.x);
+    node.y = snap(spot.y);
+    // A card from another branch may still be there — step aside, across the arrow.
+    const cross = axis === 'y' ? 'x' : 'y';
+    const taken = () => graph.nodes.some((other) => {
+      if (other === node) return false;
+      const box = boxOf(other.key);
+      return node.x < box.x + box.w && box.x < node.x + size.w
+        && node.y < box.y + box.h && box.y < node.y + size.h;
+    });
+    for (let guard = 0; guard < 30 && taken(); guard += 1) node[cross] += snap(length[cross] / 2);
+  }
+
+  /** Flow editor: `A → B` becomes `A → new → B`; the new card takes a group both were in. */
+  function insertStep(index, tag, value) {
+    const edge = graph.edges[index];
+    const [from, to] = [boxOf(edge.from), boxOf(edge.to)];
+    const node = tag === 'agent' ? newNode('agent', value, from.x, from.y)
+      : tag === 'command' ? newNode('script', null, from.x, from.y, value)
+        : newNode(value, null, from.x, from.y);
+    render();                       // the card has to exist to be measured
+    placeBetween(node, from, to);
+    const group = groupOfNode(edge.from);
+    if (group && group === groupOfNode(edge.to)) group.nodes.push(node.key);
+    // The first half keeps what the arrow waited for. The second runs after the new step
+    // succeeded — only an "always" line stays one, and never past an approval.
+    const always = !edge.condition || edge.condition === 'always';
+    // Both halves leave and enter through the sides the arrow used.
+    graph.edges.splice(index, 1, { ...edge, to: node.key }, {
+      from: node.key, to: edge.to,
+      from_port: edge.from_port || null, to_port: edge.to_port || null,
+      condition: always && node.kind !== 'approval' ? 'always' : 'on_success',
+    });
+    clearSelection();
     chainChange?.();
     render();
     select({ type: 'node', key: node.key });
-    // a new node may land outside the view — scroll the canvas to it
+    toast(`Inserted “${labelOf(node.key)}” between “${labelOf(edge.from)}” and “${labelOf(edge.to)}”`, 'ok');
     canvas.querySelector(`.fc-node[data-key="${node.key}"]`)
-      ?.scrollIntoView({ block: 'center', inline: 'center' });
-    return node;
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  /** Planned: the flow goes between the two steps of an arrow. False — not a plan's arrow. */
+  function insertIntoPlan(index, flowId) {
+    const arrow = chainArrow(index);
+    if (!arrow) return false;
+    const { chain, source, target, index: at } = arrow;
+    if (chain.steps.some((step) => step.flow_id === flowId)) {
+      toast('That flow is already in this plan — each flow can appear once', 'err');
+      return true;
+    }
+    const [from, to] = [boxOf(source.node_key), boxOf(target.node_key)];
+    const node = addFlowNode(flowId, { x: from.x, y: from.y });
+    render();                       // the card has to exist to be measured
+    const line = new Set(chain.steps.map((step) => step.node_key));
+    placeBetween(node, from, to, singleChain ? undefined : (n) => line.has(n.key));
+    // What started the next flow now starts the new one. A cron or a webhook stays with
+    // its flow (its time and URL must not change) — only "after the previous" moves.
+    const waits = !target.trigger?.kind || target.trigger.kind === 'flow_run';
+    const outcome = (waits && target.trigger?.source_outcome) || 'any';
+    if (waits) {
+      target.trigger = { ...target.trigger, kind: 'flow_run',
+                         source_outcome: outcome === 'any' ? 'any' : 'succeeded' };
+    }
+    target.from_port = null;
+    target.to_port = null;
+    chain.steps.splice(at, 0, makeStep(node, { kind: 'flow_run', source_outcome: outcome }));
+    rememberChain(chain);
+    rebuildChainEdges();
+    clearSelection();
+    chainChange?.();
+    render();
+    select({ type: 'node', key: node.key });
+    toast(`Inserted “${labelOf(node.key)}” between “${labelOf(source.node_key)}” and `
+      + `“${labelOf(target.node_key)}” in “${chain.name}”`, 'ok');
+    return true;
   }
 
   /** Delete everything selected: the marked edges and the marked nodes with their edges. */

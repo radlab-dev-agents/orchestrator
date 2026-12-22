@@ -739,13 +739,14 @@ async function editor(ctx, chainId = null) {
         ? 'Drag flows from the left onto the canvas (or double-click a flow to add it). '
           + 'Drop one <b>on another flow</b> or drag from a dot to a dot to connect them — '
           + 'click an arrow to set its trigger (after success, failure, any, cron, or webhook). '
-          + 'Drop a flow on another one of this plan to move it there. '
+          + 'Drop a flow on another one of this plan to move it there, or on an arrow to '
+          + 'insert it between two. '
           + 'Press <b>Save</b> (or Ctrl+S) to keep the plan and its connections.'
         : 'Drag a flow onto the canvas. Drop it <b>on another flow</b> (or drag from a dot '
           + 'to a dot) to connect them — the arrow says what starts the second one. '
           + 'Drop it on an empty spot to start a new plan. Click the strip of a plan to '
           + 'rename it or <b>Run</b> it, and <b>Save</b> to keep the whole drawing. Drop a '
-          + 'flow on another one of its plan to reorder it.'}
+          + 'flow on another one of its plan to reorder it, or on an arrow to insert it.'}
     </div>
     <div class="fc-shell planned" id="fc-host"></div>`;
 
