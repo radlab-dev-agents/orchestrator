@@ -4,7 +4,8 @@ Two entry points:
   * `/api/flows/{id}/triggers` … — CRUD, protected by APP_TOKEN like the rest of /api;
   * `POST /hooks/{trigger_id}`   — the outside world (GitHub, cron daemons, Zapier…),
     authenticated with the trigger's own secret (`X-Trigger-Secret` header or
-    `?secret=`), NOT with APP_TOKEN — hence the path lives outside /api.
+    `?secret=`), NOT with APP_TOKEN — hence the path lives outside /api. Only a
+    webhook trigger answers there; `POST /api/triggers/{id}/secret` replaces its secret.
 """
 from __future__ import annotations
 
@@ -193,6 +194,27 @@ async def delete_trigger(trigger_id: str):
         await db.delete(row)
         _log(db, "trigger.deleted", "trigger", trigger_id)
     return {"ok": True}
+
+
+@router.post("/triggers/{trigger_id}/secret")
+async def rotate_secret(trigger_id: str):
+    """A new secret for a webhook — the previous one stops working at once.
+
+    The URL stays. Like at creation, the plaintext is in this answer and nowhere else.
+    """
+    async with session_scope() as db:
+        row = await db.get(Trigger, trigger_id)
+        if row is None:
+            raise HTTPException(404, "trigger does not exist")
+        if row.kind != "webhook":
+            raise HTTPException(400, "only a webhook trigger has a secret")
+        secret, row.secret_hash, row.secret_hint = svc.new_secret()
+        _log(db, "trigger.secret_rotated", "trigger", trigger_id)
+        await db.flush()
+        item = _out(row)
+    item["secret"] = secret
+    item["hook_path"] = f"/hooks/{item['id']}"
+    return item
 
 
 @router.post("/triggers/{trigger_id}/fire")

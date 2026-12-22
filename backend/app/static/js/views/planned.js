@@ -6,6 +6,7 @@ import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, typedVars, wireRunForm } from '../run-form.js';
 import { mountFlowDiagram } from './flow-diagram.js';
+import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 // Planned runs — every trigger across all flows in one place, and the *chains* drawn
@@ -967,6 +968,7 @@ async function detail(triggerId, ctx) {
 
   ctx.setChrome(`Planned · ${item.flow_name || 'flow'}`, `
     <button class="btn" id="back">← list</button>
+    ${item.kind === 'webhook' ? '<button class="btn" id="btn-new-secret">New secret</button>' : ''}
     <button class="btn danger" id="btn-del-trigger">Delete</button>`);
 
   const nextTimes = (item.next_times || []).slice(0, 3);
@@ -991,7 +993,7 @@ async function detail(triggerId, ctx) {
               : `<b>${source}</b>`} finishes (${esc(item.source_outcome || 'any')})`
             : 'starts when you start it by hand — this arrow waits for nothing')
           : ''}
-        ${item.kind === 'webhook' ? `called over HTTP at <code>…/hooks/${esc(item.id.slice(0, 8))}…</code>` : ''}
+        ${item.kind === 'webhook' ? `called with <code>POST ${esc(location.origin)}/hooks/${esc(item.id)}</code>` : ''}
       </div>
       ${nextTimes.length ? `
       <div class="tiny" style="margin-top:6px">
@@ -1024,6 +1026,8 @@ async function detail(triggerId, ctx) {
     </div>`;
 
   document.getElementById('back').onclick = () => ctx.navigate('#/planned');
+  const secretBtn = document.getElementById('btn-new-secret');
+  if (secretBtn) secretBtn.onclick = () => renewHookSecret(item);
   document.getElementById('btn-del-trigger').onclick = async () => {
     if (!await confirmAction(triggerDeleteConfirm(item, data.chains || []),
       'Delete trigger')) return;
