@@ -1478,3 +1478,46 @@ details.tool .tools-body {
   display: block; position: absolute; left: 12px; top: 13px; width: auto; pointer-events: none;
 }
 .chat-list.picking .item.picked { background: var(--bg-hover); }
+
+/* ---- Analytics view (stats) ------------------------------------------------- */
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px; margin-bottom: 14px;
+}
+.kpi {
+  background: var(--bg-card); border: 1px solid var(--border-soft);
+  border-radius: var(--radius); padding: 12px 14px;
+}
+.kpi-lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--c); opacity: .75; }
+.kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+.kpi-sub { font-size: 11.5px; color: var(--c); opacity: .7; margin-top: 2px; }
+
+.stat-chart { display: block; width: 100%; height: auto; }
+.stat-chart .bar { fill: var(--accent); opacity: .85; }
+.stat-chart .bar:hover { opacity: 1; }
+.stat-chart .axis { stroke: var(--border); stroke-width: 1; }
+.stat-chart .axis, .stat-chart text.axis { fill: var(--c); opacity: .65; font-size: 10px; }
+
+.seg { display: inline-flex; gap: 2px; background: var(--bg-soft); border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 2px; margin-left: auto; }
+.seg-btn {
+  border: 0; background: transparent; color: var(--c); opacity: .75;
+  font-size: 11.5px; padding: 4px 10px; border-radius: calc(var(--radius) - 2px); cursor: pointer;
+}
+.seg-btn:hover { opacity: 1; }
+.seg-btn.on { background: var(--accent); color: var(--accent-text); opacity: 1; }
+
+.stat-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-bottom: 10px; }
+.card .right { text-align: right; }
+.card .axis { text-align: center; }
+
+.badge.dot { font-weight: 600; }
+.badge.dot.ok { color: var(--green); border-color: var(--green); }
+.badge.dot.warn { color: var(--amber); border-color: var(--amber); }
+.badge.dot.err { color: var(--red); border-color: var(--red); }
+
+.mini { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--c); }
+.mini input[type="date"] {
+  background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 3px 8px; font-size: 12px;
+}
+#stat-custom[hidden] { display: none; }

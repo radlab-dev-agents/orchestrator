@@ -8,6 +8,7 @@ import { flowsView } from './views/flows.js';
 import { runsView } from './views/runs.js';
 import { groupsView } from './views/groups.js';
 import { settingsView } from './views/settings.js';
+import { statsView } from './views/stats.js';
 import { envsView } from './views/envs.js';
 import { machinesView } from './views/machines.js';
 import { commandsView } from './views/commands.js';
@@ -58,6 +59,7 @@ const routes = {
   backup: backupView,
   planned: plannedView,
   settings: settingsView,
+  stats: statsView,
 };
 
 // --------------------------------------------------------------------------- //
