@@ -11,8 +11,26 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Delete many chats at once.** *Select* in the session list picks several chats
+  (Shift+click picks a range, *All* respects the name filter) and deletes them
+  (`POST /api/sessions/bulk-delete`). Running turns are stopped first; approvals, artifacts,
+  search entries and staged uploads go with the chats — single delete does the same now.
+- **Global flows.** A flow no longer has to belong to a project: a global one is listed in
+  every project and runs in the project chosen in the Run dialog (plans and chained triggers
+  pass theirs on). A project-less run's script nodes work in an empty `data/scratch/<run>`
+  directory, not in the data directory.
+- **Duplicate agents and flows** — `Name (copy 00)`, `01`, …
+  (`POST /api/agents/{id}/duplicate`, `POST /api/flows/{id}/duplicate`).
+- **Filter by name** on every list (agents, flows, runs, sessions, plans, projects, commands,
+  groups, environments, machines).
+- **Attach several files or a whole directory.** The structure is kept, nothing in the
+  workspace is overwritten, and the prompt names a directory once.
+- **Variables as fields, not JSON.** Run inputs, plan inputs, node `[[KEY]]` overrides and
+  sub-flow / fan-out inputs are edited as one field per name, pre-filled with the names the
+  templates read.
+
 - **The capabilities reach the flow canvas.** A node whose agent has capabilities grows the
-  matching fields in the inspector: `[[KEY]]` values as a JSON object (values may contain
+  matching fields in the inspector: `[[KEY]]` values, one field each (values may contain
   `{{ inputs.x }}`, so each run binds them from its payload), the attachments folder and the
   review base ref — each an optional per-run override, empty = the agent's value. The run
   prepares its prompt with the same queue-time code as `POST …/turns`: review diff first,
@@ -159,6 +177,28 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Retry** now shows the new attempt: the old events made the new ones look like duplicates
+  (same sequence numbers), so the page kept the old answer. A turn stopped while still queued
+  no longer gets cancelled again the moment it is retried (local and remote), verdict/extract
+  artifacts no longer pile up, attachments are delivered again, and retrying a failed flow
+  step reopens the flow run. The node *Retry* button on a finished run did nothing; it now
+  runs from that node.
+- **Continuing after Stop:** the engine session id is stored as soon as the CLI reports it
+  (not only when the turn ends), and a chat whose CLI conversation is gone starts a new one
+  instead of failing every following message.
+- **Chat composer:** after a message was sent, Enter sent the next one twice; a redraw no
+  longer wipes what is being typed.
+- **Codex reasoning** appears above the answer it led to, not below it.
+- **Reasoning effort:** an env set or host `CLAUDE_CODE_EFFORT_LEVEL` no longer overrides the
+  level chosen on the agent or node; unknown node levels are ignored; a remote worker now
+  builds the engine's environment like a local turn (this also gives remote custom engines
+  their `ORCH_*` variables) and keeps "unlimited" turns unlimited (`WORKER_VERSION` 1.6 —
+  **update and restart `run-worker.sh` on every machine**).
+- Attachment names with spaces were refused at send time.
+- **Merge** answered "cannot tell which repository to merge into" for a chat or a flow run
+  without a project: finishing the turn overwrote the repository recorded with its worktree.
+- Deleting chats could leave search-index rows behind that stopped later turns from being
+  indexed.
 - **Saving a flow no longer drops per-kind node fields.** The graph save rebuilds every node
   from a whitelist of keys, and `flow_id` + `inputs` (sub-flow), `items` + `max_parallel`
   (fan-out) were not on it — a save through the API silently stripped them (the tests never

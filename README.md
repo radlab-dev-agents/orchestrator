@@ -17,9 +17,14 @@ the agents do.
   of changes. Events stream over WebSocket. Sending while a turn runs **queues the message**
   (the queue survives a restart; a queued prompt can still be edited, a finished one can be
   run again), and the **search box** in the session list finds any transcript by full text.
+  **Select** in the list picks several chats (Shift+click picks a range) and deletes them at once.
 - **Tiles or list** — every collection (Flows, Agents, Commands, Groups, Machines, Runs,
   Projects, Environments) switches between card layout and one-row-per-item with the
   two-button toggle in the top bar; the choice is remembered per view.
+- **Filter by name, duplicate** — every list has a *Filter by name* box (case and accents
+  make no difference), and an agent or a flow can be duplicated in one click
+  (`Name (copy 00)`, `01`, …; an agent keeps its environment sets, a flow keeps its graph —
+  triggers and history stay with the original).
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
   (the same nodes, edges and conditions), only in status colours: running / waiting for
   approval / done / failed / skipped. Clicking a node scrolls to its entry on the timeline.
@@ -30,7 +35,8 @@ the agents do.
   a **fan-out node** runs it once per item of a list (`{{ … }}` expression, up to 10 in
   parallel) — both share the working tree of the parent run, resume after a restart and
   are cancelled together with it. *Validate* refuses a sub-flow that leads back to its
-  caller; nesting is capped at three levels.
+  caller; nesting is capped at three levels. A flow belongs to a project or is **global**:
+  listed in every project, it runs in the project you start it in.
 - **Plans** — a drawn chain of flows, executable as one unit: **▶ Run** walks the line flow
   after flow, each arrow deciding whether the next one starts, the result of the flow that
   finished handed to the next one as `inputs.upstream`, one git worktree for the whole plan
@@ -198,6 +204,12 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
 * **Inspector** (right column) — label, key, agent, prompt with one-click variable insertion
   (`{{ nodes.plan.output.plan }}`), output schema, gate message, script command, edge
   condition.
+* **Project or global** — *Global* in the editor's **Project** select makes the flow usable
+  everywhere; the palette then offers the global agents and commands. A run of a global flow
+  takes the project chosen in the Run dialog (a plan step takes the plan's project, a
+  chained trigger the upstream run's). Without any project each agent works in its own
+  working directory (it must have one), and script nodes get an empty scratch directory of
+  the run (`data/scratch/<run id>`) — cron and webhook triggers have no project to pass on.
 * **Parallelism** — nothing to switch on: nodes that do not depend on each other start at
   the same time (the engine launches everything that is ready). The **⟂** badge shows that a
   branch may run in parallel.
@@ -309,12 +321,14 @@ The order comes from the graph — a node always comes after everything it depen
 still lists `plan` first.
 
 **Run** — the button on a flow card and in the editor's toolbar — opens a dialog with two
-honest defaults: **Inputs** is an empty box (type `{"task": "…"}` only when your nodes use
-`{{ inputs.… }}`), and **Isolate the whole run in a git worktree** is **unchecked**, so the
-run works in the project's own directory. That is what makes chains cheap: a flow started
-*after another flow* or by a cron trigger does not create a worktree per firing. Isolation is
-still one click away — per run in this dialog, and per trigger in the **Triggers** modal
-(`isolate`, off by default; `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+honest defaults: **Inputs** is one field per `{{ inputs.… }}` name the flow reads (add
+more with *+ add variable*; empty fields are not sent, and `[…]`, `{…}`, `true` or `42`
+are passed as JSON values, anything else as text), and **Isolate the whole run in a git
+worktree** is **unchecked**, so the run works in the project's own directory. That is what
+makes chains cheap: a flow started *after another flow* or by a cron trigger does not
+create a worktree per firing. Isolation is still one click away — per run in this dialog,
+and per trigger in the **Triggers** modal (`isolate`, off by default;
+`POST /api/flows/{id}/runs` takes `{"isolate": true}`).
 
 **Run again from a node** — every executable node (agent, script, approval) has a
 *rerun from here* button, on the graph (hover the node) and in its timeline entry. That
@@ -326,6 +340,10 @@ pressing it on the last node re-runs only that node.
 works on a finished, failed, cancelled or still running run (the nodes of the rerun set are
 stopped first — their tasks and their turns — before their rows are cleared) and returns
 the plan it applied: `{"node": …, "rerun": [keys…]}`.
+
+**Retry** — a failed, cancelled or skipped step has a *Retry* button that does the same from
+that node. *Retry* on the failed step's message in the chat re-runs that very turn instead,
+in the same conversation, and the flow run reopens and carries on from it.
 
 Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
 
@@ -574,6 +592,13 @@ is logged and swallowed — a notification never breaks the run that triggered i
   dispatch"). If events were already flowing, the turn ends as `failed` — we do not duplicate
   work that cannot be undone. You can also retry any turn by hand:
   `POST /api/turns/{id}/retry` or the **retry** button next to the turn.
+* **Retry is a clean attempt** — the same prompt, chat and engine conversation; the previous
+  attempt's events, verdict and cost figures are cleared from the turn (the raw log file of a
+  turn run on this machine keeps both attempts).
+* **Continuing after Stop** — the engine's conversation id is stored as soon as the CLI
+  announces it, so the next message continues the same conversation. If the CLI no longer
+  has that conversation (stopped before it was saved, or cleaned up by the CLI), the turn
+  starts a new one once and says so in the transcript.
 * **Merging a worktree** — a finished turn with isolation shows **merge into repo**.
   The orchestrator first commits the agent's work on its branch, checks that the repository
   is clean and runs `git merge --no-ff`. Conflicts are not resolved automatically — you get
@@ -609,12 +634,16 @@ the turn and nothing is hidden in the engine layer.
   retries and prompt edits see exactly what the engine saw. An unbound key refuses
   the turn with a 400 that lists the missing placeholders, instead of shipping the
   literal `[[PR]]` to the engine.
-* **Attachments** — with the capability on, the composer grows a paperclip: files
-  (≤ 20 MB, multipart `POST /api/sessions/{id}/uploads`) stage per session, ride
-  the turn (`attachment_ids`) and are copied into the working directory — the
-  agent's folder, created when missing — right before the engine starts (a
-  worktree included), one hint line per file. A folder that would escape the
-  working directory is refused (422 at send time, skipped at delivery).
+* **Attachments** — with the capability on, the composer grows a paperclip (several
+  files at once) and a folder button (a whole directory, structure kept; `.git`,
+  `node_modules`, `__pycache__` and `.venv` are left out). Files (≤ 20 MB each, up to 500
+  per turn, multipart `POST /api/sessions/{id}/uploads` — plus a `path` field for a file of
+  a directory) stage per session, ride the turn (`attachment_ids`) and are copied into the
+  working directory — the agent's folder, created when missing — right before the engine
+  starts (a worktree included). The prompt gets one line per file, or one per directory.
+  Nothing is overwritten: a name already taken gets a `-1` suffix (a directory too, so it is
+  never merged into an existing one). A folder or path that would escape the working
+  directory is refused. Not available for agents on a remote machine.
 * **PR review** — `review: {base}` computes `git diff base..HEAD` **at queue
   time** against the shared directory (the worktree created for the turn checks
   out the same commit, so the numbers hold), binds `[[DIFF]]` / `[[BASE]]` /
@@ -634,14 +663,14 @@ Both new columns (`agents.capabilities`, `sessions.vars`) are added by the
 startup migration — run `./migrate.sh` once if you migrate by hand. Configuration
 backup (`Settings → Backup`) carries `capabilities` with the agents.
 
-**In a flow**, an agent node of a capable agent shows the same fields in its
-inspector as *per-run overrides*: `[[KEY]]` values (a JSON object — values may
-contain `{{ inputs.x }}`, so each run binds them from its payload), the
-attachments folder and the review base ref. Empty keeps the agent's value; the
-node's *Structured output* falls back to the agent's schema when the field is
-empty. The run prepares its prompt with the same code as the chat — diff,
-binding, `{{ }}` render, sections appended last — and an unbound `[[KEY]]`
-fails the node instead of shipping the literal token.
+**In a flow**, an agent node of a capable agent shows the same fields in its inspector as
+*per-run overrides*: `[[KEY]]` values (one field per placeholder of the prompt, more can
+be added — values may contain `{{ inputs.x }}`, so each run binds them from its payload),
+the attachments folder and the review base ref. Empty keeps the agent's value; the node's
+*Structured output* falls back to the agent's schema when the field is empty. The run
+prepares its prompt with the same code as the chat — diff, binding, `{{ }}` render,
+sections appended last — and an unbound `[[KEY]]` fails the node instead of shipping the
+literal token.
 
 ## The agent's "thinking" visible live
 
@@ -652,6 +681,9 @@ too) sends `reasoning` events. The chat shows them as a **🧠 block above the a
   so you can see the agent is not stuck;
 * after the turn the last block stays open and the earlier ones can be expanded with a click;
 * the blocks are independent of the answer text and the tool calls, so nothing gets mixed up.
+
+Codex leaves raw reasoning out of its `--json` stream, so it is read from the thread's
+rollout file (`$CODEX_HOME/sessions/…`) and placed before the output it preceded.
 
 In `tools/demo_engine.py` the "thinking" is simulated, so you can see the effect without a
 CLI.
@@ -861,12 +893,15 @@ The rest of the application — the queue, the UI, the flows, the worktrees — 
 GET  /api/system, /api/system/engines          environment and engine state
 GET  /api/fs/browse?path=&show_hidden=         directory browser (working directory picker)
 CRUD /api/projects, /api/agents, /api/flows
+GET  /api/flows?project_id=<id>|global         a project's flows + global ones | global only
+POST /api/agents/{id}/duplicate, /api/flows/{id}/duplicate   a copy "Name (copy 00)"
 POST /api/agents/{id}/smoke                    "does the CLI answer" test
 GET  /api/sessions?origin=chat|flow|all        the chat list
+POST /api/sessions/bulk-delete                 {"ids": […]} — stops their turns, then deletes
 POST /api/sessions/{id}/turns                  a new turn (409 while the previous one runs)
 GET  /api/turns/{id}/events?since=N            turn events (replay)
 POST /api/turns/{id}/cancel                    SIGINT → SIGKILL after 8 s
-POST /api/turns/{id}/retry                     retry a turn (e.g. after a dropped link)
+POST /api/turns/{id}/retry                     a clean new attempt (reopens a failed flow step)
 POST /api/turns/{id}/merge                     merge the worktree into the repo (git merge --no-ff)
 POST /api/turns/{id}/approvals                 a request to approve a tool call
 GET  /api/approvals?turn_id=&status=           the request list; /{id} and /{id}/wait (long poll)
@@ -879,7 +914,7 @@ CRUD /api/commands                             the predefined-command library (m
 GET|POST /api/node-groups, PATCH|DELETE /{id}  the group library (reusable pieces of a flow)
 GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret shown once)
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
-POST /api/node-runs/{id}/approve|retry         gates and node retry
+POST /api/node-runs/{id}/approve|retry         gates; retry = run again from that node
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
