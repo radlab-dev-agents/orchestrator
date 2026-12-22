@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 import sqlalchemy as sa
 
 from ..db import session_scope
-from ..models import Flow, FlowRun, Trigger, utcnow
+from ..models import Flow, FlowChain, FlowRun, Trigger, utcnow
 from ..realtime import bus
 from . import run_check
 
@@ -150,6 +150,33 @@ def verify_secret(secret: str, stored_hash: str) -> bool:
         return False
     candidate = hashlib.sha256(secret.encode("utf-8")).hexdigest()
     return hmac.compare_digest(candidate, stored_hash)
+
+
+# --------------------------------------------------------------------------- #
+#  Switched-off plans
+# --------------------------------------------------------------------------- #
+async def held_triggers(db) -> dict[str, list[str]]:
+    """The triggers that wait because their plan is switched off, with those plans' names.
+
+    A plan is drawn with ordinary triggers, so its switch has to reach them. Their own
+    switch is left alone (switching the plan on restores everything); they just start
+    nothing by themselves — no cron, no webhook, no follow-up of a finished run. Firing
+    by hand still works. A trigger that a switched-on plan uses too keeps firing.
+    """
+    rows = (await db.execute(sa.select(FlowChain.name, FlowChain.enabled, FlowChain.steps)
+                             .order_by(FlowChain.created_at))).all()
+    off: dict[str, list[str]] = {}
+    on: set[str] = set()
+    for name, enabled, steps in rows:
+        for step in steps or []:
+            trigger_id = step.get("trigger_id") if isinstance(step, dict) else None
+            if not trigger_id:
+                continue
+            if enabled:
+                on.add(trigger_id)
+            else:
+                off.setdefault(trigger_id, []).append(name)
+    return {trigger_id: names for trigger_id, names in off.items() if trigger_id not in on}
 
 
 # --------------------------------------------------------------------------- #
@@ -290,7 +317,7 @@ async def plan_owned_triggers(db, flow_run_id: str | None) -> set[str]:
     """
     if not flow_run_id:
         return set()
-    from ..models import FlowChain, PlanRun  # local: models is a big import here
+    from ..models import PlanRun  # local: models is a big import here
 
     run = await db.get(FlowRun, flow_run_id)
     plan_run_id = ((run.context or {}).get("plan_run_id") if run is not None else None)
@@ -316,7 +343,8 @@ async def fire_flow_run_triggers(flow_id: str, status: str,
     """Fires the `flow_run` triggers watching `flow_id`, after one of its runs finished.
 
     Called by the flow engine when a run reaches its final state. Every enabled trigger
-    of another flow that watches this one and whose outcome matches starts its own run.
+    of another flow that watches this one and whose outcome matches starts its own run,
+    unless its plan is switched off (see `held_triggers`).
 
     Nothing to fire — the common case when nobody chains flows, and the whole point of
     «it just waits»: a flow with no run in progress has no finished run, so a dependent
@@ -333,8 +361,10 @@ async def fire_flow_run_triggers(flow_id: str, status: str,
             Trigger.enabled.is_(True), Trigger.kind == "flow_run",
             Trigger.source_flow_id == flow_id))).scalars().all()
         driven = await plan_owned_triggers(db, flow_run_id)
+        held = await held_triggers(db) if rows else {}
         due = [(t.id, t.source_outcome) for t in rows
-               if t.id not in driven and outcome_matches(t.source_outcome, status)]
+               if t.id not in driven and t.id not in held
+               and outcome_matches(t.source_outcome, status)]
         watched = await db.get(Flow, flow_id) if due else None
         watched_name = watched.name if watched else ""
     fired: list[str] = []
@@ -360,6 +390,8 @@ async def fire_flow_run_triggers(flow_id: str, status: str,
 async def cron_tick(now: datetime | None = None) -> list[str]:
     """Fires every enabled cron trigger whose schedule matches `now` (local time).
 
+    A trigger whose plan is switched off is passed over (see `held_triggers`).
+
     Dedup: a trigger never fires twice within the same minute (the loop runs
     more often than once a minute on purpose — it must not drift).
     """
@@ -369,8 +401,9 @@ async def cron_tick(now: datetime | None = None) -> list[str]:
         rows = (await db.execute(
             sa.select(Trigger).where(Trigger.enabled.is_(True),
                                      Trigger.kind == "cron"))).scalars().all()
+        held = await held_triggers(db) if rows else {}
         due = []
-        for trigger in rows:
+        for trigger in (row for row in rows if row.id not in held):
             try:
                 schedule = parse_cron(trigger.schedule)
             except CronError as exc:

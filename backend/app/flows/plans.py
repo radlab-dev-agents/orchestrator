@@ -36,7 +36,7 @@ The rules, in one place — everything here follows them:
 
 The plan runs are *not* a second scheduler: a chain that should fire on a cron keeps its
 triggers, and those triggers still work exactly as before (the flow engine fires them
-when a run of the watched flow ends). To keep the two from doubling each other, a flow
+when a run of the watched flow ends) for as long as the plan is switched on. To keep the two from doubling each other, a flow
 run that belongs to a plan run does not fire the triggers of **that plan's own chain** —
 see `services/triggers.fire_flow_run_triggers`.
 """

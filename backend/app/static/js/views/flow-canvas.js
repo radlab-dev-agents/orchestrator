@@ -1781,7 +1781,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           <span class="fc-chain-name">${esc(chain.name)}</span>
           <span class="fc-chain-count">${count} ${count === 1 ? 'flow' : 'flows'}</span>
         </span>
-        ${chain.enabled ? '' : '<span class="fc-badge" title="Switched off — nothing runs on this line">off</span>'}
+        ${chain.enabled ? '' : '<span class="fc-badge" title="Switched off — its triggers start nothing; Run still works">off</span>'}
         <button type="button" class="fc-chain-x" data-chain-del="${esc(chain.id)}"
           title="Delete this plan and its triggers">✕</button>
       </div>
@@ -3943,7 +3943,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </div>` : ''}
         <label class="row" style="gap:8px;align-items:center;margin:6px 0 10px">
           <input type="checkbox" id="fc-chain-enabled" ${chain.enabled ? 'checked' : ''} style="width:auto">
-          <span class="tiny">Enabled <span class="faint">(schedule active)</span></span>
+          <span class="tiny">Enabled <span class="faint">(its triggers fire)</span></span>
         </label>
         <p class="fc-arrow-kind">
           ${steps.length} ${steps.length === 1 ? 'flow' : 'flows'}

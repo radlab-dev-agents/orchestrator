@@ -90,7 +90,9 @@ async def list_triggers(flow_id: str):
             sa.select(Trigger).where(Trigger.flow_id == flow_id)
             .order_by(Trigger.created_at))).scalars().all()
         names = await _flow_names(db) if any(r.kind == "flow_run" for r in rows) else {}
-        return [_out(r, names) for r in rows]
+        held = await svc.held_triggers(db) if rows else {}
+        # `plan_off`: the switched-off plans that keep a trigger from firing by itself
+        return [{**_out(r, names), "plan_off": held.get(r.id, [])} for r in rows]
 
 
 @router.post("/flows/{flow_id}/triggers")
@@ -247,6 +249,10 @@ async def hook(trigger_id: str, request: Request):
         raise HTTPException(409, "trigger is disabled")
     if not svc.verify_secret(provided, row.secret_hash):
         raise HTTPException(401, "bad trigger secret")
+    async with session_scope() as db:      # after the secret: a stranger learns nothing
+        plans = (await svc.held_triggers(db)).get(trigger_id)
+    if plans:
+        raise HTTPException(409, f"switched off with its plan “{'”, “'.join(plans)}”")
     payload: dict = {}
     raw = await request.body()
     if raw:

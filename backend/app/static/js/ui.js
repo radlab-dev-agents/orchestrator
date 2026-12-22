@@ -81,6 +81,15 @@ export function statusBadge(status) {
   return `<span class="badge dot ${cls}">${esc(label)}</span>`;
 }
 
+/** A trigger's switch — or that it waits, because its plan is switched off (`plan_off`). */
+export function triggerChip(trigger) {
+  if (!trigger.enabled) return '<span class="chip">off</span>';
+  const plans = trigger.plan_off || [];
+  if (!plans.length) return '<span class="chip ok">on</span>';
+  return `<span class="chip warn" title="Switched off with its plan “${esc(plans.join('”, “'))}” — `
+    + 'it starts nothing by itself until the plan is on again">plan off</span>';
+}
+
 /**
  * The amber "waiting for a human" chip. One implementation for every level —
  * a project row, its detail page, a flow card, a run row — so the same

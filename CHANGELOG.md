@@ -304,6 +304,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Switching a plan off stops its triggers.** Its cron does not run, its webhook answers 409
+  (“switched off with its plan …”) and a finished flow does not start the next one. Until now
+  the plan only left the diagram while its triggers went on firing. The triggers keep their own
+  switch and show as *plan off*; *Run* and *Fire* by hand still start. A trigger that a
+  switched-on plan uses as well keeps firing. **On upgrade:** plans that are switched off today
+  stop firing — switch on the ones whose schedule you rely on.
 - **A webhook address dies with the webhook.** `/hooks/{id}` answers 404 for a trigger that is
   no longer a webhook — a plan step switched to a cron or to *after another flow* forgets its
   secret, and gets a new one if it is switched back. Until now the old URL and secret went on

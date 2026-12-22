@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState,
+import { esc, h, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction, emptyState,
          viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal } from '../ui.js';
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
@@ -347,7 +347,7 @@ async function triggersModal(flowId, ctx) {
       <span class="badge">${t.kind === 'flow_run' ? 'after flow' : esc(t.kind)}</span>
       <a href="#/planned/${esc(t.id)}" title="Open this trigger"><b>${esc(t.name || t.id.slice(0, 8))}</b></a>
       <span class="muted tiny">${describeTrigger(t)}</span>
-      ${t.enabled ? '<span class="chip">on</span>' : '<span class="chip muted">off</span>'}
+      ${triggerChip(t)}
       ${t.isolate ? '<span class="chip">worktree</span>' : ''}
       <span class="muted tiny right last-fired">${t.last_fired_at ? 'fired ' + fmtTime(t.last_fired_at) : 'never fired'}</span>
       <button class="btn small" data-fire="${t.id}">Fire</button>

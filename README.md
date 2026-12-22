@@ -430,7 +430,8 @@ the trigger list:
   page) replaces the secret: the URL
   stays, the old secret stops working at once. A trigger that stops being a webhook (a plan
   step switched to a cron or to *after another flow*) loses its secret, so its URL answers
-  404; switched back to a webhook, it gets a new one.
+  404; switched back to a webhook, it gets a new one. While its plan is switched off the hook
+  answers 409 and starts nothing.
 * **after another flow** (`kind: flow_run`) — **start this flow when a run of the flow you
   pick finishes**. You can say *any finished run*, *only when it succeeded* or *only when it
   failed* (a cancelled run counts as failed). The easiest way in is the **Run** dialog: pick
@@ -495,10 +496,16 @@ the Triggers modal of that flow lists and the scheduler fires. That is what make
 editor rather than a second schedule — set an arrow to a cron and the trigger of that step
 becomes a cron (the Triggers modal says so, and the Planned list shows the next firing);
 delete the drawing and the triggers stay, because they are the schedule now. A plan can be
-renamed, switched off (it leaves the diagram, its triggers keep running) or deleted from the
-list; the drawing carries the ports its arrows were drawn through, so a line comes back the
-way it was drawn. What a chain can do *besides* being a schedule — run as one unit, from the
-top — is the next section.
+renamed, switched off or deleted from the list; the drawing carries the ports its arrows were
+drawn through, so a line comes back the way it was drawn. What a chain can do *besides* being
+a schedule — run as one unit, from the top — is the next section.
+
+**Switching a plan off** stops everything its triggers would start by themselves: the cron does
+not run, the webhook answers 409, a finished flow does not start the next one, and its arrows
+leave the preview diagram. The triggers keep their own switch (they show as *plan off*), so
+switching the plan on brings it all back. *Run* on the plan and *Fire* on a trigger still work,
+a plan run already under way goes on, and a trigger that a switched-on plan uses as well keeps
+firing.
 
 **Inserting a flow**: drop it **on an arrow** `A → B` of a plan and it goes between the two.
 If `B` started *after the previous one*, the new flow now waits for what `B` waited for, and

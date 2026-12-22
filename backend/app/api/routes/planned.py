@@ -4,7 +4,8 @@
 three questions the view asks:
 
   * *what is scheduled?* — `items`, one per trigger: its flow, kind, next firing (cron),
-    the run it follows (`flow_run`), its enabled flag and its latest run;
+    the run it follows (`flow_run`), its enabled flag, the switched-off plans holding it
+    (`plan_off`) and its latest run;
   * *what was drawn?* — `chains`, every line of flows in Planned with the trigger of
     each step;
   * *what depends on what?* — `graph`, the flows that take part in either, so the front
@@ -198,21 +199,24 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
     """The payload of `GET /api/planned-runs` — split out of the route so the drawing
     rules (which flow joins the graph, what an arrow says) can be tested on their own."""
     flow_names = {flow_id: flow.name for flow_id, flow in flows.items()}
+    held = await svc.held_triggers(db)        # by switched-off plans, of every project
 
-    # --- items: one per trigger, enabled first, then by flow name -------------------
+    # --- items: one per trigger, the ones that fire first, then by flow name --------
     items = []
     for trigger in triggers:
         item = _out_of_run(trigger, flow_names)
         item["flow_name"] = flow_names.get(trigger.flow_id, "")
         item["project_id"] = flows[trigger.flow_id].project_id \
             if trigger.flow_id in flows else None
+        item["plan_off"] = held.get(trigger.id, [])
         item["next_times"] = (_next_times(trigger.schedule)
-                              if trigger.kind == "cron" else [])
+                              if trigger.kind == "cron" and not item["plan_off"] else [])
         item["last_run"] = _run_out(_latest_run_of(runs, trigger.flow_id))
         if trigger.kind == "flow_run":
             item["source_last_run"] = _run_out(_latest_run_of(runs, trigger.source_flow_id))
         items.append(item)
-    items.sort(key=lambda item: (not item["enabled"], str(item["flow_name"]).lower()))
+    items.sort(key=lambda item: (not item["enabled"] or bool(item["plan_off"]),
+                                 str(item["flow_name"]).lower()))
 
     # --- chains: the drawings, each step with its flow and its trigger ---------------
     # …and the last plan run of the line, so the list can say "3 of 5, running" instead
@@ -238,10 +242,12 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
     # --- the graph: the flows of the chains plus the flows the triggers touch -------
     # A disabled trigger waits in the list only: it does not add nodes or edges until
     # it is switched back on (its flow may still appear as a watched source of an
-    # enabled one, or as a target of its own enabled trigger).
+    # enabled one, or as a target of its own enabled trigger). One held by a switched-off
+    # plan keeps its flow on the diagram, but draws no arrow and promises no next run.
     enabled = [trigger for trigger in triggers if trigger.enabled]
+    live = [trigger for trigger in enabled if trigger.id not in held]
     per_flow: dict[str, list[Trigger]] = {}
-    for trigger in enabled:
+    for trigger in live:
         per_flow.setdefault(trigger.flow_id, []).append(trigger)
 
     chain_flow_ids: set[str] = set()
@@ -269,7 +275,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
                 "condition": _arrow_label(step.get("trigger")),
             })
 
-    graph_flow_ids = set(chain_flow_ids) | set(per_flow)
+    graph_flow_ids = set(chain_flow_ids) | {trigger.flow_id for trigger in enabled}
     for trigger in enabled:
         if trigger.kind == "flow_run" and trigger.source_flow_id in flows:
             graph_flow_ids.add(trigger.source_flow_id)
@@ -279,7 +285,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         {"from": trigger.source_flow_id, "to": trigger.flow_id, "chain": None,
          "trigger_id": trigger.id, "kind": "flow_run",
          "condition": trigger.source_outcome or "any"}
-        for trigger in enabled
+        for trigger in live
         if trigger.kind == "flow_run" and trigger.id not in chained
         and trigger.source_flow_id in graph_flow_ids and trigger.flow_id in graph_flow_ids]
 

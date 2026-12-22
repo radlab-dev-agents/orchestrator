@@ -1,5 +1,5 @@
 import { api, openSocket } from '../api.js';
-import { esc, icon, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
+import { esc, icon, statusBadge, triggerChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          confirmAction, promptText, modal, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, getProjects, setProjectId } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
@@ -67,6 +67,7 @@ function describeNext(item) {
     return `after “${item.source_flow_name || 'a deleted flow'}” ${item.source_outcome || 'any'}`;
   }
   if (item.kind === 'webhook') return 'on demand';
+  if (item.plan_off?.length) return '—';              // its plan is switched off
   const next = (item.next_times || [])[0];
   return next ? fmtTime(next) : (item.schedule ? `every ${item.schedule}` : '—');
 }
@@ -512,8 +513,9 @@ export async function plannedView(args, ctx) {
       <p class="tiny faint" style="margin:0 0 8px">
         Lines of flows, flow after flow — every arrow is the trigger that starts the flow
         it leads into. <b>Run</b> executes the whole line now (watch it in <i>Plan runs</i>
-        below); the triggers keep doing the scheduled half. Click a plan or <b>Draw</b> to
-        edit it on the canvas — where you leave the flows is where they come back.
+        below); the triggers keep doing the scheduled half, until you switch the plan off.
+        Click a plan or <b>Draw</b> to edit it on the canvas — where you leave the flows is
+        where they come back.
       </p>
       ${chains.map((chain) => `
       <div class="chain-row" data-filter-name="${esc(chain.name)}"
@@ -523,7 +525,8 @@ export async function plannedView(args, ctx) {
           <b class="chain-title" ${projectId ? `data-draw="${esc(chain.id)}" style="cursor:pointer"` : ''}>${esc(chain.name)}</b>
           ${projectId ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(chain.project_id))}</span></span>`}
           <span class="chain-line tiny">${chainLine(chain)}</span>
-          ${chain.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}
+          ${chain.enabled ? '<span class="chip ok">on</span>'
+            : '<span class="chip" title="Its triggers start nothing — Run still works">off</span>'}
           ${planProgress(chain)}
           ${projectId ? `
           <span class="right" style="display:flex;gap:6px">
@@ -562,7 +565,7 @@ export async function plannedView(args, ctx) {
             <td><span class="badge">${KIND_LABEL[item.kind] || esc(item.kind)}</span>
                 <span class="tiny faint" style="margin-left:6px">${esc(item.name || '')}</span></td>
             <td class="tiny">${esc(describeNext(item))}</td>
-            <td>${item.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}</td>
+            <td>${triggerChip(item)}</td>
             <td>${item.last_run ? statusBadge(item.last_run.status) : '<span class="tiny faint">—</span>'}</td>
             <td class="tiny">${item.last_fired_at ? fmtTime(item.last_fired_at) : '<span class="faint">never</span>'}</td>
             <td style="text-align:right;white-space:nowrap">
@@ -622,7 +625,7 @@ export async function plannedView(args, ctx) {
     el.onclick = async () => {
       const on = el.dataset.on === 'true';
       await api.patch(`/api/flow-chains/${el.dataset.toggle}`, { enabled: !on });
-      toast(on ? 'Plan switched off' : 'Plan switched on', 'ok');
+      toast(on ? 'Plan switched off — its triggers start nothing now' : 'Plan switched on', 'ok');
       reload();
     };
   });
@@ -986,7 +989,7 @@ async function detail(triggerId, ctx) {
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <span class="badge">${KIND_LABEL[item.kind] || esc(item.kind)}</span>
         <b>${esc(item.name || item.flow_name || 'trigger')}</b>
-        ${item.enabled ? '<span class="chip ok">on</span>' : '<span class="chip">off</span>'}
+        ${triggerChip(item)}
         ${item.isolate ? '<span class="chip">worktree</span>' : ''}
         <span class="muted tiny right">last fired: ${item.last_fired_at ? fmtTime(item.last_fired_at) : 'never'}</span>
       </div>
@@ -1001,6 +1004,9 @@ async function detail(triggerId, ctx) {
           : ''}
         ${item.kind === 'webhook' ? `called with <code>POST ${esc(location.origin)}/hooks/${esc(item.id)}</code>` : ''}
       </div>
+      ${item.enabled && item.plan_off?.length ? `
+      <div class="tiny" style="margin-top:6px">Its plan “${esc(item.plan_off.join('”, “'))}” is
+        switched off, so this trigger starts nothing by itself until the plan is on again.</div>` : ''}
       ${nextTimes.length ? `
       <div class="tiny" style="margin-top:6px">
         <span class="faint">next:</span> ${nextTimes.map((time) => `<span class="chip">${esc(fmtTime(time))}</span>`).join(' ')}
