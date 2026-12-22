@@ -1,6 +1,8 @@
 import { api, openSocket as connectSocket, upload } from '../api.js';
-import { esc, h, icon, md, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
+import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
          emptyState, confirmAction, filterBox, wireFilter } from '../ui.js';
+import { md } from '../md.js';
+import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery, getProjects } from '../context.js';
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
@@ -588,6 +590,8 @@ export async function chatView(args, ctx) {
     const stick = isNearBottom();
     el.innerHTML = turnHtml(turn, events);
     bindTurnActions(el);
+    // files are looked for once the turn is over: until then they may not be there yet
+    if (!ACTIVE.includes(turn.status)) linkFiles(el, turn.id);
     if (stick && transcript) transcript.scrollTop = transcript.scrollHeight;
   }
 
@@ -833,6 +837,7 @@ export async function chatView(args, ctx) {
     state.sockets.delete(turnId);
     state.events.delete(turnId);
     state.approvals.delete(turnId);
+    forgetFiles(turnId);
   }
 
   function scheduleRender(turn) {

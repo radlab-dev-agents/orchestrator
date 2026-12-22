@@ -1,4 +1,4 @@
-// Small UI helpers: escaping, inline SVG icons, mini-markdown, modal dialogs, toasts.
+// Small UI helpers: escaping, inline SVG icons, modal dialogs, toasts.
 export function esc(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -51,34 +51,6 @@ const ICONS = {
 export function icon(name, size = 15, cls = '') {
   const body = ICONS[name] || ICONS.agent;
   return `<svg class="svg-ico ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-}
-
-// Minimal Markdown renderer — enough for agent answers, zero dependencies.
-export function md(text) {
-  if (!text) return '';
-  const codeBlocks = [];
-  let out = esc(text).replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_m, code) => {
-    codeBlocks.push(code.replace(/\n$/, ''));
-    return `\u0000${codeBlocks.length - 1}\u0000`;
-  });
-  out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|\s)_([^_\n]+)_/g, '$1<em>$2</em>')
-    .replace(/^#### (.+)$/gm, '<h5>$1</h5>')
-    .replace(/^### (.+)$/gm, '<h4>$1</h4>')
-    .replace(/^## (.+)$/gm, '<h3>$1</h3>')
-    .replace(/^# (.+)$/gm, '<h3>$1</h3>');
-  out = out.split(/\n{2,}/).map((block) => {
-    if (/^\s*(<h[3-5]|<\/?ul|<\/?ol|<pre|<blockquote)/.test(block)) return block;
-    if (/^\s*[-*] /.test(block)) {
-      const items = block.split('\n').map((line) => line.replace(/^\s*[-*] /, ''));
-      return `<ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>`;
-    }
-    const withBlocks = block.replace(/\u0000(\d+)\u0000/g,
-      (_m, i) => `</p><pre><code>${codeBlocks[Number(i)]}</code></pre><p>`);
-    return `<p>${withBlocks.replace(/\n/g, '<br>')}</p>`;
-  }).join('');
-  return out.replace(/<pre><code><\/code><\/pre>/g, '');
 }
 
 export function h(html) {
@@ -217,6 +189,7 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
       try {
         const keep = await action.onClick?.(overlay);
         if (keep !== false) closeModal();
+        else btn.disabled = false;              // the window stays: so does the button
       } catch (err) {
         toast(err.message || 'Error', 'err');
         btn.disabled = false;
