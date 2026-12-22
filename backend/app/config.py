@@ -124,8 +124,14 @@ class Settings:
     def artifacts_dir(self) -> Path:
         return self.data_dir / "artifacts"
 
+    @property
+    def uploads_dir(self) -> Path:
+        """Attachments awaiting delivery into a workspace (sessions/{id}/…)."""
+        return self.data_dir / "uploads"
+
     def ensure_dirs(self) -> None:
-        for d in (self.data_dir, self.logs_dir, self.worktrees_dir, self.artifacts_dir):
+        for d in (self.data_dir, self.logs_dir, self.worktrees_dir,
+                  self.artifacts_dir, self.uploads_dir):
             d.mkdir(parents=True, exist_ok=True)
 
 

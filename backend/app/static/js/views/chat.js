@@ -1,9 +1,136 @@
-import { api, openSocket as connectSocket } from '../api.js';
+import { api, openSocket as connectSocket, upload } from '../api.js';
 import { esc, h, icon, md, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
          emptyState, confirmAction } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, getProjects } from '../context.js';
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
+
+// --- capabilities helpers ([[KEY]] variables + ingest attachments) ----------
+
+function promptKeys(text) {
+  return [...new Set((text || '').match(/\[\[([A-Za-z0-9_]+)\]\]/g) || [])]
+    .map((token) => token.slice(2, -2));
+}
+
+function varsLabel(pane, state) {
+  const input = pane.querySelector('#prompt');
+  const keys = promptKeys(input ? input.value : '');
+  const vars = (state.session && state.session.vars) || {};
+  if (!keys.length) return 'vars';
+  const bound = keys.filter((key) => key in vars).length;
+  return bound === keys.length
+    ? `vars ${bound}/${keys.length} ✓` : `vars ${bound}/${keys.length} ⚠`;
+}
+
+function syncVarsButton(pane, state) {
+  const button = pane.querySelector('#btn-vars');
+  if (button) button.textContent = varsLabel(pane, state);
+}
+
+function attachChipsHtml(state) {
+  return state.attachments.map((item) => `
+    <span class="chip">${icon('attach', 11)}<span class="chip-lbl">${esc(item.name)}</span>
+      <button class="btn small ghost" data-att-del="${esc(item.id)}"
+        title="Remove" style="border:0;background:none;padding:0 0 0 5px;font-size:11px;line-height:1">✕</button></span>`).join('');
+}
+
+function renderAttachChips(pane, state) {
+  const box = pane.querySelector('#attach-chips');
+  if (!box) return;
+  box.innerHTML = attachChipsHtml(state);
+  box.style.display = state.attachments.length ? '' : 'none';
+  for (const button of box.querySelectorAll('[data-att-del]')) {
+    button.onclick = () => {
+      state.attachments = state.attachments.filter((item) => item.id !== button.dataset.attDel);
+      renderAttachChips(pane, state);
+    };
+  }
+}
+
+function openVarsModal(state, syncVars) {
+  const promptEl = document.getElementById('prompt');
+  const text = promptEl ? promptEl.value : '';
+  const keys = promptKeys(text);
+  const stored = { ...(state.session.vars || {}) };
+  const union = [...new Set([...keys, ...Object.keys(stored)])];
+  const rows = union.map((key) => `
+    <label class="field"><span class="lbl">[[${esc(key)}]]${keys.includes(key) ? '' : ' <span class="dim">— not in the prompt</span>'}</span>
+      <input data-var-key="${esc(key)}" value="${esc(stored[key] === undefined ? '' : stored[key])}"></label>`).join('');
+  const body = `
+    ${rows || '<p class="hint">No variables yet — type <span class="mono">[[KEY]]</span> into the prompt or add one below.</p>'}
+    <div class="row" style="gap:6px;align-items:flex-end">
+      <label class="field flex1"><span class="lbl">new key</span>
+        <input id="var-new-key" placeholder="KEY" autocomplete="off"></label>
+      <label class="field flex1"><span class="lbl">value</span>
+        <input id="var-new-value" placeholder="value" autocomplete="off"></label>
+    </div>
+    <p class="hint">Values bind when the turn is queued — an unbound
+      <span class="mono">[[KEY]]</span> refuses to send.</p>`;
+  modal({
+    title: 'Session variables',
+    body,
+    actions: [
+      { label: 'Close', kind: 'ghost' },
+      {
+        label: 'Save', kind: 'primary',
+        onClick: async (overlay) => {
+          const next = {};
+          for (const input of overlay.querySelectorAll('[data-var-key]')) {
+            const key = input.dataset.varKey.trim();
+            if (key) next[key] = input.value;
+          }
+          const newKey = overlay.querySelector('#var-new-key').value.trim();
+          if (newKey) {
+            if (!/^[A-Za-z0-9_]+$/.test(newKey)) {
+              throw new Error('Keys use letters, digits and underscores only');
+            }
+            next[newKey] = overlay.querySelector('#var-new-value').value;
+          }
+          const result = await api.patch(`/api/sessions/${state.sessionId}/vars`, { vars: next });
+          state.session.vars = result.vars || {};
+          syncVars();
+          toast('Variables saved', 'ok');
+        },
+      },
+    ],
+  });
+}
+
+/** Attachment chips under a sent prompt (the runner hints the same files). */
+function attachChipsForTurn(turn) {
+  const files = (turn.artifacts || []).filter((item) => item.kind === 'attachment');
+  if (!files.length) return '';
+  return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:5px">${files.map((item) => `
+    <span class="chip" title="${esc(item.path || '')}">${icon('attach', 11)}<span class="chip-lbl">${esc((item.meta && item.meta.name) || 'file')}</span></span>`).join('')}</div>`;
+}
+
+/** Review verdict + extractor artifacts, under the agent's answer. */
+function structuredArtifactsHtml(turn) {
+  const items = turn.artifacts || [];
+  const verdictHtml = items.filter((item) => item.kind === 'review_verdict').map((item) => {
+    const meta = item.meta || {};
+    const ok = meta.verdict === 'approve';
+    const issues = (meta.issues || []).map((issue) => `<li>${esc(issue)}</li>`).join('');
+    return `<details class="tiny" style="margin-top:5px">
+      <summary><span class="badge dot ${ok ? 'ok' : 'err'}">${esc(meta.verdict || 'verdict')}</span>
+        <span class="faint">${esc((meta.summary || '').slice(0, 140))}</span></summary>
+      ${meta.summary ? `<div style="margin-top:4px">${esc(meta.summary)}</div>` : ''}
+      ${issues ? `<ul style="margin:4px 0 0 16px">${issues}</ul>` : ''}
+      ${meta.base ? `<div class="faint">base ${esc(meta.base)}</div>` : ''}
+    </details>`;
+  }).join('');
+  const extractHtml = items.filter((item) => item.kind === 'extract').map((item) => {
+    const meta = item.meta || {};
+    const errors = (meta.errors || []).map((error) => `<li>${esc(error)}</li>`).join('');
+    return `<details class="tiny" style="margin-top:5px">
+      <summary>${icon('search', 11)} extracted → session variables
+        <span class="faint">${esc((meta.fields || []).join(', '))}</span></summary>
+      ${errors ? `<ul style="margin:4px 0 0 16px">${errors}</ul>`
+        : '<div class="faint">merged into the session map — bind them as [[KEY]] in the next turn.</div>'}
+    </details>`;
+  }).join('');
+  return verdictHtml + extractHtml;
+}
 
 export async function chatView(args, ctx) {
   const sessionId = args[0] || null;
@@ -116,6 +243,7 @@ export async function chatView(args, ctx) {
   const state = {
     sessionId, session: null, agent: null, turns: [], events: new Map(),
     sockets: new Map(), pendingRender: new Set(), approvals: new Map(),
+    attachments: [],   // staged uploads (ingest), sent with the next turn
   };
 
   async function load({ keepScroll = false } = {}) {
@@ -134,6 +262,7 @@ export async function chatView(args, ctx) {
     const nearBottom = isNearBottom();
     const agent = state.agent;
     const session = state.session;
+    const caps = (agent && agent.capabilities) || {};
 
     paneEl.innerHTML = `
       <div class="chat-head">
@@ -157,10 +286,16 @@ export async function chatView(args, ctx) {
       <div class="transcript" id="transcript"></div>
       <div class="composer">
         <div class="composer-dock">
+          <div class="row" id="attach-chips" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;${state.attachments.length ? '' : 'display:none'}">${attachChipsHtml(state)}</div>
           <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
           <div class="row">
             <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
             <div class="right row">
+              ${caps.ingest ? `<button class="btn small ghost" id="btn-attach"
+                title="Attach a file — copied into the working directory before the turn runs">${icon('attach', 13)}</button>
+                <input type="file" id="attach-input" hidden>` : ''}
+              ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
+                title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               <button class="btn small ghost" id="btn-queue-test">Sample task</button>
               <button class="btn primary small" id="btn-send">Send ↵</button>
             </div>
@@ -355,6 +490,7 @@ export async function chatView(args, ctx) {
       <div class="msg user">
         <div class="who">${icon('user', 14)}</div>
         <div class="bubble"><div class="body-text">${md(turn.prompt)}</div>
+          ${attachChipsForTurn(turn)}
           ${turn.status === 'queued' ? `<div class="msg-foot row">
             <span class="tiny faint">waiting in the queue</span>
             <div class="right row"><button class="btn small ghost"
@@ -366,6 +502,7 @@ export async function chatView(args, ctx) {
         <div class="who agent-who"${state.agent.color ? ` style="border-color:${esc(state.agent.color)}66"` : ''}>${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
         <div class="bubble">
           ${approvalsHtml(turn)}
+          ${structuredArtifactsHtml(turn)}
           <div class="turn-flow">
             ${flowHtml}
             ${isActive && !anyText ? (waitingHtml || '<div class="thinking">agent is working…</div>') : ''}
@@ -472,6 +609,30 @@ export async function chatView(args, ctx) {
       // Sending is never blocked: while a turn runs, the next message is
       // queued (the dispatcher runs one turn per session at a time).
       hint.textContent = 'A turn is running — the next message waits in the queue.';
+    }
+    // --- capabilities: [[KEY]] variables + staged attachments ---
+    renderAttachChips(paneEl, state);
+    syncVarsButton(paneEl, state);
+    if (input) input.addEventListener('input', () => syncVarsButton(paneEl, state));
+    const varsBtn = paneEl.querySelector('#btn-vars');
+    if (varsBtn) varsBtn.onclick = () => openVarsModal(state, () => syncVarsButton(paneEl, state));
+    const attachBtn = paneEl.querySelector('#btn-attach');
+    if (attachBtn) {
+      const fileInput = paneEl.querySelector('#attach-input');
+      attachBtn.onclick = () => fileInput.click();
+      fileInput.onchange = async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        try {
+          const staged = await upload(`/api/sessions/${state.sessionId}/uploads`, file);
+          state.attachments.push({ id: staged.id, name: staged.name });
+          renderAttachChips(paneEl, state);
+          toast('Attachment added', 'ok');
+        } catch (err) {
+          toast(err.message || String(err), 'err');
+        }
+        fileInput.value = '';
+      };
     }
     if (input) {
       input.addEventListener('keydown', (event) => {
@@ -655,8 +816,22 @@ export async function chatView(args, ctx) {
     const send = paneEl.querySelector('#btn-send');
     send.disabled = true;
     try {
-      const turn = await api.post(`/api/sessions/${sessionId}/turns`, { prompt: text });
+      const caps = (state.agent && state.agent.capabilities) || {};
+      if (caps.input_vars) {
+        const missing = promptKeys(text).filter((key) => !(key in (state.session.vars || {})));
+        if (missing.length) {
+          toast(`Set ${missing.map((key) => `[[${key}]]`).join(', ')} first`, 'err');
+          openVarsModal(state, () => syncVarsButton(paneEl, state));
+          send.disabled = false;
+          return;
+        }
+      }
+      const attachmentIds = state.attachments.map((item) => item.id);
+      const turn = await api.post(`/api/sessions/${sessionId}/turns`,
+        { prompt: text, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}) });
       input.value = '';
+      state.attachments = [];
+      renderAttachChips(paneEl, state);
       state.turns.push(turn);
       state.events.set(turn.id, []);
       const transcript = paneEl.querySelector('#transcript');

@@ -41,6 +41,24 @@ export const api = {
   del: (path) => request('DELETE', path),
 };
 
+/** Multipart upload (attachments) — the JSON request() cannot carry a File. */
+export async function upload(path, file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  const headers = {};
+  const t = token();
+  if (t) headers['X-App-Token'] = t;
+  const res = await fetch(path, { method: 'POST', headers, body: fd });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const detail = (data && (data.detail || data.message)) || res.statusText;
+    throw new ApiError(typeof detail === 'string' ? detail : JSON.stringify(detail), res.status);
+  }
+  return data;
+}
+
 export function wsUrl(path) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const t = token();

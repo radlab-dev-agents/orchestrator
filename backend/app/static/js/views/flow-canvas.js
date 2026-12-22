@@ -3719,6 +3719,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }
     const incoming = graph.edges.filter((e) => e.to === node.key);
     const others = graph.nodes.filter((n) => n.key !== node.key);
+    // The picked agent's capabilities — the panel grows the matching fields
+    // so each of them can be overridden for this run (empty = the agent's).
+    const agentCaps = (node.kind === 'agent' && node.agent_id
+      && agentsById[node.agent_id] && agentsById[node.agent_id].capabilities) || {};
 
     const kindFields = node.kind === 'agent' ? `
         ${field('Agent', `<select id="fc-agent">
@@ -3737,7 +3741,48 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         ${field('Structured output (JSON Schema, optional)',
           `<textarea id="fc-schema" class="mono" style="min-height:90px">${esc(
             node.output_schema ? JSON.stringify(node.output_schema, null, 2) : '')}</textarea>`,
-          'When set, the <span class="mono">output</span> of this node is an object available to the following steps.')}
+          'When set, the <span class="mono">output</span> of this node is an object available to the following steps.'
+          + (agentCaps.output ? ' The agent’s own schema applies when this is empty.' : ''))}
+        ${(() => {
+          if (!agentCaps.input_vars && !agentCaps.ingest && !agentCaps.review) return '';
+          const cap = (node.capabilities && typeof node.capabilities === 'object')
+            ? node.capabilities : {};
+          const keys = [...new Set((node.prompt || '').match(/\[\[([A-Za-z0-9_]+)\]\]/g) || [])]
+            .map((token) => token.slice(2, -2));
+          const rows = [];
+          if (agentCaps.input_vars) {
+            rows.push(field('Variables for [[KEY]] (JSON object, optional)',
+              `<textarea id="fc-cap-vars" class="mono" style="min-height:70px">${esc(
+                cap.vars && typeof cap.vars === 'object'
+                  ? JSON.stringify(cap.vars, null, 2) : '')}</textarea>`,
+              (keys.length
+                ? `In the prompt: <span class="mono">${esc(keys.join(', '))}</span> · `
+                : 'Type <span class="mono">[[KEY]]</span> into the prompt · ')
+              + 'values bind when the run starts and may contain '
+              + '<span class="mono">{{ inputs.x }}</span> — a run fills them per payload.'));
+          }
+          if (agentCaps.ingest) {
+            const agentFolder = String((agentCaps.ingest.folder || '').trim());
+            rows.push(field('Attachments folder (per run)',
+              `<input type="text" id="fc-cap-folder" class="mono" value="${esc(
+                cap.ingest && typeof cap.ingest === 'object' ? (cap.ingest.folder || '') : '')}"
+                placeholder="${esc(agentFolder)}">`,
+              'Where the files land inside the working directory — empty keeps the agent’s folder'
+              + (agentFolder ? ` (<span class="mono">${esc(agentFolder)}</span>)`
+                : ' (the working directory itself)')
+              + '; type <span class="mono">.</span> to force the root.'));
+          }
+          if (agentCaps.review) {
+            rows.push(field('Review base ref (per run)',
+              `<input type="text" id="fc-cap-base" class="mono" value="${esc(
+                cap.review && typeof cap.review === 'object' ? (cap.review.base || '') : '')}"
+                placeholder="${esc(String(agentCaps.review.base || 'main'))}">`,
+              'The diff <span class="mono">base..HEAD</span> computed when the run starts — '
+              + 'empty keeps the agent’s base.'));
+          }
+          return `<div class="tiny faint" style="margin:10px 0 2px">`
+            + `Capabilities of the agent — per-run overrides</div>${rows.join('')}`;
+        })()}
     ` : node.kind === 'approval' ? `
         ${field('Message', `<textarea id="fc-message" style="min-height:80px">${esc(node.message || '')}</textarea>`,
           'The flow stops here until a human clicks "Approve".')}
@@ -3868,6 +3913,52 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         } catch (err) {
           toast(`Inputs: ${err.message}`, 'err');
         }
+      };
+    }
+
+    // Capabilities of the picked agent: per-run overrides, stored on the node
+    // (an empty field deletes the override so the agent's value applies again).
+    const capVars = inspector.querySelector('#fc-cap-vars');
+    if (capVars) {
+      capVars.onchange = () => {
+        try {
+          const parsed = JSON.parse(capVars.value || '{}');
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('a JSON object is expected');
+          }
+          const cap = { ...(node.capabilities || {}) };
+          if (Object.keys(parsed).length) cap.vars = parsed;
+          else delete cap.vars;
+          node.capabilities = cap;
+          chainChange?.();
+          render();
+        } catch (err) {
+          toast(`Variables: ${err.message}`, 'err');
+        }
+      };
+    }
+    const capFolder = inspector.querySelector('#fc-cap-folder');
+    if (capFolder) {
+      capFolder.onchange = () => {
+        const cap = { ...(node.capabilities || {}) };
+        const value = capFolder.value.trim();
+        if (value) cap.ingest = { folder: value };
+        else delete cap.ingest;
+        node.capabilities = cap;
+        chainChange?.();
+        render();
+      };
+    }
+    const capBase = inspector.querySelector('#fc-cap-base');
+    if (capBase) {
+      capBase.onchange = () => {
+        const cap = { ...(node.capabilities || {}) };
+        const value = capBase.value.trim();
+        if (value) cap.review = { base: value };
+        else delete cap.review;
+        node.capabilities = cap;
+        chainChange?.();
+        render();
       };
     }
 

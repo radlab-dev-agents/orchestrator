@@ -94,6 +94,9 @@ class Agent(Base, TimestampMixin):
 
     permission_preset: Mapped[str] = mapped_column(sa.String(24), default="safe-edit")
     engine_opts: Mapped[dict] = mapped_column(JSONType, default=dict)   # free-form CLI overrides
+    # Optional behaviours, composed independently (see services/capabilities.py):
+    # {input_vars: true} | {ingest: {folder}} | {review: {base}} | {output: {schema}}
+    capabilities: Mapped[dict] = mapped_column(JSONType, default=dict)
 
     runner_id: Mapped[str | None] = mapped_column(
         sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine
@@ -123,6 +126,8 @@ class ChatSession(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(sa.String(20), default="active")
     isolate_worktree: Mapped[bool] = mapped_column(sa.Boolean, default=True)
     working_dir: Mapped[str] = mapped_column(sa.String(1024), default="")
+    # `[[KEY]]` values bound into prompts of input_vars agents (PATCH …/vars).
+    vars: Mapped[dict] = mapped_column(JSONType, default=dict)
     total_cost_usd: Mapped[float] = mapped_column(sa.Float, default=0.0)
     last_activity_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     parent_session_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)

@@ -11,6 +11,37 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **The capabilities reach the flow canvas.** A node whose agent has capabilities grows the
+  matching fields in the inspector: `[[KEY]]` values as a JSON object (values may contain
+  `{{ inputs.x }}`, so each run binds them from its payload), the attachments folder and the
+  review base ref — each an optional per-run override, empty = the agent's value. The run
+  prepares its prompt with the same queue-time code as `POST …/turns`: review diff first,
+  `[[KEY]]` binding second, the `{{ }}` render third, the diff section appended last (a diff
+  full of braces is never fed back through a template pass) — an unbound `[[KEY]]` fails the
+  node instead of shipping the literal token. The node's *Structured output* falls back to
+  the agent's schema when the field is empty.
+- **Four agent capabilities, composed freely.** The agent form grows a *Capabilities*
+  block whose switches combine (an agent may bind variables **and** accept files):
+  **`[[KEY]]` variables** — a per-session map (`PATCH /api/sessions/{id}/vars`) binds
+  every placeholder when the turn is queued, the composer shows a live
+  `vars 2/3 ✓/⚠` indicator next to a modal editor, and an unbound key refuses the
+  turn (400 + modal) instead of shipping the literal `[[PR]]` to the engine;
+  **attachments** — a paperclip in the composer stages files
+  (`POST /api/sessions/{id}/uploads`, ≤ 20 MB) that are copied into the working
+  directory (the agent's folder, created when missing) right before the engine
+  starts, with a hint line per file; **PR review** — `git diff base..HEAD` is
+  computed at queue time and bound as `[[DIFF]]` / `[[BASE]]` / `[[HEAD]]`
+  (injected as a section when the prompt never says `[[DIFF]]`), the answer is
+  asked to end with a JSON verdict that lands as a `review_verdict` artifact and
+  is pushed through the notification webhook (`review.verdict`); **structured
+  output** — an agent-level JSON schema rides the turn as `output_schema`
+  (Claude gets `--json-schema`, Codex a schema file — enforced natively where
+  possible, an instruction block everywhere else), the answer is parsed and
+  checked on finalize and, when clean, merged into the session map so the next
+  turn binds `[[field]]`, with the fields kept as an `extract` artifact.
+  Backup export/import carries `capabilities`; the two new columns
+  (`agents.capabilities`, `sessions.vars`) arrive with the startup migration
+  (`./migrate.sh` by hand, if you run it yourself).
 - **Tiles or list, your call.** Every collection view — Flows, Agents, Commands, Groups,
   Machines, Runs, Projects and Environments — wears a two-button layout toggle in the top
   bar: cards ↔ one row per item. The choice is remembered per view (`localStorage`), each
@@ -125,6 +156,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   editing the chain mid-run changes nothing in flight) and the position lives in the database.
   `lifespan` relaunches whatever was in flight; the flow engine resumes the flow run the plan
   was waiting for, and the plan simply keeps waiting for it.
+
+### Fixed
+
+- **Saving a flow no longer drops per-kind node fields.** The graph save rebuilds every node
+  from a whitelist of keys, and `flow_id` + `inputs` (sub-flow), `items` + `max_parallel`
+  (fan-out) were not on it — a save through the API silently stripped them (the tests never
+  noticed: they build graphs directly). `capabilities` joined the same pass-through, and
+  *Validate* now rejects a `capabilities` that is not an object.
 
 ### Changed
 

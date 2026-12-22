@@ -595,6 +595,54 @@ is logged and swallowed — a notification never breaks the run that triggered i
   then add no `--max-turns` to the CLI command and the queue forces no interruption after N
   turns.
 
+## Agent capabilities: variables, attachments, review, structured output
+
+Four optional behaviours live in the **Capabilities** block of the agent form and
+compose freely — an agent may bind variables *and* accept files. Each switch is a
+plain key of `agents.capabilities` (absent = off), so the prompts stay visible in
+the turn and nothing is hidden in the engine layer.
+
+* **`[[KEY]]` variables** — the prompt may contain `[[PR]]`-style placeholders.
+  The composer shows a **vars** button with a live `vars 2/3 ✓/⚠` indicator and a
+  session-scoped modal (`PATCH /api/sessions/{id}/vars`, a full replace). At queue
+  time every key is substituted from the map and the *rendered* prompt is stored —
+  retries and prompt edits see exactly what the engine saw. An unbound key refuses
+  the turn with a 400 that lists the missing placeholders, instead of shipping the
+  literal `[[PR]]` to the engine.
+* **Attachments** — with the capability on, the composer grows a paperclip: files
+  (≤ 20 MB, multipart `POST /api/sessions/{id}/uploads`) stage per session, ride
+  the turn (`attachment_ids`) and are copied into the working directory — the
+  agent's folder, created when missing — right before the engine starts (a
+  worktree included), one hint line per file. A folder that would escape the
+  working directory is refused (422 at send time, skipped at delivery).
+* **PR review** — `review: {base}` computes `git diff base..HEAD` **at queue
+  time** against the shared directory (the worktree created for the turn checks
+  out the same commit, so the numbers hold), binds `[[DIFF]]` / `[[BASE]]` /
+  `[[HEAD]]` — auto-injected as a `<diff>` section when the prompt never says
+  `[[DIFF]]` — and appends instructions demanding a trailing JSON verdict. The
+  parsed verdict lands as a `review_verdict` artifact on the turn and is pushed
+  through the notification webhook (`review.verdict`) after the turn commits.
+* **Structured output** — an agent-level JSON schema rides the turn as
+  `output_schema`: Claude receives `--json-schema`, Codex a schema file (the
+  engines that can enforce it do so natively; everyone else gets an instruction
+  block). On a successful turn the answer is parsed (last JSON object, fenced
+  block preferred), checked against a light subset of the schema and — when clean
+  — merged into the session map, so the next turn binds `[[field]]`; the fields
+  and any schema errors are kept as an `extract` artifact.
+
+Both new columns (`agents.capabilities`, `sessions.vars`) are added by the
+startup migration — run `./migrate.sh` once if you migrate by hand. Configuration
+backup (`Settings → Backup`) carries `capabilities` with the agents.
+
+**In a flow**, an agent node of a capable agent shows the same fields in its
+inspector as *per-run overrides*: `[[KEY]]` values (a JSON object — values may
+contain `{{ inputs.x }}`, so each run binds them from its payload), the
+attachments folder and the review base ref. Empty keeps the agent's value; the
+node's *Structured output* falls back to the agent's schema when the field is
+empty. The run prepares its prompt with the same code as the chat — diff,
+binding, `{{ }}` render, sections appended last — and an unbound `[[KEY]]`
+fails the node instead of shipping the literal token.
+
 ## The agent's "thinking" visible live
 
 A reasoning model (Claude with extended thinking, Codex with reasoning, and the demo engine

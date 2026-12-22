@@ -51,6 +51,9 @@ class AgentIn(BaseModel):
     env_set_ids: list[str] = Field(default_factory=list)
     runner_id: str | None = None      # NULL = the local machine
     approval_bridge: bool = False     # ask a human to approve tool calls (Claude + MCP)
+    # Optional behaviours — input_vars / ingest / review / output; see
+    # services/capabilities.py for the exact shape of each key.
+    capabilities: dict = Field(default_factory=dict)
 
     @field_validator("effort")
     @classmethod
@@ -131,6 +134,13 @@ class SessionPatchIn(BaseModel):
 
 class TurnIn(BaseModel):
     prompt: str = Field(min_length=1)
+    # ids returned by POST /api/sessions/{id}/uploads (ingest-capable agents)
+    attachment_ids: list[str] = Field(default_factory=list)
+
+
+class SessionVarsIn(BaseModel):
+    """The `[[KEY]]` map of one session — full replace, not a merge."""
+    vars: dict[str, str] = Field(default_factory=dict)
 
 
 class TurnPatchIn(BaseModel):

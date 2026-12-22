@@ -69,7 +69,7 @@ AGENT_FIELDS = (
     "name", "description", "emoji", "color", "engine", "model", "effort", "system_prompt",
     "skill_prompt", "working_dir", "permission_preset", "engine_opts",
     "approval_bridge", "isolate_worktree", "max_turns", "max_budget_usd",
-    "turn_timeout_s", "concurrency_limit", "is_archived",
+    "turn_timeout_s", "concurrency_limit", "is_archived", "capabilities",
 )
 
 _VAR_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -443,6 +443,8 @@ async def _import_agents(db, item, on_match, id_map):
         "turn_timeout_s": _number(item, "turn_timeout_s", 1800),
         "concurrency_limit": max(1, _number(item, "concurrency_limit", 1)),
         "is_archived": bool(item.get("is_archived", False)),
+        # absent in backups from before the capabilities existed → switched off
+        "capabilities": item.get("capabilities") or {},
     }
     project_id = await _ref(db, id_map, "projects", Project, item.get("project_id"))
     runner_id = await _ref(db, id_map, "runners", Runner, item.get("runner_id"))

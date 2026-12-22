@@ -32,6 +32,7 @@ from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Pro
 from ..realtime import bus
 from ..sanitize import clean, clean_text
 from ..services import worktrees
+from ..services.capabilities import CapabilityError, prepare_prompt
 from ..services.notifications import notify
 from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
@@ -329,13 +330,6 @@ class FlowSupervisor:
         flow_run_id = node["_flow_run_id"]
         node_run_id = node["_node_run_id"]
         context = node["_context"]
-        try:
-            # render(..., strict=False): a missing variable does not kill the node —
-            # typos in node keys are caught by graph validation (referenced_nodes).
-            prompt = render(node.get("prompt") or "", context, strict=False)
-        except TemplateRenderError as exc:
-            await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
-            return
 
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
@@ -361,15 +355,32 @@ class FlowSupervisor:
                 isolate_worktree=False,           # we share the worktree of the whole flow
                 working_dir=workdir,
             )
+            # Queue time — the same rules as POST /api/sessions/{id}/turns,
+            # with the node's capability fields as per-run overrides: review
+            # diff, [[KEY]] binding, then render(..., strict=False) — a missing
+            # variable does not kill the node (typos in node keys are caught by
+            # graph validation) — and the sections appended last.
+            overrides = node.get("capabilities")
+            try:
+                prepared = await prepare_prompt(
+                    s, session, agent, node.get("prompt") or "",
+                    overrides=overrides if isinstance(overrides, dict) else {},
+                    node_schema=node.get("output_schema"),
+                    render_fn=lambda text: render(text, context, strict=False))
+            except (TemplateRenderError, CapabilityError) as exc:
+                await self._set_node(node_run_id, flow_run_id, "failed",
+                                     error=str(exc))
+                return
+            prompt, schema = prepared.prompt, prepared.schema
+
             s.add(session)
             await s.flush()
             last = (await s.execute(sa.select(Turn.seq).where(
                 Turn.session_id == session.id).order_by(Turn.seq.desc()).limit(1))).scalar()
-            schema = node.get("output_schema")
             turn = Turn(session_id=session.id, seq=(last or 0) + 1, prompt=prompt,
                         status="queued", node_run_id=node_run_id,
                         effort=turn_effort(node),
-                        output_schema=schema if isinstance(schema, dict) else None)
+                        output_schema=schema)
             s.add(turn)
             await s.flush()
             turn_id, session_id = turn.id, session.id

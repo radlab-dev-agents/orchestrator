@@ -39,6 +39,7 @@ from .sanitize import clean, clean_text
 from .services import worktrees
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
+from .services.capabilities import deliver_attachments
 from .services.envs import resolve_agent_env
 
 log = logging.getLogger("orchestrator.runner")
@@ -494,6 +495,10 @@ class Runner:
             await self._finalize(turn_id, "failed", wt_error)
             return "failed", wt_error
 
+        # Attachments land in the workspace now that it exists (a worktree
+        # included) — one hint line per file, appended to what the engine sees.
+        user_prompt = await deliver_attachments(turn_id, cwd, user_prompt)
+
         version = await engine_version(engine.name)
         schema = None
         opts = dict(agent_snapshot["engine_opts"] or {})
@@ -946,6 +951,20 @@ class Runner:
             # the moment its status lands (and a retry re-indexes automatically).
             from .services.search import index_turn
             await index_turn(s, turn)
+            # Agent capabilities ride the same transaction: the review verdict
+            # and the extractor's fields land with the turn (a retry redoes both).
+            from .services.capabilities import finalize_capabilities
+            agent = await s.get(Agent, session.agent_id) if session else None
+            notes = await finalize_capabilities(s, turn, session, agent)
+
+        # …and only now, past the commit, the webhooks fire: a dead receiver
+        # must never drag the turn's transaction along with it.
+        for note in notes:
+            try:
+                from .services.notifications import notify
+                await notify(note["kind"], note["title"], note["data"])
+            except Exception as exc:  # noqa: BLE001 — a webhook is never fatal
+                log.warning("notification %s failed: %s", note["kind"], exc)
 
 
 def _snapshot(obj: Any) -> dict:
