@@ -24,7 +24,7 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import worktrees
+from ...services import run_files, worktrees
 from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
 from .common import _log, _rows
 from .planned import _chain_row, _chain_steps, _planned_payload
@@ -544,8 +544,13 @@ async def run_chain(chain_id: str, body: PlanRunIn | None = None):
             raise HTTPException(
                 409, f"this chain is already running ({active.id[:8]}) — wait for it or "
                      f"cancel it in Planned")
+        try:
+            files = await run_files.for_plan(
+                db, payload.files.model_dump() if payload.files else None, chain.steps)
+        except run_files.RunFilesError as exc:
+            raise HTTPException(400, str(exc)) from None
         plan = await plans.create_plan_run(db, chain, inputs=payload.inputs,
-                                           isolate=payload.isolate, source="ui")
+                                           isolate=payload.isolate, source="ui", files=files)
         _log(db, "plan.started", "plan_run", plan.id,
              {"chain": chain.id, "steps": plan.total, "isolated": plan.isolated})
         plan_id, total, name = plan.id, plan.total, chain.name

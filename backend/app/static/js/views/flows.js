@@ -1,8 +1,9 @@
 import { api } from '../api.js';
-import { esc, h, icon, md, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState,
+import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, confirmAction, emptyState,
          viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
+import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 const KINDS = {
@@ -174,12 +175,14 @@ async function runFlowModal(flowId, allFlows, ctx) {
   }
   if (ctx.stale) return;
   const keys = inputKeys(flow.graph, commands);
+  let files = null;
   modal({
     title: 'Run flow',
     body: `<div class="field"><span class="lbl">Inputs — available in templates as {{ inputs.… }}</span>
-        ${kvEditor('run-inputs', { keys, typed: true })}
+        ${kvEditor('run-inputs', { keys, typed: true, files: true })}
         <span class="hint">${keys.length ? 'One field per input the flow reads; empty ones are not sent.'
     : 'The flow reads no inputs — add one if you need it.'}</span></div>
+      <div id="r-files">${runFilesHtml()}</div>
       ${flow.project_id ? '' : `<label class="field" id="r-project-row">
         <span class="lbl">Project — where this global flow works</span>
         <select id="r-project">
@@ -218,6 +221,9 @@ async function runFlowModal(flowId, allFlows, ctx) {
         onClick: async (overlay) => {
           const inputs = readKv(overlay, 'run-inputs');
           if (overlay.querySelector('#r-when').value === 'after') {
+            if (files.payload(inputs)?.for_fields.length) {
+              throw new Error('A trigger cannot carry files — clear the picked file from the inputs');
+            }
             // Not a run now — a trigger. It keeps the same inputs, so the run that
             // starts later sees exactly what you typed here.
             const sourceId = overlay.querySelector('#r-src').value;
@@ -234,12 +240,16 @@ async function runFlowModal(flowId, allFlows, ctx) {
           const run = await api.post(`/api/flows/${flowId}/runs`, {
             inputs, isolate: overlay.querySelector('#r-isolate').checked,
             project_id: overlay.querySelector('#r-project')?.value || null,
+            files: files.payload(inputs),
           });
+          files.keep();
           ctx.navigate(`#/runs/${run.id}`);
         },
       },
     ],
+    onClose: () => files?.discard(),
     onMount: (overlay) => {
+      files = wireRunFiles(overlay);
       const whenEl = overlay.querySelector('#r-when');
       const afterEl = overlay.querySelector('#r-after');
       const srcEl = overlay.querySelector('#r-src');
@@ -271,6 +281,7 @@ async function runFlowModal(flowId, allFlows, ctx) {
         afterEl.style.display = after ? '' : 'none';
         // a chained run takes the project of the run it follows
         if (projectRow) projectRow.hidden = after;
+        overlay.querySelector('#r-files').hidden = after;     // a trigger takes no files
         if (after) explain();
       };
       srcEl.onchange = explain;
@@ -503,6 +514,9 @@ async function editor(flowId, ctx) {
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
     templates: groupTemplates,
+    // Files attached to an agent are saved on the agent itself, at once.
+    onAgentFiles: async (agentId, patch) => (
+      await api.patch(`/api/agents/${agentId}/files`, patch)).files,
     // Every flow but this one — the sub-flow / fan-out picker in the inspector
     // must not offer the flow itself (validation refuses that too).
     flows: (allFlows || []).filter((f) => f.id !== flowId),
@@ -535,7 +549,7 @@ async function editor(flowId, ctx) {
       toast('Group removed from the library', 'ok');
     },
   });
-  const autosave = () => { if (dirty) return save({ silent: true }); return null; };
+  const autosave = () => { if (dirty || canvas.busy()) return save({ silent: true }); return null; };
 
   function payload() {
     const data = canvas.getGraph();
@@ -550,7 +564,9 @@ async function editor(flowId, ctx) {
   }
 
   async function save({ silent = false } = {}) {
-    const body = payload();
+    const body = payload();          // read now — the view may be gone after an await
+    await canvas.settle();           // files still uploading belong to their steps
+    Object.assign(body, canvas.getGraph());
     await api.patch(`/api/flows/${flowId}`, body);
     dirty = false;
     const badge = ctx.view.querySelector('#fc-dirty');
@@ -675,6 +691,8 @@ async function editor(flowId, ctx) {
   window.addEventListener('hashchange', () => {
     document.removeEventListener('keydown', onCtrlS, true);
     canvas.destroy();
-    if (dirty) save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
+    if (dirty || canvas.busy()) {
+      save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
+    }
   }, { once: true });
 }

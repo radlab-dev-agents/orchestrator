@@ -14,6 +14,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from . import (
+    agent_files,
     agents,
     approvals,
     chains,
@@ -22,6 +23,7 @@ from . import (
     flows,
     groups,
     projects,
+    run_files,
     runners,
     sessions,
     system,
@@ -38,7 +40,7 @@ from .system import browse_dirs
 router = APIRouter(prefix="/api")
 # Same registration order as the old single module (route matching is order-sensitive).
 for _module in (system, projects, agents, approvals, runners, envs, commands, sessions,
-                flows, groups, triggers, chains, transfer):
+                flows, groups, triggers, chains, transfer, run_files, agent_files):
     router.include_router(_module.router)
 
 # Webhook entry point: lives OUTSIDE the /api prefix on purpose — the outside

@@ -2,7 +2,7 @@
 //
 // `kvEditor()` renders the fields, `wireKv()` makes "add" / "remove" work and
 // `readKv()` turns them back into the object the API takes.
-import { esc } from './ui.js';
+import { esc, icon } from './ui.js';
 
 const VAR_NAME = /^[A-Za-z0-9_]+$/;          // a [[KEY]] the server can bind
 
@@ -90,13 +90,22 @@ export function collect(rows, stored = {}, { typed = false } = {}) {
 
 const lines = (text) => Math.min(8, Math.max(1, text.split('\n').length));
 
-function row(name, text, fixed, label) {
+// Buttons that fill a field with the path of an uploaded file (see run-files.js).
+const fileButtons = () => `<span class="kv-files">
+    <button type="button" class="btn small ghost" data-kv-file="file"
+      title="Pick a file — the field gets its path">${icon('attach', 13)}</button>
+    <button type="button" class="btn small ghost" data-kv-file="dir"
+      title="Pick a folder — the field gets its path">${icon('folder', 13)}</button>
+  </span>`;
+
+function row(name, text, fixed, label, files) {
   const head = fixed
     ? `<span class="kv-key mono" data-kv-name="${esc(name)}" title="${esc(name)}">${esc(label(name))}</span>`
     : `<input type="text" class="kv-key mono" data-kv-key value="${esc(name)}" placeholder="name" autocomplete="off">`;
-  return `<div class="kv-row" data-kv-row>${head}
+  return `<div class="kv-row${files ? ' with-files' : ''}" data-kv-row>${head}
     <textarea class="kv-value" data-kv-value rows="${lines(text)}" placeholder="value"
       aria-label="value of ${esc(name || 'the new variable')}">${esc(text)}</textarea>
+    ${files ? fileButtons() : ''}
     ${fixed ? '<span class="kv-del"></span>'
     : '<button type="button" class="btn small ghost kv-del" data-kv-remove title="Remove">✕</button>'}
   </div>`;
@@ -106,13 +115,16 @@ function row(name, text, fixed, label) {
  * The editor. `keys` are the names the text asks for (always shown); `values` are
  * the stored ones — names beyond `keys` can be removed, and new ones added.
  */
-export function kvEditor(id, { values = {}, keys = [], typed = false, label = (k) => k } = {}) {
+export function kvEditor(id, {
+  values = {}, keys = [], typed = false, label = (k) => k, files = false,
+} = {}) {
   const stored = values && typeof values === 'object' && !Array.isArray(values) ? values : {};
   const names = [...new Set([...keys, ...Object.keys(stored)])];
   const rows = names.map((name) => row(
-    name, Object.hasOwn(stored, name) ? show(stored[name]) : '', keys.includes(name), label));
+    name, Object.hasOwn(stored, name) ? show(stored[name]) : '', keys.includes(name), label,
+    files));
   return `<div class="kv" data-kv="${esc(id)}" data-kv-typed="${typed ? 1 : ''}"
-      data-kv-stored="${esc(JSON.stringify(stored))}">
+      data-kv-files="${files ? 1 : ''}" data-kv-stored="${esc(JSON.stringify(stored))}">
     <div class="kv-rows">${rows.join('')}</div>
     <button type="button" class="btn small ghost" data-kv-add>+ add variable</button>
   </div>`;
@@ -140,7 +152,8 @@ export function wireKv(root, id, onChange) {
   if (!box) return;
   const list = box.querySelector('.kv-rows');
   box.querySelector('[data-kv-add]').onclick = () => {
-    list.insertAdjacentHTML('beforeend', row('', '', false));
+    list.insertAdjacentHTML('beforeend',
+      row('', '', false, (k) => k, box.dataset.kvFiles === '1'));
     list.lastElementChild.querySelector('[data-kv-key]').focus();
   };
   box.addEventListener('click', (event) => {

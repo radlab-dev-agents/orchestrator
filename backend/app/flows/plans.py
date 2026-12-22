@@ -62,7 +62,7 @@ from ..models import (
     utcnow,
 )
 from ..realtime import bus
-from ..services import worktrees
+from ..services import run_files, worktrees
 from ..services.triggers import outcome_matches
 from .engine import supervisor as flow_supervisor
 
@@ -96,7 +96,8 @@ def step_condition(trigger: Trigger | None) -> str:
 
 
 async def create_plan_run(db, chain: FlowChain, *, inputs: dict | None = None,
-                          isolate: bool = False, source: str = "ui") -> PlanRun:
+                          isolate: bool = False, source: str = "ui",
+                          files: dict | None = None) -> PlanRun:
     """Turns a chain into a plan run (and its step rows) — nothing is launched yet.
 
     Split out of the route so a test (and a future trigger kind) can prepare a run
@@ -118,7 +119,8 @@ async def create_plan_run(db, chain: FlowChain, *, inputs: dict | None = None,
     driven = sorted({step["trigger_id"] for step in steps if step.get("trigger_id")})
     plan = PlanRun(chain_id=chain.id, chain_name=chain.name, status="pending",
                    inputs=dict(inputs or {}),
-                   context={"origin": source, "driven_triggers": driven},
+                   context={"origin": source, "driven_triggers": driven}
+                   | ({"files": files} if files else {}),
                    isolated=bool(isolate), total=len(steps), position=0)
     db.add(plan)
     await db.flush()
@@ -271,6 +273,9 @@ class PlanSupervisor:
                             "source": (plan.context or {}).get("origin") or "ui"},
             }
             context.update(tree)
+            files = (plan.context or {}).get("files")
+            if files:                  # every step of the line gets the plan's uploads
+                context["files"] = await run_files.for_step(db, files, flow.graph)
             if upstream is not None:
                 context["upstream"] = upstream
             run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",

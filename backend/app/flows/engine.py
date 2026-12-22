@@ -32,7 +32,7 @@ from ..engines.base import clean_effort
 from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..sanitize import clean, clean_text
-from ..services import worktrees
+from ..services import run_files, worktrees
 from ..services.capabilities import CapabilityError, prepare_prompt
 from ..services.limits import get_limits
 from ..services.notifications import notify
@@ -433,11 +433,14 @@ class FlowSupervisor:
                     overrides=overrides if isinstance(overrides, dict) else {},
                     node_schema=node.get("output_schema"),
                     render_fn=lambda text: render(text, context, strict=False))
+                attached = run_files.prompt_lines(ctx.get("files"), agent, node)
             except (TemplateRenderError, CapabilityError) as exc:
                 await self._set_node(node_run_id, flow_run_id, "failed",
                                      error=str(exc))
                 return
             prompt, schema = prepared.prompt, prepared.schema
+            if attached:
+                prompt = prompt.rstrip() + "\n\n" + "\n".join(attached)
 
             s.add(session)
             await s.flush()
@@ -513,6 +516,8 @@ class FlowSupervisor:
         except ValueError as exc:      # also TemplateRenderError — a broken template
             await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
             return
+        if ctx.get("files") and not runner_id:
+            run_files.deliver(ctx["files"], cwd)
         result = await run_script(command, cwd=cwd, timeout_s=timeout_s,
                                   runner_id=runner_id,
                                   project_root=ctx.get("base_root") or "",
@@ -595,7 +600,7 @@ class FlowSupervisor:
             pctx = parent.context or {}
             child_ctx = {k: pctx[k] for k in
                          ("worktree_path", "worktree_branch", "base_root",
-                          "base_commit")
+                          "base_commit", "files")
                          if k in pctx}
             project_id = parent.project_id
             if not project_id:

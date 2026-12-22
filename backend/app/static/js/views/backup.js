@@ -194,9 +194,11 @@ export async function backupView(_args, ctx) {
       });
       el('import-status').textContent = '';
       renderReport(report);
+      const lostFiles = report.files?.failed || 0;
       toast(`Imported: ${report.total.created} created, ${report.total.updated} updated, ` +
-            `${report.total.skipped} skipped${report.total.failed ? `, ${report.total.failed} failed` : ''}`,
-            report.total.failed ? 'err' : 'ok');
+            `${report.total.skipped} skipped${report.total.failed ? `, ${report.total.failed} failed` : ''}` +
+            `${lostFiles ? ` · attached files not restored: ${lostFiles}` : ''}`,
+            report.total.failed || lostFiles ? 'err' : 'ok');
       // The report stays on screen; only the export card's counters refresh.
       const fresh = await api.get('/api/transfer/sections');
       Object.assign(counts, fresh);
@@ -231,6 +233,13 @@ export async function backupView(_args, ctx) {
             </td>
             <td class="tiny faint">${(stats.errors || []).map(esc).join('<br>')}</td>
           </tr>`).join('')}
-      </tbody></table>`;
+      </tbody></table>${filesLine(report.files)}`;
+  }
+
+  /** What happened to the files attached to agents and flow steps. */
+  function filesLine(files) {
+    if (!files) return '';
+    return `<div class="tiny faint" style="margin-top:6px">Attached files: ${files.restored} restored, `
+      + `${files.kept} already here${files.failed ? `, <b>${files.failed} failed</b>` : ''}</div>`;
   }
 }

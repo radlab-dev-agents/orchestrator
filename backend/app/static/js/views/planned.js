@@ -3,6 +3,7 @@ import { esc, icon, statusBadge, toast, fmtTime, fmtDuration, jsonBlock, emptySt
          confirmAction, promptText, modal, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
+import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -129,7 +130,12 @@ function plansCard(plans) {
     </div>`;
 }
 
-/** The dialog behind "Run": the plan's inputs, and whether it gets its own worktree. */
+/** The plan did not start: its uploads are not needed (a run that has them keeps them). */
+const dropRunFiles = (answer) => {
+  if (answer.files) api.del(`/api/run-files/${answer.files.batch}`).catch(() => {});
+};
+
+/** The dialog behind "Run": the plan's inputs and files, and whether it gets its own worktree. */
 async function runChainDialog(chain) {
   // One field per input any flow of the line reads (script steps read them too,
   // from their predefined command).
@@ -144,6 +150,7 @@ async function runChainDialog(chain) {
   }
   return new Promise((resolve) => {
     let decided = false;
+    let files = null;
     const settle = (value) => {
       if (decided) return;
       decided = true;
@@ -159,8 +166,9 @@ async function runChainDialog(chain) {
           finished is handed to the next one as <code>inputs.upstream</code>.
         </p>
         <div class="field"><span class="lbl">Inputs (optional)</span>
-          ${kvEditor('plan-run-inputs', { keys, typed: true })}
+          ${kvEditor('plan-run-inputs', { keys, typed: true, files: true })}
           <span class="hint">Given to every flow of the plan; empty ones are not sent.</span></div>
+        ${runFilesHtml()}
         <label class="row" style="gap:8px;align-items:center;margin-top:8px">
           <input type="checkbox" id="plan-run-isolate">
           <span class="tiny">Isolate the whole plan in one git worktree
@@ -175,12 +183,20 @@ async function runChainDialog(chain) {
           onClick: (root) => {
             // a bad name throws: the dialog shows it and stays open
             const inputs = readKv(root, 'plan-run-inputs');
-            settle({ inputs, isolate: Boolean(root.querySelector('#plan-run-isolate')?.checked) });
+            const answer = {
+              inputs, isolate: Boolean(root.querySelector('#plan-run-isolate')?.checked),
+              files: files.payload(inputs),
+            };
+            files.keep();
+            settle(answer);
           },
         },
       ],
-      onMount: (root) => wireKv(root, 'plan-run-inputs'),
-      onClose: () => settle(null),
+      onMount: (root) => {
+        wireKv(root, 'plan-run-inputs');
+        files = wireRunFiles(root);
+      },
+      onClose: () => { files?.discard(); settle(null); },
     });
   });
 }
@@ -561,6 +577,7 @@ export async function plannedView(args, ctx) {
               'ok');
         ctx.navigate(`#/planned/runs/${started.plan_run_id}`);
       } catch (err) {
+        dropRunFiles(answer);
         toast(err.message || 'Could not start the plan', 'err');
       }
     };
@@ -736,6 +753,7 @@ async function editor(ctx, chainId = null) {
         quiet();
         ctx.navigate(`#/planned/runs/${started.plan_run_id}`);
       } catch (err) {
+        dropRunFiles(answer);
         toast(err.message || 'Could not start the plan', 'err');
       }
     },

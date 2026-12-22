@@ -1,6 +1,7 @@
 """Agents: definitions, env-set attachment, smoke test."""
 from __future__ import annotations
 
+import asyncio
 import copy
 
 import sqlalchemy as sa
@@ -11,11 +12,14 @@ from ...db import session_scope
 from ...engines.registry import engine_names
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
+from ...services import agent_files
+from ...services.capabilities import MAX_ATTACHMENTS
 from ...services.envs import agent_env_summary
 from .common import _log, _rows, _slugify, copy_name
-from .schemas import AgentIn
+from .schemas import AgentFilesIn, AgentIn
 
 router = APIRouter()
+_files_lock = asyncio.Lock()     # two uploads finishing at once must not drop one
 
 
 # --------------------------------------------------------------------------- #
@@ -150,6 +154,28 @@ async def update_agent(agent_id: str, body: AgentIn):
         _log(db, "agent.updated", "agent", agent.id)
         await db.flush()
         return _rows(agent)
+
+
+@router.patch("/agents/{agent_id}/files")
+async def update_agent_files(agent_id: str, body: AgentFilesIn):
+    """Attach or detach files in place — the flow editor edits an agent's files
+    without the rest of its definition."""
+    async with _files_lock, session_scope() as db:
+        agent = await db.get(Agent, agent_id)
+        if not agent:
+            raise HTTPException(404, "agent does not exist")
+        gone = {(ref["batch"], ref["path"]) for ref in agent_files.clean_refs(body.remove)}
+        kept = [ref for ref in agent_files.clean_refs(agent.files)
+                if (ref["batch"], ref["path"]) not in gone]
+        have = {(ref["batch"], ref["path"]) for ref in kept}
+        new = [ref for ref in agent_files.clean_refs(body.add)
+               if (ref["batch"], ref["path"]) not in have]
+        if len(kept) + len(new) > MAX_ATTACHMENTS:
+            raise HTTPException(400, f"an agent takes at most {MAX_ATTACHMENTS} files")
+        agent.files = kept + new
+        _log(db, "agent.files", "agent", agent.id, {"added": len(new), "removed": len(gone)})
+        await db.flush()
+        return {"files": agent.files}
 
 
 @router.delete("/agents/{agent_id}")

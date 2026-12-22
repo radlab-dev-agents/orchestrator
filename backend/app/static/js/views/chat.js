@@ -591,6 +591,14 @@ export async function chatView(args, ctx) {
     if (stick && transcript) transcript.scrollTop = transcript.scrollHeight;
   }
 
+  /** "Attached files: …" — each name opens the copy the agent was given. */
+  function attachedLine(names) {
+    return 'Attached files: ' + names.map((name) => {
+      const [, path, rest = ''] = /^(.*?)( \(directory, \d+ files?\))?$/.exec(name);
+      return `<code class="fpath" data-path="${esc(path)}">${esc(path)}</code>${esc(rest)}`;
+    }).join(', ');
+  }
+
   function turnHtml(turn, events) {
     // The transcript is ONE chronological timeline: every reasoning block, text
     // segment and tool card is rendered exactly where the agent produced it —
@@ -634,6 +642,8 @@ export async function chatView(args, ctx) {
         flow.push({ kind: 'notice', level: 'err', message: payload.message || payload.subtype || 'error' });
       } else if (event.type === 'info' && payload.level === 'warning') {
         flow.push({ kind: 'notice', level: 'warn', message: payload.message });
+      } else if (event.type === 'info' && payload.attached) {
+        flow.push({ kind: 'attached', names: payload.attached });   // the agent's files
       } else if (event.type === 'turn.failed') {
         flow.push({ kind: 'notice', level: 'err', message: payload.message || 'the turn failed' });
       }
@@ -671,6 +681,7 @@ export async function chatView(args, ctx) {
           <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── result ──\n${esc(card.result)}` : ''}</div>
         </details>`;
       }
+      if (item.kind === 'attached') return `<div class="notice">${attachedLine(item.names)}</div>`;
       return `<div class="notice ${item.level}">${esc(item.message)}</div>`;
     }).join('');
 

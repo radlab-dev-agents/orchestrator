@@ -97,6 +97,8 @@ class Agent(Base, TimestampMixin):
     # Optional behaviours, composed independently (see services/capabilities.py):
     # {input_vars: true} | {ingest: {folder}} | {review: {base}} | {output: {schema}}
     capabilities: Mapped[dict] = mapped_column(JSONType, default=dict)
+    # Files attached to the agent: [{batch, path, size}] — see services/agent_files.py.
+    files: Mapped[list] = mapped_column(JSONType, default=list)
 
     runner_id: Mapped[str | None] = mapped_column(
         sa.ForeignKey("runners.id", ondelete="SET NULL"), nullable=True)  # NULL = the local machine

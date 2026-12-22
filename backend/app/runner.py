@@ -55,10 +55,10 @@ from .models import (
 )
 from .realtime import bus
 from .sanitize import clean, clean_text
-from .services import worktrees
+from .services import agent_files, run_files, worktrees
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
-from .services.capabilities import deliver_attachments
+from .services.capabilities import attachment_hints, deliver_attachments
 from .services.envs import resolve_agent_env
 from .services.limits import Limits, get_limits
 
@@ -621,6 +621,19 @@ class Runner:
         # Attachments land in the workspace now that it exists (a worktree
         # included) — one hint line per file, appended to what the engine sees.
         user_prompt = await deliver_attachments(turn_id, cwd, user_prompt)
+        async with session_scope() as db:
+            row = await db.get(Turn, turn_id)
+            row.working_dir = cwd              # file links of the answer point here
+            agent_row = await db.get(Agent, agent_snapshot["id"])
+            missing = await run_files.deliver_turn(db, row, agent_row, cwd)
+            refs = await agent_files.refs_for_turn(db, row, agent_row)
+        if missing:
+            user_prompt = user_prompt.rstrip() + "\n\n" + "\n".join(missing)
+        # The files attached to the agent and to the flow step, copied in every turn.
+        attached, undelivered = await asyncio.to_thread(agent_files.deliver, refs, cwd)
+        attached = attachment_hints(attached)
+        if attached or undelivered:
+            user_prompt = user_prompt.rstrip() + "\n\n" + "\n".join(attached + undelivered)
 
         version = await engine_version(engine.name)
         schema = None
@@ -679,6 +692,15 @@ class Runner:
             "command": shell_preview(argv[1:] if len(argv) > 1 else argv),
             "cwd": cwd, "engine": engine.name, "seq": seq,
             "env_keys": env_resolution.keys})
+
+        if attached:                   # shown in the transcript of the turn
+            names = [line.removeprefix("[attachment] ") for line in attached]
+            await sink.add(NormalizedEvent(
+                "info", {"message": "Attached files: " + ", ".join(names),
+                         "attached": names}, "internal"))
+        for note in undelivered:
+            await sink.add(NormalizedEvent(
+                "info", {"message": note.strip("[]"), "level": "warning"}, "internal"))
 
         started = time.monotonic()
         timeout = agent_snapshot["turn_timeout_s"] or settings.default_turn_timeout_s
@@ -939,6 +961,16 @@ class Runner:
             "command": f"[zdalnie] {engine_name}", "cwd": workdir or project_root,
             "seq": seq, "env_keys": env_resolution.keys, "runner_id": runner_id})
 
+        async with session_scope() as s:
+            row = await s.get(Turn, turn_id)
+            definition = await s.get(Agent, agent["id"]) if agent.get("id") else None
+            refs = await agent_files.refs_for_turn(s, row, definition)
+        if refs:
+            await sink.add(NormalizedEvent(
+                "info", {"message": "Attached files are not sent to remote machines — "
+                                    "this agent runs without them.",
+                         "level": "warning"}, "internal"))
+
         async def on_event(event: dict) -> None:
             # The worker sends the same normalized events as the local parser.
             content = event.get("payload") or {}
@@ -1163,6 +1195,7 @@ class Runner:
                                        "cancelled")
                     node_run.finished_at = utcnow()
                     node_run.outputs = clean({
+                        **(node_run.outputs or {}),       # keeps the prompt that was sent
                         "text": (turn.result_text or "")[:20000],
                         "structured": (turn.output or {}).get("structured"),
                     })

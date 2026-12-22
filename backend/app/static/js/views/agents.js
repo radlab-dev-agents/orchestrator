@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { attachedFilesHtml, attachmentBoxes, fileEntries } from '../attached-files.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
@@ -66,6 +67,9 @@ export async function agentsView(_args, ctx) {
           : ''}
         ${(agent.env_sets || []).length
           ? `<span class="badge ok" title="${esc((agent.env_sets || []).map((e) => e.name).join(', '))}">${icon('env', 11)} ${(agent.env_sets || []).length} env</span>`
+          : ''}
+        ${(agent.files || []).length
+          ? `<span class="badge" title="${esc(fileEntries(agent.files).map((e) => e.name).join(', '))}">${icon('attach', 11)} ${agent.files.length} file${agent.files.length === 1 ? '' : 's'}</span>`
           : ''}
         <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'session' : 'sessions'}</span>
       </div>
@@ -305,6 +309,13 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     <label class="field"><span class="lbl">Extra context (optional)</span>
       <textarea id="f-skill" style="min-height:70px">${esc(a.skill_prompt)}</textarea>
     </label>
+    <div class="field">
+      <span class="lbl">Attached files <span class="tiny faint">— optional</span></span>
+      ${attachedFilesHtml('agent-form')}
+      <span class="hint">Files from your computer that every chat and flow step of this agent gets:
+        copied into <span class="mono">agent-files/</span> in its working directory (git ignores
+        that folder) and named in the prompt. Remote machines do not receive them.</span>
+    </div>
     <div class="three">
       <label class="field"><span class="lbl">Max turns</span>
         <input type="number" id="f-maxturns" value="${turnsUnlimited ? '' : (a.max_turns || 40)}"
@@ -322,6 +333,12 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <input type="number" id="f-timeout" value="${a.turn_timeout_s}" min="30">
       </label>
     </div>
+    <label class="field"><span class="lbl">Chats working at once</span>
+      <input type="number" id="f-concurrency" value="${a.concurrency_limit || 1}" min="1" max="100"
+             style="max-width:140px">
+      <span class="hint">How many chats of this agent may run a turn at the same time. Flow steps
+        are not held back by this — their limits are in Settings → Parallel work.</span>
+    </label>
     <label class="field" style="display:flex;gap:9px;align-items:flex-start">
       <input type="checkbox" id="f-bridge" ${a.approval_bridge ? 'checked' : ''} style="width:auto;margin-top:3px">
       <span>Ask me before every new command <span class="tiny faint">(MCP bridge, Claude Code only)</span>
@@ -396,6 +413,9 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <span class="hint">The selected sets are exported into the process on every run.</span>
     </div>`;
 
+  let files = [...(a.files || [])];
+  let fileBoxes = null;
+
   modal({
     title: isNew ? 'New agent' : `Edit: ${a.name}`,
     body,
@@ -406,7 +426,10 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         label: isNew ? 'Create agent' : 'Save',
         kind: 'primary',
         onClick: async (overlay) => {
+          await fileBoxes.settle();          // files still uploading belong to the agent
+          if (!overlay.isConnected) return;  // cancelled while they were on their way
           const payload = {
+            files,
             name: overlay.querySelector('#f-name').value.trim(),
             emoji: overlay.querySelector('#f-emoji').value.trim() || '🤖',
             description: overlay.querySelector('#f-desc').value.trim(),
@@ -426,7 +449,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             turn_timeout_s: Number(overlay.querySelector('#f-timeout').value) || 1800,
             isolate_worktree: overlay.querySelector('#f-isolate').checked,
             approval_bridge: overlay.querySelector('#f-bridge').checked,
-            concurrency_limit: a.concurrency_limit || 1,
+            concurrency_limit: Math.min(100, Math.max(1, Math.round(
+              Number(overlay.querySelector('#f-concurrency').value) || 1))),
             engine_opts: overlay.querySelector('#f-engine').value === 'custom'
               ? { ...(a.engine_opts || {}),
                   command: overlay.querySelector('#f-command').value.trim() }
@@ -467,6 +491,12 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       },
     ],
     onMount: (overlay) => {
+      fileBoxes = attachmentBoxes(overlay);
+      fileBoxes.wire('agent-form', {
+        list: () => files,
+        add: (refs) => { files = [...files, ...refs]; },
+        remove: (gone) => { files = files.filter((ref) => !gone.includes(ref)); },
+      });
       // --- custom engine: the command field follows the engine select ---
       const engineSel = overlay.querySelector('#f-engine');
       const customField = overlay.querySelector('#custom-engine-field');

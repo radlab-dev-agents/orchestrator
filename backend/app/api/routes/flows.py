@@ -20,7 +20,7 @@ from ...flows.templates import build_context, referenced_nodes, render
 from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
-from ...services import worktrees
+from ...services import agent_files, run_files, worktrees
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn
 
@@ -105,6 +105,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         if not key:
             continue
         effort = _node_effort(node)
+        files = agent_files.clean_refs(node.get("files"))
         clean = {
             "key": key,
             "kind": node.get("kind", "agent"),
@@ -112,6 +113,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
             "agent_id": node.get("agent_id"),
             "prompt": node.get("prompt", ""),
             **({"effort": effort} if effort is not None else {}),
+            **({"files": files} if files else {}),     # attached to this step only
             "command": node.get("command", ""),
             "command_id": node.get("command_id"),
             "message": node.get("message", ""),
@@ -401,8 +403,15 @@ async def run_flow(flow_id: str, body: FlowRunIn):
             raise HTTPException(404, "flow does not exist")
         # A project's flow runs in its project; a global one where the caller says.
         project_id = flow.project_id or await _checked_project(db, body.project_id)
+        try:
+            files = await run_files.for_run(
+                db, body.files.model_dump() if body.files else None, flow.graph)
+        except run_files.RunFilesError as exc:
+            raise HTTPException(400, str(exc)) from None
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
-                           inputs=body.inputs, context={"isolate": body.isolate},
+                           inputs=body.inputs,
+                           context={"isolate": body.isolate}
+                           | ({"files": files} if files else {}),
                            started_at=utcnow())
         db.add(flow_run)
         _log(db, "flow_run.started", "flow_run", flow_run.id, {"flow": flow.name})
@@ -506,10 +515,17 @@ async def delete_flow_run(flow_run_id: str):
             for turn in orphans:
                 await db.delete(turn)
         run = await db.get(FlowRun, flow_run_id)
+        batch = ""
         if run:
+            batch = ((run.context or {}).get("files") or {}).get("batch") or ""
             await db.delete(run)
             _log(db, "flow_run.deleted", "flow_run", flow_run_id,
                  {"nodes": len(node_ids), "sessions": len(session_ids)})
+            await db.flush()
+            if batch and await run_files.in_use(db, batch):
+                batch = ""
+    if batch:
+        run_files.discard(batch)
     # the empty directory a run without a project worked in (see the flow engine)
     shutil.rmtree(settings.data_dir / "scratch" / flow_run_id, ignore_errors=True)
     await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.deleted"})

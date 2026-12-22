@@ -156,7 +156,7 @@ def attachment_hints(files: list[tuple[str, str]]) -> list[str]:
     return lines
 
 
-def _free_name(directory: Path, name: str, *, is_dir: bool = False) -> str:
+def free_name(directory: Path, name: str, *, is_dir: bool = False) -> str:
     """`name`, or `name-1`, `name-2`, … — the first one not taken in `directory`."""
     stem, suffix = (name, "") if is_dir else (Path(name).stem, Path(name).suffix)
     candidate, counter = name, 1
@@ -453,7 +453,7 @@ async def deliver_attachments(turn_id: str, cwd: str, prompt: str) -> str:
                 top, *rest = Path(subdir).parts
                 if (folder, top) not in trees:
                     # never mix an uploaded directory into one that is already there
-                    trees[folder, top] = _free_name(target_dir, top, is_dir=True)
+                    trees[folder, top] = free_name(target_dir, top, is_dir=True)
                 tree = str(Path(folder) / trees[folder, top])
                 target_dir = target_dir.joinpath(trees[folder, top], *rest)
             target_dir = target_dir.resolve()
@@ -462,7 +462,7 @@ async def deliver_attachments(turn_id: str, cwd: str, prompt: str) -> str:
                              f"working directory: {meta.get('folder')}]")
                 continue
             target_dir.mkdir(parents=True, exist_ok=True)
-            target = target_dir / _free_name(target_dir, name)
+            target = target_dir / free_name(target_dir, name)
             shutil.copy2(src, target)
             row.path = str(target)
             row.meta = meta | {"staged": str(src), "copied_to": str(target), "tree": tree}

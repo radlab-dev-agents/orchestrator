@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from .config import settings
 from .db import session_scope
 from .models import Job, RunEvent, utcnow
+from .services import agent_files, run_files
 
 log = logging.getLogger("orchestrator.maintenance")
 
@@ -36,6 +37,9 @@ async def retention_loop(interval_s: float = 3600) -> None:
     while True:
         try:
             await purge_once()
+            async with session_scope() as db:
+                await run_files.purge_abandoned(db)
+                await agent_files.purge_unused(db)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — housekeeping must not break the app
