@@ -14,7 +14,7 @@ const hex = (bytes) => [...crypto.getRandomValues(new Uint8Array(bytes))]
   .map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 export const runFilesHtml = () => `<div class="field" data-run-files>
-    <span class="lbl">Files (optional)</span>
+    <span class="lbl">Files for this run (optional)</span>
     <div class="row wrap" style="gap:6px">
       <button type="button" class="btn small ghost" data-rf="file">${icon('attach', 13)} Add files</button>
       <button type="button" class="btn small ghost" data-rf="dir">${icon('folder', 13)} Add a folder</button>
@@ -22,10 +22,10 @@ export const runFilesHtml = () => `<div class="field" data-run-files>
     <div class="row wrap" data-rf-chips style="gap:6px;margin-top:6px"></div>
     <input type="file" multiple hidden data-rf-input="file">
     <input type="file" webkitdirectory multiple hidden data-rf-input="dir">
-    <span class="hint">Copied into the working directory of the run (a new
-      <span class="mono">uploads/…</span> folder, or the agent's attachments folder) and named in
-      the prompts. Remote machines do not receive them. To use a file in an input instead,
-      pick it with the buttons next to that field.</span>
+    <span class="hint">For the agents with Attachments (and script steps): copied into a new
+      <span class="mono">uploads/…</span> folder of the run, or the agent's attachments folder —
+      git ignores the copies — and named in the prompts. Remote machines do not receive them.
+      To use a file in an input instead, pick it with the buttons next to that field.</span>
   </div>`;
 
 /**
@@ -44,6 +44,7 @@ export function wireRunFiles(root) {
   let closed = false;
   let kept = false;
   const box = root.querySelector('[data-run-files]');
+  if (!box) return { payload: () => null, keep() {}, discard() {} };  // no step takes files
   const chips = box.querySelector('[data-rf-chips]');
 
   const groups = () => {

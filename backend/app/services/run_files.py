@@ -1,38 +1,42 @@
-"""Files handed to a flow or plan run from its Run window.
+"""Files of a run: handed over in its Run window, or kept with the flow.
 
-They are staged once under `data/uploads/run-<id>/` and copied into every working
-directory the run uses — into a folder of their own, so nothing there is ever
-overwritten and every path is known before the first step starts:
+Run-window files are staged once under `data/uploads/run-<id>/`; a flow's files
+are the ones attached in its editor (see `agent_files.py`). Both are copied into
+every working directory the run uses, each pick into a folder of its own that
+ignores itself in git — nothing there is overwritten, no merge commits them and
+every path is known before the first step starts:
 
     <folder>/<id>/<name>     folder: the agent's attachments folder, else "uploads"
 
-A file picked for one input field always lands in `uploads/<id>/` — the field
-holds that path. Files added for the run as a whole are also named in the prompts:
-of the agents with "Attachments" when the flow has any, else of every agent.
-Remote machines get neither (the bytes stay on this computer).
+Only agents with "Attachments" get them (and script steps). A file picked for one
+input field lands in `uploads/<id>/` — the field holds that path; the other files
+are named in the prompts. The steps of a sub-flow also get the files of the flows
+that called it. Remote machines get none (the bytes stay on this computer).
 """
 from __future__ import annotations
 
 import logging
-import os
 import re
 import shutil
 import time
 from pathlib import Path
-from uuid import uuid4
+from typing import NamedTuple
 
 import sqlalchemy as sa
 
 from ..models import Agent, Flow, FlowRun, NodeRun, PlanRun
+from . import agent_files
 from .capabilities import (
     MAX_ATTACHMENTS,
     MAX_UPLOAD_BYTES,
     CapabilityError,
     attachment_hints,
     free_name,
+    keep_out_of_git,
     safe_folder,
     safe_name,
     safe_upload_path,
+    takes_files,
     upload_root,
 )
 
@@ -78,6 +82,8 @@ async def stage(batch: str, upload, path: str, pick: str) -> dict:
             raise RunFilesError(str(exc)) from None
     else:
         parts = [original]
+    if parts == [".gitignore"]:          # the folder of the copies has one of its own
+        parts = ["gitignore"]
     if len(parts) > 1:                  # one directory pick keeps one name
         key = (batch, pick, parts[0])
         if key not in _names:
@@ -161,7 +167,7 @@ async def purge_abandoned(db, older_than_s: float = 86400) -> int:
 async def survey(db, graph: dict | None, seen: set[str] | None = None) -> dict:
     """What a flow (its sub-flows included) offers the files: is there a step on
     this computer at all, and does any agent take attachments."""
-    found = {"local": False, "ingest": False, "remote_agents": []}
+    found = {"local": False, "ingest": False, "remote_agents": [], "files": []}
     seen = set() if seen is None else seen
     for node in (graph or {}).get("nodes") or []:
         kind = node.get("kind", "agent")
@@ -173,7 +179,7 @@ async def survey(db, graph: dict | None, seen: set[str] | None = None) -> dict:
                 found["remote_agents"].append(agent.name)
             else:
                 found["local"] = True
-                found["ingest"] = found["ingest"] or bool((agent.capabilities or {}).get("ingest"))
+                found["ingest"] = found["ingest"] or takes_files(agent)
         elif kind == "script":
             found["local"] = True               # worst case a remote one — it just misses them
         elif kind in ("subflow", "foreach"):
@@ -185,7 +191,15 @@ async def survey(db, graph: dict | None, seen: set[str] | None = None) -> dict:
                 found["local"] = found["local"] or inner["local"]
                 found["ingest"] = found["ingest"] or inner["ingest"]
                 found["remote_agents"] += inner["remote_agents"]
+                found["files"] += inner["files"] + [
+                    ref["path"] for ref in agent_files.clean_refs(flow.files if flow else None)]
     return found
+
+
+NO_TAKERS = ("no agent of this {what} has \"Attachments\" — the files would reach nobody; "
+             "turn it on for an agent")
+REMOTE_ONLY = ("every step of this {what} runs on a remote machine — "
+               "uploaded files cannot reach it")
 
 
 async def for_run(db, files: dict | None, graph: dict | None) -> dict | None:
@@ -195,86 +209,115 @@ async def for_run(db, files: dict | None, graph: dict | None) -> dict | None:
         return None
     found = await survey(db, graph)
     if not found["local"]:
-        raise RunFilesError("every step of this flow runs on a remote machine — "
-                            "uploaded files cannot reach it")
-    return chosen | {"ingest_only": found["ingest"]}
+        raise RunFilesError(REMOTE_ONLY.format(what="flow"))
+    if not found["ingest"]:
+        raise RunFilesError(NO_TAKERS.format(what="flow"))
+    return chosen
 
 
 async def for_plan(db, files: dict | None, steps: list | None) -> dict | None:
-    """The uploads of a plan run — each step later adds what its own flow takes."""
+    """The uploads of a plan run — its steps get them where an agent takes files."""
     chosen = select(files)
     if chosen is None:
         return None
+    local = False
     for step in steps or []:
         flow = await db.get(Flow, str((step or {}).get("flow_id") or ""))
-        if flow is not None and (await survey(db, flow.graph))["local"]:
-            return chosen
-    raise RunFilesError("every step of this plan runs on a remote machine — "
-                        "uploaded files cannot reach it")
-
-
-async def for_step(db, files: dict, graph: dict | None) -> dict:
-    return {**files, "ingest_only": (await survey(db, graph))["ingest"]}
+        if flow is not None:
+            found = await survey(db, flow.graph)
+            if found["ingest"]:
+                return chosen
+            local = local or found["local"]
+    raise RunFilesError((NO_TAKERS if local else REMOTE_ONLY).format(what="plan"))
 
 
 def agent_folder(agent: Agent | None, node: dict | None) -> str | None:
     """The attachments folder of an agent step, or None when it takes none."""
-    ingest = (agent.capabilities or {}).get("ingest") if agent is not None else None
-    if not ingest:
+    if not takes_files(agent):
         return None
+    ingest = agent.capabilities["ingest"]
     override = ((node or {}).get("capabilities") or {}).get("ingest")
     folder = override.get("folder") if isinstance(override, dict) else ""
     return folder or (ingest.get("folder") if isinstance(ingest, dict) else "") or ""
 
 
-def _destinations(run_files: dict, agent: Agent | None, node: dict | None) -> list[tuple[str, list]]:
-    """(folder inside the working directory, files that go there) for one step."""
-    base = label(run_files["batch"])
-    out = []
-    if run_files.get("fields"):
-        out.append((f"{DEFAULT_FOLDER}/{base}", run_files["fields"]))
-    attach = run_files.get("attach") or []
-    folder = agent_folder(agent, node)
-    if attach and (agent is None or folder is not None or not run_files.get("ingest_only")):
-        folder = safe_folder(folder or "") or DEFAULT_FOLDER
-        out.append((str(Path(folder) / base), attach))
+class Item(NamedTuple):
+    """One file to copy for one step."""
+    folder: str                  # inside the working directory
+    ident: str                   # its path inside that folder
+    batch: str = ""              # a Run-window upload: its batch …
+    ref: dict | None = None      # … or a stored file of the flow
+    named: bool = True           # listed in the prompt
+
+
+def items(run_files: dict | None, refs: list[dict] | None, agent: Agent | None,
+          node: dict | None) -> list[Item]:
+    """What one step gets: `agent` None is a script step."""
+    if agent is not None and agent_folder(agent, node) is None:
+        return []
+    folder = safe_folder(agent_folder(agent, node) or "") or DEFAULT_FOLDER
+    out: list[Item] = []
+    if run_files:
+        batch = run_files["batch"]
+        out += [Item(f"{DEFAULT_FOLDER}/{label(batch)}", ident, batch, named=False)
+                for ident in run_files.get("fields") or []]
+        out += [Item(str(Path(folder) / label(batch)), ident, batch)
+                for ident in run_files.get("attach") or []]
+    out += [Item(str(Path(folder) / ref["batch"][4:]), ref["path"], ref=ref)
+            for ref in refs or []]
     return out
 
 
-def prompt_lines(run_files: dict | None, agent: Agent, node: dict) -> list[str]:
-    """The `[attachment] …` lines of an agent step (the files added for the whole run)."""
-    if not run_files or agent.runner_id:
+def prompt_lines(run_files: dict | None, refs: list[dict] | None, agent: Agent,
+                 node: dict) -> list[str]:
+    """The `[attachment] …` lines of an agent step."""
+    if agent.runner_id:
         return []
-    for folder, idents in _destinations({**run_files, "fields": []}, agent, node):
-        return attachment_hints([
-            (f"{folder}/{ident}", f"{folder}/{ident.split('/')[0]}" if "/" in ident else "")
-            for ident in idents])
-    return []
+    return attachment_hints([
+        (f"{item.folder}/{item.ident}",
+         f"{item.folder}/{item.ident.split('/')[0]}" if "/" in item.ident else "")
+        for item in items(run_files, refs, agent, node) if item.named])
 
 
-def deliver(run_files: dict, cwd: str, agent: Agent | None = None,
-            node: dict | None = None) -> list[str]:
-    """Copy the run's files for one step into `cwd`. Already there = left alone
-    (an earlier step may have changed it). Returns notes about what could not be."""
+def copy_in(step_items: list[Item], cwd: str) -> tuple[list[str], list[str]]:
+    """Copy the files of one step into `cwd`. Already there = left alone (an earlier
+    step may have changed it). Returns the flow's files that are there now, and
+    notes about what could not be copied."""
+    present: list[str] = []
     notes: list[str] = []
     root = Path(cwd).expanduser().resolve()
-    for folder, idents in _destinations(run_files, agent, node):
-        for ident in idents:
-            try:
-                source = _source(run_files["batch"], ident)
-                target = (root / folder / ident).resolve()
-                if root not in target.parents:
-                    raise RunFilesError(f"the folder leaves the working directory: {folder}")
-                if target.exists():
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                partial = target.with_name(f".{target.name}.{uuid4().hex[:6]}.part")
-                shutil.copyfile(source, partial)
-                os.replace(partial, target)          # parallel steps never see half a file
-            except (OSError, RunFilesError) as exc:
-                log.warning("run file %s not delivered to %s: %s", ident, cwd, exc)
-                notes.append(f"[attachment not delivered: {ident} — {exc}]")
-    return notes
+    for item in step_items:
+        try:
+            source = (agent_files.source(item.ref) if item.ref
+                      else _source(item.batch, item.ident))
+            base = (root / item.folder).resolve()
+            target = (base / item.ident).resolve()
+            if root not in base.parents or base not in target.parents:
+                raise RunFilesError(f"the folder leaves the working directory: {item.folder}")
+            base.mkdir(parents=True, exist_ok=True)
+            keep_out_of_git(base)
+            if not target.exists():
+                agent_files.copy_file(source, target)
+        except (OSError, RunFilesError, agent_files.AgentFilesError) as exc:
+            log.warning("run file %s not delivered to %s: %s", item.ident, cwd, exc)
+            notes.append(f"[attachment not delivered: {item.ident} — {exc}]")
+            continue
+        if item.ref:
+            present.append(f"{item.folder}/{item.ident}")
+    return present, notes
+
+
+async def flow_refs(db, flow_run: FlowRun | None) -> list[dict]:
+    """The files of the run's flow, and of the flows that called it."""
+    refs: list[dict] = []
+    seen: set[str] = set()
+    while flow_run is not None and flow_run.id not in seen:
+        seen.add(flow_run.id)
+        flow = await db.get(Flow, flow_run.flow_id)
+        refs += agent_files.clean_refs(flow.files if flow else None)
+        flow_run = (await db.get(FlowRun, flow_run.parent_run_id)
+                    if flow_run.parent_run_id else None)
+    return agent_files.clean_refs(refs)
 
 
 async def flow_step(db, turn) -> tuple[FlowRun | None, dict | None]:
@@ -291,10 +334,10 @@ async def flow_step(db, turn) -> tuple[FlowRun | None, dict | None]:
     return flow_run, node
 
 
-async def deliver_turn(db, turn, agent: Agent, cwd: str) -> list[str]:
-    """`deliver` for a queued turn of a flow node; nothing for a chat turn."""
+async def turn_items(db, turn, agent: Agent | None) -> list[Item]:
+    """`items` for a queued turn of a flow node; nothing for a chat turn."""
     flow_run, node = await flow_step(db, turn)
-    run_files = (flow_run.context or {}).get("files") if flow_run else None
-    if not run_files:
+    if flow_run is None or agent is None:
         return []
-    return deliver(run_files, cwd, agent, node)
+    return items((flow_run.context or {}).get("files"), await flow_refs(db, flow_run),
+                 agent, node)

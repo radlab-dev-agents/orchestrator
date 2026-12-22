@@ -1,4 +1,4 @@
-"""Files attached to an agent or to one step of a flow."""
+"""Files attached to an agent or to a flow."""
 from __future__ import annotations
 
 import asyncio
@@ -23,15 +23,17 @@ from app.api.routes import agent_files as agent_files_routes
 from app.api.routes import agents as agents_routes
 from app.api.routes import flows as flows_routes
 from app.api.routes import sessions as sessions_routes
-from app.api.routes.schemas import AgentFilesIn, AgentIn, FlowRunIn, SessionIn, TurnIn
+from app.api.routes import turn_files as turn_files_routes
+from app.api.routes.schemas import AgentFilesIn, AgentIn, FlowIn, FlowRunIn, SessionIn, TurnIn
 from app.config import settings
-from app.models import Agent, Flow, GroupTemplate, NodeRun, RunEvent, Runner, Turn
+from app.models import Agent, Flow, GroupTemplate, NodeRun, Project, RunEvent, Runner, Turn
 from app.services import agent_files, transfer, worktrees
 from app_harness import app_env_fixture, make_agent, make_flow, run_app, wait_for_runs  # noqa: F401
 
 BATCH = "att-0123456789"
 OTHER = "att-abcdef0123"
 RULES = "[attachment] agent-files/0123456789/rules.md"
+INGEST = {"ingest": {"folder": ""}}          # the "Attachments" capability
 
 
 class _Upload:
@@ -127,10 +129,40 @@ def test_only_well_formed_references_are_kept(app_env):
             _ref(path=".git/x"), {"batch": BATCH}, "x", None]
     assert agent_files.clean_refs(refs) == [good]
     assert AgentIn(name="A", files=refs[:-2]).files == [good]
-    graph = flows_routes._graph([{"key": "n", "kind": "agent", "files": refs},
-                                 {"key": "m", "kind": "agent", "files": []}], [])
-    assert graph["nodes"][0]["files"] == [good]
-    assert "files" not in graph["nodes"][1]
+    assert FlowIn(name="f", files=refs[:-2]).files == [good]
+    other = _ref(path="c.md")
+    files, nodes = agent_files.flow_files([other], [
+        {"key": "n", "kind": "agent", "files": refs}, {"key": "m", "kind": "agent", "files": []}])
+    assert files == [other, good]                     # step files become the flow's
+    assert nodes == [{"key": "n", "kind": "agent"}, {"key": "m", "kind": "agent"}]
+    assert "files" not in flows_routes._graph([{"key": "n", "files": refs}], [])["nodes"][0]
+
+
+def test_saving_a_flow_keeps_its_files(app_env, monkeypatch):
+    a, b, c = _ref(path="a.md"), _ref(path="b.md"), _ref(path="c.md")
+
+    async def scenario():
+        node = {"key": "n", "kind": "agent", "files": [b]}
+        made = await flows_routes.create_flow(FlowIn(name="f", files=[a], nodes=[node],
+                                                     project_id=project))
+        kept = await flows_routes.update_flow(made["id"], FlowIn(name="f2", nodes=[]))
+        changed = await flows_routes.update_flow(made["id"], FlowIn(name="f2", files=[c]))
+        copy = await flows_routes.duplicate_flow(made["id"])
+        return made, kept, changed, copy
+
+    project = ""
+
+    async def with_project(*_):
+        nonlocal project
+        await make_agent(app_env, "A")
+        async with db_mod.session_scope() as s:
+            project = (await s.execute(sa.select(Project.id))).scalar_one()
+        return await scenario()
+
+    made, kept, changed, copy = run_app(monkeypatch, with_project)
+    assert made["files"] == [a, b] and "files" not in made["graph"]["nodes"][0]
+    assert kept["files"] == [a, b]                   # a save that names no files
+    assert changed["files"] == [c] and copy["files"] == [c]
 
 
 def test_the_flow_editor_attaches_and_detaches_in_place(app_env, monkeypatch):
@@ -138,12 +170,29 @@ def test_the_flow_editor_attaches_and_detaches_in_place(app_env, monkeypatch):
 
     async def scenario():
         await db_mod.init_db()
-        made = await agents_routes.create_agent(AgentIn(name="A", engine="demo", files=[a]))
+        with pytest.raises(HTTPException) as refused:
+            await agents_routes.create_agent(AgentIn(name="A", engine="demo", files=[a]))
+        assert refused.value.status_code == 400 and "Attachments" in refused.value.detail
+        made = await agents_routes.create_agent(AgentIn(name="A", engine="demo", files=[a],
+                                                        capabilities=INGEST))
         added = await agents_routes.update_agent_files(
             made["id"], AgentFilesIn(add=[a, b, {"batch": "x"}]))
         removed = await agents_routes.update_agent_files(made["id"], AgentFilesIn(remove=[a]))
         copy = await agents_routes.duplicate_agent(made["id"])
         renamed = await agents_routes.update_agent(made["id"], AgentIn(name="B", engine="demo"))
+        # without "Attachments" the files stay, nothing new comes, saves still work
+        off = await agents_routes.update_agent(made["id"], AgentIn(
+            name="B", engine="demo", capabilities={}, files=[b]))
+        for attempt in (agents_routes.update_agent_files(made["id"], AgentFilesIn(add=[a])),
+                        agents_routes.update_agent(made["id"], AgentIn(
+                            name="B", engine="demo", files=[b, a]))):
+            with pytest.raises(HTTPException) as caught:
+                await attempt
+            assert caught.value.status_code == 400
+        await agents_routes.update_agent_files(made["id"], AgentFilesIn(remove=[b]))
+        await agents_routes.update_agent(made["id"], AgentIn(name="B", engine="demo",
+                                                             capabilities=INGEST, files=[b]))
+        assert off["files"] == [b]
         monkeypatch.setattr(agents_routes, "MAX_ATTACHMENTS", 1)
         with pytest.raises(HTTPException) as full:
             await agents_routes.update_agent_files(made["id"], AgentFilesIn(add=[a]))
@@ -168,7 +217,7 @@ def test_delivery_copies_into_a_folder_git_ignores(app_env, tmp_path):
     cwd = tmp_path / "work"
     cwd.mkdir()
 
-    files, notes = agent_files.deliver([spec, nested], str(cwd))
+    files, notes, copies = agent_files.deliver([spec, nested], str(cwd))
     assert notes == []
     assert files == [("agent-files/0123456789/spec.md", ""),
                      ("agent-files/0123456789/docs/a.md", "agent-files/0123456789/docs")]
@@ -177,14 +226,30 @@ def test_delivery_copies_into_a_folder_git_ignores(app_env, tmp_path):
     assert (cwd / "agent-files/0123456789/.gitignore").read_text() == "*\n"
 
     copy.write_text("changed")                      # a copy that is there is left alone
-    agent_files.deliver([spec], str(cwd))
+    again = agent_files.deliver([spec], str(cwd))[2]  # a second turn in the same directory
     assert copy.read_text() == "changed"
 
+    agent_files.release(copies)                     # the first turn ends
+    assert copy.is_file()                           # … the second still uses it
+    assert not (cwd / "agent-files/0123456789/docs").exists()
+    agent_files.release(again)
+    assert not (cwd / "agent-files").exists()       # nothing left behind
+
     (settings.agent_files_dir / BATCH / "spec.md").unlink()
-    copy.unlink()
-    files, notes = agent_files.deliver([spec], str(cwd))
-    assert files == []
+    files, notes, copies = agent_files.deliver([spec], str(cwd))
+    assert files == [] and copies == []
     assert notes[0].startswith("[attachment not delivered: spec.md")
+
+
+def test_release_keeps_what_the_agent_made_beside_the_copies(app_env, tmp_path):
+    spec = _stage("spec.md")
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    copies = agent_files.deliver([spec], str(cwd))[2]
+    (cwd / "agent-files/0123456789/notes.txt").write_text("mine")
+    agent_files.release(copies)
+    assert sorted(p.name for p in (cwd / "agent-files/0123456789").iterdir()) == [
+        ".gitignore", "notes.txt"]
 
 
 def test_delivery_never_follows_a_link_out_of_the_directory(app_env, tmp_path):
@@ -194,7 +259,7 @@ def test_delivery_never_follows_a_link_out_of_the_directory(app_env, tmp_path):
     outside.mkdir()
     (cwd / "agent-files").symlink_to(outside)
 
-    files, notes = agent_files.deliver([spec], str(cwd))
+    files, notes, _ = agent_files.deliver([spec], str(cwd))
     assert files == []
     assert "leaves the working directory" in notes[0]
     assert list(outside.iterdir()) == []
@@ -204,50 +269,77 @@ def test_every_chat_turn_of_the_agent_gets_its_files(app_env, monkeypatch):
     rules = _stage("rules.md", b"be kind")
 
     async def scenario(queue, supervisor):
-        agent = await make_agent(app_env, "Writer", files=[rules])
+        agent = await make_agent(app_env, "Writer", files=[rules], capabilities=INGEST)
         session = await sessions_routes.create_session(SessionIn(agent_id=agent, title="t"))
         turns = [await _say(session["id"], text) for text in ("hello", "again")]
-        return turns, await _infos(turns[0].id)
+        link = "agent-files/0123456789/rules.md"
+        found = await turn_files_routes.resolve_turn_files(
+            turns[0].id, turn_files_routes.PathsIn(paths=[link, "rules.md", "nope.md"]))
+        shown = await turn_files_routes.view_turn_file(
+            turns[0].id, found["found"][link][0]["path"])
+        folder = await turn_files_routes.view_turn_file(
+            turns[0].id, str(Path(shown["path"]).parent))
+        raw = await turn_files_routes.download_turn_file(turns[0].id, shown["path"])
+        # without "Attachments" the files stay with the agent but are not sent
+        async with db_mod.session_scope() as s:
+            (await s.get(Agent, agent)).capabilities = {}
+        plain = await _say(session["id"], "no files")
+        return turns, await _infos(turns[0].id), found["found"], shown, folder, raw, plain
 
-    turns, infos = run_app(monkeypatch, scenario)
+    turns, infos, found, shown, folder, raw, plain = run_app(monkeypatch, scenario)
     assert [t.status for t in turns] == ["succeeded", "succeeded"]
     assert [t.prompt for t in turns] == ["hello", "again"]       # what was typed stays
     for turn in turns:
         assert RULES in _prompt_sent(turn)
-    assert (app_env / "project/agent-files/0123456789/rules.md").read_bytes() == b"be kind"
+    assert not (app_env / "project/agent-files").exists()        # gone with the turn
     assert {"message": "Attached files: agent-files/0123456789/rules.md",
             "attached": ["agent-files/0123456789/rules.md"]} in infos
+    # … and the links of the transcript show the stored originals
+    link = app_env / "project/agent-files/0123456789/rules.md"
+    assert [m["path"] for m in found["rules.md"]] == [str(link)]
+    assert "nope.md" not in found
+    assert (shown["path"], shown["content"]) == (str(link), "be kind")
+    assert [e["name"] for e in folder["entries"]] == ["rules.md"]
+    assert Path(raw.path).read_bytes() == b"be kind"
+    assert RULES not in _prompt_sent(plain)
 
 
-def test_a_step_gets_its_agents_files_and_its_own(app_env, monkeypatch):
+def test_a_step_gets_its_agents_files_and_the_flows(app_env, monkeypatch):
     shared = _stage("rules.md")
-    own = _stage("data.csv", batch=OTHER)
+    data = _stage("data.csv", batch=OTHER)
     gone = _ref("att-9999999999", "lost.md")
 
     async def scenario(queue, supervisor):
-        agent = await make_agent(app_env, "Coder", files=[shared])
+        coder = await make_agent(app_env, "Coder", files=[shared], capabilities=INGEST)
+        plain = await make_agent(app_env, "Plain", files=[shared])
+        inner = await make_flow("inner", {"nodes": [
+            {"key": "c", "kind": "agent", "agent_id": coder, "prompt": "third"}], "edges": []})
         flow_id = await make_flow("f", {"nodes": [
-            {"key": "a", "kind": "agent", "agent_id": agent, "prompt": "first"},
-            {"key": "b", "kind": "agent", "agent_id": agent, "prompt": "second",
-             "files": [own, gone]},
-        ], "edges": [{"from": "a", "to": "b"}]})
+            {"key": "a", "kind": "agent", "agent_id": coder, "prompt": "first"},
+            {"key": "b", "kind": "agent", "agent_id": plain, "prompt": "second"},
+            {"key": "s", "kind": "subflow", "flow_id": inner},
+        ], "edges": [{"from": "a", "to": "b"}, {"from": "b", "to": "s"}]}, files=[data, gone])
         run = await flows_routes.run_flow(flow_id, FlowRunIn())
         seen = await wait_for_runs([run["id"]])
         async with db_mod.session_scope() as s:
             rows = (await s.execute(sa.select(NodeRun.node_key, Turn)
                                     .join(Turn, Turn.id == NodeRun.turn_id))).all()
         turns = dict(rows)
-        return seen, turns, await _infos(turns["b"].id)
+        return seen, turns, await _infos(turns["a"].id)
 
     seen, turns, infos = run_app(monkeypatch, scenario)
     assert seen["final"] == ["succeeded"]
-    first, second = _prompt_sent(turns["a"]), _prompt_sent(turns["b"])
-    data = "[attachment] agent-files/abcdef0123/data.csv"
-    assert RULES in first and data not in first
-    assert RULES in second and data in second
-    assert "[attachment not delivered: lost.md" in second
-    assert any(info.get("level") == "warning" and "lost.md" in info["message"]
-               for info in infos)
+    prompts = {key: _prompt_sent(turn) for key, turn in turns.items()}
+    flow_file = "[attachment] uploads/abcdef0123/data.csv"
+    assert flow_file in prompts["a"] and RULES in prompts["a"]
+    assert flow_file not in prompts["b"] and RULES not in prompts["b"]   # no "Attachments"
+    assert flow_file in prompts["c"]                  # a sub-flow step gets the caller's
+    assert "[attachment not delivered: lost.md" in prompts["a"]
+    project = app_env / "project"
+    assert (project / "uploads/abcdef0123/data.csv").is_file()      # flow files stay
+    assert not (project / "agent-files").exists()
+    attached = next(info["attached"] for info in infos if "attached" in info)
+    assert attached == ["agent-files/0123456789/rules.md", "uploads/abcdef0123/data.csv"]
 
 
 def test_a_worktree_diff_and_merge_never_carry_the_files(app_env, monkeypatch):
@@ -256,26 +348,32 @@ def test_a_worktree_diff_and_merge_never_carry_the_files(app_env, monkeypatch):
                                      "-q", "--allow-empty", "-m", "start"]):
         subprocess.run(["git", *command], cwd=repo, check=True)
     rules = _stage("rules.md")
+    data = _stage("data.csv", batch=OTHER)
 
     async def scenario(queue, supervisor):
-        agent = await make_agent(app_env, "Coder", files=[rules], isolate_worktree=True)
-        session = await sessions_routes.create_session(
-            SessionIn(agent_id=agent, title="t", isolate_worktree=True))
-        turn = await _say(session["id"], "go")
-        worktree = Path(turn.worktree_path)
-        delivered = (worktree / "agent-files/0123456789/rules.md").is_file()
-        patch = Path(turn.diff_patch_path).read_text(encoding="utf-8")
+        agent = await make_agent(app_env, "Coder", files=[rules], isolate_worktree=True,
+                                 capabilities=INGEST)
+        flow_id = await make_flow("f", {"nodes": [
+            {"key": "a", "kind": "agent", "agent_id": agent, "prompt": "go"}], "edges": []},
+            files=[data])
+        run = await flows_routes.run_flow(flow_id, FlowRunIn(isolate=True))
+        await wait_for_runs([run["id"]])
+        async with db_mod.session_scope() as s:
+            turn = (await s.execute(sa.select(Turn))).scalar_one()
+        worktree = Path(turn.worktree_path or turn.working_dir)
+        delivered = (worktree / "uploads/abcdef0123/data.csv").is_file()
         sha = await worktrees.commit_all(str(worktree), "keep")
         shown = await asyncio.to_thread(
             subprocess.run, ["git", "show", "--name-only", "--format=", sha], cwd=worktree,
             capture_output=True, text=True, check=True)
-        return delivered, patch, turn.diff_stat, shown.stdout.split()
+        flow_run = await flows_routes.get_flow_run(run["id"])
+        return delivered, worktree, flow_run, _prompt_sent(turn), shown.stdout.split()
 
-    delivered, patch, stat, names = run_app(monkeypatch, scenario)
-    assert delivered
-    assert "+++ b/orch-demo-report.md" in patch      # the engine's own work is there…
-    assert "+++ b/agent-files" not in patch and "rules.md\n" not in stat      # …the files are not
-    assert names == ["orch-demo-report.md"]
+    delivered, worktree, flow_run, prompt, names = run_app(monkeypatch, scenario)
+    assert worktree != repo and delivered and RULES in prompt
+    assert names == ["orch-demo-report.md"]           # the engine's own work, not the files
+    stat = flow_run["flow_run"]["context"]["diff_stat"]     # the diff of the whole run
+    assert "orch-demo-report.md" in stat and "data.csv" not in stat
 
 
 def test_a_remote_agent_runs_without_them_and_says_so(app_env, monkeypatch):
@@ -294,7 +392,8 @@ def test_a_remote_agent_runs_without_them_and_says_so(app_env, monkeypatch):
             s.add(machine)
             await s.flush()
             machine_id = machine.id
-        agent = await make_agent(app_env, "Far", files=[rules], runner_id=machine_id)
+        agent = await make_agent(app_env, "Far", files=[rules], runner_id=machine_id,
+                                 capabilities=INGEST)
         session = await sessions_routes.create_session(SessionIn(agent_id=agent, title="t"))
         turn = await _say(session["id"], "go")
         return turn.status, await _infos(turn.id)
@@ -314,8 +413,8 @@ def test_the_backup_carries_the_files(app_env, monkeypatch):
 
     async def scenario():
         agent = await make_agent(app_env, "Coder", files=[rules])
-        await make_flow("f", {"nodes": [{"key": "a", "kind": "agent", "agent_id": agent,
-                                         "files": [data]}], "edges": []})
+        await make_flow("f", {"nodes": [{"key": "a", "kind": "agent", "agent_id": agent}],
+                              "edges": []}, files=[data])
         async with db_mod.session_scope() as s:
             document = await transfer.build_export(s)
         shutil.rmtree(settings.agent_files_dir)
@@ -331,12 +430,23 @@ def test_the_backup_carries_the_files(app_env, monkeypatch):
             again = await transfer.apply_import(s, document)
         async with db_mod.session_scope() as s:
             files = (await s.execute(sa.select(Agent.files))).scalar_one()
-        return report, again, files
+            flow_files = (await s.execute(sa.select(Flow.files))).scalar_one()
+        # an older backup pins the file to a step: the flow takes it
+        flow = document["sections"]["flows"][0]
+        flow["graph"]["nodes"][0]["files"] = flow.pop("files")
+        async with db_mod.session_scope() as s:
+            await s.execute(sa.delete(Flow))
+            await transfer.apply_import(s, document)
+        async with db_mod.session_scope() as s:
+            old = (await s.execute(sa.select(Flow))).scalar_one()
+        return report, again, files, flow_files, (old.files, old.graph["nodes"][0])
 
-    report, again, files = run_app(monkeypatch, lambda *_: scenario())
+    report, again, files, flow_files, (old_files, old_node) = run_app(
+        monkeypatch, lambda *_: scenario())
     assert report["files"] == {"restored": 2, "kept": 0, "failed": 0}
     assert again["files"] == {"restored": 0, "kept": 2, "failed": 0}
-    assert files == [rules]
+    assert files == [rules] and flow_files == [data]
+    assert old_files == [data] and "files" not in old_node
     assert (settings.agent_files_dir / OTHER / "d.csv").read_bytes() == b"1,2"
 
 
@@ -357,8 +467,7 @@ def test_only_files_nobody_names_are_removed(app_env, monkeypatch):
 
     async def scenario():
         await make_agent(app_env, "A", files=[_ref()])
-        await make_flow("f", {"nodes": [{"key": "a", "kind": "agent", "files": [_ref(OTHER)]}],
-                              "edges": []})
+        await make_flow("f", {"nodes": [], "edges": []}, files=[_ref(OTHER)])
         async with db_mod.session_scope() as s:
             s.add(GroupTemplate(name="g", edges=[],
                                 nodes=[{"key": "x", "files": [_ref("att-1111111111")]}]))
@@ -371,3 +480,25 @@ def test_only_files_nobody_names_are_removed(app_env, monkeypatch):
     assert run_app(monkeypatch, lambda *_: scenario()) == 1
     assert sorted(p.name for p in settings.agent_files_dir.iterdir()) == sorted(
         set(batches) - {"att-2222222222"})
+
+
+def test_step_files_move_to_their_flows_at_startup(app_env, monkeypatch):
+    data = _stage("d.csv")
+
+    async def scenario():
+        await db_mod.init_db()
+        await make_flow("old", {"nodes": [{"key": "a", "kind": "agent", "files": [data]},
+                                          {"key": "b", "kind": "agent", "files": [data]}],
+                                "edges": []})
+        async with db_mod.session_scope() as s:
+            moved = await agent_files.lift_step_files(s)
+        async with db_mod.session_scope() as s:
+            flow = (await s.execute(sa.select(Flow))).scalar_one()
+            again = await agent_files.lift_step_files(s)
+        await db_mod.engine.dispose()
+        return moved, again, flow
+
+    moved, again, flow = asyncio.run(scenario())
+    assert (moved, again) == (1, 0)
+    assert flow.files == [data]
+    assert flow.graph["nodes"] == [{"key": "a", "kind": "agent"}, {"key": "b", "kind": "agent"}]

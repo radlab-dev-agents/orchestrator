@@ -4,6 +4,7 @@ import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, confirm
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
+import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
 const KINDS = {
@@ -491,6 +492,9 @@ async function editor(flowId, ctx) {
       <span class="fc-dirty" id="fc-dirty"></span>
       <label class="field fc-desc"><span class="lbl">Description</span>
         <textarea id="f-desc" rows="2" placeholder="What this flow does">${esc(flow.description || '')}</textarea></label>
+      <div class="field fc-files"><span class="lbl">Files of the flow</span>
+        ${attachedFilesHtml('flow-files')}
+        <span class="hint" id="f-files-hint"></span></div>
     </div>
     <div class="fc-shell" id="fc-host"></div>
     <div id="problems"></div>
@@ -503,20 +507,55 @@ async function editor(flowId, ctx) {
 
   let dirty = false;
 
+  // Files saved with the flow: every run of it gets them.
+  let flowFiles = [...(flow.files || [])];
+  const flowBoxes = attachmentBoxes(ctx.view.querySelector('.fc-meta'));
+  const sameFile = (a, b) => a.batch === b.batch && a.path === b.path;
+  const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
+  const paintFilesHint = () => {
+    const hint = ctx.view.querySelector('#f-files-hint');
+    if (!hint) return;
+    const takers = canvas.getGraph().nodes.some((n) => ['subflow', 'foreach'].includes(n.kind)
+      || ((n.kind || 'agent') === 'agent' && agentsById[n.agent_id]?.capabilities?.ingest));
+    const nobody = flowFiles.length > 0 && !takers;
+    hint.classList.toggle('warn', nobody);
+    hint.textContent = nobody
+      ? '⚠ No step of this flow has an agent with “Attachments” — turn it on for an agent, '
+        + 'or no agent gets these files.'
+      : 'Every run gets them (Run, schedules, webhooks, after another flow): copied into the '
+        + 'working directory for the agents with Attachments and for script steps. Remote '
+        + 'machines do not receive them.';
+  };
+
   const markDirty = () => {
     dirty = true;
     const badge = ctx.view.querySelector('#fc-dirty');
     if (badge) badge.textContent = '● unsaved changes';
+    queueMicrotask(paintFilesHint);      // the graph may have gained or lost a taker
   };
+  const wireFlowFiles = () => flowBoxes.wire('flow-files', {
+    list: () => flowFiles,
+    add: (refs) => { flowFiles = [...flowFiles, ...refs]; markDirty(); },
+    remove: (gone) => { flowFiles = flowFiles.filter((ref) => !gone.includes(ref)); markDirty(); },
+  });
+  wireFlowFiles();
   ctx.view.querySelectorAll('#f-name, #f-desc, #f-project').forEach((el) => el.addEventListener('input', markDirty));
 
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
     templates: groupTemplates,
-    // Files attached to an agent are saved on the agent itself, at once.
-    onAgentFiles: async (agentId, patch) => (
-      await api.patch(`/api/agents/${agentId}/files`, patch)).files,
+    // A pasted step (or a group saved by an earlier version) may bring files of its
+    // own: they join the files of the flow.
+    onStepFiles: (refs) => {
+      const fresh = refs.filter((ref) => !flowFiles.some((known) => sameFile(known, ref)));
+      if (!fresh.length) return;
+      flowFiles = [...flowFiles, ...fresh];
+      wireFlowFiles();                   // repaint
+      markDirty();
+      toast(`${fresh.length === 1 ? '1 file' : `${fresh.length} files`} of the pasted step `
+        + 'added to the files of the flow');
+    },
     // Every flow but this one — the sub-flow / fan-out picker in the inspector
     // must not offer the flow itself (validation refuses that too).
     flows: (allFlows || []).filter((f) => f.id !== flowId),
@@ -549,7 +588,11 @@ async function editor(flowId, ctx) {
       toast('Group removed from the library', 'ok');
     },
   });
-  const autosave = () => { if (dirty || canvas.busy()) return save({ silent: true }); return null; };
+  paintFilesHint();
+  const autosave = () => {
+    if (dirty || flowBoxes.busy()) return save({ silent: true });
+    return null;
+  };
 
   function payload() {
     const data = canvas.getGraph();
@@ -565,8 +608,8 @@ async function editor(flowId, ctx) {
 
   async function save({ silent = false } = {}) {
     const body = payload();          // read now — the view may be gone after an await
-    await canvas.settle();           // files still uploading belong to their steps
-    Object.assign(body, canvas.getGraph());
+    await flowBoxes.settle();        // files still uploading belong to the flow
+    Object.assign(body, canvas.getGraph(), { files: flowFiles });
     await api.patch(`/api/flows/${flowId}`, body);
     dirty = false;
     const badge = ctx.view.querySelector('#fc-dirty');
@@ -691,7 +734,7 @@ async function editor(flowId, ctx) {
   window.addEventListener('hashchange', () => {
     document.removeEventListener('keydown', onCtrlS, true);
     canvas.destroy();
-    if (dirty || canvas.busy()) {
+    if (dirty || flowBoxes.busy()) {
       save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
     }
   }, { once: true });

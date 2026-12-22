@@ -770,12 +770,18 @@ details.tool .tools-body {
 }
 .fc-meta .fc-desc { grid-column: 1 / -1; margin-bottom: 0; }
 .fc-meta .fc-desc textarea { font-family: inherit; font-size: 13px; line-height: 1.45; height: 42px; min-height: 42px; padding: 8px 10px; }
+.fc-meta .fc-files { grid-column: 1 / -1; margin-bottom: 0; }
+.fc-files [data-af] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fc-files .hint.warn { color: var(--amber); }
 .fc-dirty { color: var(--amber); font-size: 12px; padding-bottom: 8px; white-space: nowrap; }
 .fc-shell {
   border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
   background: var(--bg-soft); height: calc(100vh - 285px); min-height: 460px;
   display: flex; flex-direction: column;
 }
+.fc-meta + .fc-shell { height: calc(100vh - 355px); }   /* under the files of the flow */
+.af-buttons { gap: 6px; margin-top: 6px; }
+.fc-files .af-buttons { margin-top: 0; }
 /* The three columns of the editor (palette, stage, inspector). A planned canvas puts
    its bar above the shell, so the shell is a plain box and the grid lives inside. */
 .fc-grid {

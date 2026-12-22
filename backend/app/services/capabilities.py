@@ -25,6 +25,7 @@ exercise the logic without HTTP.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -95,6 +96,18 @@ def safe_folder(folder: str) -> str:
 
 def upload_root() -> Path:
     return settings.uploads_dir
+
+
+def takes_files(agent) -> bool:
+    """Files reach an agent only while it has "Attachments"."""
+    return bool(agent is not None and (agent.capabilities or {}).get("ingest"))
+
+
+def keep_out_of_git(folder: Path) -> None:
+    """A folder of copied files ignores itself: no diff shows it, no merge commits it."""
+    with contextlib.suppress(FileExistsError), \
+            (folder / ".gitignore").open("x", encoding="utf-8") as handle:
+        handle.write("*\n")
 
 
 def safe_name(name: str) -> str:

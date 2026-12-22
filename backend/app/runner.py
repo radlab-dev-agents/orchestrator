@@ -207,6 +207,7 @@ class Runner:
         self._roots: dict[str, tuple[str, str]] = {}     # node_run_id -> (root, own flow run)
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._remotes: dict[str, str] = {}               # turn_id -> runner_id (remote machine)
+        self._agent_copies: dict[str, list[Path]] = {}   # turn_id -> agent files copied for it
         self._cancel: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
@@ -543,6 +544,9 @@ class Runner:
             self._cancel.discard(turn_id)
             self._procs.pop(turn_id, None)
             self._remotes.pop(turn_id, None)
+            if copies := self._agent_copies.pop(turn_id, None):
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(agent_files.release, copies)
             with contextlib.suppress(Exception):
                 async with session_scope() as s:
                     job = await s.get(Job, job_id)
@@ -625,12 +629,15 @@ class Runner:
             row = await db.get(Turn, turn_id)
             row.working_dir = cwd              # file links of the answer point here
             agent_row = await db.get(Agent, agent_snapshot["id"])
-            missing = await run_files.deliver_turn(db, row, agent_row, cwd)
-            refs = await agent_files.refs_for_turn(db, row, agent_row)
+            step_files = await run_files.turn_items(db, row, agent_row)
+            refs = agent_files.agent_refs(agent_row)
+        # The files of the flow and of the run (already named in the prompt) …
+        flow_names, missing = await asyncio.to_thread(run_files.copy_in, step_files, cwd)
         if missing:
             user_prompt = user_prompt.rstrip() + "\n\n" + "\n".join(missing)
-        # The files attached to the agent and to the flow step, copied in every turn.
-        attached, undelivered = await asyncio.to_thread(agent_files.deliver, refs, cwd)
+        # … and the agent's own, which last as long as the turn (`_run_job` removes them).
+        attached, undelivered, copies = await asyncio.to_thread(agent_files.deliver, refs, cwd)
+        self._agent_copies[turn_id] = copies
         attached = attachment_hints(attached)
         if attached or undelivered:
             user_prompt = user_prompt.rstrip() + "\n\n" + "\n".join(attached + undelivered)
@@ -693,8 +700,9 @@ class Runner:
             "cwd": cwd, "engine": engine.name, "seq": seq,
             "env_keys": env_resolution.keys})
 
-        if attached:                   # shown in the transcript of the turn
-            names = [line.removeprefix("[attachment] ") for line in attached]
+        if attached or flow_names:     # shown in the transcript of the turn
+            names = [line.removeprefix("[attachment] ")
+                     for line in attached + attachment_hints([(n, "") for n in flow_names])]
             await sink.add(NormalizedEvent(
                 "info", {"message": "Attached files: " + ", ".join(names),
                          "attached": names}, "internal"))
@@ -964,8 +972,9 @@ class Runner:
         async with session_scope() as s:
             row = await s.get(Turn, turn_id)
             definition = await s.get(Agent, agent["id"]) if agent.get("id") else None
-            refs = await agent_files.refs_for_turn(s, row, definition)
-        if refs:
+            skipped = (agent_files.agent_refs(definition)
+                       or await run_files.turn_items(s, row, definition))
+        if skipped:
             await sink.add(NormalizedEvent(
                 "info", {"message": "Attached files are not sent to remote machines — "
                                     "this agent runs without them.",

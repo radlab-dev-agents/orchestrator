@@ -69,7 +69,9 @@ export async function agentsView(_args, ctx) {
           ? `<span class="badge ok" title="${esc((agent.env_sets || []).map((e) => e.name).join(', '))}">${icon('env', 11)} ${(agent.env_sets || []).length} env</span>`
           : ''}
         ${(agent.files || []).length
-          ? `<span class="badge" title="${esc(fileEntries(agent.files).map((e) => e.name).join(', '))}">${icon('attach', 11)} ${agent.files.length} file${agent.files.length === 1 ? '' : 's'}</span>`
+          ? `<span class="badge${agent.capabilities?.ingest ? '' : ' warn'}" title="${esc(fileEntries(agent.files).map((e) => e.name).join(', '))}${
+            agent.capabilities?.ingest ? '' : ' — not sent: Attachments is off'}">${icon('attach', 11)} ${agent.files.length} file${agent.files.length === 1 ? '' : 's'}${
+            agent.capabilities?.ingest ? '' : ' · off'}</span>`
           : ''}
         <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'session' : 'sessions'}</span>
       </div>
@@ -309,13 +311,6 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     <label class="field"><span class="lbl">Extra context (optional)</span>
       <textarea id="f-skill" style="min-height:70px">${esc(a.skill_prompt)}</textarea>
     </label>
-    <div class="field">
-      <span class="lbl">Attached files <span class="tiny faint">— optional</span></span>
-      ${attachedFilesHtml('agent-form')}
-      <span class="hint">Files from your computer that every chat and flow step of this agent gets:
-        copied into <span class="mono">agent-files/</span> in its working directory (git ignores
-        that folder) and named in the prompt. Remote machines do not receive them.</span>
-    </div>
     <div class="three">
       <label class="field"><span class="lbl">Max turns</span>
         <input type="number" id="f-maxturns" value="${turnsUnlimited ? '' : (a.max_turns || 40)}"
@@ -361,12 +356,23 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <input type="checkbox" id="f-cap-ingest" ${caps.ingest ? 'checked' : ''} style="width:auto;margin-top:2px">
         <span><b>Attachments</b>
           <span class="hint" style="display:block">Files picked next to Send are copied into the working
-            directory (the folder below, created when missing) before the turn runs.</span></span>
+            directory (the folder below, created when missing) before the turn runs. Only an agent
+            with this on gets files at all: its own attached files and those of a flow or a run.</span></span>
       </label>
-      <label class="field" id="ingest-folder-field" style="display:${caps.ingest ? '' : 'none'};margin-top:4px">
-        <span class="lbl">…inside folder (empty = the working directory itself)</span>
-        <input id="f-ingest-folder" value="${esc(caps.ingest ? (caps.ingest.folder || '') : '')}" placeholder="docs">
-      </label>
+      <div id="ingest-fields" style="display:${caps.ingest ? '' : 'none'}">
+        <label class="field" style="margin-top:4px">
+          <span class="lbl">…inside folder (empty = the working directory itself)</span>
+          <input id="f-ingest-folder" value="${esc(caps.ingest ? (caps.ingest.folder || '') : '')}" placeholder="docs">
+        </label>
+        <div class="field">
+          <span class="lbl">Attached files <span class="tiny faint">— optional</span></span>
+          ${attachedFilesHtml('agent-form')}
+          <span class="hint">Every chat and flow step of this agent gets them: copied into
+            <span class="mono">agent-files/</span> in the working directory for the turn (git ignores
+            that folder) and removed after it, named in the prompt. Remote machines do not receive
+            them.</span>
+        </div>
+      </div>
       <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
         <input type="checkbox" id="f-cap-review" ${caps.review ? 'checked' : ''} style="width:auto;margin-top:2px">
         <span><b>PR review</b>
@@ -413,7 +419,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <span class="hint">The selected sets are exported into the process on every run.</span>
     </div>`;
 
-  let files = [...(a.files || [])];
+  const savedFiles = a.files || [];
+  let files = [...savedFiles];
   let fileBoxes = null;
 
   modal({
@@ -428,8 +435,11 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         onClick: async (overlay) => {
           await fileBoxes.settle();          // files still uploading belong to the agent
           if (!overlay.isConnected) return;  // cancelled while they were on their way
+          // Attachments unticked: nothing new is attached; the saved files stay saved.
+          const attach = overlay.querySelector('#f-cap-ingest').checked
+            ? files : files.filter((ref) => savedFiles.includes(ref));
           const payload = {
-            files,
+            files: attach,
             name: overlay.querySelector('#f-name').value.trim(),
             emoji: overlay.querySelector('#f-emoji').value.trim() || '🤖',
             description: overlay.querySelector('#f-desc').value.trim(),
@@ -507,7 +517,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       }
       // --- capabilities: each detail field follows its checkbox ---
       for (const [boxSel, fieldSel] of [
-        ['#f-cap-ingest', '#ingest-folder-field'],
+        ['#f-cap-ingest', '#ingest-fields'],
         ['#f-cap-review', '#review-base-field'],
         ['#f-cap-output', '#output-schema-field'],
       ]) {

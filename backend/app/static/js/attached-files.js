@@ -1,10 +1,10 @@
-// Files picked from disk and attached for good — to an agent (in the agent form or in
-// the flow editor) or to one step of a flow. They upload as soon as they are picked
-// (POST /api/agent-files); the agent or the node keeps references {batch, path, size}.
+// Files picked from disk and attached for good — to an agent (in the agent form) or
+// to a flow (in the flow editor). They upload as soon as they are picked
+// (POST /api/agent-files); the agent or the flow keeps references {batch, path, size}.
 import { upload } from './api.js';
 import { esc, icon, toast } from './ui.js';
 
-const MAX_FILES = 500;                       // per agent or node — the server's limit too
+const MAX_FILES = 500;                       // per agent or flow — the server's limit too
 const SKIPPED_DIRS = /(^|\/)(\.git|node_modules|__pycache__|\.venv)\//;
 
 const hex = (bytes) => [...crypto.getRandomValues(new Uint8Array(bytes))]
@@ -31,7 +31,7 @@ export function fileEntries(files) {
 /** The box of one owner (`scope` tells them apart); `attachmentBoxes` makes it work. */
 export const attachedFilesHtml = (scope) => `<div data-af="${esc(scope)}">
     <div class="row wrap" data-af-chips style="gap:6px;align-items:center"></div>
-    <div class="row wrap" style="gap:6px;margin-top:6px">
+    <div class="row wrap af-buttons">
       <button type="button" class="btn small ghost" data-af-pick="file">${icon('attach', 13)} Add files</button>
       <button type="button" class="btn small ghost" data-af-pick="dir">${icon('folder', 13)} Add a folder</button>
     </div>

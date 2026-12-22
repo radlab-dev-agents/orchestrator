@@ -105,7 +105,6 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         if not key:
             continue
         effort = _node_effort(node)
-        files = agent_files.clean_refs(node.get("files"))
         clean = {
             "key": key,
             "kind": node.get("kind", "agent"),
@@ -113,7 +112,6 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
             "agent_id": node.get("agent_id"),
             "prompt": node.get("prompt", ""),
             **({"effort": effort} if effort is not None else {}),
-            **({"files": files} if files else {}),     # attached to this step only
             "command": node.get("command", ""),
             "command_id": node.get("command_id"),
             "message": node.get("message", ""),
@@ -172,8 +170,11 @@ async def list_flows(project_id: str | None = None):
 async def create_flow(body: FlowIn):
     async with session_scope() as db:
         project_id = await _checked_project(db, body.project_id)
+        # Files pinned to single steps (an inserted group, an older client) go
+        # to the flow.
+        files, nodes = agent_files.flow_files(body.files, body.nodes)
         flow = Flow(name=body.name, description=body.description, project_id=project_id,
-                    graph=_graph(body.nodes, body.edges, body.groups))
+                    graph=_graph(nodes, body.edges, body.groups), files=files)
         db.add(flow)
         _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
         await db.flush()
@@ -200,7 +201,9 @@ async def update_flow(flow_id: str, body: FlowIn):
         # An explicit null makes the flow global; a body without the key keeps it.
         if "project_id" in body.model_fields_set:
             flow.project_id = await _checked_project(db, body.project_id)
-        flow.graph = _graph(body.nodes, body.edges, body.groups)
+        flow.files, nodes = agent_files.flow_files(
+            flow.files if body.files is None else body.files, body.nodes)
+        flow.graph = _graph(nodes, body.edges, body.groups)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
         return _rows(flow)
@@ -226,7 +229,8 @@ async def duplicate_flow(flow_id: str):
         taken = set((await db.execute(sa.select(Flow.name))).scalars().all())
         flow = Flow(name=copy_name(source.name, taken, 160),
                     description=source.description, project_id=source.project_id,
-                    graph=copy.deepcopy(source.graph or {}))
+                    graph=copy.deepcopy(source.graph or {}),
+                    files=copy.deepcopy(source.files or []))
         db.add(flow)
         await db.flush()
         _log(db, "flow.duplicated", "flow", flow.id, {"from": source.id})

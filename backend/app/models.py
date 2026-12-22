@@ -255,6 +255,8 @@ class Flow(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(sa.String(160))
     description: Mapped[str] = mapped_column(sa.Text, default="")
     graph: Mapped[dict] = mapped_column(JSONType, default=dict)   # {nodes:[...], edges:[...]}
+    # Files of the flow, used by every run: [{batch, path, size}] — services/agent_files.py.
+    files: Mapped[list] = mapped_column(JSONType, default=list)
 
 
 class FlowRun(Base, TimestampMixin):

@@ -115,7 +115,8 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
     refs = [ref for item in sections.get("agents") or []
             for ref in agent_files.clean_refs(item.get("files"))]
     for flow in sections.get("flows") or []:
-        refs += agent_files.node_refs((flow.get("graph") or {}).get("nodes"))
+        refs += agent_files.flow_files(flow.get("files"),
+                                       (flow.get("graph") or {}).get("nodes"))[0]
     for group in sections.get("node_groups") or []:
         refs += agent_files.node_refs(group.get("nodes"))
     if refs:
@@ -186,7 +187,8 @@ async def _export_commands(db: AsyncSession) -> list[dict]:
 
 async def _export_flows(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "description", "project_id", "graph") for item in rows]
+    return [_rows(item, "id", "name", "description", "project_id", "graph", "files")
+            for item in rows]
 
 
 async def _export_node_groups(db: AsyncSession) -> list[dict]:
@@ -547,6 +549,11 @@ async def _import_flows(db, item, on_match, id_map):
             "project_id": await _ref(db, id_map, "projects", Project,
                                      item.get("project_id")),
             "graph": _remap_graph(item.get("graph"), id_map)}
+    # Older backups pinned files to single steps: they become the flow's.
+    files, nodes = agent_files.flow_files(item.get("files"), data["graph"]["nodes"])
+    if "files" in item or files:     # absent in older backups → the flow keeps its own
+        data["files"] = files
+    data["graph"]["nodes"] = nodes
     row = await _find(db, Flow, item)
     if row is not None:
         if on_match == "skip":

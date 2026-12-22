@@ -108,6 +108,17 @@ async def _backfill_project_scope() -> None:
                  len(flowless), len(chainless), project.name)
 
 
+async def _lift_step_files() -> None:
+    """Files used to be attached to single steps; now they belong to the flow."""
+    from .db import session_scope
+    from .services.agent_files import lift_step_files
+
+    async with session_scope() as db:
+        moved = await lift_step_files(db)
+    if moved:
+        log.info("moved the step files of %d flow(s) to the flows", moved)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _ensure_auth_for_exposed_host()
@@ -127,6 +138,10 @@ async def lifespan(app: FastAPI):
         await _backfill_project_scope()
     except Exception as exc:  # noqa: BLE001 — never block startup on a data fix-up
         log.warning("project scope backfill failed: %s", exc)
+    try:
+        await _lift_step_files()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("moving step files to their flows failed: %s", exc)
     await runner.start()
     await supervisor.start()
     await plan_supervisor.start()      # plans that were mid-flight when we stopped

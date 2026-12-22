@@ -175,6 +175,13 @@ class FlowIn(BaseModel):
     edges: list[dict] = Field(default_factory=list)
     # Named groups of nodes drawn as frames on the canvas (purely organisational).
     groups: list[dict] = Field(default_factory=list)
+    # Files of the flow (from /api/agent-files); left out = keep what it has.
+    files: list[dict] | None = None
+
+    @field_validator("files")
+    @classmethod
+    def _known_files(cls, value: list | None) -> list | None:
+        return None if value is None else clean_refs(value)
 
 
 class GroupTemplateIn(BaseModel):

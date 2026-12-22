@@ -102,18 +102,21 @@ def _agent(folder: str | None = None, runner_id: str | None = None):
     return SimpleNamespace(capabilities=caps, runner_id=runner_id)
 
 
-def test_agents_with_attachments_get_them_when_the_flow_has_any(app_env):
-    files = {"batch": BATCH, "attach": ["a.txt"], "fields": [], "ingest_only": True}
-    assert run_files.prompt_lines(files, _agent("inbox"), {}) == [
-        "[attachment] inbox/0123456789/a.txt"]
-    assert run_files.prompt_lines(files, _agent(), {}) == []
+def test_only_agents_with_attachments_get_the_files(app_env):
+    files = {"batch": BATCH, "attach": ["a.txt"], "fields": ["b.txt"]}
+    flow = [{"batch": "att-abcdef0123", "path": "docs/c.md"}]
+    assert run_files.prompt_lines(files, flow, _agent("inbox"), {}) == [
+        "[attachment] inbox/0123456789/a.txt",
+        "[attachment] inbox/abcdef0123/docs/ (directory, 1 file)"]
     node = {"capabilities": {"ingest": {"folder": "data"}}}
-    assert run_files.prompt_lines(files, _agent("inbox"), node) == [
+    assert run_files.prompt_lines(files, [], _agent("inbox"), node) == [
         "[attachment] data/0123456789/a.txt"]
-    nobody = files | {"ingest_only": False}
-    assert run_files.prompt_lines(nobody, _agent(), {}) == [
-        "[attachment] uploads/0123456789/a.txt"]
-    assert run_files.prompt_lines(nobody, _agent(runner_id="m1"), {}) == []
+    assert run_files.prompt_lines(files, flow, _agent(""), {})[0] == (
+        "[attachment] uploads/0123456789/a.txt")
+    assert run_files.prompt_lines(files, flow, _agent(runner_id="m1"), {}) == []
+    assert run_files.items(files, flow, _agent(), {}) == []       # no "Attachments"
+    assert [i.ident for i in run_files.items(files, flow, None, {})] == [  # a script step
+        "b.txt", "a.txt", "docs/c.md"]
 
 
 def test_delivery_never_overwrites_and_stays_inside(app_env, tmp_path):
@@ -122,10 +125,11 @@ def test_delivery_never_overwrites_and_stays_inside(app_env, tmp_path):
     (work / "uploads" / "0123456789").mkdir(parents=True)
     (work / "uploads" / "0123456789" / "a.txt").write_text("changed by a step")
     files = {"batch": BATCH, "attach": ["a.txt"], "fields": ["a.txt"]}
-    assert run_files.deliver(files, str(work)) == []
+    assert run_files.copy_in(run_files.items(files, [], None, {}), str(work)) == ([], [])
     assert (work / "uploads" / "0123456789" / "a.txt").read_text() == "changed by a step"
+    assert (work / "uploads" / "0123456789" / ".gitignore").read_text() == "*\n"
     with pytest.raises(ValueError):
-        run_files.deliver(files, str(work), _agent("../outside"))
+        run_files.items(files, [], _agent("../outside"), {})
 
 
 # --------------------------------------------------------------------------- #
@@ -141,11 +145,11 @@ async def _turns() -> list[tuple[str, str, str]]:
 
 def test_a_flow_run_gets_its_files_in_the_working_directory_and_the_prompts(app_env, monkeypatch):
     async def scenario(queue, supervisor):
-        agent = await make_agent(app_env, "Reader")
+        agent = await make_agent(app_env, "Reader", capabilities={"ingest": {"folder": ""}})
         flow_id = await make_flow("read", {"nodes": [
             {"key": "a1", "kind": "agent", "agent_id": agent,
              "prompt": "read {{ inputs.spec }}"},
-            {"key": "s", "kind": "script", "command": "find uploads -type f | sort"},
+            {"key": "s", "kind": "script", "command": "find uploads -type f ! -name .gitignore | sort"},
         ], "edges": [{"from": "a1", "to": "s"}]})
         spec = await run_files.stage(BATCH, _Upload("spec.md", b"spec"), "", "p")
         code = await run_files.stage(BATCH, _Upload("m.py", b"code"), "lib/m.py", "p")
@@ -176,7 +180,7 @@ def test_every_step_of_a_plan_gets_the_files(app_env, monkeypatch):
     async def scenario(queue, supervisor):
         monkeypatch.setattr(chains_routes.plans, "supervisor", plans_mod.PlanSupervisor())
         monkeypatch.setattr(plans_mod, "flow_supervisor", supervisor)
-        agent = await make_agent(app_env, "Reader")
+        agent = await make_agent(app_env, "Reader", capabilities={"ingest": {"folder": ""}})
         step = {"nodes": [{"key": "a", "kind": "agent", "agent_id": agent, "prompt": "go"}],
                 "edges": []}
         first, second = await make_flow("one", step), await make_flow("two", step)
@@ -224,6 +228,22 @@ def test_a_flow_of_remote_agents_only_takes_no_files(app_env, monkeypatch):
 
     error = run_app(monkeypatch, scenario)
     assert error.status_code == 400 and "remote machine" in error.detail
+
+
+def test_a_flow_without_attachments_takes_no_files(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        agent = await make_agent(app_env, "Plain")
+        flow_id = await make_flow("plain", {"nodes": [
+            {"key": "a", "kind": "agent", "agent_id": agent, "prompt": "go"}], "edges": []})
+        await run_files.stage(BATCH, _Upload("a.txt"), "", "p")
+        with pytest.raises(HTTPException) as caught:
+            await flows_routes.run_flow(flow_id, FlowRunIn(
+                files=RunFilesIn(batch=BATCH, attach=["a.txt"])))
+        return caught.value, await flows_routes.flow_run_form(flow_id)
+
+    error, form = run_app(monkeypatch, scenario)
+    assert error.status_code == 400 and '"Attachments"' in error.detail
+    assert form == {"steps": [], "files": [], "takes_files": False}
 
 
 def test_abandoned_uploads_are_purged(app_env):

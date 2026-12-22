@@ -13,13 +13,21 @@ from ...engines.registry import engine_names
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
 from ...services import agent_files
-from ...services.capabilities import MAX_ATTACHMENTS
+from ...services.capabilities import MAX_ATTACHMENTS, takes_files
 from ...services.envs import agent_env_summary
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import AgentFilesIn, AgentIn
 
 router = APIRouter()
 _files_lock = asyncio.Lock()     # two uploads finishing at once must not drop one
+NO_ATTACHMENTS = "turn on \"Attachments\" for this agent before attaching files to it"
+
+
+def _new_files(refs: list, have: list | None) -> list[dict]:
+    """The references the agent does not have yet."""
+    known = {(ref["batch"], ref["path"]) for ref in agent_files.clean_refs(have)}
+    return [ref for ref in agent_files.clean_refs(refs)
+            if (ref["batch"], ref["path"]) not in known]
 
 
 # --------------------------------------------------------------------------- #
@@ -79,6 +87,8 @@ async def create_agent(body: AgentIn):
         if payload.get("runner_id") and await db.get(Runner, payload["runner_id"]) is None:
             raise HTTPException(400, "the selected machine does not exist")
         agent = Agent(**payload, slug=slug)
+        if agent.files and not takes_files(agent):
+            raise HTTPException(400, NO_ATTACHMENTS)
         db.add(agent)
         await db.flush()
         await _apply_env_sets(db, agent.id, env_ids)
@@ -143,8 +153,11 @@ async def update_agent(agent_id: str, body: AgentIn):
             raise HTTPException(422, "the project does not exist")
         if payload.get("runner_id") and await db.get(Runner, payload["runner_id"]) is None:
             raise HTTPException(400, "the selected machine does not exist")
+        added = _new_files(payload.get("files") or [], agent.files)
         for key, value in payload.items():
             setattr(agent, key, value)
+        if added and not takes_files(agent):     # keeping what it has is fine
+            raise HTTPException(400, NO_ATTACHMENTS)
         if env_ids is not None:
             await _apply_env_sets(db, agent.id, env_ids)
         if agent.engine == "custom" and not str(
@@ -170,6 +183,8 @@ async def update_agent_files(agent_id: str, body: AgentFilesIn):
         have = {(ref["batch"], ref["path"]) for ref in kept}
         new = [ref for ref in agent_files.clean_refs(body.add)
                if (ref["batch"], ref["path"]) not in have]
+        if new and not takes_files(agent):
+            raise HTTPException(400, NO_ATTACHMENTS)
         if len(kept) + len(new) > MAX_ATTACHMENTS:
             raise HTTPException(400, f"an agent takes at most {MAX_ATTACHMENTS} files")
         agent.files = kept + new

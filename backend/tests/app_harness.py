@@ -83,10 +83,11 @@ async def make_agent(tmp_path, name: str, **fields) -> str:
         return agent.id
 
 
-async def make_flow(name: str, graph: dict) -> str:
+async def make_flow(name: str, graph: dict, **fields) -> str:
     async with db_mod.session_scope() as s:
         project = (await s.execute(sa.select(Project))).scalars().first()
-        flow = Flow(name=name, project_id=project.id if project else None, graph=graph)
+        flow = Flow(name=name, project_id=project.id if project else None, graph=graph,
+                    **fields)
         s.add(flow)
         await s.flush()
         return flow.id

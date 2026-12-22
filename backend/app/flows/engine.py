@@ -433,7 +433,8 @@ class FlowSupervisor:
                     overrides=overrides if isinstance(overrides, dict) else {},
                     node_schema=node.get("output_schema"),
                     render_fn=lambda text: render(text, context, strict=False))
-                attached = run_files.prompt_lines(ctx.get("files"), agent, node)
+                attached = run_files.prompt_lines(
+                    ctx.get("files"), await run_files.flow_refs(s, flow_run), agent, node)
             except (TemplateRenderError, CapabilityError) as exc:
                 await self._set_node(node_run_id, flow_run_id, "failed",
                                      error=str(exc))
@@ -516,8 +517,12 @@ class FlowSupervisor:
         except ValueError as exc:      # also TemplateRenderError — a broken template
             await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
             return
-        if ctx.get("files") and not runner_id:
-            run_files.deliver(ctx["files"], cwd)
+        if not runner_id:
+            async with session_scope() as s:
+                refs = await run_files.flow_refs(s, await s.get(FlowRun, flow_run_id))
+            step_files = run_files.items(ctx.get("files"), refs, None, node)
+            if step_files:
+                await asyncio.to_thread(run_files.copy_in, step_files, cwd)
         result = await run_script(command, cwd=cwd, timeout_s=timeout_s,
                                   runner_id=runner_id,
                                   project_root=ctx.get("base_root") or "",
