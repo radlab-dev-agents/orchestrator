@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Undo and redo on the canvas.** `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` (or `Ctrl+Y`), or the
+  ↶ ↷ buttons beside the zoom, in the flow editor and on the Planned canvas. What is typed
+  into one field is one step. In Planned the history starts over after a save and after a
+  saved plan is deleted.
+- **A new secret for a webhook.** *New secret* in the Triggers window and on the trigger page
+  (`POST /api/triggers/{id}/secret`): the URL stays, the old secret stops working at once.
+  The trigger page now shows the whole URL.
 - **Reordering steps on the canvas.** In the flow editor, drop a node on another one: on the
   same straight line it moves there and the rest shift, otherwise the two swap; the menu of a
   node also has *Move earlier* / *Move later*. Arrows, conditions, positions and *wait for
@@ -19,8 +26,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   **Planned → Draw on canvas** the flows of one plan reorder the same way (also ↑ / ↓ in the
   plan's step list, a new arrow between two of them, or *Reverse direction*): what starts
   each place — the outcome, a cron, a webhook — stays, and each flow keeps its own trigger.
-  A moved webhook therefore has a different URL; the old one keeps starting the old flow,
-  and the canvas says so.
+  A moved webhook therefore has a different URL and a new secret; the old URL stops working
+  when the plan is saved, and the canvas says so.
 - **Dragging arrows** in the flow editor and on the Planned canvas. Drag an arrow (the end
   nearer to where you grab it moves), or the dot under a lone arrowhead, onto another node
   or another side of the same one. Cycles and duplicates are refused. In a plan a moved arrow
@@ -233,6 +240,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- The secret of a webhook added in the **Triggers** window could not be read: the window
+  showing it closed the moment it opened.
 - The run diagram and timeline showed sub-flow and fan-out steps as notes or agents; they
   have their own icon and label now.
 - The Triggers window shows the new firing time right after **Fire**.
@@ -280,6 +289,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **A webhook address dies with the webhook.** `/hooks/{id}` answers 404 for a trigger that is
+  no longer a webhook — a plan step switched to a cron or to *after another flow* forgets its
+  secret, and gets a new one if it is switched back. Until now the old URL and secret went on
+  starting the flow.
 - **An agent's own limit applies to its chats only.** Flow steps that share an agent run in
   parallel, bounded by the limits in Settings. With a limit on flow runs, a rerun of a
   finished run waits its turn like a new one.

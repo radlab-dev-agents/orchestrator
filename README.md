@@ -217,6 +217,12 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   of a node). Arrows, conditions, positions and `join` stay with the place; the step (key,
   prompt, agent, group) moves. A `nodes.<key>` reference that now reads a later step raises
   a warning.
+* **Undo / redo** — **Ctrl/Cmd+Z** takes an edit back, **Ctrl/Cmd+Shift+Z** (or **Ctrl+Y**)
+  brings it again; the ↶ ↷ buttons beside the zoom do the same. What you type into one field
+  is one step (while the cursor is in a field, the keys undo its text as usual). Undo only
+  changes the drawing — save as usual afterwards. The same works on the **Planned** canvas;
+  there the history starts over after a save, or after a saved plan is deleted, because both
+  change triggers on the server.
 * **Inspector** (right column) — label, key, agent, prompt with one-click variable insertion
   (`{{ nodes.plan.output.plan }}`), output schema, gate message, script command, edge
   condition.
@@ -416,6 +422,10 @@ the trigger list:
   `X-Trigger-Secret` header or as `?secret=`. The JSON body (e.g. the GitHub push payload)
   arrives under `inputs.payload`, so a node can use `{{ inputs.payload.ref }}`.
   Non-JSON bodies are accepted too — the hook still fires.
+  **New secret** (in the trigger list and on the trigger's page) replaces the secret: the URL
+  stays, the old secret stops working at once. A trigger that stops being a webhook (a plan
+  step switched to a cron or to *after another flow*) loses its secret, so its URL answers
+  404; switched back to a webhook, it gets a new one.
 * **after another flow** (`kind: flow_run`) — **start this flow when a run of the flow you
   pick finishes**. You can say *any finished run*, *only when it succeeded* or *only when it
   failed* (a cancelled run counts as failed). The easiest way in is the **Run** dialog: pick
@@ -488,8 +498,8 @@ step list, or draw (or drag) an arrow between two of its flows. Dragging an arro
 free flow takes that flow into the line. The arrows stay and the flows change
 places — what starts each place (the outcome, a cron, a webhook) stays there, while each flow
 keeps its own trigger (name, inputs, on/off). A webhook at the head of a line therefore gets
-a different URL: update whoever calls it. A trigger keeps its secret, so the old URL still
-starts the flow that owns it.
+a different URL and a new secret, shown after **Save**: update whoever calls it. The old URL
+stops working.
 
 Endpoints:
 
@@ -497,6 +507,7 @@ Endpoints:
 GET|POST /api/flows/{flow_id}/triggers       list / create (kind: cron|webhook|flow_run)
 PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs/source) / remove
 POST /api/triggers/{id}/fire                 manual fire from the UI
+POST /api/triggers/{id}/secret               webhook: replace the secret (shown once)
 POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
 GET /api/planned-runs                        the Planned view — every trigger, the chains
                                              and the graph the diagram draws
@@ -1065,6 +1076,7 @@ POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktre
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
 PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now
+POST /api/triggers/{id}/secret                 replace a webhook's secret (shown once)
 POST /hooks/{trigger_id}                       the hook itself (X-Trigger-Secret, no APP_TOKEN)
 GET  /api/transfer/export?only=&include_secrets  the configuration as one JSON document
 GET  /api/transfer/sections                    section sizes for the export form
