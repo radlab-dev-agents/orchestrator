@@ -1,6 +1,6 @@
 import { api, openSocket as connectSocket, upload } from '../api.js';
 import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
-         emptyState, confirmAction, filterBox, wireFilter, infoButton } from '../ui.js';
+         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu } from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
@@ -440,6 +440,7 @@ export async function chatView(args, ctx) {
     draftScope: null,       // target scope: "project" | "global" (defaulted on load)
     draftProjectId: null,   // chosen project when scope is "project" (any project)
     draftCatalog: null,     // {agents, commands, flows} id -> name, for draft cards
+    draftPrompts: null,     // predefined Draft-flow prompts cache for the picker
     draftCards: new Map(),  // card uid -> parsed draft JSON
     savedDrafts: new Map(), // card uid -> created flow id
     appliedDrafts: new Map(), // card uid -> {agents,commands,maps,warnings} from apply
@@ -473,6 +474,64 @@ export async function chatView(args, ctx) {
     return counts
       ? `Draft flow · ${label}: ${counts.agents} agents, ${counts.commands} commands in the catalog. Describe the goal — the reply becomes a draft card to save.`
       : 'Draft flow is on: describe the goal — the agent replies with a flow draft to save.';
+  }
+
+  // --- predefined Draft-flow prompts (the Prompts library) -------------------
+  // The picker scope follows the draft target: project drafts get that
+  // project's prompts plus the global library, global drafts get the session
+  // project's prompts (or global-only from a global chat).
+  function draftPromptsProjectId() {
+    if (state.draftScope === 'project' && state.draftProjectId) return state.draftProjectId;
+    return state.session?.project_id || null;
+  }
+
+  async function loadDraftPrompts(force = false) {
+    const pid = draftPromptsProjectId();
+    const key = pid || 'global';
+    if (!force && state.draftPrompts && state.draftPromptsKey === key) return state.draftPrompts;
+    try {
+      const items = await api.get(`/api/chat-prompts?project_id=${encodeURIComponent(key)}`);
+      state.draftPrompts = items || [];
+      state.draftPromptsKey = key;
+    } catch { state.draftPrompts = []; state.draftPromptsKey = key; }
+    return state.draftPrompts;
+  }
+
+  function insertPromptText(text) {
+    const ta = paneEl.querySelector('#prompt');
+    if (!ta) return;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    const before = ta.value.slice(0, start);
+    const pad = before && !/\s$/.test(before) ? '\n\n' : (before && !before.endsWith('\n') ? '\n' : '');
+    ta.value = before + pad + text + ta.value.slice(end);
+    const caret = (before + pad + text).length;
+    ta.focus();
+    ta.setSelectionRange(caret, caret);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    toast('Prompt inserted — edit it, add your specifics, then Send', 'ok');
+  }
+
+  async function openDraftPromptsMenu(btn) {
+    const items = await loadDraftPrompts();
+    const pid = draftPromptsProjectId();
+    const mine = pid ? items.filter((p) => p.project_id === pid) : [];
+    const global = items.filter((p) => !p.project_id);
+    const entries = [];
+    const group = (label, list) => {
+      if (!list.length) return;
+      entries.push({ header: label });
+      list.forEach((p) => entries.push({
+        label: p.name, onClick: () => insertPromptText(p.body),
+      }));
+    };
+    group('This project', mine);
+    group('Global', global);
+    if (!entries.length) {
+      entries.push({ label: 'No prompts yet — manage them in the Prompts tab', disabled: true });
+    }
+    const rect = btn.getBoundingClientRect();
+    openMenu(rect.left, rect.bottom + 4, entries);
   }
 
   async function loadDraftCatalog(force = false) {
@@ -582,6 +641,8 @@ export async function chatView(args, ctx) {
                 <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
+              ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
+                title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
               <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
                 title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)" aria-label="Draft target">
                 <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
@@ -1541,6 +1602,8 @@ export async function chatView(args, ctx) {
     if (input) input.oninput = () => syncVarsButton(paneEl, state);
     const varsBtn = paneEl.querySelector('#btn-vars');
     if (varsBtn) varsBtn.onclick = () => openVarsModal(state, () => syncVarsButton(paneEl, state));
+    const promptsBtn = paneEl.querySelector('#btn-draft-prompts');
+    if (promptsBtn) promptsBtn.onclick = () => openDraftPromptsMenu(promptsBtn);
     const draftBtn = paneEl.querySelector('#btn-draft');
     if (draftBtn) draftBtn.onclick = async () => {
       state.draftMode = !state.draftMode;
@@ -1548,7 +1611,7 @@ export async function chatView(args, ctx) {
         state.draftScope = state.session.project_id ? 'project' : 'global';
       }
       persistDraftMode();
-      if (state.draftMode) await loadDraftCatalog();
+      if (state.draftMode) { await loadDraftCatalog(); loadDraftPrompts(); }
       renderPane({ keepScroll: true });
     };
     const scopeSel = paneEl.querySelector('#draft-scope');
