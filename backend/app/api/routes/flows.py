@@ -357,6 +357,10 @@ async def flow_draft_apply(body: DraftApplyIn):
                                       "entries": dict(stored.entries or {}), "used_by": [],
                                       "reused": True}
                 continue
+            targets = list(m.entries.values())
+            if len(targets) != len(set(targets)):
+                warnings.append(f"map '{m.key}': several entry names point at the same "
+                                "target — fine if intentional, otherwise fix the entries")
             content = m.content or "\n".join(
                 f"{k}: {v}" for k, v in sorted(m.entries.items()))
             bill(content, f"map '{m.key}'")

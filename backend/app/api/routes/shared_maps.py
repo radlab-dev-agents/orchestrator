@@ -27,6 +27,12 @@ def _content(entries: dict, content: str = "") -> str:
     return content or "\n".join(f"{k}: {v}" for k, v in sorted(entries.items()))
 
 
+def _check_duplicates(entries: dict) -> None:
+    targets = list((entries or {}).values())
+    if len(targets) != len(set(targets)):
+        raise HTTPException(400, "map entries must not repeat the same target value")
+
+
 async def _stage(path: str, content: str) -> dict:
     return await agent_files.stage(
         "att-" + uuid4().hex[:10],
@@ -67,6 +73,7 @@ async def create_shared_map(body: SharedMapIn):
         if await _find_same_scope(db, body.key, project_id) is not None:
             raise HTTPException(
                 409, f"a shared map '{body.key}' already exists in this scope")
+        _check_duplicates(body.entries)
         ref = await _stage(body.path, _content(body.entries, body.content))
         row = SharedMap(key=body.key, path=ref["path"], entries=dict(body.entries),
                         file_ref=ref, project_id=project_id)
@@ -90,6 +97,7 @@ async def update_shared_map(map_id: str, body: SharedMapUpdateIn):
             ref = await _stage(path, _content(entries, body.content or ""))
             row.path = ref["path"]
             row.file_ref = ref
+        _check_duplicates(entries)
         row.entries = entries
         _log(db, "shared_map.updated", "shared_map", row.id, {"key": row.key})
         await db.flush()

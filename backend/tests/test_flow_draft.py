@@ -670,3 +670,40 @@ def test_reused_agent_without_attach_only_warns(env):
     vet = _veteran(factory)
     assert vet.skill_prompt == "Original instructions."
     assert not vet.files
+
+
+# -- patch E: map entry validation ----------------------------------------------
+
+def _entries_payload(entries):
+    return {
+        "scope": "global", "project_id": None,
+        "flow": {"name": "E", "description": "", "project_id": None,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Scan",
+                            "agent_key": "sec", "prompt": "Scan"}],
+                 "edges": [], "groups": []},
+        "definitions": {
+            "maps": [{"key": "m1", "path": "maps/m1.md", "entries": entries}],
+            "agents": [{"key": "sec", "name": "SecE", "engine": "demo",
+                        "skill_prompt": "Scan.", "map_keys": ["m1"]}],
+            "commands": []},
+    }
+
+
+def test_map_entry_validation_rejects_bad_names_and_empty_values(env):
+    from pydantic import ValidationError
+    for bad in ({"BAD KEY": "x.md"}, {"OK": "   "}, {"x" * 81: "x.md"}, {"": "x.md"}):
+        with pytest.raises(ValidationError):
+            DraftApplyIn(**_entries_payload(bad))
+    with pytest.raises(ValidationError):
+        SharedMapIn(key="fine", entries={"no spaces": "x.md"})
+    ok = DraftApplyIn(**_entries_payload({"STATUS_FRONT": "PENTESTY_STATUS_FRONT.md"}))
+    assert ok.definitions.maps[0].entries["STATUS_FRONT"] == "PENTESTY_STATUS_FRONT.md"
+
+
+def test_map_duplicate_targets_warn_on_apply_and_400_on_register(env):
+    result = _apply(_entries_payload({"A": "same.md", "B": "same.md"}))
+    assert any("same" in w for w in result["warnings"])
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(shared_maps_mod.create_shared_map(
+            SharedMapIn(key="dupmap", entries={"A": "s.md", "B": "s.md"})))
+    assert excinfo.value.status_code == 400

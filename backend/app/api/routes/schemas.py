@@ -1,6 +1,8 @@
 """Input schemas (pydantic models) accepted by the REST API."""
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel, Field, field_validator
 
 from ...engines.base import clean_effort
@@ -241,12 +243,29 @@ class DraftFileIn(BaseModel):
     content: str = ""
 
 
+def _validate_map_entries(entries: dict[str, str]) -> dict[str, str]:
+    """Entry names are identifiers; values must name something real."""
+    for name, target in (entries or {}).items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or len(name) > 80:
+            raise ValueError(
+                f"invalid map entry name {name!r} (letters, digits, '_' and '-' only, "
+                "max 80 chars)")
+        if not str(target).strip():
+            raise ValueError(f"map entry '{name}' has an empty value")
+    return entries
+
+
 class DraftMapIn(BaseModel):
     """A shared name→path dictionary under a key, used by many agents/nodes."""
     key: str = Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9_-]+$")
     path: str = "maps/map.md"
     content: str = ""
     entries: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("entries")
+    @classmethod
+    def _entries(cls, value):
+        return _validate_map_entries(value)
 
 
 class DraftAgentIn(BaseModel):
@@ -318,6 +337,11 @@ class SharedMapIn(BaseModel):
     content: str = ""
     entries: dict[str, str] = {}
     project_id: str | None = None
+
+    @field_validator("entries")
+    @classmethod
+    def _entries(cls, value):
+        return _validate_map_entries(value)
 
 
 class SharedMapUpdateIn(BaseModel):

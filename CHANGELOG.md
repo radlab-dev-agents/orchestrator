@@ -45,6 +45,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the existing definition (skill prompt + file, versioned like any agent edit;
   idempotent on re-apply), and previews exactly what the server appends — to a
   step's prompt for node-level maps and to a new agent's final skill prompt.
+  Map entries are validated (identifier names, non-empty values); duplicate
+  targets warn at apply time and are rejected by the registry API.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the
