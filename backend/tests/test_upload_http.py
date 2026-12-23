@@ -1,15 +1,16 @@
 """Exercise multipart uploads through the application, not just route functions."""
 import asyncio
+import errno
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
-
 from app import main
 from app.config import settings
 from app.main import app
-from app.services import agent_files, run_files
+from app.services import agent_files, capabilities, run_files
 from app_harness import app_env_fixture  # noqa: F401
 
 
@@ -35,6 +36,85 @@ def test_upload_through_http(app_env, endpoint, batch, directory, path, expected
     response = asyncio.run(scenario())
     assert response.status_code == 200, response.text
     assert (settings.data_dir / directory / expected).read_bytes() == b"hello"
+
+
+@pytest.mark.parametrize(("endpoint", "batch", "directory"), [
+    ("agent-files", "att-0123456789", "agent-files/att-0123456789"),
+    ("run-files", "run-0123456789", "uploads/run-0123456789/files"),
+])
+@pytest.mark.parametrize("missing", ["batch", "nested"])
+def test_upload_recovers_from_temporarily_missing_directory(
+        app_env, monkeypatch, endpoint, batch, directory, missing):
+    # Also exercise storage removed after application startup.
+    shutil.rmtree(settings.data_dir)
+    original_mkdir = Path.mkdir
+    target = settings.data_dir / directory
+    unavailable = target if missing == "batch" else target / "docs/api"
+    failures = 0
+
+    def flaky_mkdir(path, *args, **kwargs):
+        nonlocal failures
+        if path == unavailable and failures < 2:
+            failures += 1
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(path))
+        return original_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", flaky_mkdir)
+    monkeypatch.setattr(capabilities, "_UPLOAD_DIR_RETRY_DELAYS", (0, 0))
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test") as client:
+            return await client.post(f"/api/{endpoint}",
+                                     data={"batch": batch, "path": "docs/api/plik.txt"},
+                                     files={"file": ("plik.txt", b"hello", "text/plain")})
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 200, response.text
+    assert failures == 2
+    assert (target / "docs/api/plik.txt").read_bytes() == b"hello"
+
+
+@pytest.mark.parametrize(("endpoint", "batch", "directory"), [
+    ("agent-files", "att-0123456789", "agent-files/att-0123456789"),
+    ("run-files", "run-0123456789", "uploads/run-0123456789/files"),
+])
+@pytest.mark.parametrize("error_type", [FileNotFoundError, PermissionError])
+def test_upload_directory_failure_is_bounded_and_explained(
+        app_env, monkeypatch, caplog, endpoint, batch, directory, error_type):
+    original_mkdir = Path.mkdir
+    target = settings.data_dir / directory
+    attempts = 0
+
+    def failing_mkdir(path, *args, **kwargs):
+        nonlocal attempts
+        if path == target:
+            attempts += 1
+            code = errno.ENOENT if error_type is FileNotFoundError else errno.EACCES
+            raise error_type(code, "storage probe failure", str(path))
+        return original_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", failing_mkdir)
+    monkeypatch.setattr(capabilities, "_UPLOAD_DIR_RETRY_DELAYS", (0, 0))
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test") as client:
+            return await client.post(f"/api/{endpoint}", data={"batch": batch},
+                                     files={"file": ("plik.txt", b"hello", "text/plain")})
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 500
+    if error_type is FileNotFoundError:
+        assert attempts == 3
+        assert "DATA_DIR" in response.json()["detail"]
+        assert "network drive" in response.json()["detail"]
+    else:
+        assert attempts == 1
+        assert "permissions" in response.json()["detail"]
+    assert "storage probe failure" in caplog.text
+    assert "storage probe failure" not in response.text
+    assert not list(target.rglob("plik.txt"))
 
 
 @pytest.mark.parametrize(("endpoint", "batch", "directory"), [

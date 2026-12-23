@@ -8,7 +8,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from ...db import session_scope
 from ...services import run_files
-from ...services.upload_storage import upload_error_detail
+from ...services.capabilities import upload_error_detail
 
 router = APIRouter()
 log = logging.getLogger(__name__)

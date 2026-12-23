@@ -31,6 +31,7 @@ from .capabilities import (
     MAX_UPLOAD_BYTES,
     CapabilityError,
     attachment_hints,
+    ensure_upload_directory,
     free_name,
     keep_out_of_git,
     safe_folder,
@@ -39,7 +40,6 @@ from .capabilities import (
     takes_files,
     upload_root,
 )
-from .upload_storage import ensure_upload_directory
 
 log = logging.getLogger("orchestrator.run_files")
 
@@ -100,7 +100,7 @@ async def stage(batch: str, upload, path: str, pick: str) -> dict:
         name = free_name(directory, parts[-1])
         target_path = directory / name
         target = target_path
-        target_path.touch()               # takes the name before the first await
+        target_path.touch()               # reserves the name before reading the upload
         created = True
         size = 0
         with target_path.open("wb") as handle:
