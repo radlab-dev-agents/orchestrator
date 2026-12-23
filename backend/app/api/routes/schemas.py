@@ -192,6 +192,10 @@ class GroupTemplateIn(BaseModel):
     edges: list[dict] = Field(default_factory=list)
     # NULL = the global library; otherwise the project the group belongs to.
     project_id: str | None = None
+    # A global group may only point at global members. Accepting a global share
+    # of a group with project-local members promotes those members to global
+    # too (see groups.py) — the client asks first, this flag is the "yes".
+    make_global: bool = False
 
 
 class GroupTemplatePatchIn(BaseModel):
@@ -200,6 +204,7 @@ class GroupTemplatePatchIn(BaseModel):
     nodes: list[dict] | None = None
     edges: list[dict] | None = None
     project_id: str | None = None
+    make_global: bool = False
 
 
 class RunFilesIn(BaseModel):

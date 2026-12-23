@@ -41,6 +41,7 @@ from ...services.capabilities import (
     safe_folder,
     safe_name,
     safe_upload_path,
+    takes_files,
     upload_dir_of,
     upload_root,
 )
@@ -250,8 +251,17 @@ async def upload_attachment(session_id: str, file: UploadFile = File(...),
     file by file, each with `path` = its path inside it ("project/src/app.py").
     """
     async with session_scope() as db:
-        if not await db.get(ChatSession, session_id):
+        session = await db.get(ChatSession, session_id)
+        if not session:
             raise HTTPException(404, "session does not exist")
+        # The staging endpoint itself is gated, not just create_turn: an agent
+        # without "Attachments" (capabilities.ingest) must not get files at
+        # all, so a direct multipart call cannot stage orphans either.
+        agent = await db.get(Agent, session.agent_id) if session.agent_id else None
+        if not takes_files(agent):
+            raise HTTPException(400, "this agent does not accept attachments "
+                                        "— enable attachments on the agent "
+                                        "definition")
     original = safe_name(Path(file.filename or "attachment").name)   # no paths, ever
     subdir = ""
     if path:

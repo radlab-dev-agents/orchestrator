@@ -22,6 +22,7 @@ from app.api.routes import groups as groups_mod
 from app.api.routes.flows import _graph, _groups
 from app.api.routes.schemas import GroupTemplateIn, GroupTemplatePatchIn
 from app.db import Base
+from app.models import Agent, CommandDef, Flow, Project
 
 
 def nodes(*keys: str, kind: str = "agent") -> list[dict]:
@@ -188,3 +189,243 @@ def test_templates_survive_a_fresh_read(temp_db):
             return [(r.name, len(r.nodes or [])) for r in rows]
 
     assert asyncio.run(read()) == [("Stored", 1)]
+
+
+# --------------------------------------------------------------------------- #
+#  Scope: a group's scope must cover its members (agents, commands, sub-flows)
+# --------------------------------------------------------------------------- #
+def _agent_node(agent_id):
+    return {"key": "a", "kind": "agent", "agent_id": agent_id,
+            "position": {"x": 10, "y": 20}}
+
+
+def _script_node(command_id):
+    return {"key": "s", "kind": "script", "command_id": command_id,
+            "position": {"x": 10, "y": 20}}
+
+
+def _subflow_node(flow_id):
+    return {"key": "f", "kind": "subflow", "flow_id": flow_id,
+            "position": {"x": 10, "y": 20}}
+
+
+def _project_id(factory, model, row_id):
+    async def read():
+        async with factory() as db:
+            return (await db.get(model, row_id)).project_id
+    return asyncio.run(read())
+
+
+def test_a_global_group_with_a_local_agent_is_refused(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            project = Project(name="P", root_path="/tmp/p")
+            db.add(project)
+            await db.flush()
+            agent = Agent(name="Local", slug="local", engine="demo",
+                          project_id=project.id)
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return project.id, agent.id
+    project_id, agent_id = asyncio.run(seed())
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+            name="Leak", nodes=[_agent_node(agent_id)], project_id=None)))
+    assert exc.value.status_code == 400
+    assert "not available globally" in str(exc.value.detail)
+    assert _project_id(temp_db, Agent, agent_id) == project_id   # untouched
+
+
+def test_make_global_promotes_the_local_agent(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            project = Project(name="P", root_path="/tmp/p")
+            db.add(project)
+            await db.flush()
+            agent = Agent(name="Local", slug="local", engine="demo",
+                          project_id=project.id)
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return agent.id
+    agent_id = asyncio.run(seed())
+
+    created = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[_agent_node(agent_id)], project_id=None,
+        make_global=True)))
+    assert created["project_id"] is None
+    assert _project_id(temp_db, Agent, agent_id) is None
+
+
+def test_a_global_group_with_only_global_members_is_fine(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            agent = Agent(name="Shared", slug="shared", engine="demo")
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return agent.id
+    agent_id = asyncio.run(seed())
+
+    created = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Global", nodes=[_agent_node(agent_id)], project_id=None)))
+    assert created["project_id"] is None
+
+
+def test_a_project_group_cannot_use_another_projects_agent(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            mine = Project(name="Mine", root_path="/tmp/mine")
+            theirs = Project(name="Theirs", root_path="/tmp/theirs")
+            db.add_all([mine, theirs])
+            await db.flush()
+            agent = Agent(name="Theirs", slug="theirs", engine="demo",
+                          project_id=theirs.id)
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return mine.id, agent.id
+    mine_id, agent_id = asyncio.run(seed())
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+            name="Foreign", nodes=[_agent_node(agent_id)], project_id=mine_id)))
+    assert exc.value.status_code == 400
+    assert "another project" in str(exc.value.detail)
+
+    own = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Own", nodes=[_agent_node(agent_id)], project_id=None,
+        make_global=True)))
+    assert own["project_id"] is None
+    assert _project_id(temp_db, Agent, agent_id) is None
+
+
+def test_a_global_share_promotes_commands_and_sub_flows_too(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            project = Project(name="P", root_path="/tmp/p")
+            db.add(project)
+            await db.flush()
+            command = CommandDef(name="Build", command="make", project_id=project.id)
+            flow = Flow(name="Inner", project_id=project.id, graph={})
+            db.add_all([command, flow])
+            await db.flush()
+            await db.commit()
+            return command.id, flow.id
+    command_id, flow_id = asyncio.run(seed())
+
+    with pytest.raises(HTTPException):
+        asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+            name="Shared", nodes=[_script_node(command_id), _subflow_node(flow_id)])))
+    created = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[_script_node(command_id), _subflow_node(flow_id)],
+        make_global=True)))
+    assert created["project_id"] is None
+    assert _project_id(temp_db, CommandDef, command_id) is None
+    assert _project_id(temp_db, Flow, flow_id) is None
+
+
+def test_sharing_the_same_global_group_twice_does_not_duplicate(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            agent = Agent(name="Shared", slug="shared", engine="demo")
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return agent.id
+    agent_id = asyncio.run(seed())
+    node = {**_agent_node(agent_id), "prompt": "do the thing"}
+
+    first = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[node], project_id=None)))
+    second = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[node], project_id=None)))
+    assert second["id"] == first["id"]
+    assert second.get("already_global") is True
+
+    async def count():
+        async with temp_db() as db:
+            return len((await db.execute(
+                sa.select(groups_mod.GroupTemplate))).scalars().all())
+    assert asyncio.run(count()) == 1
+
+    # A different member under the same name is a different group.
+    async def seed_other():
+        async with temp_db() as db:
+            other = Agent(name="Other", slug="other", engine="demo")
+            db.add(other)
+            await db.flush()
+            await db.commit()
+            return other.id
+    other_id = asyncio.run(seed_other())
+    third = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[{**_agent_node(other_id), "prompt": "do the thing"}],
+        project_id=None)))
+    assert third["id"] != first["id"]
+    assert "already_global" not in third
+    assert asyncio.run(count()) == 2
+
+    # Same member, different prompt — also a different group.
+    fourth = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[{**_agent_node(agent_id), "prompt": "do it again"}],
+        project_id=None)))
+    assert fourth["id"] not in (first["id"], third["id"])
+
+
+def test_a_project_group_is_not_deduped_against_a_global_one(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            project = Project(name="P", root_path="/tmp/p")
+            db.add(project)
+            await db.flush()
+            agent = Agent(name="Local", slug="local", engine="demo",
+                          project_id=project.id)
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return project.id, agent.id
+    project_id, agent_id = asyncio.run(seed())
+    node = {**_agent_node(agent_id), "prompt": "p"}
+
+    asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Team", nodes=[node], project_id=project_id)))
+    shared = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Team", nodes=[node], project_id=None, make_global=True)))
+    assert shared["project_id"] is None
+    assert "already_global" not in shared
+
+    async def count():
+        async with temp_db() as db:
+            return len((await db.execute(
+                sa.select(groups_mod.GroupTemplate))).scalars().all())
+    assert asyncio.run(count()) == 2
+
+
+def test_patch_to_global_needs_the_same_acceptance(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            project = Project(name="P", root_path="/tmp/p")
+            db.add(project)
+            await db.flush()
+            agent = Agent(name="Local", slug="local", engine="demo",
+                          project_id=project.id)
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return project.id, agent.id
+    project_id, agent_id = asyncio.run(seed())
+    created = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Local group", nodes=[_agent_node(agent_id)],
+        project_id=project_id)))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(groups_mod.update_node_group(
+            created["id"], GroupTemplatePatchIn(project_id=None)))
+    assert exc.value.status_code == 400
+
+    updated = asyncio.run(groups_mod.update_node_group(
+        created["id"], GroupTemplatePatchIn(project_id=None, make_global=True)))
+    assert updated["project_id"] is None
+    assert _project_id(temp_db, Agent, agent_id) is None

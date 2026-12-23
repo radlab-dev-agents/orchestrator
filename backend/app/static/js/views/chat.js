@@ -451,6 +451,9 @@ export async function chatView(args, ctx) {
     const agent = state.agent;
     const session = state.session;
     const caps = (agent && agent.capabilities) || {};
+    // Without "Attachments" the composer has no file fields — drop anything
+    // staged while the agent still had it, so Send cannot send attachment_ids.
+    if (!caps.ingest) state.attachments = [];
     // A redraw (a turn finished or was stopped, a setting toggled) must not eat
     // the message being typed.
     const before = paneEl.querySelector('#prompt');

@@ -1652,6 +1652,60 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                         at, { asGroup: template.name });
   }
 
+  /** The members of `nodes` that are not global, in node order. */
+  function nonGlobalMembers(nodes) {
+    const out = []; const seen = new Set();
+    for (const node of nodes || []) {
+      let item = null;
+      if (node.kind === 'subflow' || node.kind === 'foreach') item = flowsById[node.flow_id];
+      else if ((node.kind || 'agent') === 'agent') item = agentsById[node.agent_id];
+      else if (node.kind === 'script') item = commandsById[node.command_id];
+      if (item?.project_id && !seen.has(item.id)) { seen.add(item.id); out.push(item); }
+    }
+    return out;
+  }
+
+  /**
+   * Save a payload to the group library. A global share is only offered with
+   * a warning when a member is not globally available: accepting makes those
+   * members global too (the backend promotes them with the group). The
+   * backend is the authority — a member this editor could not look up falls
+   * through to its 400 and gets the same warning before a retry.
+   */
+  async function saveNodesAsGroup({ name, nodes, edges }, { global: shareGlobally = false } = {}) {
+    if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
+    let makeGlobal = false;
+    if (shareGlobally) {
+      const local = nonGlobalMembers(nodes);
+      if (local.length) {
+        const names = local.map((item) => item.name || item.id).join(', ');
+        const ok = await confirmAction(
+          `${names} ${local.length === 1 ? 'is' : 'are'} not available globally. `
+          + 'Sharing this group globally will make them available globally too.',
+          'Make everything global');
+        if (!ok) return null;
+        makeGlobal = true;
+      }
+    }
+    try {
+      return await onSaveGroup({ name, description: '', nodes, edges,
+                                 global: shareGlobally, make_global: makeGlobal });
+    } catch (err) {
+      // A plain save from a global flow lands in the global library too, and
+      // a member the editor could not look up falls through to the backend
+      // either way: ask before the retry promotes anything.
+      if (!makeGlobal && err?.status === 400
+          && /not available globally/i.test(err.message || '')) {
+        if (!await confirmAction(
+          `${err.message} Accepting will make them global too.`,
+          'Make everything global')) return null;
+        return onSaveGroup({ name, description: '', nodes, edges,
+                             global: true, make_global: true });
+      }
+      throw err;
+    }
+  }
+
   async function saveSelectionAsGroup() {
     if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
     const keys = [...selectionKeys()];
@@ -1665,15 +1719,86 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     });
     if (!name) return null;
     const payload = payloadFromKeys(keys);
-    return onSaveGroup({ name, description: '', nodes: payload.nodes, edges: payload.edges });
+    return saveNodesAsGroup({ name, nodes: payload.nodes, edges: payload.edges });
   }
 
   function saveGroupAsTemplate(group) {
     if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
     const payload = payloadFromKeys(group.nodes || []);
     if (!payload.nodes.length) return null;
-    return onSaveGroup({ name: group.name, description: '', nodes: payload.nodes,
-                         edges: payload.edges });
+    return saveNodesAsGroup({ name: group.name, nodes: payload.nodes,
+                             edges: payload.edges });
+  }
+
+  /** Prompt for a name and share the current selection in the global library. */
+  async function shareSelectionGlobally() {
+    const keys = [...selectionKeys()];
+    if (!keys.length) return;
+    const name = await promptText({
+      title: 'Share globally', label: 'Group name', value: suggestGroupName(keys),
+      hint: 'A global group lands in the shared library — every project can insert it.',
+      okLabel: 'Share globally',
+    });
+    if (!name) return;
+    const payload = payloadFromKeys(keys);
+    saveNodesAsGroup({ name, nodes: payload.nodes, edges: payload.edges },
+                     { global: true });
+  }
+
+  /**
+   * The identity of a group for global dedupe — members, prompts and wiring,
+   * not node keys (a paste regenerates those). Mirrors `groups.py:_signature`.
+   */
+  function groupSignature(nodes, edges) {
+    const keyOf = (node) => {
+      if (node.kind === 'subflow' || node.kind === 'foreach')
+        return `flow:${node.flow_id || ''}`;
+      if (node.kind === 'script')
+        return node.command_id ? `command:${node.command_id}`
+                               : `script:${(node.command || '').trim()}`;
+      if ((node.kind || 'agent') === 'agent')
+        return `agent:${node.agent_id || ''}|${(node.prompt || '').trim()}`;
+      return `${node.kind}:${(node.label || '').trim()}`;
+    };
+    const keys = new Map((nodes || []).map((node) => [node.key, keyOf(node)]));
+    const members = [...keys.values()].sort().join('\n');
+    const wiring = (edges || []).map(
+      (edge) => `${keys.get(edge.from) || ''}->${keys.get(edge.to) || ''}`)
+      .sort().join('\n');
+    return `${members}\n---\n${wiring}`;
+  }
+
+  /** A global template with this name and membership already exists. */
+  function globalShareExists(name, nodes, edges) {
+    const signature = groupSignature(nodes, edges);
+    return templatesList.some((template) => !template.project_id
+      && template.name === name && template.nodes?.length
+      && groupSignature(template.nodes, template.edges || []) === signature);
+  }
+
+  /** Share a frame already saved in this flow in the global library. */
+  function shareGroupGlobally(group) {
+    if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
+    const payload = payloadFromKeys(group.nodes || []);
+    if (!payload.nodes.length) return null;
+    if (globalShareExists(group.name, payload.nodes, payload.edges)) {
+      toast(`Group “${group.name}” is already in the global library`, 'ok');
+      return null;
+    }
+    return saveNodesAsGroup({ name: group.name, nodes: payload.nodes,
+                             edges: payload.edges }, { global: true });
+  }
+
+  /** Share a library template (e.g. a project one) in the global library. */
+  function shareTemplateGlobally(template) {
+    if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
+    if (!template?.nodes?.length) return null;
+    if (globalShareExists(template.name, template.nodes, template.edges || [])) {
+      toast(`Group “${template.name}” is already in the global library`, 'ok');
+      return null;
+    }
+    return saveNodesAsGroup({ name: template.name, nodes: template.nodes,
+                             edges: template.edges || [] }, { global: true });
   }
 
   function renderTemplateList() {
@@ -1707,6 +1832,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                             okLabel: 'Rename' });
             if (name && name !== template.name) await onRenameGroup?.(template, name);
           } },
+          { label: (!template.project_id || globalShareExists(
+              template.name, template.nodes, template.edges || []))
+            ? 'Already in the global library' : 'Share globally…',
+            disabled: !template.project_id || globalShareExists(
+              template.name, template.nodes, template.edges || []),
+            onClick: () => shareTemplateGlobally(template) },
           '-',
           { label: 'Delete from the library', danger: true, onClick: () => onDeleteGroup?.(template) },
         ]);
@@ -2288,6 +2419,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group selected nodes…',
         hint: 'Ctrl+G', disabled: !count, onClick: groupSelectionInteractive },
       { label: 'Save selection as a group…', disabled: !count, onClick: saveSelectionAsGroup },
+      { label: 'Share selection globally…', disabled: !count, onClick: shareSelectionGlobally },
       '-',
       { label: 'Paste here', hint: 'Ctrl+V', disabled: !CLIPBOARD, onClick: () => pasteClipboard(point) },
       { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
@@ -2381,6 +2513,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group this node…',
         hint: 'Ctrl+G', onClick: groupSelectionInteractive },
       { label: 'Save selection as a group…', onClick: saveSelectionAsGroup },
+      { label: 'Share selection globally…', onClick: shareSelectionGlobally },
       group ? { label: `Take out of “${group.name}”`,
                 onClick: () => removeFromGroup(group, [...selNodes]) } : null,
       '-',
@@ -2566,6 +2699,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const group = graph.groups.find((g) => g.id === id);
     if (!group) return;
     const count = (group.nodes || []).length;
+    const sharePayload = payloadFromKeys(group.nodes || []);
+    const alreadyGlobal = sharePayload.nodes.length
+      && globalShareExists(group.name, sharePayload.nodes, sharePayload.edges);
     openMenu(x, y, [
       { header: `Group: ${group.name}` },
       { label: 'Select its nodes', onClick: () => selectGroup(group) },
@@ -2576,6 +2712,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       // menu renames it if another name is wanted).
       { label: `Save “${group.name}” to the group library`,
         onClick: () => saveGroupAsTemplate(group) },
+      { label: alreadyGlobal ? 'Already in the global library'
+                             : `Share “${group.name}” globally…`,
+        disabled: alreadyGlobal,
+        onClick: () => shareGroupGlobally(group) },
       { label: `Remove the frame (keep ${count} nodes)`, onClick: () => dissolveGroup(id) },
       '-',
       { label: 'Delete the group and its nodes', danger: true,
@@ -3874,7 +4014,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   /** The files of an agent step: the agent's own, and those of this step only. */
   function fileFields(node) {
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
-    const remote = agent?.runner_id
+    // Only an agent with "Attachments" (capabilities.ingest) takes files at
+    // all — without it the step shows no file fields (like the chat composer
+    // and the agent form). Files already saved stay saved, just unsent.
+    if (!agent?.capabilities?.ingest) return '';
+    const remote = agent.runner_id
       ? ' <b>This agent runs on a remote machine — files are not sent there.</b>' : '';
     const agentFiles = agent && onAgentFiles
       ? group(`Files of the agent “${esc(agent.name)}”`, attachedFilesHtml(`agent:${agent.id}`),
@@ -3887,6 +4031,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   function wireFileFields(node) {
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
+    // Mirror fileFields: no file boxes exist for an agent without
+    // "Attachments", and a stale inspector must not start uploads either.
+    if (!agent?.capabilities?.ingest) return;
     if (agent && onAgentFiles) {
       const change = async (patch) => {
         agent.files = await onAgentFiles(agent.id, patch);
@@ -3968,11 +4115,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <div class="fc-insp-actions">
           <button class="btn small" id="fc-group-sel">Group these nodes…</button>
           <button class="btn small ghost" id="fc-save-group">Save as group…</button>
+          <button class="btn small ghost" id="fc-share-group">Share globally…</button>
           <button class="btn small ghost" id="fc-copy-sel">Copy</button>
           <button class="btn small danger" id="fc-del-sel">Delete selection</button>
         </div>`;
       inspector.querySelector('#fc-group-sel').onclick = () => groupSelectionInteractive();
       inspector.querySelector('#fc-save-group').onclick = () => saveSelectionAsGroup();
+      inspector.querySelector('#fc-share-group').onclick = shareSelectionGlobally;
       inspector.querySelector('#fc-copy-sel').onclick = () => copySelection();
       inspector.querySelector('#fc-del-sel').onclick = () => deleteSelection();
       return;
