@@ -11,6 +11,22 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Draft flows from a chat session.** The composer's *Draft flow* toggle (with a
+  Project/Global target switch) makes the server append a catalog of your agents,
+  commands and flows plus the draft contract to the turn. The agent replies with a
+  plan and a `flow-draft` block, rendered in the transcript as a card — steps
+  resolved to catalog names, run inputs (`{{ inputs.* }}`) listed — with *Save as
+  flow* creating the flow through the usual validation and canvas positions laid
+  out automatically. A global draft sees only global members and must stay
+  generic (project specifics travel as run inputs), so one reusable flow — e.g. a
+  pentest — can be drafted once and run in any project; a project draft may be
+  tailored to the session's repository. Works from project and global sessions.
+- **Draft-flow target dropdown.** The scope chips in the chat composer are now a
+  dropdown (Global library + every project, defaulting to the session's own
+  scope) that always holds its place — toggling Draft flow no longer shifts the
+  button. A draft can be aimed at any project right from the composer, including
+  from a global chat; the catalog, the draft card's scope chip and the saved
+  flow all follow that choice.
 - **Runs list: filter by flow.** Chips above the runs list (one per flow in scope, plus
   *All flows*) pick one or several flows; the runs are then fetched filtered on the server
   (`GET /api/flow-runs` takes repeated `flow_id` parameters) instead of mixing every flow's
