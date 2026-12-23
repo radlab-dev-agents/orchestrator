@@ -65,6 +65,7 @@
   --kind-flow: #7c3aed;
   --kind-subflow: #0e7490;
   --kind-foreach: #be185d;
+  --kind-decision: #ea580c;
 
   /* run statuses */
   --st-pending: #a1a1aa;
@@ -145,6 +146,7 @@
   --kind-flow: #a78bfa;
   --kind-subflow: #22d3ee;
   --kind-foreach: #f472b6;
+  --kind-decision: #fb923c;
 
   --st-pending: #52525b;
   --st-running: #3b82f6;
@@ -1208,6 +1210,10 @@ select.draft-scope-select:disabled { opacity: .45; }
 .fc-insp-empty p { margin: 0 0 8px; }
 .fc-edge-desc { font-size: 12.5px; margin: 0 0 10px; }
 .fc-insp-actions { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+.fc-cases { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.fc-case { display: flex; gap: 6px; align-items: center; }
+.fc-case .fc-case-label { width: 110px; flex: none; }
+.fc-case .fc-case-when { flex: 1; min-width: 0; }
 .fc-vars { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .fc-var { cursor: pointer; border: 1px solid var(--border); }
 .fc-var:hover { border-color: var(--text); color: var(--text); }
