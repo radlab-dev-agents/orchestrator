@@ -32,7 +32,7 @@ from ..engines.base import clean_effort
 from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..sanitize import clean, clean_text
-from ..services import run_check, run_files, worktrees
+from ..services import run_check, run_files, versions, worktrees
 from ..services.capabilities import CapabilityError, prepare_prompt
 from ..services.limits import get_limits
 from ..services.notifications import notify
@@ -171,7 +171,9 @@ class FlowSupervisor:
                             await _drop_waiting_scripts(s, flow_run_id)
                         return
                     flow = await s.get(Flow, flow_run.flow_id)
-                    graph = (flow.graph or {}) if flow else {}
+                    # The launched graph, not today's edit of it: a run whose
+                    # definitions were fixed at creation never changes shape.
+                    graph = await versions.graph_for_run(s, flow_run, flow)
                     nodes = {n["key"]: n for n in graph.get("nodes", []) if n.get("key")}
                     edges = graph.get("edges", []) or []
                     runs = (await s.execute(sa.select(NodeRun).where(
@@ -245,7 +247,7 @@ class FlowSupervisor:
             if flow_run is None:
                 return
             flow = await s.get(Flow, flow_run.flow_id)
-            graph = (flow.graph or {}) if flow else {}
+            graph = await versions.graph_for_run(s, flow_run, flow)
             nodes = [n for n in graph.get("nodes", []) if n.get("key")]
             existing = {r.node_key for r in (await s.execute(sa.select(NodeRun).where(
                 NodeRun.flow_run_id == flow_run_id))).scalars().all()}
@@ -400,6 +402,12 @@ class FlowSupervisor:
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
             agent = await s.get(Agent, node.get("agent_id") or "")
+            if agent is not None and flow_run is not None:
+                # The definition this run was launched with: prompts and
+                # capabilities bind from the snapshot, never the live agent.
+                agent, agent_version_id = await versions.agent_for_run(s, flow_run, agent)
+            else:
+                agent_version_id = None
             if agent is None:
                 await self._set_node(node_run_id, flow_run_id, "failed",
                                      error="node has no agent assigned")
@@ -455,7 +463,7 @@ class FlowSupervisor:
                 Turn.session_id == session.id).order_by(Turn.seq.desc()).limit(1))).scalar()
             turn = Turn(session_id=session.id, seq=(last or 0) + 1, prompt=prompt,
                         status="queued", node_run_id=node_run_id,
-                        effort=turn_effort(node),
+                        effort=turn_effort(node), agent_version_id=agent_version_id,
                         output_schema=schema, role_prompts=prepared.role)
             s.add(turn)
             await s.flush()
@@ -626,6 +634,7 @@ class FlowSupervisor:
                             parent_node_id=node_key)
             s.add(child)
             await s.flush()
+            await versions.stamp_run(s, child)
             return child.id
 
     async def _drop_stale_children(self, parent_run_id: str, node_key: str,
@@ -1253,7 +1262,7 @@ async def apply_rerun(flow_run_id: str, node_key: str,
         if flow_run is None:
             raise RerunError("run does not exist")
         flow = await s.get(Flow, flow_run.flow_id)
-        graph = (flow.graph if flow else {}) or {}
+        graph = await versions.graph_for_run(s, flow_run, flow)
         nodes = {n["key"]: n for n in graph.get("nodes", []) if n.get("key")}
         node = nodes.get(node_key)
         if node is None:

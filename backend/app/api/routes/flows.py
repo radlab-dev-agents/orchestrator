@@ -450,6 +450,8 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         db.add(flow_run)
         _log(db, "flow_run.started", "flow_run", flow_run.id, {"flow": flow.name})
         await db.flush()
+        await versions.stamp_run(db, flow_run, flow)
+        await db.flush()
         row = _rows(flow_run)
     supervisor.launch(row["id"])
     return row
@@ -484,7 +486,8 @@ async def get_flow_run(flow_run_id: str):
         nodes = (await db.execute(sa.select(NodeRun).where(NodeRun.flow_run_id == flow_run_id)
                                   .order_by(NodeRun.created_at))).scalars().all()
         flow = await db.get(Flow, flow_run.flow_id)
-        graph = (flow.graph if flow else {}) or {}
+        # The picture of the run: the graph it was launched with, not today's.
+        graph = await versions.graph_for_run(db, flow_run, flow)
         # The order the run executes its nodes in — the run view sorts the steps by it
         # instead of by `created_at` (which says when a row was made, not when it runs).
         order = execution_order(graph)
@@ -497,8 +500,11 @@ async def get_flow_run(flow_run_id: str):
                     row["queued"] = True
                     row["waiting_for"] = await runner.waiting_reason(db, turn)
             node_rows.append(row)
+        flow_row = _rows(flow) if flow else None
+        if flow_row is not None:
+            flow_row["graph"] = graph        # the launched graph, not today's edit
         return {"flow_run": _rows(flow_run), "node_runs": node_rows,
-                "flow": _rows(flow) if flow else None,
+                "flow": flow_row,
                 "execution_order": order, "steps": node_steps(graph),
                 "waiting_for": await supervisor.waiting_reason(db, flow_run)}
 

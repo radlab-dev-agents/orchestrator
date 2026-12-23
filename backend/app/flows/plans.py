@@ -62,7 +62,7 @@ from ..models import (
     utcnow,
 )
 from ..realtime import bus
-from ..services import run_check, worktrees
+from ..services import run_check, versions, worktrees
 from ..services.triggers import outcome_matches
 from .engine import supervisor as flow_supervisor
 
@@ -290,6 +290,7 @@ class PlanSupervisor:
                 run.context = {**context, "result": {"nodes": {}, "status": "failed"}}
             db.add(run)
             await db.flush()
+            await versions.stamp_run(db, run, flow)
             step.flow_run_id = run.id
             step.status = "running"
             step.started_at = utcnow()

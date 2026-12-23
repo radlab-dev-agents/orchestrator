@@ -55,7 +55,7 @@ from .models import (
 )
 from .realtime import bus
 from .sanitize import clean, clean_text
-from .services import agent_files, run_files, worktrees
+from .services import agent_files, run_files, versions, worktrees
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
 from .services.capabilities import attachment_hints, deliver_attachments
@@ -591,8 +591,15 @@ class Runner:
             turn.started_at = utcnow()
             turn.error = ""
             await s.flush()
-            env_resolution = await resolve_agent_env(s, agent.id)
-            agent_snapshot = _snapshot(agent)
+            # A flow node pinned the agent definition it was queued with; the
+            # turn executes that snapshot, so an edit landing after queueing
+            # cannot leak in. Chat turns (no pin) follow the live agent.
+            execution_agent, pinned_version_id = agent, None
+            if turn.agent_version_id:
+                execution_agent, pinned_version_id = await versions.agent_execution(
+                    s, agent, turn.agent_version_id)
+            env_resolution = await resolve_agent_env(s, execution_agent.id)
+            agent_snapshot = _snapshot(agent) if pinned_version_id is None else _snapshot(execution_agent)
             session_snapshot = _snapshot(session)
             user_prompt = turn.prompt
             seq = turn.seq
