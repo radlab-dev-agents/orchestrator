@@ -255,3 +255,44 @@ def test_rerun_of_an_unknown_node_is_refused(temp_db):
     run_id, _ = asyncio.run(_seed(temp_db, g))
     with pytest.raises(engine_mod.RerunError):
         asyncio.run(engine_mod.apply_rerun(run_id, "nope"))
+
+
+def test_rerun_measures_duration_from_the_rerun(temp_db, monkeypatch):
+    """After a rerun the run's started_at is the rerun moment, not the first
+    launch — otherwise the displayed duration spans the idle gap between the
+    original attempt and the rerun."""
+    from datetime import UTC, datetime, timedelta
+
+    g = graph("plan", "code", edges=[("plan", "code")])
+    launched: list[str] = []
+    monkeypatch.setattr(engine_mod.supervisor, "launch", lambda rid: launched.append(rid))
+
+    async def seed_timed():
+        async with temp_db() as db:
+            flow = Flow(name="f", graph=g)
+            db.add(flow)
+            await db.flush()
+            old_start = datetime.now(UTC) - timedelta(hours=2)
+            run = FlowRun(flow_id=flow.id, status="failed", inputs={}, context={},
+                          started_at=old_start, finished_at=old_start + timedelta(minutes=3))
+            db.add(run)
+            await db.flush()
+            db.add(NodeRun(flow_run_id=run.id, node_key="plan", kind="agent",
+                           status="succeeded"))
+            db.add(NodeRun(flow_run_id=run.id, node_key="code", kind="agent",
+                           status="failed", error="boom"))
+            await db.commit()
+            return run.id, old_start
+
+    run_id, old_start = asyncio.run(seed_timed())
+    before = datetime.now(UTC)
+    asyncio.run(engine_mod.apply_rerun(run_id, "code"))
+
+    async def read():
+        async with temp_db() as db:
+            return await db.get(FlowRun, run_id)
+
+    run = asyncio.run(read())
+    assert run.started_at.replace(tzinfo=UTC) >= before - timedelta(seconds=1)
+    assert run.started_at.replace(tzinfo=UTC) > old_start + timedelta(hours=1)
+    assert run.finished_at is None

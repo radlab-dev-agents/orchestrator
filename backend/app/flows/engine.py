@@ -1313,6 +1313,9 @@ async def apply_rerun(flow_run_id: str, node_key: str,
             flow_run.status = "pending" if limited else "running"
         flow_run.finished_at = None
         flow_run.error = ""
+        # The run's duration is measured from this rerun, not from the first
+        # launch — otherwise it spans the idle gap between the two attempts.
+        flow_run.started_at = utcnow()
         retried = await _get_node_run(s, flow_run_id, node_key) if retry_turn_id else None
         retried_id = retried.id if retried else None
     if retried_id:
