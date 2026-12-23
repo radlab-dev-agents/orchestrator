@@ -227,7 +227,7 @@ function structuredArtifactsHtml(turn) {
 export async function chatView(args, ctx) {
   const sessionId = args[0] || null;
   ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">+ New session</button>`,
-    infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion.`));
+    infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion. <b>Draft flow</b> in the composer makes the agent propose a whole flow from this conversation — for this project or for the global library — which you save from the draft card in the transcript.`));
   ctx.flush(true);
 
   // Two kinds of sessions: plain chats (Sessions) and the ones a flow run
@@ -426,8 +426,71 @@ export async function chatView(args, ctx) {
     attachments: [],   // staged uploads (ingest), sent with the next turn
     uploading: 0,      // files still on their way
     sending: false,
+    draftMode: false,       // "Draft flow" composer toggle (persisted per session)
+    draftScope: null,       // target scope: "project" | "global" (defaulted on load)
+    draftProjectId: null,   // chosen project when scope is "project" (any project)
+    draftCatalog: null,     // {agents, commands, flows} id -> name, for draft cards
+    draftCards: new Map(),  // card uid -> parsed draft JSON
+    savedDrafts: new Map(), // card uid -> created flow id
     queueTimer: null,  // see watchQueue()
   };
+
+  // --- draft-flow mode (composer toggle; persisted per session) -------------
+
+  const draftKey = `orch_flowdraft_${sessionId}`;
+  try {
+    const saved = JSON.parse(localStorage.getItem(draftKey) || 'null');
+    if (saved) { state.draftMode = !!saved.on; state.draftScope = saved.scope || null; state.draftProjectId = saved.projectId || null; }
+  } catch { /* storage unavailable — the toggle simply starts off */ }
+  function persistDraftMode() {
+    try {
+      localStorage.setItem(draftKey,
+        JSON.stringify({ on: state.draftMode, scope: state.draftScope, projectId: state.draftProjectId }));
+    } catch { /* storage unavailable: the toggle lasts for this visit only */ }
+  }
+  function draftHintText() {
+    const counts = state.draftCounts && state.draftCounts[state.draftScope];
+    const label = state.draftScope === 'project'
+      ? ((projects || []).find((p) => p.id === state.draftProjectId)?.name || 'Project')
+      : 'Global';
+    if (counts && !counts.agents && !counts.commands) {
+      return `Draft flow · ${label}: the catalog is empty — add an agent or command there first, or switch scope.`;
+    }
+    return counts
+      ? `Draft flow · ${label}: ${counts.agents} agents, ${counts.commands} commands in the catalog. Describe the goal — the reply becomes a draft card to save.`
+      : 'Draft flow is on: describe the goal — the agent replies with a flow draft to save.';
+  }
+
+  async function loadDraftCatalog(force = false) {
+    const catalogKey = `${state.draftScope || 'global'}:${state.draftProjectId || ''}`;
+    if (!force && state.draftCatalog && state.draftCatalogKey === catalogKey) return;
+    if (state.draftCatalogLoading) return;
+    state.draftCatalogLoading = true;
+    const maps = { agents: {}, commands: {}, flows: {} };
+    const counts = { global: null, project: null };
+    try {
+      const scopes = ['global'];
+      if (state.draftScope === 'project' && state.draftProjectId) scopes.push('project');
+      for (const scope of scopes) {
+        const query = scope === 'project'
+          ? `?scope=project&project_id=${encodeURIComponent(state.draftProjectId)}`
+          : '?scope=global';
+        const cat = await api.get(`/api/flow-draft/catalog${query}`);
+        for (const a of cat.agents || []) maps.agents[a.id] = a.name;
+        for (const c of cat.commands || []) maps.commands[c.id] = c.name;
+        for (const f of cat.flows || []) maps.flows[f.id] = f.name;
+        counts[scope] = { agents: (cat.agents || []).length,
+                          commands: (cat.commands || []).length,
+                          flows: (cat.flows || []).length };
+      }
+      state.draftCatalog = maps;
+      state.draftCatalogKey = catalogKey;
+      state.draftCounts = counts;
+      const hintEl = paneEl.querySelector('#composer-hint');
+      if (hintEl && state.draftMode) hintEl.textContent = draftHintText();
+    } catch { state.draftCatalog = maps; }
+    finally { state.draftCatalogLoading = false; }
+  }
 
   async function load({ keepScroll = false } = {}) {
     const data = await api.get(`/api/sessions/${sessionId}`);
@@ -437,6 +500,18 @@ export async function chatView(args, ctx) {
     state.session = data.session;
     state.agent = data.agent || {};
     state.turns = data.turns || [];
+    // The draft target defaults to the session's own scope (global chat ->
+    // Global library; project chat -> that project); the composer dropdown
+    // can repoint it to any other project.
+    if (!state.draftScope) {
+      state.draftScope = state.session.project_id ? 'project' : 'global';
+    }
+    if (state.draftScope === 'project') {
+      const known = (projects || []).some((p) => p.id === state.draftProjectId);
+      if (!known) state.draftProjectId = state.session.project_id || null;
+      if (!state.draftProjectId) state.draftScope = 'global';
+    }
+    void loadDraftCatalog();   // resolves names on draft cards, if any
     renderPane({ keepScroll });
   }
 
@@ -490,6 +565,13 @@ export async function chatView(args, ctx) {
                 <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
+              <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
+                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)" aria-label="Draft target">
+                <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
+                ${(projects || []).map((p) => `<option value="project:${p.id}" ${state.draftScope === 'project' && state.draftProjectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+              </select>
+              <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
+                title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
               <button class="btn small ghost" id="btn-queue-test">Sample task</button>
               <button class="btn primary small" id="btn-send">Send ↵</button>
             </div>
@@ -612,6 +694,123 @@ export async function chatView(args, ctx) {
     }).join(', ');
   }
 
+  // --- flow drafts in answers ---------------------------------------------
+  // In draft mode the agent ends its reply with a ```flow-draft JSON block.
+  // Parsed drafts render as cards (steps resolved to catalog names) with a
+  // Save button, instead of raw JSON; anything unparsable stays plain text.
+
+  /** The target scope a draft turn was queued with, from its prompt section. */
+  function draftTargetOf(turn) {
+    const match = /<flow-draft target="(project|global)"/.exec((turn && turn.prompt) || '');
+    return match ? match[1] : null;
+  }
+
+  function draftProjectIdOf(turn) {
+    const match = /<flow-draft[^>]*project-id="([^"]+)"/.exec((turn && turn.prompt) || '');
+    return match ? match[1] : null;
+  }
+
+  function draftParse(text, turn) {
+    const drafts = [];
+    const push = (raw) => {
+      try {
+        const draft = JSON.parse(String(raw).trim());
+        if (draft && Array.isArray(draft.nodes) && draft.nodes.length) drafts.push(draft);
+      } catch { /* not a draft — the text renders as before */ }
+    };
+    const inDraftTurn = !!draftTargetOf(turn);
+    for (const match of String(text || '').matchAll(/```([A-Za-z-]*)\s*([\s\S]*?)```/g)) {
+      const tag = (match[1] || '').toLowerCase();
+      // The explicit tag always counts; looser fences only inside a turn that
+      // was queued in draft mode (real agents drift — ```json is common).
+      if (tag === 'flow-draft' || tag === 'flow' || tag === 'draft') push(match[2]);
+      else if (inDraftTurn && (tag === 'json' || tag === '')) push(match[2]);
+    }
+    if (!drafts.length && inDraftTurn) {
+      const body = String(text || '');
+      const start = body.indexOf('{');
+      const end = body.lastIndexOf('}');
+      if (start >= 0 && end > start) push(body.slice(start, end + 1));
+    }
+    return drafts;
+  }
+
+  /** Topological levels of a draft graph: {order: [keys], level: Map, edges}. */
+  function draftLevels(draft) {
+    const keys = (draft.nodes || []).map((n, i) => String(n.key || `step${i + 1}`));
+    const keySet = new Set(keys);
+    const edges = (draft.edges || []).filter((e) => e
+      && keySet.has(String(e.from)) && keySet.has(String(e.to)));
+    const level = new Map(keys.map((k) => [k, 0]));
+    for (let pass = 0; pass < keys.length; pass++) {
+      let changed = false;
+      for (const e of edges) {
+        const want = level.get(String(e.from)) + 1;
+        if (want > level.get(String(e.to))) { level.set(String(e.to), want); changed = true; }
+      }
+      if (!changed) break;
+    }
+    const order = [...keys].sort((a, b) => level.get(a) - level.get(b));
+    return { order, level, edges };
+  }
+
+  function draftRefName(node) {
+    const cat = state.draftCatalog || { agents: {}, commands: {}, flows: {} };
+    if (node.kind === 'agent') return cat.agents[node.agent_id] || node.agent_id || 'no agent';
+    if (node.kind === 'script') {
+      return node.command_id ? (cat.commands[node.command_id] || node.command_id) : 'inline command';
+    }
+    if (node.kind === 'subflow') return cat.flows[node.flow_id] || node.flow_id || 'sub-flow';
+    return '';
+  }
+
+  function draftCardHtml(turn, draft, index) {
+    const uid = `${turn.id}:${index}`;
+    // The card's scope: the draft's own field, else the scope the turn was
+    // queued with (agents forget the field; the prompt section knows).
+    const scope = (draft.scope === 'project' || draft.scope === 'global')
+      ? draft.scope : (draftTargetOf(turn) || 'global');
+    state.draftCards.set(uid, { ...draft, scope, project_id: draftProjectIdOf(turn) });
+    const { order, edges } = draftLevels(draft);
+    const byKey = {};
+    (draft.nodes || []).forEach((n, i) => { byKey[String(n.key || `step${i + 1}`)] = n; });
+    const inputs = [...new Set((draft.nodes || [])
+      .flatMap((n) => [...String(n.prompt || '').matchAll(/\{\{\s*inputs\.([\w]+)/g),
+                       ...String(n.command || '').matchAll(/\{\{\s*inputs\.([\w]+)/g)])
+      .map((m) => m[1]))];
+    const savedId = state.savedDrafts.get(uid);
+    const targetProject = (projects || []).find((p) => p.id === draftProjectIdOf(turn));
+    const scopeChip = scope === 'project'
+      ? `Project: ${esc(targetProject?.name || state.session?.project_name || 'this project')}`
+      : 'Global library';
+    const steps = order.map((keyName) => {
+      const node = byKey[keyName];
+      const outs = edges.filter((e) => String(e.from) === keyName)
+        .map((e) => `→ ${esc(byKey[String(e.to)]?.label || e.to)}${e.condition ? ` (${esc(e.condition)})` : ''}`)
+        .join(' ');
+      const detail = node.prompt || node.command || node.message || '';
+      const ref = draftRefName(node);
+      return `<li><b>${esc(node.label || keyName)}</b>`
+        + `<span class="faint"> · ${esc(node.kind || 'agent')}${ref ? ` · ${esc(ref)}` : ''}</span>`
+        + `${outs ? `<span class="faint"> ${outs}</span>` : ''}`
+        + `${detail ? `<details><summary class="faint">prompt</summary><pre class="draft-prompt">${esc(detail)}</pre></details>` : ''}</li>`;
+    }).join('');
+    return `<div class="draft-card" data-draft-card="${esc(uid)}">
+      <div class="row draft-head">
+        <b>${esc(draft.name || 'Untitled flow')}</b>
+        <span class="chip on">${scopeChip}</span>
+        <span class="right">${savedId
+          ? `<a class="btn small ghost" href="#/flows/${esc(savedId)}">Open in editor</a>`
+          : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}">Save as flow</button>`}</span>
+      </div>
+      ${draft.description ? `<div class="tiny faint">${esc(draft.description)}</div>` : ''}
+      <ol class="draft-steps">${steps}</ol>
+      ${inputs.length ? `<div class="tiny faint">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : ''}
+      ${savedId ? '' : '<div class="tiny faint">Not saved yet — Save as flow adds it to the Flows list.</div>'}
+      <div class="draft-err tiny"></div>
+    </div>`;
+  }
+
   function turnHtml(turn, events) {
     // The transcript is ONE chronological timeline: every reasoning block, text
     // segment and tool card is rendered exactly where the agent produced it —
@@ -663,6 +862,11 @@ export async function chatView(args, ctx) {
     }
 
     const isActive = ACTIVE.includes(turn.status);
+    const isDraftTurn = !!draftTargetOf(turn);
+    const hasDraft = !isActive && flow.some((item) => item.kind === 'text'
+      && draftParse(item.text, turn).length);
+    const shownPrompt = md((turn.prompt || '')
+      .replace(/<flow-draft[\s\S]*?<\/flow-draft>/g, '').trim());
     const lastEvent = events[events.length - 1];
     const thinkingNow = isActive && !!lastEvent && lastEvent.type === 'reasoning';
     const lastIdx = flow.length - 1;
@@ -671,6 +875,13 @@ export async function chatView(args, ctx) {
       if (item.kind === 'text') {
         // Only the segment that is still receiving deltas gets the blinking cursor.
         if (isActive) return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`;
+        const drafts = draftParse(item.text, turn);
+        if (drafts.length) {
+          const prose = item.text
+            .replace(/```(flow-draft|flow|draft|json)?\s*[\s\S]*?```/g, '').trim();
+          return `${prose ? `<div class="body-text">${md(prose)}</div>` : ''}`
+            + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('');
+        }
         return `<div class="body-text">${md(item.text)}</div>`;
       }
       if (item.kind === 'think') {
@@ -704,7 +915,8 @@ export async function chatView(args, ctx) {
     return `
       <div class="msg user">
         <div class="who">${icon('user', 14)}</div>
-        <div class="bubble"><div class="body-text">${md(turn.prompt)}</div>
+        <div class="bubble"><div class="body-text">${shownPrompt}</div>
+          ${isDraftTurn ? `<span class="chip on">draft flow · ${draftTargetOf(turn)}</span>` : ''}
           ${attachChipsForTurn(turn)}
           ${turn.status === 'queued' ? `<div class="msg-foot row">
             <span class="tiny faint">waiting in the queue${turn.waiting_for ? ` — ${esc(turn.waiting_for)}` : ''}</span>
@@ -720,6 +932,7 @@ export async function chatView(args, ctx) {
           ${structuredArtifactsHtml(turn)}
           <div class="turn-flow">
             ${flowHtml}
+            ${isDraftTurn && !isActive && !hasDraft ? `<div class="notice warn" style="margin-top:8px">No flow draft in this reply — the agent did not print a draft block. Ask it to print the full draft now (and check the target catalog has usable agents/commands).</div>` : ''}
             ${isActive && !anyText ? (waitingHtml || `<div class="thinking">${
               turn.status === 'queued' ? 'waiting to start…' : 'agent is working…'}</div>`) : ''}
           </div>
@@ -862,6 +1075,10 @@ export async function chatView(args, ctx) {
     const input = paneEl.querySelector('#prompt');
     const send = paneEl.querySelector('#btn-send');
     const hint = paneEl.querySelector('#composer-hint');
+    if (state.draftMode && hint) hint.textContent = draftHintText();
+    if (state.draftMode && input) {
+      input.placeholder = 'Describe the flow you want… (the agent drafts it from your catalog)';
+    }
     const busy = state.turns.some((t) => ACTIVE.includes(t.status));
     if (busy) {
       // Sending is never blocked: while a turn runs, the next message is
@@ -876,6 +1093,31 @@ export async function chatView(args, ctx) {
     if (input) input.oninput = () => syncVarsButton(paneEl, state);
     const varsBtn = paneEl.querySelector('#btn-vars');
     if (varsBtn) varsBtn.onclick = () => openVarsModal(state, () => syncVarsButton(paneEl, state));
+    const draftBtn = paneEl.querySelector('#btn-draft');
+    if (draftBtn) draftBtn.onclick = async () => {
+      state.draftMode = !state.draftMode;
+      if (!state.draftScope) {
+        state.draftScope = state.session.project_id ? 'project' : 'global';
+      }
+      persistDraftMode();
+      if (state.draftMode) await loadDraftCatalog();
+      renderPane({ keepScroll: true });
+    };
+    const scopeSel = paneEl.querySelector('#draft-scope');
+    if (scopeSel) scopeSel.onchange = async () => {
+      const value = scopeSel.value;
+      if (value === 'global') {
+        state.draftScope = 'global';
+        state.draftProjectId = null;
+      } else {
+        state.draftScope = 'project';
+        state.draftProjectId = value.slice('project:'.length);
+      }
+      persistDraftMode();
+      await loadDraftCatalog(true);
+      const hintEl = paneEl.querySelector('#composer-hint');
+      if (hintEl) hintEl.textContent = draftHintText();
+    };
     for (const [button, picker] of [['#btn-attach', '#attach-input'], ['#btn-attach-dir', '#attach-dir']]) {
       const opener = paneEl.querySelector(button);
       if (!opener) continue;
@@ -1036,6 +1278,49 @@ export async function chatView(args, ctx) {
               } },
             ],
           });
+        } else if (btn.dataset.act === 'draft-save') {
+          const draft = state.draftCards.get(btn.dataset.draft);
+          if (!draft) return;
+          btn.disabled = true;
+          try {
+            // Positions: keep the agent's when usable, else lay out by
+            // topological level so the canvas opens readable.
+            const scope = draft.scope === 'project' ? 'project' : 'global';
+            const { level } = draftLevels(draft);
+            const perLevel = {};
+            const nodes = (draft.nodes || []).map((node, i) => {
+              const keyName = String(node.key || `step${i + 1}`);
+              const lv = level.get(keyName) || 0;
+              perLevel[lv] = (perLevel[lv] || 0) + 1;
+              const pos = node.position && Number.isFinite(node.position.x)
+                && Number.isFinite(node.position.y)
+                ? node.position : { x: 60 + lv * 300, y: 40 + (perLevel[lv] - 1) * 160 };
+              return { ...node, key: keyName, position: pos };
+            });
+            const keySet = new Set(nodes.map((n) => n.key));
+            const edges = (draft.edges || [])
+              .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
+              .map((e) => ({ from: String(e.from), to: String(e.to),
+                             ...(e.condition ? { condition: e.condition } : {}) }));
+            const flow = await api.post('/api/flows', {
+              name: draft.name || 'Untitled flow',
+              description: draft.description || '',
+              project_id: scope === 'project' ? (draft.project_id || state.session.project_id || null) : null,
+              nodes, edges,
+            });
+            state.savedDrafts.set(btn.dataset.draft, flow.id);
+            toast('Flow saved', 'ok');
+            renderTurnBody(paneEl.querySelector(`[data-turn="${btn.dataset.turn}"]`),
+              state.turns.find((t) => t.id === btn.dataset.turn));
+          } catch (err) {
+            toast(err.message || 'Could not save the flow', 'err');
+            const errBox = btn.closest('.draft-card')?.querySelector('.draft-err');
+            if (errBox) {
+              errBox.textContent = err.message
+                || 'Could not save the flow — fix the draft in the next turn.';
+            }
+            btn.disabled = false;
+          }
         } else if (btn.dataset.act === 'merge') {
           if (!await confirmAction('Merge the branch of this worktree into the project repository?',
                                    'Merge')) return;
@@ -1094,7 +1379,16 @@ export async function chatView(args, ctx) {
       }
       const attachmentIds = state.attachments.map((item) => item.id);
       const turn = await api.post(`/api/sessions/${sessionId}/turns`,
-        { prompt: text, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}) });
+        { prompt: text,
+          ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
+          ...(state.draftMode
+            ? { flow_builder: true,
+                draft_scope: state.draftScope
+                  || (state.session.project_id ? 'project' : 'global'),
+                ...(state.draftScope === 'project'
+                  ? { draft_project_id: state.draftProjectId || state.session.project_id }
+                  : {}) }
+            : {}) });
       // the pane may have been redrawn while the request was on its way
       paneEl.querySelector('#prompt').value = '';
       state.attachments = [];

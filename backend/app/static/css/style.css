@@ -637,6 +637,26 @@ details.tool .tools-body {
 @keyframes blink { 50% { opacity: 0; } }
 
 /* quiet editorial notices */
+select.draft-scope-select {
+  height: 26px; max-width: 190px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--bg-card); color: var(--text);
+  font-size: 12px; padding: 0 6px;
+}
+select.draft-scope-select:disabled { opacity: .45; }
+.draft-card {
+  margin: 8px 0; padding: 10px 12px; border-radius: var(--radius);
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+}
+.draft-card .draft-head { align-items: center; gap: 8px; }
+.draft-steps { margin: 8px 0 4px 20px; font-size: 12.5px; }
+.draft-steps li { margin: 3px 0; }
+.draft-prompt {
+  white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px;
+  background: var(--pre-bg); border-radius: 6px; padding: 6px 8px; margin: 4px 0;
+}
+.draft-err { color: var(--notice-err-fg); margin-top: 6px; }
+.draft-err:empty { display: none; }
 .notice {
   padding: 9px 12px; border-radius: var(--radius); font-size: 12.5px;
   background: var(--bg-card); border: 1px solid var(--border);
