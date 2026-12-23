@@ -56,7 +56,6 @@ async def _list(db, entity_type: str, entity_id: str) -> dict:
     counts = await versions.referenced_counts(db, entity_type, {row.id for row in rows})
     return {
         "entity_type": entity_type, "entity_id": entity_id,
-        "keep": versions.KEEP_VERSIONS,
         "current_version_no": current.version_no,
         "versions": [versions.version_out(row, current_no=current.version_no,
                                           runs=counts.get(row.id, 0))

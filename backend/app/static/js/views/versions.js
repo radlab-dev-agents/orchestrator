@@ -133,9 +133,9 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
     title: `Versions · ${name || (kind === 'agent' ? 'agent' : 'flow')}`,
     wide: true,
     body: `
-      <p class="hint" style="margin:0 0 12px">The last <b>${listing.keep || 10}</b> changes are kept,
-        plus any version a run launched with. Rolling back applies the old definition as a new
-        version — history is never rewritten.</p>
+      <p class="hint" style="margin:0 0 12px">History keeps the current definition and every version
+        a run launched with — intermediate edits that never ran are not stored. Rolling back applies
+        an old version as a new one; history is never rewritten.</p>
       <div class="ver-layout">
         <div class="ver-list" id="ver-list">${versions.map(itemHtml).join('')}</div>
         <div class="ver-detail" id="ver-detail"><p class="hint">Loading…</p></div>

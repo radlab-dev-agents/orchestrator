@@ -301,8 +301,9 @@ class DefinitionVersion(Base, TimestampMixin):
     be viewed, diffed and rolled back without the live row. `entity_id` is a
     plain pointer, not a foreign key: versions are the history of a definition
     that may later be deleted — and a version a run points at is exactly the one
-    that must outlive edits. Only the newest KEEP_VERSIONS unreferenced versions
-    are kept per entity; ones a run launched with are pinned (see versions.prune).
+    that must outlive edits. History keeps only the newest version and the ones
+    a run launched with (see versions.prune) — intermediate saves that never ran
+    are pruned, so rollback always lands on a state that actually executed.
     """
     __tablename__ = "definition_versions"
     __table_args__ = (

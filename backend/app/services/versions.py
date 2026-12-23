@@ -3,9 +3,11 @@
 Every save of an agent or a flow definition that actually *changes* it (see
 `semantic_payload` — a dragged node is geometry, not a definition) appends a
 row here: the whole definition as the API stores it, numbered per entity.
-Only the newest `KEEP_VERSIONS` are kept — except versions a run was launched
-with: those are pinned while the run exists, because "what exactly ran then?"
-is the question they exist to answer.
+History keeps only what is worth rolling back to: the newest version (the
+current definition) and every version a run was launched with. Those are
+pinned while the run exists, because "what exactly ran then?" is the question
+they exist to answer — an intermediate save that never ran is building
+scaffolding, not history, and is pruned when the next version lands.
 
 A flow run is stamped at creation (`stamp_run`): the flow version and the
 version of every agent its nodes use. The engine then executes the *snapshot*
@@ -23,8 +25,6 @@ import json
 import sqlalchemy as sa
 
 from ..models import Agent, AgentEnvSet, DefinitionVersion, Flow, FlowRun, Turn
-
-KEEP_VERSIONS = 10
 
 # Agent columns that are identity/lifecycle, not definition: a rollback must
 # not rename the slug another agent may have taken since, nor unarchive.
@@ -157,16 +157,18 @@ async def referenced_counts(db, entity_type: str, version_ids: set[str]) -> dict
 
 
 async def prune(db, entity_type: str, entity_id: str) -> None:
-    """Keep the newest KEEP_VERSIONS versions, plus every one a run launched with."""
+    """Keep the newest version (the current definition) and every version a
+    run launched with; prune intermediate saves that never ran — they are
+    scaffolding from editing, not states worth rolling back to."""
     rows = (await db.execute(
         sa.select(DefinitionVersion)
         .where(DefinitionVersion.entity_type == entity_type,
                DefinitionVersion.entity_id == entity_id)
         .order_by(DefinitionVersion.version_no.desc()))).scalars().all()
-    if len(rows) <= KEEP_VERSIONS:
+    if len(rows) <= 1:
         return
     referenced = await referenced_version_ids(db, entity_type, entity_id)
-    for row in rows[KEEP_VERSIONS:]:
+    for row in rows[1:]:
         if row.id not in referenced:
             await db.delete(row)
 
