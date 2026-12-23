@@ -640,16 +640,22 @@ async function editor(flowId, ctx) {
     // must not offer the flow itself (validation refuses that too).
     flows: (allFlows || []).filter((f) => f.id !== flowId),
     // The group library: saving a selection, and keeping the palette in sync with it.
-    // A group saved from this editor joins the flow's project (or the global
-    // library when the flow somehow has none).
-    onSaveGroup: async ({ name, nodes, edges }) => {
+    // A plain save joins the flow's project (the global library when the flow
+    // has none); a global share (global: true) goes to the shared library and
+    // promotes project-local members — make_global carries the user's yes to
+    // the warning the canvas shows first.
+    onSaveGroup: async ({ name, nodes, edges, global: shareGlobally = false,
+                          make_global = false }) => {
       const created = await api.post('/api/node-groups', {
         name, description: '', nodes, edges,
-        project_id: flow.project_id || null,
+        project_id: shareGlobally ? null : (flow.project_id || null),
+        make_global: shareGlobally ? make_global : false,
       });
       groupTemplates = [...groupTemplates, created];
       canvas.setTemplates(groupTemplates);
-      toast(`Group “${created.name}” saved to the library`, 'ok');
+      toast(shareGlobally
+        ? `Group “${created.name}” shared globally`
+        : `Group “${created.name}” saved to the library`, 'ok');
       return created;
     },
     onRenameGroup: async (template, name) => {
