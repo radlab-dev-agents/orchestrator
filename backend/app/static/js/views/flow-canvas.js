@@ -28,6 +28,7 @@ const KINDS = {
   // D3: another flow as one node, and a list fanned out into one run per item.
   subflow: { icon: icon('subflow', 14), label: 'Sub-flow', color: 'var(--kind-subflow)' },
   foreach: { icon: icon('repeat', 14), label: 'Fan-out', color: 'var(--kind-foreach)' },
+  decision: { icon: icon('decision', 14), label: 'Decision', color: 'var(--kind-decision)' },
   note: { icon: icon('note', 14), label: 'Note', color: 'var(--kind-note)' },
 };
 
@@ -568,7 +569,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                 ? `${node.items || 'list'} → ${flowsById[node.flow_id]?.name || '⚠ missing flow'}`
                 : (node.items || 'pick a flow + items'))
               : node.kind === 'approval' ? (node.message || 'a human approves')
-                : (node.note || 'note');
+                : node.kind === 'decision'
+                  ? (node.cases || []).map((c) => c.label).filter(Boolean).join(' · ') || 'decision'
+                  : (node.note || 'note');
     // A sub-flow / fan-out pointing at a flow that no longer exists.
     const missingTarget = (node.kind === 'subflow' || node.kind === 'foreach')
       && node.flow_id && !flowsById[node.flow_id];
@@ -589,7 +592,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                 : isFlowNode ? (flow ? flow.name : 'A flow — pick one in the inspector')
                   : node.kind === 'subflow' ? 'Runs another flow as this node and waits for it'
                     : node.kind === 'foreach' ? 'Runs the flow once per item of a list'
-                      : ''}"
+                      : node.kind === 'decision' ? 'Picks the first matching case and routes the flow by its label'
+                        : ''}"
               style="left:${p.x}px;top:${p.y}px;--c:${isFlowNode ? 'var(--kind-flow)' : meta.color}">
       <div class="fc-node-head">
         <span class="fc-node-icon">${isFlowNode ? icon('flow', 14) : meta.icon}</span>
@@ -2613,7 +2617,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return;
     }
     const condition = edge.condition || 'always';
-    const custom = !['always', 'on_success', 'on_failure'].includes(condition);
+    const srcNode = graph.nodes.find((n) => n.key === edge.from);
+    const decLabels = srcNode?.kind === 'decision'
+      ? [...new Set([...(srcNode.cases || []).map((c) => c.label).filter(Boolean), 'default'])]
+      : null;
+    const custom = !decLabels && !['always', 'on_success', 'on_failure'].includes(condition);
     const setCondition = (value) => {
       edge.condition = value;
       chainChange?.();
@@ -2621,13 +2629,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       renderInspector();
     };
     const mark = (value) => (condition === value ? icon('check', 12) : '');
-    openMenu(event.clientX, event.clientY, [
-      { header: `${edge.from} → ${edge.to}` },
+    const condItems = decLabels ? decLabels.map((l) => ({
+      label: l === 'default' ? 'default — when no case matches' : `case “${l}”`,
+      icon: mark(l), onClick: () => setCondition(l),
+    })) : [
       { label: 'always', icon: mark('always'), onClick: () => setCondition('always') },
       { label: 'when the previous one succeeded', icon: mark('on_success'),
         onClick: () => setCondition('on_success') },
       { label: 'when the previous one failed', icon: mark('on_failure'),
         onClick: () => setCondition('on_failure') },
+    ];
+    openMenu(event.clientX, event.clientY, [
+      { header: `${edge.from} → ${edge.to}` },
+      ...condItems,
       { label: 'expression…', icon: custom ? icon('check', 12) : '',
         onClick: async () => {
           const expression = await promptText({
@@ -3511,6 +3525,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       // and machine live there); `command` is only the display snapshot.
       node.command = commandDef ? commandDef.command : 'git status --short';
       if (commandDef) node.command_id = commandDef.id;
+    }
+    if (kind === 'decision') {
+      // Routes by output: the first matching case wins; outgoing edges carry
+      // the case label (or "default" when nothing matches).
+      node.cases = [{ label: 'matches', when: 'true' }];
     }
     if (kind === 'note') {
       node.note = 'A sticky note for humans — it is never executed and the flow does not pass through it.';
@@ -4600,20 +4619,27 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         inspector.querySelector('#fc-del-link').onclick = deleteSelected;
         return;
       }
-      const custom = !['always', 'on_success', 'on_failure'].includes(edge.condition || 'always');
+      const decisionLabels = from?.kind === 'decision'
+        ? [...new Set([...(from.cases || []).map((c) => c.label).filter(Boolean), 'default'])]
+        : null;
+      const custom = !decisionLabels
+        && !['always', 'on_success', 'on_failure'].includes(edge.condition || 'always');
+      const unknownLabel = Boolean(decisionLabels) && !decisionLabels.includes(edge.condition);
       inspector.innerHTML = `<h4>Transition</h4>
         <p class="fc-edge-desc"><b>${esc(from?.label || edge.from)}</b>
           <span class="faint">→</span> <b>${esc(to?.label || edge.to)}</b></p>
         ${field('Condition', `
           <select id="fc-cond">
+            ${decisionLabels ? decisionLabels.map((l) => `
+            <option value="${esc(l)}" ${edge.condition === l ? 'selected' : ''}>${l === 'default' ? 'default — when no case matches' : `case “${esc(l)}”`}</option>`).join('') : `
             <option value="always" ${!custom && edge.condition !== 'on_success' && edge.condition !== 'on_failure' ? 'selected' : ''}>always</option>
             <option value="on_success" ${edge.condition === 'on_success' ? 'selected' : ''}>when the previous one succeeded</option>
-            <option value="on_failure" ${edge.condition === 'on_failure' ? 'selected' : ''}>when the previous one failed</option>
-            <option value="custom" ${custom ? 'selected' : ''}>expression…</option>
+            <option value="on_failure" ${edge.condition === 'on_failure' ? 'selected' : ''}>when the previous one failed</option>`}
+            <option value="custom" ${custom || unknownLabel ? 'selected' : ''}>expression…</option>
           </select>`)}
-        <div id="fc-cond-custom" style="${custom ? '' : 'display:none'}">
+        <div id="fc-cond-custom" style="${custom || unknownLabel ? '' : 'display:none'}">
           ${field('Expression', `<input type="text" id="fc-cond-expr" class="mono"
-              value="${esc(custom ? edge.condition : '')}"
+              value="${esc(custom || unknownLabel ? edge.condition : '')}"
               placeholder="nodes.review.output.verdict == 'changes'">`,
             'Available: <span class="mono">nodes.&lt;key&gt;.output</span>, <span class="mono">inputs.…</span>')}
         </div>
@@ -4914,7 +4940,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             value="${esc(String(node.max_parallel || 1))}">`,
           'How many child runs may be in flight at once (1–10).')}
       `;
-    })() : `
+    })() : node.kind === 'decision' ? `
+        ${field('Cases', `<div class="fc-cases">${(node.cases || []).map((c, i) => `
+          <div class="fc-case">
+            <input type="text" class="mono fc-case-label" data-case-label="${i}"
+              value="${esc(c.label || '')}" placeholder="label">
+            <input type="text" class="mono fc-case-when" data-case-when="${i}"
+              value="${esc(c.when || '')}" placeholder="nodes.&lt;key&gt;.output.… == …">
+            <button type="button" class="btn small ghost" data-case-del="${i}" title="Remove this case">✕</button>
+          </div>`).join('')}</div>
+          <button type="button" class="btn small ghost" id="fc-case-add">+ Add case</button>`,
+          'The first case whose expression is true wins; outgoing edges carry its '
+          + '<span class="mono">label</span> as their condition (or <span class="mono">default</span> '
+          + 'when nothing matches). No agent runs — this is pure routing.')}
+    ` : `
         ${field('Note text', `<textarea id="fc-note" style="min-height:80px">${esc(node.note || '')}</textarea>`,
           'The node is skipped during execution — it only documents the graph.')}
     `;
@@ -4924,6 +4963,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       ${field('Key (used in templates)', `<input type="text" id="fc-key" class="mono" value="${esc(node.key)}">`,
         'Renaming the key rewires the references in the edges.')}
       ${kindFields}
+      ${node.kind !== 'note' ? field('Max iterations (loops)', `
+        <input type="number" id="fc-max-iter" min="1" max="100"
+          value="${esc(node.max_iterations != null ? String(node.max_iterations) : '')}"
+          placeholder="10">`,
+        'How often this node may run again inside a conditional loop before the run '
+        + 'fails. Only matters when the node sits on a cycle.') : ''}
       ${incoming.length > 1 ? field('Behaviour with multiple inputs', `
         <select id="fc-join">
           <option value="all" ${node.join !== 'any' ? 'selected' : ''}>wait for every branch</option>
@@ -4951,6 +4996,39 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bind('#fc-foreach-items', 'items');
     bind('#fc-foreach-parallel', 'max_parallel',
       (v) => Math.max(1, Math.min(10, Number(v) || 1)));
+    bind('#fc-max-iter', 'max_iterations',
+      (v) => (v === '' ? undefined : Math.max(1, Math.min(100, Number(v) || 10))));
+
+    if (node.kind === 'decision') {
+      if (!Array.isArray(node.cases)) node.cases = [];
+      inspector.querySelectorAll('[data-case-label]').forEach((el) => {
+        el.onchange = () => {
+          node.cases[Number(el.dataset.caseLabel)].label = el.value.trim();
+          chainChange?.();
+          renderInspector();
+        };
+      });
+      inspector.querySelectorAll('[data-case-when]').forEach((el) => {
+        el.onchange = () => {
+          node.cases[Number(el.dataset.caseWhen)].when = el.value.trim();
+          chainChange?.();
+          drawEdges();
+        };
+      });
+      inspector.querySelectorAll('[data-case-del]').forEach((btn) => {
+        btn.onclick = () => {
+          node.cases.splice(Number(btn.dataset.caseDel), 1);
+          chainChange?.();
+          renderInspector();
+        };
+      });
+      const addBtn = inspector.querySelector('#fc-case-add');
+      if (addBtn) addBtn.onclick = () => {
+        node.cases.push({ label: `case${node.cases.length + 1}`, when: 'true' });
+        chainChange?.();
+        renderInspector();
+      };
+    }
 
     // Sub-flow / fan-out: picking the target flow (and renaming an untouched
     // label to the flow's name, the way a Planned block does).

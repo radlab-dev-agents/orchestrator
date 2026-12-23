@@ -36,12 +36,18 @@ from ..services import run_check, run_files, versions, worktrees
 from ..services.capabilities import CapabilityError, prepare_prompt
 from ..services.limits import get_limits
 from ..services.notifications import notify
-from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable
+from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable, sccs
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
 log = logging.getLogger("orchestrator.flows")
 
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
+# Conditional cycles: a node may run again when a predecessor produced a newer
+# execution (see _apply_loop_demands). Per-node executions are capped so a loop
+# whose exit condition never turns true stops instead of spinning forever; the
+# run-wide cap bounds the total work of a pathological graph.
+DEFAULT_MAX_ITERATIONS = 10
+MAX_TOTAL_EXECUTIONS = 500
 # Kinds that get no node run at all — a note is only drawn (same set as order.py).
 WILDCARD_KINDS = NOT_RUNNABLE
 # How deep sub-flow calls may nest (a sub-flow inside a sub-flow …). The cap is
@@ -192,7 +198,11 @@ class FlowSupervisor:
                 started_any = await self._start_ready(flow_run_id, nodes, edges, states)
 
                 if not busy and not started_any:
-                    # 2) close the run
+                    # 2) conditional cycles may demand another round of a settled node
+                    if await self._apply_loop_demands(flow_run_id, nodes, edges, states):
+                        await asyncio.sleep(0.6)
+                        continue
+                    # 3) close the run
                     await self._finish(flow_run_id, states)
                     return
                 await asyncio.sleep(0.6)
@@ -293,6 +303,7 @@ class FlowSupervisor:
     async def _start_ready(self, flow_run_id: str, nodes: dict[str, dict],
                            edges: list[dict], states: dict[str, dict]) -> bool:
         started = False
+        groups = _cycle_groups(nodes, edges)
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
             if flow_run is None:
@@ -324,8 +335,9 @@ class FlowSupervisor:
                 if state["status"] != "pending":
                     continue
                 incoming = incoming_edges(nodes, edges, key)
+                ignore = _cycle_ignore(key, incoming, states, groups, list(nodes))
                 ready, skip, error = _readiness(incoming, states, context,
-                                                str(node.get("join") or "all"))
+                                                str(node.get("join") or "all"), ignore)
                 if error:
                     node_run = await _get_node_run(s, flow_run_id, key)
                     if node_run:
@@ -383,6 +395,8 @@ class FlowSupervisor:
                 await self._run_subflow_node(node)
             elif kind == "foreach":
                 await self._run_foreach_node(node)
+            elif kind == "decision":
+                await self._run_decision_node(node)
             else:
                 await self._set_node(node_run_id, flow_run_id, "succeeded",
                                      outputs={"text": f"skipped unknown node kind: {kind}"})
@@ -392,6 +406,32 @@ class FlowSupervisor:
                                  error=f"{type(exc).__name__}: {exc}")
 
     # ------------------------------------------------------------------ nodes
+    async def _run_decision_node(self, node: dict) -> None:
+        """Pick the first matching case (in order) — the verdict routes the edges.
+
+        No agent, no turn: the cases are condition expressions over the same
+        context the edges see. No match -> verdict None; a "default" edge (if
+        one exists) is the one taken then (see _readiness).
+        """
+        flow_run_id = node["_flow_run_id"]
+        node_run_id = node["_node_run_id"]
+        context = node.get("_context") or {}
+        verdict = None
+        for index, case in enumerate(node.get("cases") or []):
+            if not isinstance(case, dict):
+                continue
+            try:
+                matched = evaluate_condition(str(case.get("when") or "false"), context)
+            except ValueError as exc:
+                await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
+                return
+            if matched:
+                verdict = str(case.get("label") or f"case{index + 1}")
+                break
+        await self._set_node(node_run_id, flow_run_id, "succeeded", outputs={
+            "verdict": verdict, "structured": {"verdict": verdict},
+            "text": verdict or ""})
+
     async def _run_agent_node(self, node: dict) -> None:
         from ..runner import runner  # local import: avoids a cycle
 
@@ -916,6 +956,99 @@ class FlowSupervisor:
             if timeout and waited > timeout:
                 return "timeout"
 
+    async def _apply_loop_demands(self, flow_run_id: str, nodes: dict[str, dict],
+                                   edges: list[dict], states: dict[str, dict]) -> bool:
+        """Conditional cycles: reset settled nodes whose inputs changed.
+
+        A node that already ran (or was skipped) goes around again when a
+        predecessor produced a NEWER execution after this node started, and
+        its incoming edges are taken again on the newest outputs. The same
+        NodeRun row is reused (attempt counts the executions; outputs are
+        cleared so nothing stale leaks into the next round). Bounded by the
+        node's max_iterations and a run-wide execution cap. Returns True when
+        anything changed — the run is not finished.
+        """
+        total = sum(int(st.get("attempt") or 0) for st in states.values())
+        if total > MAX_TOTAL_EXECUTIONS:
+            await self._fail(
+                flow_run_id,
+                f"execution limit ({MAX_TOTAL_EXECUTIONS} node executions) exceeded — "
+                "a conditional loop did not converge")
+            return True
+        changed = False
+        async with session_scope() as s:
+            flow_run = await s.get(FlowRun, flow_run_id)
+            if flow_run is None:
+                return False
+            context = build_context(flow_run.inputs or {}, states,
+                                    {"id": flow_run.id, "status": flow_run.status})
+            groups = _cycle_groups(nodes, edges)
+            for key, state in states.items():
+                if state["status"] not in TERMINAL or state["status"] == "cancelled":
+                    continue
+                node = nodes.get(key)
+                if node is None:
+                    continue
+                if (state.get("outputs") or {}).get("loop_exhausted"):
+                    continue
+                incoming = incoming_edges(nodes, edges, key)
+                if not incoming:
+                    continue
+                marker = state.get("started_at") or state.get("finished_at")
+                # A new round is demanded only by a NEWER predecessor whose edge
+                # is actually taken now — an older taken edge (the cycle entry)
+                # must not re-trigger the node once the loop has exited.
+                newer_taken = False
+                for edge in incoming:
+                    src = states.get(edge.get("from"))
+                    if src is None or src.get("finished_at") is None:
+                        continue
+                    if (src.get("outputs") or {}).get("loop_exhausted"):
+                        continue
+                    if marker is not None and src["finished_at"] <= marker:
+                        continue
+                    try:
+                        if _edge_taken(edge, src, context):
+                            newer_taken = True
+                            break
+                    except ValueError:
+                        continue
+                if not newer_taken:
+                    continue
+                ignore = _cycle_ignore(key, incoming, states, groups, list(nodes))
+                ready, skip, _error = _readiness(
+                    incoming, states, context, str(node.get("join") or "all"), ignore)
+                if not ready or skip:
+                    continue
+                row = await s.get(NodeRun, state["node_run_id"])
+                if row is None:
+                    continue
+                cap = node.get("max_iterations")
+                cap = cap if isinstance(cap, int) and not isinstance(cap, bool) \
+                    else DEFAULT_MAX_ITERATIONS
+                if int(state.get("attempt") or 0) >= cap:
+                    row.status = "failed"
+                    row.outputs = {"loop_exhausted": True,
+                                   "structured": {"loop_exhausted": True}, "text": ""}
+                    row.error = (f"max_iterations ({cap}) exceeded — the conditional "
+                                 "loop did not converge")
+                    row.finished_at = utcnow()
+                    await s.flush()
+                    await bus.publish(f"flow:{flow_run_id}", {
+                        "kind": "node.finished", "node_run_id": row.id, "status": "failed"})
+                    changed = True
+                    continue
+                row.status = "pending"
+                row.started_at = None
+                row.finished_at = None
+                row.error = ""
+                row.outputs = {}
+                row.session_id = None
+                row.turn_id = None
+                changed = True
+            await s.flush()
+        return changed
+
     async def _set_node(self, node_run_id: str, flow_run_id: str, status: str,
                         outputs: dict | None = None, error: str = "") -> None:
         async with session_scope() as s:
@@ -1165,11 +1298,57 @@ async def _drop_waiting_scripts(db, flow_run_id: str) -> None:
 def _state(node_run: NodeRun) -> dict[str, Any]:
     return {"status": node_run.status, "outputs": node_run.outputs or {},
             "error": node_run.error, "node_run_id": node_run.id,
-            "attempt": node_run.attempt, "kind": node_run.kind}
+            "attempt": node_run.attempt, "kind": node_run.kind,
+            "started_at": node_run.started_at, "finished_at": node_run.finished_at}
+
+
+def _cycle_groups(nodes: dict[str, dict], edges: list[dict]) -> dict[str, set[str]]:
+    graph = {"nodes": list(nodes.values()), "edges": edges}
+    return {key: comp for comp in sccs(graph) if len(comp) > 1 for key in comp}
+
+
+def _cycle_ignore(key: str, incoming: list[dict], states: dict[str, dict],
+                  groups: dict[str, set[str]], order: list[str]) -> frozenset[str]:
+    """In-cycle predecessors that have never run must not hold the FIRST
+    execution of a cycle member back — the cycle is entered from outside it
+    (or, when no edge leads in, through its first member in graph order).
+    Once the node has run (attempt >= 1), every predecessor counts again."""
+    state = states.get(key) or {}
+    if int(state.get("attempt") or 0) > 0 or key not in groups:
+        return frozenset()
+    comp = groups[key]
+
+    def never_ran(source: str) -> bool:
+        src_state = states.get(source) or {}
+        return (src_state.get("status") == "pending"
+                and int(src_state.get("attempt") or 0) == 0)
+
+    if any(edge.get("from") not in comp for edge in incoming):
+        return frozenset(edge.get("from") for edge in incoming
+                         if edge.get("from") in comp and never_ran(edge.get("from")))
+    members = [k for k in order if k in comp]
+    if members and members[0] == key and all(never_ran(k) for k in members):
+        return frozenset(edge.get("from") for edge in incoming
+                         if edge.get("from") in comp)
+    return frozenset()
+
+
+def _edge_taken(edge: dict, src: dict, context: dict) -> bool:
+    """Is this (settled) predecessor's edge selected for the next node?"""
+    condition = (edge.get("condition") or "always").strip()
+    if src.get("kind") == "decision":
+        verdict = (src.get("outputs") or {}).get("verdict")
+        return verdict == condition or (condition == "default" and verdict is None)
+    if condition == "on_success":
+        return src["status"] == "succeeded"
+    if condition == "on_failure":
+        return src["status"] in ("failed", "cancelled")
+    return evaluate_condition(condition, context)
 
 
 def _readiness(incoming: list[dict], states: dict[str, dict],
-               context: dict, join: str = "all") -> tuple[bool, bool, str]:
+               context: dict, join: str = "all",
+               ignore_from: frozenset[str] = frozenset()) -> tuple[bool, bool, str]:
     """Can the node run / must it be skipped / is there an error.
 
     `join` describes what a node with multiple inputs waits for:
@@ -1177,6 +1356,7 @@ def _readiness(incoming: list[dict], states: dict[str, dict],
       * "any" — the first settled branch is enough; the rest may still be running
         (useful for racing two approaches or a fast fallback route).
     """
+    incoming = [e for e in incoming if e.get("from") not in ignore_from]
     if not incoming:
         return True, False, ""
     taken_any = False
@@ -1188,16 +1368,10 @@ def _readiness(incoming: list[dict], states: dict[str, dict],
         if src["status"] not in TERMINAL:
             all_terminal = False
             continue
-        condition = (edge.get("condition") or "always").strip()
-        if condition == "on_success":
-            ok = src["status"] == "succeeded"
-        elif condition == "on_failure":
-            ok = src["status"] in ("failed", "cancelled")
-        else:
-            try:
-                ok = evaluate_condition(condition, context)
-            except ValueError as exc:
-                return False, False, str(exc)
+        try:
+            ok = _edge_taken(edge, src, context)
+        except ValueError as exc:
+            return False, False, str(exc)
         if ok:
             taken_any = True
     if not all_terminal:

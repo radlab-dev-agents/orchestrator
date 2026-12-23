@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.api.routes import flows as flows_routes
 from app.api.routes import sessions as sessions_mod
+from app.api.routes import shared_maps as shared_maps_mod
 from app.api.routes.schemas import FlowIn, SessionIn, TurnIn
 from app.config import settings
 from app.db import Base
@@ -65,6 +66,7 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sessions_mod, "session_scope", scope)
     monkeypatch.setattr(flows_routes, "session_scope", scope)
+    monkeypatch.setattr(shared_maps_mod, "session_scope", scope)
     monkeypatch.setattr(caps_mod, "session_scope", scope)
     monkeypatch.setattr(sessions_mod, "runner", FakeRunner())
     monkeypatch.setattr(sessions_mod, "bus", FakeBus())
@@ -186,8 +188,10 @@ def test_global_draft_section_uses_only_the_global_catalog(env):
     assert "GlobalRecon" in prompt and "PortScan" in prompt
     assert "ProjOnlyPentest" not in prompt          # project member stays out
     assert "Do not base it" in prompt               # reusable, not repo-tailored
-    assert "do not create or edit files" in prompt  # draft rides in the reply text
-    assert "instead of asking clarifying questions" in prompt
+    assert "do not write it to a file" in prompt  # draft rides in the reply text
+    assert "failed turn" in prompt and "ONLY deliverable" in prompt  # draw now, don't defer
+    assert "DAG" in prompt and "Self-check" in prompt  # no cycles, verify before sending
+    assert "instead of asking clarifying questions" not in prompt
     assert "<flow-draft" not in _turn_prompt(factory, plain_id)
 
 
@@ -473,3 +477,235 @@ def test_catalog_section_instructs_shared_maps():
     assert "never invent variant names" in section
     # no natural carrier -> propose a dedicated mapping-keeper agent
     assert "mapping keeper" in section
+
+
+# -- patch B: shared-map registry ----------------------------------------------
+
+from app.api.routes.schemas import SharedMapIn, SharedMapUpdateIn
+from app.models import SharedMap
+
+
+def _maps(factory):
+    async def scenario():
+        async with factory() as s:
+            rows = (await s.execute(_sel(SharedMap))).scalars().all()
+            return {(m.key, m.project_id): m for m in rows}
+    return asyncio.run(scenario())
+
+
+def test_apply_registers_then_reuses_stored_map(env):
+    factory = env
+    first = _apply(_pentest_payload())
+    assert first["created"]["maps"][0]["reused"] is False
+    assert ("targets", None) in _maps(factory)
+
+    changed = _pentest_payload(agent_name="SecOps2")
+    changed["flow"]["name"] = "Pentest again"
+    changed["definitions"]["maps"][0]["entries"]["SCOPE"] = "CHANGED.md"
+    second = _apply(changed)
+    assert second["created"]["maps"][0]["reused"] is True
+    assert any("already exists" in w for w in second["warnings"])
+    agents = _agents_by_name(factory)
+    assert "docs/scope.md" in agents["SecOps2"].skill_prompt
+    assert "CHANGED.md" not in agents["SecOps2"].skill_prompt
+    assert len(_maps(factory)) == 1
+
+    # Referencing a registered map by key alone (no redefinition) also resolves.
+    bare = {
+        "scope": "global", "project_id": None,
+        "flow": {"name": "Bare", "description": "", "project_id": None,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Write",
+                            "agent_key": "rep2", "prompt": "Write it"}],
+                 "edges": [], "groups": []},
+        "definitions": {"agents": [{"key": "rep2", "name": "Reporter2",
+                                    "engine": "demo", "skill_prompt": "Write.",
+                                    "map_keys": ["targets"]}],
+                        "commands": [], "maps": []},
+    }
+    third = _apply(bare)
+    assert third["created"]["maps"][0]["reused"] is True
+    assert 'Shared map "targets"' in _agents_by_name(factory)["Reporter2"].skill_prompt
+    assert len(_maps(factory)) == 1
+
+
+def test_project_map_scope_precedence(env):
+    factory = env
+    _apply(_pentest_payload())  # global "targets"
+    proj = _project(factory, "MapsProj")
+    payload = _pentest_payload(scope="project", project_id=proj, agent_name="ProjSec")
+    result = _apply(payload)
+    assert result["created"]["maps"][0]["reused"] is True  # global map reused
+    assert all(pid is None for _, pid in _maps(factory))
+
+    local = {
+        "scope": "project", "project_id": proj,
+        "flow": {"name": "Local", "description": "", "project_id": proj,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Scan",
+                            "agent_key": "sec", "prompt": "Scan"}],
+                 "edges": [], "groups": []},
+        "definitions": {"agents": [{"key": "sec", "name": "LocalSec",
+                                    "engine": "demo", "skill_prompt": "Scan.",
+                                    "map_keys": ["localmap"]}],
+                        "commands": [],
+                        "maps": [{"key": "localmap", "path": "maps/local.md",
+                                  "entries": {"A": "a.md"}}]},
+    }
+    created = _apply(local)
+    assert created["created"]["maps"][0]["reused"] is False
+    assert ("localmap", proj) in _maps(factory)
+
+
+def test_catalog_lists_registered_maps_in_scope(env):
+    factory = env
+    _apply(_pentest_payload())
+    proj = _project(factory, "CatProj")
+    local = {
+        "scope": "project", "project_id": proj,
+        "flow": {"name": "Local", "description": "", "project_id": proj,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Scan",
+                            "agent_key": "sec", "prompt": "Scan"}],
+                 "edges": [], "groups": []},
+        "definitions": {"agents": [{"key": "sec", "name": "LocalSec",
+                                    "engine": "demo", "skill_prompt": "Scan.",
+                                    "map_keys": ["localmap"]}],
+                        "commands": [],
+                        "maps": [{"key": "localmap", "path": "maps/local.md",
+                                  "entries": {"A": "a.md"}}]},
+    }
+    _apply(local)
+
+    async def scenario():
+        async with factory() as s:
+            glob = await flow_draft.catalog(s, scope="global")
+            projcat = await flow_draft.catalog(s, scope="project", project_id=proj)
+            return glob, projcat
+    glob, projcat = asyncio.run(scenario())
+    assert [m["key"] for m in glob["maps"]] == ["targets"]
+    assert [m["key"] for m in projcat["maps"]] == ["localmap", "targets"]
+    section = flow_draft.catalog_section(projcat)
+    assert "Shared maps in the catalog" in section
+    assert "`targets`" in section and "do NOT redefine" in section
+
+    slim = asyncio.run(flows_routes.flow_draft_catalog(scope="global"))
+    assert [m["key"] for m in slim["maps"]] == ["targets"]
+
+
+def test_shared_map_crud_routes(env):
+    row = asyncio.run(shared_maps_mod.create_shared_map(
+        SharedMapIn(key="crudmap", entries={"A": "a.md"})))
+    assert row["key"] == "crudmap" and row["entries"] == {"A": "a.md"}
+    assert row["file_ref"]["path"] == "maps/map.md"
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(shared_maps_mod.create_shared_map(
+            SharedMapIn(key="crudmap", entries={"A": "x.md"})))
+    assert excinfo.value.status_code == 409
+
+    updated = asyncio.run(shared_maps_mod.update_shared_map(
+        row["id"], SharedMapUpdateIn(entries={"A": "b.md", "B": "c.md"})))
+    assert updated["entries"] == {"A": "b.md", "B": "c.md"}
+    assert updated["file_ref"]["batch"] != row["file_ref"]["batch"]
+
+    listed = asyncio.run(shared_maps_mod.list_shared_maps(project_id="global"))
+    assert [r["key"] for r in listed] == ["crudmap"]
+
+    deleted = asyncio.run(shared_maps_mod.delete_shared_map(row["id"]))
+    assert deleted["deleted"] is True
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(shared_maps_mod.update_shared_map(
+            row["id"], SharedMapUpdateIn(entries={"A": "z.md"})))
+    assert excinfo.value.status_code == 404
+
+
+# -- patch C+D: attach maps to reused agents (D is frontend-only) ------------
+
+def _attach_payload(veteran_id, attach):
+    return {
+        "scope": "global", "project_id": None,
+        "flow": {"name": "Attach", "description": "", "project_id": None,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Scan",
+                            "agent_key": "vet", "prompt": "Scan it"}],
+                 "edges": [], "groups": []},
+        "definitions": {
+            "maps": [{"key": "targets", "path": "maps/targets.md",
+                      "entries": {"SCOPE": "docs/scope.md"}}],
+            "agents": [{"key": "vet", "name": "Veteran", "engine": "demo",
+                        "skill_prompt": "Drafted skill (ignored on reuse).",
+                        "map_keys": ["targets"], "attach_maps": attach}],
+            "commands": []},
+    }
+
+
+def _veteran(factory):
+    async def scenario():
+        async with factory() as s:
+            return (await s.execute(_sel(Agent).where(Agent.name == "Veteran"))).scalars().first()
+    return asyncio.run(scenario())
+
+
+def test_attach_maps_appends_to_existing_definition_once(env):
+    factory = env
+    _agent(factory, "Veteran", skill_prompt="Original instructions.")
+    result = _apply(_attach_payload(None, attach=True))
+    assert result["created"]["agents"][0]["reused"] is True
+    assert any("appended to the existing definition" in w for w in result["warnings"])
+
+    vet = _veteran(factory)
+    assert vet.skill_prompt.startswith("Original instructions.")
+    assert vet.skill_prompt.count('Shared map "targets"') == 1
+    assert "- SCOPE -> docs/scope.md" in vet.skill_prompt
+    assert [f["path"] for f in vet.files] == ["maps/targets.md"]
+    assert vet.capabilities.get("ingest") is not None
+
+    # Second attach is a no-op: no duplicated section, no second file ref.
+    _apply(_attach_payload(None, attach=True))
+    vet = _veteran(factory)
+    assert vet.skill_prompt.count('Shared map "targets"') == 1
+    assert len(vet.files) == 1
+
+
+def test_reused_agent_without_attach_only_warns(env):
+    factory = env
+    _agent(factory, "Veteran", skill_prompt="Original instructions.")
+    result = _apply(_attach_payload(None, attach=False))
+    assert any("was not added" in w for w in result["warnings"])
+    vet = _veteran(factory)
+    assert vet.skill_prompt == "Original instructions."
+    assert not vet.files
+
+
+# -- patch E: map entry validation ----------------------------------------------
+
+def _entries_payload(entries):
+    return {
+        "scope": "global", "project_id": None,
+        "flow": {"name": "E", "description": "", "project_id": None,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Scan",
+                            "agent_key": "sec", "prompt": "Scan"}],
+                 "edges": [], "groups": []},
+        "definitions": {
+            "maps": [{"key": "m1", "path": "maps/m1.md", "entries": entries}],
+            "agents": [{"key": "sec", "name": "SecE", "engine": "demo",
+                        "skill_prompt": "Scan.", "map_keys": ["m1"]}],
+            "commands": []},
+    }
+
+
+def test_map_entry_validation_rejects_bad_names_and_empty_values(env):
+    from pydantic import ValidationError
+    for bad in ({"BAD KEY": "x.md"}, {"OK": "   "}, {"x" * 81: "x.md"}, {"": "x.md"}):
+        with pytest.raises(ValidationError):
+            DraftApplyIn(**_entries_payload(bad))
+    with pytest.raises(ValidationError):
+        SharedMapIn(key="fine", entries={"no spaces": "x.md"})
+    ok = DraftApplyIn(**_entries_payload({"STATUS_FRONT": "PENTESTY_STATUS_FRONT.md"}))
+    assert ok.definitions.maps[0].entries["STATUS_FRONT"] == "PENTESTY_STATUS_FRONT.md"
+
+
+def test_map_duplicate_targets_warn_on_apply_and_400_on_register(env):
+    result = _apply(_entries_payload({"A": "same.md", "B": "same.md"}))
+    assert any("same" in w for w in result["warnings"])
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(shared_maps_mod.create_shared_map(
+            SharedMapIn(key="dupmap", entries={"A": "s.md", "B": "s.md"})))
+    assert excinfo.value.status_code == 400

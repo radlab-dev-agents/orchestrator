@@ -19,7 +19,12 @@ from ...db import session_scope
 from ...engines.base import clean_effort
 from ...engines.registry import engine_names
 from ...flows.engine import RerunError, apply_rerun, supervisor
-from ...flows.order import execution_order
+from ...flows.order import (
+    conditional_cycle_problems,
+    decision_problems,
+    execution_order,
+    max_iterations_problems,
+)
 from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
 from ...models import (
@@ -34,6 +39,7 @@ from ...models import (
     NodeRun,
     Project,
     Runner,
+    SharedMap,
     Turn,
     utcnow,
 )
@@ -144,7 +150,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # Per-kind fields the editor stores — without this pass-through the
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
-        for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys"):
+        for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
+                      "cases", "max_iterations"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -241,7 +248,9 @@ async def flow_draft_catalog(scope: str = "global", project_id: str | None = Non
             "flows": slim(cat["flows"]),
             "engines": cat.get("engines") or [], "runners": cat.get("runners") or [],
             "env_sets": cat.get("env_sets") or [],
-            "permission_presets": cat.get("permission_presets") or []}
+            "permission_presets": cat.get("permission_presets") or [],
+            "maps": [{"id": m["id"], "key": m["key"], "path": m["path"],
+                      "project_id": m["project_id"]} for m in cat.get("maps") or []]}
 
 
 _MAX_DRAFT_FILE_BYTES = 200_000
@@ -294,6 +303,20 @@ async def _draft_find_command(db, name: str, target_pid: str | None):
     return None
 
 
+async def _draft_find_map(db, key: str, target_pid: str | None):
+    """Stored-map lookup: the target scope's own map first, then the global one."""
+    rows = (await db.execute(
+        sa.select(SharedMap).where(SharedMap.key == key))).scalars().all()
+    if target_pid:
+        for row in rows:
+            if row.project_id == target_pid:
+                return row
+    for row in rows:
+        if row.project_id is None:
+            return row
+    return None
+
+
 @router.post("/flow-draft/apply")
 async def flow_draft_apply(body: DraftApplyIn):
     """Create the drafted definitions and save their flow, in one transaction.
@@ -330,12 +353,38 @@ async def flow_draft_apply(body: DraftApplyIn):
         # -- shared maps: staged once, referenced by key from here on
         maps_by_key: dict[str, dict] = {}
         for m in defs.maps:
+            stored = await _draft_find_map(db, m.key, target_pid)
+            if stored is not None:
+                if (m.entries and dict(m.entries) != dict(stored.entries or {})) or m.content:
+                    warnings.append(f"map '{m.key}' already exists in this scope — "
+                                    "the stored map was used; this draft's version was ignored")
+                maps_by_key[m.key] = {"key": m.key, "path": stored.path,
+                                      "ref": stored.file_ref,
+                                      "entries": dict(stored.entries or {}), "used_by": [],
+                                      "reused": True}
+                continue
+            targets = list(m.entries.values())
+            if len(targets) != len(set(targets)):
+                warnings.append(f"map '{m.key}': several entry names point at the same "
+                                "target — fine if intentional, otherwise fix the entries")
             content = m.content or "\n".join(
                 f"{k}: {v}" for k, v in sorted(m.entries.items()))
             bill(content, f"map '{m.key}'")
             ref = await _draft_stage(m.path, content, "att-" + uuid4().hex[:10])
+            db.add(SharedMap(key=m.key, path=ref["path"], entries=dict(m.entries),
+                             file_ref=ref, project_id=target_pid))
             maps_by_key[m.key] = {"key": m.key, "path": ref["path"], "ref": ref,
-                                  "entries": dict(m.entries), "used_by": []}
+                                  "entries": dict(m.entries), "used_by": [], "reused": False}
+
+        # Keys referenced but not (re)defined here resolve to the stored registry.
+        referenced = {mk for a in defs.agents for mk in a.map_keys}
+        referenced |= {str(mk) for n in body.flow.nodes for mk in (n.get("map_keys") or [])}
+        for key in sorted(referenced - set(maps_by_key)):
+            stored = await _draft_find_map(db, key, target_pid)
+            if stored is not None:
+                maps_by_key[key] = {"key": key, "path": stored.path, "ref": stored.file_ref,
+                                    "entries": dict(stored.entries or {}), "used_by": [],
+                                    "reused": True}
 
         def map_rec(key: str, who: str) -> dict:
             rec = maps_by_key.get(key)
@@ -371,11 +420,46 @@ async def flow_draft_apply(body: DraftApplyIn):
         for a in defs.agents:
             existing = await _draft_find_agent(db, a.name, target_pid)
             if existing is not None:
-                for mk in a.map_keys:
-                    map_rec(mk, f"agent '{a.key}'")
-                    warnings.append(
-                        f"agent '{a.name}' already exists — map '{mk}' was not added "
-                        "to its definition (reference it on the node instead)")
+                if a.attach_maps and a.map_keys:
+                    skill = existing.skill_prompt or ""
+                    files = agent_files.clean_refs(existing.files)
+                    present = {(f["batch"], f["path"]) for f in files}
+                    changed = False
+                    for mk in a.map_keys:
+                        rec = map_rec(mk, f"agent '{a.key}'")
+                        section = _draft_map_section(rec)
+                        if section not in skill:
+                            skill = _append_section(skill, section)
+                            changed = True
+                        if (rec["ref"]["batch"], rec["ref"]["path"]) not in present:
+                            files.append(rec["ref"])
+                            present.add((rec["ref"]["batch"], rec["ref"]["path"]))
+                            changed = True
+                        if a.name not in rec["used_by"]:
+                            rec["used_by"].append(a.name)
+                    if changed:
+                        caps = dict(existing.capabilities or {})
+                        if files and not caps.get("ingest"):
+                            caps["ingest"] = {"folder": ""}
+                        existing.skill_prompt = skill
+                        existing.files = files
+                        existing.capabilities = caps
+                        db.add(existing)
+                        await db.flush()
+                        _log(db, "agent.updated", "agent", existing.id,
+                             {"via": "flow-draft", "maps": list(a.map_keys)})
+                        await db.flush()
+                        await versions.record_version(
+                            db, "agent", existing.id,
+                            await versions.agent_payload(db, existing), source="update")
+                        warnings.append(f"agent '{a.name}': maps {', '.join(a.map_keys)} "
+                                        "were appended to the existing definition")
+                else:
+                    for mk in a.map_keys:
+                        map_rec(mk, f"agent '{a.key}'")
+                        warnings.append(
+                            f"agent '{a.name}' already exists — map '{mk}' was not added "
+                            "to its definition (reference it on the node instead)")
                 agent_ids[a.key] = existing.id
                 created_agents.append({"key": a.key, "id": existing.id,
                                        "name": existing.name, "reused": True})
@@ -555,24 +639,9 @@ async def flow_draft_apply(body: DraftApplyIn):
         if not target_pid and len(owners) > 1:
             problems.append("this global flow uses agents of different projects — "
                             "one run works in one project; use global agents")
-        runnable = {n["key"] for n in graph["nodes"] if (n.get("kind") or "agent") != "note"}
-        indegree = dict.fromkeys(runnable, 0)
-        outgoing: dict[str, list[str]] = {k: [] for k in runnable}
-        for e in graph["edges"]:
-            if e["from"] in runnable and e["to"] in runnable:
-                outgoing[e["from"]].append(e["to"])
-                indegree[e["to"]] += 1
-        queue = [k for k in runnable if indegree[k] == 0]
-        seen = 0
-        while queue:
-            cur = queue.pop()
-            seen += 1
-            for nxt in outgoing[cur]:
-                indegree[nxt] -= 1
-                if indegree[nxt] == 0:
-                    queue.append(nxt)
-        if seen < len(runnable):
-            problems.append("cycle detected in the flow graph")
+        problems.extend(conditional_cycle_problems(graph))
+        problems.extend(decision_problems(graph))
+        problems.extend(max_iterations_problems(graph))
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
@@ -586,6 +655,7 @@ async def flow_draft_apply(body: DraftApplyIn):
         return {"flow": flow,
                 "created": {"agents": created_agents, "commands": created_commands,
                             "maps": [{"key": r["key"], "path": r["path"],
+                                      "reused": bool(r.get("reused")),
                                       "used_by": r["used_by"]} for r in maps_by_key.values()]},
                 "warnings": warnings}
 
@@ -659,30 +729,14 @@ async def validate_flow(flow_id: str):
             raise HTTPException(404, "flow does not exist")
         graph = flow.graph or {}
         nodes = {n["key"]: n for n in graph.get("nodes", [])}
-        edges = graph.get("edges", [])
         problems: list[str] = []
 
-        # Cycles are looked for among transitions only: you cannot loop through a
-        # note, because the flow does not pass through one.
-        runnable = {k for k, node in nodes.items() if (node.get("kind") or "agent") != "note"}
-        adjacency: dict[str, list[str]] = {k: [] for k in nodes}
-        for edge in edges:
-            if edge["from"] in runnable and edge["to"] in runnable:
-                adjacency.setdefault(edge["from"], []).append(edge["to"])
-        state: dict[str, int] = {}
-
-        def dfs(node: str, path: list[str]) -> None:
-            state[node] = 1
-            for nxt in adjacency.get(node, []):
-                if state.get(nxt) == 1:
-                    problems.append(f"cycle: {' -> '.join([*path, node, nxt])}")
-                elif not state.get(nxt):
-                    dfs(nxt, [*path, node])
-            state[node] = 2
-
-        for key in nodes:
-            if not state.get(key):
-                dfs(key, [])
+        # Conditional cycles are legal (order.conditional_cycle_problems);
+        # unconditional ones are not. Decision cases / condition expressions are
+        # checked exactly as at draft-apply time.
+        problems.extend(conditional_cycle_problems(graph))
+        problems.extend(decision_problems(graph))
+        problems.extend(max_iterations_problems(graph))
 
         agents = {a.id: a for a in (await db.execute(sa.select(Agent))).scalars().all()}
         commands = {c.id: c for c in (await db.execute(

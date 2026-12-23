@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .templates import RESERVED_CONDITIONS, validate_condition
+
 # Drawn on the canvas, never executed — no node run, nothing to rerun.
 NOT_RUNNABLE = {"note"}
 
@@ -156,3 +158,149 @@ def rerun_plan(graph: dict | None, key: str) -> dict[str, Any]:
     targets = downstream_of(graph, key)
     return {"node": key, "label": node.get("label") or key,
             "rerun": targets, "steps": {k: steps(graph)[k] for k in targets}}
+
+
+def sccs(graph: dict | None) -> list[set[str]]:
+    """Strongly connected components of the transition graph (Kosaraju).
+
+    Only multi-node components are cycles; a component of one node is a node
+    that cannot reach itself (self-loops are not transitions — see
+    `flow_edges` — so a step can never loop onto itself directly).
+    """
+    keys = [n["key"] for n in _nodes(graph) if is_runnable(n.get("kind"))]
+    key_set = set(keys)
+    succ: dict[str, list[str]] = {k: [] for k in keys}
+    pred: dict[str, list[str]] = {k: [] for k in keys}
+    for edge in flow_edges(graph):
+        source, target = edge.get("from"), edge.get("to")
+        if source in key_set and target in key_set:
+            succ[source].append(target)
+            pred[target].append(source)
+    visited: set[str] = set()
+    finish_order: list[str] = []
+    for start in keys:
+        if start in visited:
+            continue
+        stack: list[tuple[str, int]] = [(start, 0)]
+        while stack:
+            node, index = stack[-1]
+            if index == 0:
+                if node in visited:
+                    stack.pop()
+                    continue
+                visited.add(node)
+            if index < len(succ[node]):
+                stack[-1] = (node, index + 1)
+                nxt = succ[node][index]
+                if nxt not in visited:
+                    stack.append((nxt, 0))
+            else:
+                finish_order.append(node)
+                stack.pop()
+    comps: list[set[str]] = []
+    assigned: set[str] = set()
+    for start in reversed(finish_order):
+        if start in assigned:
+            continue
+        comp: set[str] = set()
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            if node in comp or node in assigned:
+                continue
+            comp.add(node)
+            stack.extend(pred[node])
+        assigned |= comp
+        comps.append(comp)
+    return comps
+
+
+def cycle_groups(graph: dict | None) -> dict[str, set[str]]:
+    """Key -> its cycle (SCC) for keys that sit on one; empty outside cycles."""
+    return {key: comp for comp in sccs(graph) if len(comp) > 1 for key in comp}
+
+
+def _is_conditional(edge: dict, kinds: dict[str, str]) -> bool:
+    if kinds.get(edge.get("from")) == "decision":
+        return True
+    return (edge.get("condition") or "always").strip() not in ("", "always", "true")
+
+
+def conditional_cycle_problems(graph: dict | None) -> list[str]:
+    """A cycle is legal only through a conditional edge (or a decision node):
+    an unconditional cycle would spin until max_iterations on every run."""
+    kinds = {n["key"]: n.get("kind") for n in _nodes(graph)}
+    problems: list[str] = []
+    for comp in sccs(graph):
+        if len(comp) < 2:
+            continue
+        internal = [e for e in flow_edges(graph)
+                    if e.get("from") in comp and e.get("to") in comp]
+        if internal and not any(_is_conditional(e, kinds) for e in internal):
+            problems.append(
+                "cycle detected (" + " -> ".join(sorted(comp)) + ") has no conditional "
+                "edge — it would loop forever; route the way back through a decision "
+                "node or a condition, or break the cycle")
+    return problems
+
+
+def max_iterations_problems(graph: dict | None) -> list[str]:
+    """`max_iterations` bounds how often a node in a conditional cycle may run."""
+    problems: list[str] = []
+    for node in _nodes(graph):
+        value = node.get("max_iterations")
+        if value is None:
+            continue
+        if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 100:
+            problems.append(
+                f"node '{node['key']}': max_iterations must be an integer between 1 and 100")
+    return problems
+
+
+def decision_problems(graph: dict | None) -> list[str]:
+    """Decision nodes and condition expressions, wherever they appear."""
+    nodes = {n["key"]: n for n in _nodes(graph)}
+    kinds = {k: n.get("kind") for k, n in nodes.items()}
+    problems: list[str] = []
+    labels_by_node: dict[str, set[str]] = {}
+    for key, node in nodes.items():
+        if node.get("kind") != "decision":
+            continue
+        cases = node.get("cases") or []
+        if not isinstance(cases, list):
+            problems.append(f"decision node '{key}': cases must be a list")
+            cases = []
+        labels: set[str] = set()
+        for index, case in enumerate(cases):
+            if not isinstance(case, dict):
+                problems.append(f"decision node '{key}': case #{index + 1} must be an object")
+                continue
+            label = str(case.get("label") or f"case{index + 1}").strip()
+            if not label or label in RESERVED_CONDITIONS or label == "default":
+                problems.append(
+                    f"decision node '{key}': case label '{label}' is reserved — pick another")
+            if label in labels:
+                problems.append(f"decision node '{key}': duplicate case label '{label}'")
+            labels.add(label)
+            error = validate_condition(case.get("when"))
+            if error:
+                problems.append(f"decision node '{key}' case '{label}': {error}")
+        labels_by_node[key] = labels
+    for edge in flow_edges(graph):
+        condition = (edge.get("condition") or "").strip()
+        source, target = edge.get("from"), edge.get("to")
+        if kinds.get(source) == "decision":
+            if condition and condition != "default" \
+                    and condition not in labels_by_node.get(source, set()):
+                problems.append(
+                    f"edge {source} -> {target}: condition '{condition}' is not a case "
+                    f"label of decision '{source}' (or 'default')")
+            continue
+        if condition == "default":
+            problems.append(
+                f"edge {source} -> {target}: 'default' is only for edges leaving a decision node")
+            continue
+        error = validate_condition(condition)
+        if error:
+            problems.append(f"edge {source} -> {target}: {error}")
+    return problems

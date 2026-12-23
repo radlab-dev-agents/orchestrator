@@ -24,7 +24,7 @@ import sqlalchemy as sa
 
 from ..engines.base import PERMISSION_PRESETS
 from ..engines.registry import engine_names
-from ..models import Agent, CommandDef, EnvSet, EnvVar, Flow, Project, Runner
+from ..models import Agent, CommandDef, EnvSet, EnvVar, Flow, Project, Runner, SharedMap
 
 MAX_CATALOG_ITEMS = 80        # per kind; the section rides in every draft turn
 _MAX_DESCRIPTION = 200
@@ -80,9 +80,17 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
                 .where(EnvVar.env_set_id.in_([s.id for s in env_sets]))
                 .order_by(EnvVar.key))).scalars().all():
             env_keys.setdefault(var.env_set_id, []).append(var.key)
+    maps = (await db.execute(
+        sa.select(SharedMap)
+        .where(_in_scope(SharedMap.project_id, scope, project_id))
+        .order_by(SharedMap.key)
+        .limit(MAX_CATALOG_ITEMS))).scalars().all()
     return {
         "scope": scope,
         "project_id": project_id if scope == "project" else None,
+        "maps": [{"id": m.id, "key": m.key, "path": m.path,
+                  "entries": m.entries or {}, "project_id": m.project_id}
+                 for m in maps],
         "agents": [{
             "id": a.id, "name": a.name, "description": _short(a.description, _MAX_DESCRIPTION),
             "engine": a.engine, "model": a.model or "",
@@ -146,29 +154,61 @@ def catalog_section(cat: dict) -> str:
         f'<flow-draft target="{scope}"'
         + (f' project-id="{cat["project_id"]}"' if scope == "project" and cat["project_id"] else "")
         + ">",
-        "Draft-flow mode is on: the user wants a finished flow definition out of this "
-        "conversation, built from the catalog below.",
+        "Draft-flow mode is on: this turn's ONLY deliverable is a finished flow "
+        "draft drawn in your reply, built from the catalog below. A reply without "
+        "the complete block is a failed turn: do not ask clarifying questions, do "
+        "not promise the draft later, and do not write it to a file instead.",
         scope_policy + ".",
         "",
-        "Reply with your plan in prose first, then exactly one fenced block tagged "
-        "`flow-draft` holding the complete JSON draft (every time — never a diff "
-        "against an earlier draft):",
+        "Reply shape: ONE short plan line — \"Plan: step1 -> step2 -> step3\" with "
+        "the steps numbered — then exactly one fenced block tagged `flow-draft` "
+        "holding the complete JSON draft (every time — never a diff against an "
+        "earlier draft), then at most 2-3 sentences of assumptions. Example shape "
+        "(copy the structure, fill your content):",
         "",
-        '{"name": "...", "description": "...", "scope": "' + scope + '", '
-        '"nodes": [...], "edges": [...]}',
+        "```flow-draft",
+        '{"name": "...", "description": "...", "scope": "' + scope + '",',
+        ' "nodes": [{"key": "s1", "kind": "agent", "label": "Scan", '
+        '"agent_key": "scanner", "prompt": "Scan {{ inputs.target }}"}, '
+        '{"key": "s2", "kind": "script", "label": "Probe", '
+        '"command": "curl -I {{ inputs.target }}"}],',
+        ' "edges": [{"from": "s1", "to": "s2", "condition": "on_success"}],',
+        ' "definitions": {"agents": [{"key": "scanner", "name": "Scanner", '
+        '"engine": "claude", "map_keys": ["files"]}], "commands": [],',
+        '  "maps": [{"key": "files", "path": "maps/files.md", '
+        '"entries": {"STATUS": "status.md"}}]}}',
+        "```",
         "",
         "Rules for the JSON:",
         "- Use ONLY ids copied from the catalog below, or keys from your own "
         "\"definitions\" block; never invent an id. Propose a definition only for a "
-        "real gap (a missing agent, command or shared map) — say so in the prose.",
+        "real gap (a missing agent, command or shared map) — say so in the assumptions "
+        "after the block.",
         '- Node kinds: "agent" (agent_id + a concrete prompt template), "script" '
         "(command_id, or an explicit command), \"approval\" (message), \"subflow\" "
-        "(flow_id). One node = one responsibility; prompts name the exact work.",
+        "(flow_id), \"decision\" (cases [{label, when}] — routes by an earlier node's "
+        "output). One node = one responsibility; prompts name the exact work.",
         "- Templates: run data as `{{ inputs.<name> }}`; an earlier node's result as "
         "`{{ nodes.<key>.output.<field> }}`. Give an agent node an `output_schema` "
         "whenever a later node consumes its result.",
         '- Edges are {"from": key, "to": key, "condition": ...} with condition one of '
         '"always", "on_success", "on_failure" — set it explicitly on every edge.',
+        "- Branching: a \"decision\" node routes by output — {\"key\": \"gate\", \"kind\": "
+        "\"decision\", \"cases\": [{\"label\": \"clean\", \"when\": \"nodes.scan.output.critical "
+        "== 0\"}, {\"label\": \"fix\", \"when\": \"nodes.scan.output.critical > 0\"}]}. Its "
+        "outgoing edges carry \"condition\": \"clean\" / \"fix\" (or \"default\" when no "
+        "case matches). Plain edges may also carry a custom condition expression "
+        "over nodes.<key>.output / inputs instead of always/on_success/on_failure.",
+        "- The graph is a DAG by default: number steps in your plan line (1..N); "
+        "edges go from lower to higher numbers. A cycle is allowed ONLY through a "
+        "conditional edge or a decision branch (fix -> re-test -> decision -> back "
+        "to fix), and every node in the cycle needs \"max_iterations\" (default 10) "
+        "so the loop is guaranteed to stop.",
+        "Self-check before sending: every edge endpoint is an existing node key; "
+        "every cycle passes a conditional/decision edge and its nodes have "
+        "max_iterations; every agent step has agent_id from the catalog or "
+        "agent_key from definitions; every script step has command_id/command_key "
+        "or an inline command; prompts are non-empty.",
         f'- "scope" must be exactly "{scope}". Node positions are optional.',
         "",
         "Available agents (use these ids):",
@@ -179,6 +219,12 @@ def catalog_section(cat: dict) -> str:
         "",
         "Existing flows you may call as sub-flows:",
         *([f"- `{f['id']}` — {f['name']}" for f in cat["flows"]] or ["- (none)"]),
+        "",
+        "Shared maps in the catalog — reference one by listing its key in map_keys "
+        "(on the agent definition or the node); do NOT redefine it in definitions.maps:",
+        *([f"- `{m['key']}` ({m['path']}): "
+           + ", ".join(f"{k} -> {v}" for k, v in sorted((m.get("entries") or {}).items()))
+           for m in cat.get("maps") or []] or ["- (none)"]),
         "",
         "Creation options — if the flow needs an agent/command/map that is not in the "
         "catalog, propose it under \"definitions\" instead of substituting a worse fit:",
@@ -209,18 +255,22 @@ def catalog_section(cat: dict) -> str:
         "value = the real path/name) and refer to that key in the step prompts — "
         "never copy literal file names into several prompts, never invent variant "
         "names per step, and never restate the mapping by hand. The server appends "
-        "the rendered map to the prompt of every step/agent that lists the key.",
+        "the rendered map to the prompt of every step/agent that lists the key. "
+        "definitions.maps is for NEW maps only; a key already in the catalog above "
+        "resolves to the stored map.",
         "- If no catalog agent should carry a map, propose a dedicated agent in "
         "definitions.agents whose map_keys hold it (a mapping keeper), instead of "
         "attaching the map to an unrelated agent.",
         "- Nodes reference creations by agent_key / command_key and catalog members by "
         "agent_id / command_id. Keys are unique within the draft.",
         "",
-        "Reminder: prose plan first, then ONE ```flow-draft block with the complete "
-        "draft. Print the draft in your reply — do not create or edit files for it; "
-        "the chat builds the flow from your reply text. If the goal is clear enough, "
-        "draft it now instead of asking clarifying questions, and note your "
-        "assumptions in the prose.",
+        "Reminder: the block IS the deliverable. One short \"Plan:\" line, then the "
+        "complete ```flow-draft block printed in your reply text (never in a file — "
+        "the chat builds the flow from your reply), then at most 2-3 sentences of "
+        "assumptions. No clarifying questions, no \"I will draft it next\" promises: "
+        "if part of the goal is unclear, choose the reasonable option, note it in "
+        "the assumptions, and print the complete block now. A reply without the "
+        "block is a failed turn.",
         "</flow-draft>",
     ]
     return "\n".join(lines)

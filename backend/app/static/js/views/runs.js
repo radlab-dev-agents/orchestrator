@@ -246,6 +246,9 @@ function previewBlocks(node, definition, agent, cmdsById) {
     });
   } else if (kind === 'approval') {
     blocks.push({ label: 'Approval message', body: (definition.message || '').trim() || '(none)' });
+  } else if (kind === 'decision') {
+    const cases = (definition.cases || []).map((c) => `${c.label}: ${c.when || ''}`).join('\n');
+    blocks.push({ label: 'Decision cases', body: cases || '(none)' });
   } else if (kind === 'note') {
     blocks.push({ label: 'Note', body: (definition.note || '').trim() || '(none)' });
   }

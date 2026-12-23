@@ -11,6 +11,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Conditional edges, decision nodes and loops in flows.** Edge conditions may now be
+  arbitrary expressions over `nodes.<key>.output` / `inputs` (validated before saving —
+  no dunders, no builtins), not just always/on_success/on_failure. A new **Decision**
+  node kind (`cases: [{label, when}]`) routes by output with no agent turn: the first
+  matching case wins, outgoing edges carry its label (or `default` when nothing
+  matches), and the node succeeds with `{verdict}` either way. Cycles are legal when
+  they pass a conditional edge or a decision branch — the engine re-runs settled nodes
+  whose taken inputs changed, bounded per node by `max_iterations` (default 10) and
+  run-wide by an execution cap — while unconditional cycles are still rejected with a
+  readable message. The editor gains the Decision palette item, a cases editor, label
+  pickers on both the edge inspector and the right-click menu, and a max-iterations
+  field; the draft prompt now teaches decision routing and conditional loops.
+
 - **Draft flows from a chat session.** The composer's *Draft flow* toggle (with a
   Project/Global target switch) makes the server append a catalog of your agents,
   commands and flows plus the draft contract to the turn. The agent replies with a
@@ -34,7 +47,32 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   var names, permission presets); env values the agent supplies are stored
   encrypted and chipped on the card. The draft instructions require step prompts
   to refer to shared files/artefacts by map key instead of repeating literal
-  names, and a map with no natural carrier gets its own dedicated agent.
+  names, and a map with no natural carrier gets its own dedicated agent. The
+  draft card also lints step prompts: naming a map's file literally in a step
+  that does not use the map is flagged before saving (the map would not be
+  appended to that step). Drafted maps are now registered by key in the target
+  scope (`/api/shared-maps` CRUD): later drafts see them in the catalog and
+  reference them by key alone, and redefining an existing key resolves to the
+  stored map with a warning instead of staging a divergent copy. When a drafted
+  agent already exists, the card offers an opt-in to append its maps directly to
+  the existing definition (skill prompt + file, versioned like any agent edit;
+  idempotent on re-apply), and previews exactly what the server appends — to a
+  step's prompt for node-level maps and to a new agent's final skill prompt.
+  Map entries are validated (identifier names, non-empty values); duplicate
+  targets warn at apply time and are rejected by the registry API. The chat
+  gains an **Inspector** side panel: live draft coverage (resolved/missing
+  steps), file names mined from the conversation with one-click creation of a
+  `conversation-files` shared map, and a session-memory digest of turns and
+  saved drafts. While an agent streams its draft, a composing skeleton lists
+  the steps as they appear. Draft cards show a diff against the previous draft
+  in the session and offer **Tidy** transforms on the unsaved draft —
+  parallelize independent steps, gate script steps behind an approval,
+  rewrite literal file names to map keys, detach maps. The draft prompt now
+  draws first: the block is the turn's only deliverable (one short numbered
+  plan line, the complete block, then brief assumptions — no clarifying
+  questions, no file-writing, no deferring), with an example skeleton to copy,
+  an explicit DAG rule (retry logic becomes sequential steps, never back-edges)
+  and a pre-send self-check.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the
