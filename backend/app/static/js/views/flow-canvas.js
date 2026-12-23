@@ -176,7 +176,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           cron, on a webhook). Drag a flow onto an empty spot to start a new chain.
           Click an arrow to change its trigger; click its strip to rename the chain.
           Drop a flow on another flow <b>of the same plan</b> to move it there,
-          or <b>on an arrow</b> to put it between the two.
+          or <b>on an arrow</b> to put it between the two — a flow already on the
+          canvas goes between the two the same way when dragged onto an arrow.
           <b>Drag an arrow</b> onto another flow to reorder or extend the plan.
         </div>` : `
         <div><span class="fc-badge par">⟂</span> parallel branches</div>
@@ -186,7 +187,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           Drag from a dot on any side of a node to connect — the arrow
           marks the flow direction. Click an edge to change its condition.
           Drop a node <b>on another node</b> to change the order.
-          Drop a block from this list <b>on an arrow</b> to insert it there.
+          Drop a block from this list — or a block already on the canvas —
+          <b>on an arrow</b> to insert it there.
           <b>Drag an arrow</b> (or its head) to another node to move it.
           Scroll zooms; dragging the background pans.
         </div>`}
@@ -693,6 +695,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       movers = groupMembers(group);
     }
     const origins = Object.fromEntries(movers.map((n) => [n.key, pos(n)]));
+    // A lone card can be dropped on an arrow to go between its two ends — the same
+    // insert a palette drag makes (see `insertNodeOnEdge`). A note is not a step,
+    // and a card hidden in a collapsed group cannot be grabbed on its own anyway.
+    const insertable = movers.length === 1 && insertableNode(node)
+      && !hiddenByCollapse(node.key);
     const startX = event.clientX;
     const startY = event.clientY;
     el.classList.add('dragging');
@@ -704,6 +711,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const dx = (move.clientX - startX) / zoom;
       const dy = (move.clientY - startY) / zoom;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+      // The arrows widen while a card that could go into one is on the move,
+      // exactly as they do for a palette drag (`placing`).
+      if (moved && insertable) stage.classList.add('placing');
       movers.forEach((item) => {
         item.x = snap(origins[item.key].x + dx);
         item.y = snap(origins[item.key].y + dy);
@@ -716,7 +726,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       syncGroupFrames();
       drawEdges();
       if (moved && movers.length === 1) {
-        drop = markDrop(el, dropAt(move.clientX, move.clientY, node));
+        // An arrow under the pointer wins over a card under it: `insertAtForNode`
+        // answers null over another card, so the two never light up together.
+        const onEdge = insertable ? insertAtForNode(move.clientX, move.clientY, node) : null;
+        if (onEdge !== null) {
+          markArrow(onEdge);
+          drop = markDrop(el, null);
+        } else {
+          markArrow(null);
+          drop = markDrop(el, dropAt(move.clientX, move.clientY, node));
+        }
       }
     };
     const onUp = (up) => {
@@ -725,8 +744,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
       const reorder = up.type === 'pointerup' ? drop : null;
+      // Recomputed at the release point, not taken from the last move: the pointer
+      // may have settled on the arrow without another move event.
+      const insert = up.type === 'pointerup' && insertable
+        ? insertAtForNode(up.clientX, up.clientY, node) : null;
+      stage.classList.remove('placing');
+      markArrow(null);
       markDrop(el, null);
-      if (reorder) {
+      if (insert !== null) {
+        insertNodeOnEdge(insert, node);
+      } else if (reorder) {
         node.x = origins[node.key].x;      // the places do the moving, not the pointer
         node.y = origins[node.key].y;
         applyReorder(reorder.plan, node.key);
@@ -3499,10 +3526,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     : tag === 'agent' || tag === 'command' || (tag === 'kind' && value !== 'note'));
 
   /** The arrow a step dropped here would go into — null when a card is under the pointer
-   *  or the line is only a link to a note. */
-  function arrowAt(clientX, clientY) {
+   *  or the line is only a link to a note. `ignoreKey` is the card being dragged itself:
+   *  it sits under the pointer by construction, and the arrow is underneath it. */
+  function arrowAt(clientX, clientY, ignoreKey = null) {
     for (const el of document.elementsFromPoint(clientX, clientY)) {
-      if (el.closest('.fc-node, .fc-zoom')) return null;
+      const card = el.closest('.fc-node');
+      if (card) {
+        if (ignoreKey && card.dataset.key === ignoreKey) continue;
+        return null;
+      }
+      if (el.closest('.fc-zoom')) return null;
       const group = el.closest('[data-edge]');
       if (group && edgeLayer.contains(group)) {
         const index = Number(group.dataset.edge);
@@ -3510,6 +3543,32 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       }
     }
     return null;
+  }
+
+  /** A card already on the canvas that an arrow can take in: a step, never a note. */
+  function insertableNode(node) {
+    return plannedMode ? node?.kind === 'flow' : Boolean(node) && node.kind !== 'note';
+  }
+
+  /**
+   * The arrow dropping `node` (already on the canvas) here would go into — null when
+   * it is just a move: a note, one end of the arrow itself, or (Planned) a flow the
+   * plan already has as another block. The node's own step in that plan does not
+   * count: moving within the line is the point.
+   */
+  function insertAtForNode(clientX, clientY, node) {
+    if (!insertableNode(node)) return null;
+    const index = arrowAt(clientX, clientY, node.key);
+    if (index === null) return null;
+    const edge = graph.edges[index];
+    if (!edge || edge.from === node.key || edge.to === node.key) return null;
+    if (plannedMode) {
+      const arrow = chainArrow(index);
+      if (!arrow) return null;
+      if (node.flow_id && arrow.chain.steps.some((step) =>
+        step.node_key !== node.key && step.flow_id === node.flow_id)) return null;
+    }
+    return index;
   }
 
   function markArrow(index) {
@@ -3631,6 +3690,120 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     target.from_port = null;
     target.to_port = null;
     chain.steps.splice(at, 0, makeStep(node, { kind: 'flow_run', source_outcome: outcome }));
+    rememberChain(chain);
+    rebuildChainEdges();
+    clearSelection();
+    chainChange?.();
+    render();
+    select({ type: 'node', key: node.key });
+    toast(`Inserted “${labelOf(node.key)}” between “${labelOf(source.node_key)}” and `
+      + `“${labelOf(target.node_key)}” in “${chain.name}”`, 'ok');
+    return true;
+  }
+
+  /**
+   * A card already on the canvas dropped on an arrow goes between its two ends,
+   * exactly as a palette drag does (`insertStep` / `insertIntoPlan`): the first
+   * half keeps the arrow's type, the second follows the palette's rule for what
+   * runs after the inserted step. The card leaves wherever it was wired in
+   * before — its old flow arrows (or its old step in a plan) go, so it is wired
+   * in only here. One undo takes the whole move back.
+   */
+  function insertNodeOnEdge(index, node) {
+    if (plannedMode) insertExistingFlow(index, node);
+    else insertExistingStep(index, node);
+  }
+
+  /** Flow editor: `A → B` becomes `A → node → B`, the node's own flow arrows removed. */
+  function insertExistingStep(index, node) {
+    const edge = graph.edges[index];
+    if (!edge || isLink(edge)) return false;
+    const [from, to] = [boxOf(edge.from), boxOf(edge.to)];
+    const known = brokenNow();
+    // Its own flow arrows go with the move (a dashed link to a note is an
+    // annotation on the card, not flow through it, and stays). Memberships go
+    // too: the card is placed afresh, below, like a palette drop.
+    graph.edges = graph.edges.filter((e) =>
+      isLink(e) || (e.from !== node.key && e.to !== node.key));
+    graph.groups.forEach((g) => { g.nodes = (g.nodes || []).filter((k) => k !== node.key); });
+    graph.groups = graph.groups.filter((g) => (g.nodes || []).length);
+    placeBetween(node, from, to);
+    const group = groupOfNode(edge.from);
+    if (group && group === groupOfNode(edge.to)) group.nodes.push(node.key);
+    // The first half keeps what the arrow waited for. The second runs after the
+    // inserted step succeeded — only an "always" line stays one, and never past
+    // an approval. (The palette insert's rule, word for word.)
+    const always = !edge.condition || edge.condition === 'always';
+    graph.edges.splice(graph.edges.indexOf(edge), 1, { ...edge, to: node.key }, {
+      from: node.key, to: edge.to,
+      from_port: edge.from_port || null, to_port: edge.to_port || null,
+      condition: always && node.kind !== 'approval' ? 'always' : 'on_success',
+    });
+    clearSelection();
+    chainChange?.();
+    render();
+    select({ type: 'node', key: node.key });
+    toast(`Inserted “${labelOf(node.key)}” between “${labelOf(edge.from)}” and “${labelOf(edge.to)}”`, 'ok');
+    warnBroken(known);
+    canvas.querySelector(`.fc-node[data-key="${node.key}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    return true;
+  }
+
+  /**
+   * Planned: the flow's block goes between the two steps of an arrow. A block that
+   * already is a step takes that step with it (its trigger keeps its own name,
+   * inputs and switch; what starts it now is the arrow it landed on), and the line
+   * it left closes ranks behind it — a plan left empty is pruned, a persisted one
+   * queued for deletion on save, exactly as when its last block is deleted.
+   */
+  function insertExistingFlow(index, node) {
+    const arrow = chainArrow(index);
+    if (!arrow) return false;
+    const { chain, source, target } = arrow;
+    if (node.flow_id && chain.steps.some((step) =>
+      step.node_key !== node.key && step.flow_id === node.flow_id)) return false;
+    const [from, to] = [boxOf(source.node_key), boxOf(target.node_key)];
+    // What started the next flow now starts the inserted one. A cron or a webhook
+    // stays with its flow (its time and URL must not change) — only
+    // "after the previous" moves. (The palette insert's rule, word for word.)
+    const waits = !target.trigger?.kind || target.trigger.kind === 'flow_run';
+    const outcome = (waits && target.trigger?.source_outcome) || 'any';
+
+    const ownChain = chainOfNode(node.key);
+    const ownAuto = ownChain ? isAutoChainName(ownChain) : false;
+    let step = null;
+    if (ownChain) {
+      const ownAt = ownChain.steps.findIndex((s) => s.node_key === node.key);
+      if (ownAt >= 0) step = ownChain.steps[ownAt];
+      ownChain.steps.splice(ownAt, 1);
+      if (ownChain !== chain && !ownChain.steps.length) {
+        graph.chains = graph.chains.filter((c) => c !== ownChain);
+        if (!String(ownChain.id).startsWith('new:')) removedChainIds.add(ownChain.id);
+        if (lastChain?.id === ownChain.id) lastChain = null;
+      } else if (ownChain !== chain && ownAuto && ownChain.steps.length) {
+        ownChain.name = suggestChainName(chainStepNodes(ownChain));
+      }
+    }
+    if (!step) step = makeStep(node, { kind: 'flow_run', source_outcome: outcome });
+    step.flow_id = node.flow_id || step.flow_id;
+    step.trigger = { ...(step.trigger || {}), kind: 'flow_run',
+                     source_outcome: outcome, schedule: '' };
+    step.from_port = null;
+    step.to_port = null;
+    if (waits) {
+      target.trigger = { ...target.trigger, kind: 'flow_run',
+                         source_outcome: outcome === 'any' ? 'any' : 'succeeded' };
+      target.from_port = null;
+      target.to_port = null;
+    }
+    chain.steps.splice(chain.steps.indexOf(target), 0, step);
+    const line = new Set(chain.steps.map((s) => s.node_key));
+    placeBetween(node, from, to, singleChain ? undefined : (n) => line.has(n.key));
+    step.position = { x: Math.round(pos(node).x), y: Math.round(pos(node).y) };
+    if (ownChain === chain && ownAuto) {
+      chain.name = suggestChainName(chainStepNodes(chain));
+    }
     rememberChain(chain);
     rebuildChainEdges();
     clearSelection();

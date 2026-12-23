@@ -211,6 +211,9 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   between the two, and the cards move apart if there is no room. The first half keeps the
   arrow's condition; the second runs after the new step succeeded (an `always` arrow stays
   `always`, except after an approval). A note or a saved group dropped there is just added.
+  Dragging a block **already on the canvas** onto an arrow does the same — it goes between
+  the two (the first half keeps the arrow's condition, the second follows the rule above)
+  and its previous arrows are removed, so it is wired in only there.
 * **Connecting** — grab the dot on the bottom/right edge of a node and drag it onto another
   node. A cycle is rejected immediately (a flow must be a DAG), and so is a duplicate.
 * **Moving an arrow** — drag it (the end nearer to where you grab it moves), or grab the dot
@@ -508,6 +511,9 @@ a plan run already under way goes on, and a trigger that a switched-on plan uses
 firing.
 
 **Inserting a flow**: drop it **on an arrow** `A → B` of a plan and it goes between the two.
+Dragging a flow block already on the canvas onto an arrow does the same: a loose block joins
+the plan between the two, and a block that already is a step of a plan (that one, or another)
+moves there with its step — the line it leaves closes ranks behind it.
 If `B` started *after the previous one*, the new flow now waits for what `B` waited for, and
 `B` waits for the new flow (for its success, unless the arrow said *any run*). A cron or a
 webhook stays with `B`, so its time and URL do not change; the new flow then follows `A` after

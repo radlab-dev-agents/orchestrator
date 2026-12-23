@@ -70,14 +70,18 @@ made_commands: list[str] = []
 
 
 def new_flow(project: str, name: str, places: dict[str, tuple[int, int]],
-             arrows: list[str] = (), groups: list[dict] = (), sides: dict | None = None) -> str:
-    """A flow of script nodes; `arrows` are pairs like "ab", each `on_success`. `sides`
-    are the ports the arrows use (`from_port`, `to_port`); left out, the canvas picks."""
+             arrows: list[str] = (), groups: list[dict] = (), sides: dict | None = None,
+             conditions: dict[str, str] | None = None) -> str:
+    """A flow of script nodes; `arrows` are pairs like "ab", each `on_success` unless
+    `conditions` says otherwise for that pair. `sides` are the ports the arrows use
+    (`from_port`, `to_port`); left out, the canvas picks."""
     flow = api("POST", "/api/flows", {
         "name": name, "project_id": project,
         "nodes": [{"key": key, "kind": "script", "command": "true",
                    "position": {"x": x, "y": y}} for key, (x, y) in places.items()],
-        "edges": [{"from": a, "to": b, "condition": "on_success", **(sides or {})}
+        "edges": [{"from": a, "to": b,
+                   "condition": (conditions or {}).get(a + b, "on_success"),
+                   **(sides or {})}
                   for a, b in arrows],
         "groups": list(groups)})
     made_flows.append(flow["id"])
@@ -262,6 +266,52 @@ def flow_insert(page, project: str) -> None:
     print("✓ groups: a step put inside one joins it; a collapsed one keeps its room")
 
 
+def flow_insert_existing(page, project: str) -> None:
+    # a loose card already on the canvas, dragged onto an arrow, goes between its ends —
+    # the palette insert, without creating a card
+    flow = new_flow(project, "Drag insert existing",
+                    {"a": (60, 60), "b": (350, 60), "c": (640, 60), "d": (350, 300)},
+                    ["ab", "bc"], conditions={"ab": "on_failure"})
+    open_canvas(page, f"#/flows/{flow}", 4)
+    before = cards(page)
+
+    lit = []
+    drag(page, card_grip(page, "d"), on_arrow(page, 0, below=10),
+         while_over=lambda: lit.append(page.locator(".fc-edge.insert").count()))
+    assert lit == [1], "the arrow under the dragged card is not highlighted"
+    assert page.locator(".fc-edge.insert").count() == 0, "the highlight stayed after the drop"
+    assert page.locator(".fc-node").count() == 4 and page.locator(".fc-edge").count() == 3
+    after = cards(page)
+    assert (after["d"]["x"], after["d"]["y"]) == (350, 60), after
+    assert [after[k]["x"] for k in "adbc"] == [60, 350, 640, 930], after
+    assert not overlapping(after), overlapping(after)
+
+    page.keyboard.press("Control+z")                          # one step undoes all of it
+    until(lambda: page.locator(".fc-edge").count() == 2, "undo of the insert")
+    assert cards(page)["d"]["x"] == before["d"]["x"] and cards(page)["d"]["y"] == before["d"]["y"]
+    page.keyboard.press("Control+Shift+z")
+    until(lambda: page.locator(".fc-edge").count() == 3, "redo of the insert")
+
+    save(page)
+    until(lambda: ("a", "d", "on_failure") in saved(flow)[1], "the flow is saved")
+    # the first half keeps the arrow's condition; the second runs after d succeeded
+    assert saved(flow)[1] == {("a", "d", "on_failure"), ("d", "b", "on_success"),
+                              ("b", "c", "on_success")}, saved(flow)[1]
+    print("✓ a card already on the canvas dropped on an arrow goes between its two steps")
+
+    # a card wired in elsewhere leaves that wiring behind: it is placed only here
+    flow = new_flow(project, "Drag insert connected",
+                    {"a": (60, 60), "b": (350, 60), "x": (60, 300), "d": (350, 300)},
+                    ["ab", "xd"])
+    open_canvas(page, f"#/flows/{flow}", 4)
+    drag(page, card_grip(page, "d"), on_arrow(page, 0))
+    assert page.locator(".fc-node").count() == 4 and page.locator(".fc-edge").count() == 2
+    save(page)
+    until(lambda: ("a", "d", "on_success") in saved(flow)[1], "the flow is saved")
+    assert saved(flow)[1] == {("a", "d", "on_success"), ("d", "b", "on_success")}, saved(flow)[1]
+    print("✓ a wired-in card dropped on an arrow leaves its old arrows behind")
+
+
 def flow_drag(page, project: str) -> None:
     places = {"a": (60, 60), "b": (350, 60), "c": (640, 60), "d": (350, 260)}
     flow = new_flow(project, "Drag move", places, ["ab", "bc"])
@@ -356,6 +406,60 @@ def plans(page, project: str) -> None:
           "the steps changed places")
     print("✓ a flow dropped on another of its plan changes the order")
 
+    # a loose block already on the canvas, dragged onto an arrow, goes between the two —
+    # the palette insert, without creating a block. Fresh flows: the ones above already
+    # watch each other both ways in other plans, and a trigger cycle across plans is
+    # refused at save.
+    ex_one, ex_two, ex_extra = (new_flow(project, f"Drag existing {name}", {"s": (60, 60)})
+                                for name in ("one", "two", "extra"))
+    chain = new_plan(project, "Drag existing plan", [
+        {"flow_id": ex_one, "kind": "flow_run", "position": {"x": 60, "y": 60}},
+        {"flow_id": ex_two, "kind": "flow_run", "source_outcome": "succeeded",
+         "position": {"x": 350, "y": 60}}])
+    open_canvas(page, f"#/planned/chains/{chain}", 2)
+    known = set(cards(page))
+    drag(page, palette(page, f'[data-flow="{ex_extra}"]'), empty_spot(page))
+    until(lambda: page.locator(".fc-node").count() == 3, "the loose block is on the canvas")
+    loose = (set(cards(page)) - known).pop()
+    assert page.locator(".fc-edge").count() == 1
+
+    lit = []
+    drag(page, card_grip(page, loose), on_arrow(page, 0, below=10),
+         while_over=lambda: lit.append(page.locator(".fc-edge.insert").count()))
+    assert lit == [1], "the arrow under the dragged block is not highlighted"
+    assert page.locator(".fc-edge.insert").count() == 0, "the highlight stayed after the drop"
+    assert page.locator(".fc-node").count() == 3 and page.locator(".fc-edge").count() == 2
+    assert not overlapping(cards(page)), cards(page)
+    save(page)
+    steps = until(lambda: len(plan_steps(chain)) == 3 and plan_steps(chain), "the plan is saved")
+    assert [s["flow_id"] for s in steps] == [ex_one, ex_extra, ex_two], steps
+    assert [(s["trigger"]["source_flow_id"], s["trigger"]["source_outcome"])
+            for s in steps[1:]] == [(ex_one, "succeeded"), (ex_extra, "succeeded")], steps
+    assert [s["position"]["x"] for s in steps] == [60, 350, 640], steps
+    print("✓ a flow already on the canvas dropped on a plan's arrow goes between the two")
+
+    # a block that already is a step of the plan moves within the line the same way:
+    # [one, two, extra] with extra dragged onto the one→two arrow is [one, extra, two]
+    mv_one, mv_two, mv_extra = (new_flow(project, f"Drag moved {name}", {"s": (60, 60)})
+                                for name in ("one", "two", "extra"))
+    chain = new_plan(project, "Drag move in plan", [
+        {"flow_id": mv_one, "kind": "flow_run", "position": {"x": 60, "y": 60}},
+        {"flow_id": mv_two, "kind": "flow_run", "source_outcome": "succeeded",
+         "position": {"x": 350, "y": 60}},
+        {"flow_id": mv_extra, "kind": "flow_run", "source_outcome": "succeeded",
+         "position": {"x": 640, "y": 60}}])
+    open_canvas(page, f"#/planned/chains/{chain}", 3)
+    keys = sorted(cards(page), key=lambda key: cards(page)[key]["x"])
+    drag(page, card_grip(page, keys[2]), on_arrow(page, 0))
+    assert page.locator(".fc-node").count() == 3 and page.locator(".fc-edge").count() == 2
+    save(page)
+    steps = until(lambda: [s["flow_id"] for s in plan_steps(chain)]
+                  == [mv_one, mv_extra, mv_two] and plan_steps(chain),
+                  "the steps changed places")
+    assert [(s["trigger"]["source_flow_id"], s["trigger"]["source_outcome"])
+            for s in steps[1:]] == [(mv_one, "succeeded"), (mv_extra, "succeeded")], steps
+    print("✓ a flow of the plan dragged onto one of its arrows moves between the two")
+
 
 # --------------------------------------------------------------------------- #
 #  A run's diagram
@@ -408,6 +512,7 @@ def main() -> int:
             page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
             try:
                 flow_insert(page, project)
+                flow_insert_existing(page, project)
                 flow_drag(page, project)
                 plans(page, project)
                 run_diagram(page, project)
