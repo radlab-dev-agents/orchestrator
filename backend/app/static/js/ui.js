@@ -461,6 +461,108 @@ export function filterBox(key, placeholder = 'Filter by name…') {
  * item carries `data-filter-extra` so it is not counted twice. Returns a function
  * that applies the filter again (after rows were removed).
  */
+// --- bulk selection --------------------------------------------------------//
+// List views (Agents / Flows / Runs / Projects) share one selection ritual: a
+// checkbox per item (`data-bulk-id`), a select-all checkbox in the table head
+// (`.bulk-check-all`), and a bar that appears while anything is selected —
+// count, an optional move-to-project select, Delete and Clear. The view owns
+// the `selected` set and the callbacks; this wires the bar plus the checkbox
+// delegation exactly once per root, so full re-renders keep working with
+// fresh state. A checkbox click never opens the card/row it sits on.
+const bulkRoots = new WeakMap();   // root element -> { current: {selected, sync} }
+
+export function bulkBarHtml({ movable = true } = {}) {
+  return `<div class="bulk-bar" hidden>
+    <b class="bulk-count"></b>
+    ${movable ? `<span class="tiny faint">Move to:</span>
+    <select class="bulk-project"></select>
+    <button type="button" class="btn small" data-bulk-move>Move</button>` : ''}
+    <button type="button" class="btn small danger" data-bulk-delete>Delete</button>
+    <button type="button" class="btn small ghost" data-bulk-clear>Clear</button>
+  </div>`;
+}
+
+export function wireBulkBar(root, { selected, projects = [], onDelete, onMove } = {}) {
+  const visibleBoxes = () => [...root.querySelectorAll('.bulk-check')]
+    .filter((c) => c.offsetParent !== null);
+  const sync = () => {
+    const bar = root.querySelector('.bulk-bar');
+    if (!bar) return;
+    bar.hidden = !selected.size;
+    bar.querySelector('.bulk-count').textContent = `${selected.size} selected`;
+    const all = root.querySelector('.bulk-check-all');
+    if (all) {
+      const boxes = visibleBoxes();
+      all.checked = boxes.length > 0 && boxes.every((c) => c.checked);
+      all.indeterminate = !all.checked && boxes.some((c) => c.checked);
+    }
+  };
+  let entry = bulkRoots.get(root);
+  if (!entry) {
+    entry = { current: null };
+    bulkRoots.set(root, entry);
+    // Capture phase: toggling a checkbox must not also trigger the whole-card
+    // click (runs/projects open on card click) — stop it before it reaches
+    // the card, without preventing the checkbox's own toggle.
+    root.addEventListener('click', (event) => {
+      if (event.target.closest('.bulk-check, .bulk-check-all')) event.stopPropagation();
+    }, true);
+    root.addEventListener('change', (event) => {
+      const cur = entry.current;
+      const all = event.target.closest('.bulk-check-all');
+      const cb = event.target.closest('.bulk-check');
+      if (!cur || (!all && !cb)) return;
+      const mark = (box, on) => {
+        box.checked = on;
+        box.closest('.card, tr')?.classList.toggle('bulk-on', on);
+      };
+      if (all) {
+        visibleBoxes().forEach((box) => {
+          mark(box, all.checked);
+          if (all.checked) cur.selected.add(box.dataset.bulkId);
+          else cur.selected.delete(box.dataset.bulkId);
+        });
+      } else {
+        if (cb.checked) cur.selected.add(cb.dataset.bulkId);
+        else cur.selected.delete(cb.dataset.bulkId);
+        cb.closest('.card, tr')?.classList.toggle('bulk-on', cb.checked);
+      }
+      cur.sync();
+    });
+  }
+  entry.current = { selected, sync };
+  const bar = root.querySelector('.bulk-bar');
+  if (bar) {
+    const projSel = bar.querySelector('.bulk-project');
+    if (projSel) {
+      projSel.innerHTML = `<option value="">Global</option>`
+        + projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    }
+    bar.querySelector('[data-bulk-clear]').onclick = () => {
+      selected.clear();
+      root.querySelectorAll('.bulk-check, .bulk-check-all').forEach((c) => { c.checked = false; });
+      root.querySelectorAll('.bulk-on').forEach((el) => el.classList.remove('bulk-on'));
+      sync();
+    };
+    bar.querySelector('[data-bulk-delete]').onclick = () => { if (onDelete) onDelete([...selected]); };
+    const moveBtn = bar.querySelector('[data-bulk-move]');
+    if (moveBtn) moveBtn.onclick = () => { if (onMove) onMove([...selected], projSel.value || null); };
+  }
+  sync();
+  return { sync };
+}
+
+// The toast + reload after a bulk action settled with Promise.allSettled:
+// "3 agents done" or "2 agents done · 1 failed: <first error>".
+export function bulkReport(results, noun, reload) {
+  const failed = results.filter((r) => r.status === 'rejected');
+  const ok = results.length - failed.length;
+  const label = `${ok} ${noun}${ok === 1 ? '' : 's'}`;
+  if (!failed.length) toast(`${label} done`, 'ok');
+  else toast(`${label} done · ${failed.length} failed: ${failed[0].reason?.message || 'error'}`, 'err');
+  reload?.();
+}
+
 export function wireFilter(root, key, onChange) {
   const input = root.querySelector(`[data-list-filter="${key}"]`);
   if (!input) return;

@@ -357,6 +357,11 @@ class LimitsIn(BaseModel):
     max_flows: int | None = Field(default=None, ge=0, le=MAX_LIMIT)            # 0 = none
 
 
+class ProjectMoveIn(BaseModel):
+    """Move a flow/run between scopes: a project id, or null = Global."""
+    project_id: str | None = None
+
+
 class FlowRunIn(BaseModel):
     """Start a flow run. `isolate` is opt-in: by default the run works in the project's
     own tree, so a chain of runs never piles up worktrees."""

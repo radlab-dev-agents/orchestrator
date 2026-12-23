@@ -1,7 +1,7 @@
 import { api, openSocket } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          money, confirmAction, viewMode, viewToggle, wireViewToggle, filterBox,
-         wireFilter, infoButton } from '../ui.js';
+         wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { openVersions } from './versions.js';
@@ -75,10 +75,10 @@ export async function runsView(args, ctx) {
 
   const listTable = `
     <table class="table">
-      <thead><tr><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
+      <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
         <tr data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
-          <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
+          <td><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"> <b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
             ${projectId ? '' : runChip(run, '', 'margin-left:6px')}
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
@@ -95,7 +95,7 @@ export async function runsView(args, ctx) {
   // like the rows above (the delete handler stops the propagation itself).
   const gridHtml = `<div class="grid">${runs.map((run) => `
     <div class="card" data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
-      <div class="row"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
+      <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
         ${projectId ? '' : runChip(run, 'right')}
         ${run.context?.plan_run_id
           ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
@@ -115,12 +115,27 @@ export async function runsView(args, ctx) {
 
   ctx.view.innerHTML = flowChips +
     (runs.length
-      ? filterBox('runs', 'Filter by flow name…') + (mode === 'list' ? listTable : gridHtml)
+      ? filterBox('runs', 'Filter by flow name…') + bulkBarHtml() + (mode === 'list' ? listTable : gridHtml)
       : selectedFlows.length
         ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
         : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
 
   wireFilter(ctx.view, 'runs');
+  wireBulkBar(ctx.view, {
+    selected: new Set(), projects,
+    onDelete: async (ids) => {
+      if (!await confirmAction(
+        `Delete ${ids.length} run(s)? Their node runs, turns and chat sessions will be removed.`,
+        'Delete')) return;
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.del(`/api/flow-runs/${id}`))), 'run', () => runsView([], ctx));
+    },
+    onMove: async (ids, projectId) => {
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.patch(`/api/flow-runs/${id}`, { project_id: projectId }))), 'run',
+        () => runsView([], ctx));
+    },
+  });
   // Flow chips: toggle the flow in the server-side filter and reload. The
   // text filter survives on its own (filterBox keeps its text, wireFilter
   // re-applies it to the fresh rows).

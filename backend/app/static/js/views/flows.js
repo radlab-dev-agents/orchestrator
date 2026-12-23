@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction, emptyState,
-         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal, infoButton } from '../ui.js';
+         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal, infoButton,
+         bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
@@ -63,7 +64,7 @@ export async function flowsView(args, ctx) {
       const nodes = (flow.graph?.nodes || []).length;
       const edges = (flow.graph?.edges || []).length;
       return `<div class="card" data-filter-name="${esc(flow.name)}">
-        <div class="row"><b>${esc(flow.name)}</b>
+        <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"><b>${esc(flow.name)}</b>
           <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
         <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
         <div class="row wrap card-tags" style="margin-bottom:10px">
@@ -85,13 +86,13 @@ export async function flowsView(args, ctx) {
   // The same flows as one row each — same buttons, so every binding below
   // keeps working in either layout.
   const listHtml = `<table class="table">
-    <thead><tr><th>Flow</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Size</th><th></th></tr></thead>
     <tbody>${flows.map((flow) => {
       const run = lastRun[flow.id];
       const nodes = (flow.graph?.nodes || []).length;
       const edges = (flow.graph?.edges || []).length;
       return `<tr data-filter-name="${esc(flow.name)}">
-        <td><b>${esc(flow.name)}</b>
+        <td><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"> <b>${esc(flow.name)}</b>
           ${chip(flow)}
           <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div></td>
         <td>${run
@@ -113,10 +114,23 @@ export async function flowsView(args, ctx) {
 
   ctx.view.innerHTML = `
     ${flows.length
-      ? filterBox('flows') + (mode === 'list' ? listHtml : gridHtml)
+      ? filterBox('flows') + bulkBarHtml() + (mode === 'list' ? listHtml : gridHtml)
       : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
   `;
   wireFilter(ctx.view, 'flows');
+  wireBulkBar(ctx.view, {
+    selected: new Set(), projects,
+    onDelete: async (ids) => {
+      if (!await confirmAction(`Delete ${ids.length} flow(s) together with their run history?`, 'Delete')) return;
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.del(`/api/flows/${id}`))), 'flow', () => flowsView(args, ctx));
+    },
+    onMove: async (ids, projectId) => {
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.patch(`/api/flows/${id}/project`, { project_id: projectId }))), 'flow',
+        () => flowsView(args, ctx));
+    },
+  });
 
   const newFlowBtn = document.getElementById('new-flow');
   if (newFlowBtn) {

@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 
 /**
@@ -53,6 +53,7 @@ export async function projectsView(args, ctx) {
     const firstRepo = (p.repos || [])[0];
     const isActive = p.id === active;
     return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
+      <input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project">
       <div class="proj-row-ico">${icon('folder', 16)}</div>
         <div class="proj-row-main">
           <div class="proj-row-title">
@@ -94,7 +95,7 @@ export async function projectsView(args, ctx) {
     const firstRepo = (p.repos || [])[0];
     const isActive = p.id === active;
     return `<div class="card" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}" style="cursor:pointer">
-      <div class="row"><b>${esc(p.name)}</b>
+      <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"><b>${esc(p.name)}</b>
         ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
       <p class="muted tiny" style="margin:6px 0 8px;min-height:18px">${esc(p.description || 'no description')}</p>
       <div class="row wrap card-tags" style="margin-bottom:8px">
@@ -127,10 +128,25 @@ export async function projectsView(args, ctx) {
   }).join('')}</div>`;
 
   ctx.view.innerHTML = `
-    ${projects.length ? filterBox('projects') + (mode === 'list' ? listHtml : gridHtml) : emptyState('No projects yet',
+    ${projects.length ? filterBox('projects') + bulkBarHtml({ movable: false }) + (mode === 'list' ? listHtml : gridHtml) : emptyState('No projects yet',
       'Create the first one — a directory with a git repository the agents work in.')}`;
 
   wireFilter(ctx.view, 'projects');
+  wireBulkBar(ctx.view, {
+    selected: new Set(),
+    onDelete: async (ids) => {
+      if (!await confirmAction(
+        `Delete ${ids.length} project(s)? Their sessions become global chats; `
+        + 'a project that still has flows or plans is refused.', 'Delete')) return;
+      const wasCurrent = ids.includes(currentProjectId());
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.del(`/api/projects/${id}`))), 'project', () => {
+          window.dispatchEvent(new Event('orch:projects'));
+          if (wasCurrent) setProjectId('');
+          projectsView([], ctx);
+        });
+    },
+  });
   const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
   ctx.view.querySelectorAll('[data-open]').forEach((card) => {
     card.onclick = (event) => {
