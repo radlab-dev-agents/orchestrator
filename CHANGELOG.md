@@ -13,8 +13,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 - **Definition versions for agents and flows (snapshots, diff, rollback).** Every save that
   changes an agent or flow definition appends a numbered snapshot (`definition_versions`);
-  the last 10 are kept, except versions a run was launched with, which stay pinned while
-  the run exists. Node positions and edge ports are geometry, not definition — a canvas
+  history keeps the current version and every version a run was launched with (pinned
+  while the run exists) — intermediate saves that never ran are pruned, so rollback
+  always lands on a state that actually executed. Node positions and edge ports are
+  geometry, not definition — a canvas
   drag does not burn a version. A flow run is stamped at creation with the flow version and
   the version of every agent its nodes use, and the engine executes the snapshot graph and
   snapshot agents, so editing a prompt mid-run cannot change the run under way; the run

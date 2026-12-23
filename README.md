@@ -419,9 +419,11 @@ Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `sty
 
 Every save of an agent or a flow definition that actually changes it appends a numbered
 snapshot (`definition_versions`, `services/versions.py`): the whole definition as the API
-stores it — prompts, engine settings, env-set attachments, the graph. The last **10** are
-kept per definition, plus every version a run was launched with (those are pinned while
-the run exists). Dragging a node on the canvas is geometry, not a definition, and does
+stores it — prompts, engine settings, env-set attachments, the graph. History keeps only
+the current version and every version a run was launched with (pinned while the run
+exists) — an intermediate save that never ran is editing scaffolding, and is pruned when
+the next version lands, so rollback always lands on a state that actually executed.
+Dragging a node on the canvas is geometry, not a definition, and does
 not burn a version — and never rewrites a pinned snapshot. Every path that changes a
 definition records one: form saves, file attach/detach, rollback, a backup import, even
 the cleanup that detaches archived agents from a deleted machine.
