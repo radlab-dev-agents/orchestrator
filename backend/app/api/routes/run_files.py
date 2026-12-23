@@ -8,6 +8,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from ...db import session_scope
 from ...services import run_files
+from ...services.upload_storage import upload_error_detail
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -25,13 +26,9 @@ async def upload_run_file(batch: Annotated[str, Form()], file: UploadFile = File
         raise HTTPException(400, str(exc)) from None
     except OverflowError as exc:
         raise HTTPException(413, str(exc)) from None
-    except OSError:
+    except OSError as exc:
         log.exception("could not store a run file")
-        raise HTTPException(
-            500,
-            "Could not save uploaded file. Check server storage permissions "
-            "and available disk space.",
-        ) from None
+        raise HTTPException(500, upload_error_detail(exc)) from None
 
 
 @router.delete("/run-files/{batch}")

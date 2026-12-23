@@ -43,6 +43,7 @@ from .capabilities import (
     safe_upload_path,
     takes_files,
 )
+from .upload_storage import ensure_upload_directory
 
 log = logging.getLogger("orchestrator.agent_files")
 
@@ -111,7 +112,7 @@ async def stage(batch: str, upload, path: str = "") -> dict:
         if not _BATCH.fullmatch(batch or ""):
             raise AgentFilesError("unknown file upload")
         directory = settings.agent_files_dir / batch
-        directory.mkdir(parents=True, exist_ok=True)
+        await ensure_upload_directory(directory)
         if sum(1 for item in directory.rglob("*") if item.is_file()) >= MAX_ATTACHMENTS:
             raise AgentFilesError(f"at most {MAX_ATTACHMENTS} files at once")
         if path:
@@ -124,7 +125,7 @@ async def stage(batch: str, upload, path: str = "") -> dict:
         if parts == [".gitignore"]:      # the folder of the copies has one of its own
             parts = ["gitignore"]
         folder = directory.joinpath(*parts[:-1])
-        folder.mkdir(parents=True, exist_ok=True)
+        await ensure_upload_directory(folder)
         name = free_name(folder, parts[-1])
         target_path = folder / name
         target = target_path

@@ -39,6 +39,7 @@ from .capabilities import (
     takes_files,
     upload_root,
 )
+from .upload_storage import ensure_upload_directory
 
 log = logging.getLogger("orchestrator.run_files")
 
@@ -74,7 +75,7 @@ async def stage(batch: str, upload, path: str, pick: str) -> dict:
     created = False
     try:
         files = _files_dir(batch)
-        files.mkdir(parents=True, exist_ok=True)
+        await ensure_upload_directory(files)
         if sum(1 for item in files.rglob("*") if item.is_file()) >= MAX_ATTACHMENTS:
             raise RunFilesError(f"at most {MAX_ATTACHMENTS} files per run")
         original = safe_name(Path(upload.filename or "attachment").name)
@@ -95,7 +96,7 @@ async def stage(batch: str, upload, path: str, pick: str) -> dict:
                 _names[key] = top
             parts[0] = _names[key]
         directory = files.joinpath(*parts[:-1])
-        directory.mkdir(parents=True, exist_ok=True)
+        await ensure_upload_directory(directory)
         name = free_name(directory, parts[-1])
         target_path = directory / name
         target = target_path
