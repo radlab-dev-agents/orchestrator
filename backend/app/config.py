@@ -77,6 +77,12 @@ class Settings:
     # --- paths -------------------------------------------------------------
     data_dir: Path = field(default_factory=lambda: Path(
         os.environ.get("DATA_DIR", str(BASE_DIR / "data"))).resolve())
+    # Default working directory for everything Global (no project): chat turns
+    # of global agents and project-less flow runs fall back to it instead of
+    # failing ("no working directory and no project") or using a per-run
+    # scratch dir. Empty = unset (previous behaviour).
+    global_workdir: str = field(default_factory=lambda: os.environ.get(
+        "ORCH_GLOBAL_WORKDIR", "").strip())
     # --- security ----------------------------------------------------------
     auth_token: str = field(default_factory=lambda: os.environ.get("APP_TOKEN", "").strip())
     # Key used to encrypt secrets at rest. Empty = use the key from DATA_DIR/secret.key

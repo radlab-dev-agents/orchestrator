@@ -98,6 +98,7 @@ async def system_info():
         "database": settings.database_url.split("@")[-1],
         "is_sqlite": settings.is_sqlite,
         "data_dir": str(settings.data_dir),
+        "global_workdir": settings.global_workdir or None,
         "max_concurrent_turns": limits.max_agents,
         "limits": asdict(limits),
         "allow_yolo": settings.allow_yolo,
