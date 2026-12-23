@@ -467,7 +467,7 @@ export async function chatView(args, ctx) {
     if (!force && state.draftCatalog && state.draftCatalogKey === catalogKey) return;
     if (state.draftCatalogLoading) return;
     state.draftCatalogLoading = true;
-    const maps = { agents: {}, commands: {}, flows: {} };
+    const maps = { agents: {}, commands: {}, flows: {}, sharedMaps: [] };
     const counts = { global: null, project: null };
     try {
       const scopes = ['global'];
@@ -480,6 +480,7 @@ export async function chatView(args, ctx) {
         for (const a of cat.agents || []) maps.agents[a.id] = a.name;
         for (const c of cat.commands || []) maps.commands[c.id] = c.name;
         for (const f of cat.flows || []) maps.flows[f.id] = f.name;
+        for (const m of cat.maps || []) maps.sharedMaps.push(m.key);
         counts[scope] = { agents: (cat.agents || []).length,
                           commands: (cat.commands || []).length,
                           flows: (cat.flows || []).length };
@@ -755,6 +756,25 @@ export async function chatView(args, ctx) {
     return { order, level, edges };
   }
 
+  // Client-normalized catalog agents are an {id: name} dict, not the raw array.
+  function catalogAgentNameList(cat) {
+    const a = (cat || {}).agents;
+    if (Array.isArray(a)) return a.map((x) => x && x.name).filter(Boolean);
+    return a ? Object.values(a) : [];
+  }
+
+  // Mirrors the server's rendered map section (routes/flows.py `_draft_map_section`).
+  function draftMapSectionJs(m) {
+    const lines = [`Shared map "${m.key}" (${m.path || 'maps/map.md'}):`];
+    const entries = m.entries || {};
+    if (Object.keys(entries).length) {
+      Object.keys(entries).sort().forEach((k) => lines.push(`- ${k} -> ${entries[k]}`));
+    } else {
+      lines.push(`See the attached file ${m.path || 'maps/map.md'}.`);
+    }
+    return lines.join('\n');
+  }
+
   function draftRefName(node, draft) {
     const cat = state.draftCatalog || { agents: {}, commands: {}, flows: {} };
     const defs = (draft && draft.definitions) || {};
@@ -795,6 +815,20 @@ export async function chatView(args, ctx) {
     const scopeChip = scope === 'project'
       ? `Project: ${esc(targetProject?.name || state.session?.project_name || 'this project')}`
       : 'Global library';
+    const catalogAgentNames = new Set(catalogAgentNameList(state.draftCatalog));
+    const nodeMapPreview = (node) => {
+      const keys = node.map_keys || [];
+      if (!keys.length) return '';
+      const defAgent = node.agent_key
+        ? (draft.definitions?.agents || []).find((a) => a.key === node.agent_key) : null;
+      const reusedAgent = defAgent && catalogAgentNames.has(defAgent.name);
+      if (!node.agent_id && !reusedAgent) return '';
+      const text = keys.map((k) => {
+        const m = (draft.definitions?.maps || []).find((x) => x.key === k);
+        return m ? draftMapSectionJs(m) : `Shared map "${k}" (from the registry)`;
+      }).join('\n\n');
+      return `<div class="tiny faint">Server appends to this step's prompt:<pre class="draft-prompt">${esc(text)}</pre></div>`;
+    };
     const steps = order.map((keyName) => {
       const node = byKey[keyName];
       const outs = edges.filter((e) => String(e.from) === keyName)
@@ -805,7 +839,8 @@ export async function chatView(args, ctx) {
       return `<li><b>${esc(node.label || keyName)}</b>`
         + `<span class="faint"> · ${esc(node.kind || 'agent')}${ref ? ` · ${esc(ref)}` : ''}</span>`
         + `${outs ? `<span class="faint"> ${outs}</span>` : ''}`
-        + `${detail ? `<details><summary class="faint">prompt</summary><pre class="draft-prompt">${esc(detail)}</pre></details>` : ''}</li>`;
+        + `${detail ? `<details><summary class="faint">prompt</summary><pre class="draft-prompt">${esc(detail)}</pre></details>` : ''}`
+        + `${nodeMapPreview(node)}</li>`;
     }).join('');
     const defs = draft.definitions || {};
     const defAgents = defs.agents || [];
@@ -817,7 +852,8 @@ export async function chatView(args, ctx) {
       ...(draft.nodes || []).filter((n) => (n.map_keys || []).includes(keyName))
         .map((n) => n.label || n.key),
     ])];
-    const existingMapKeys = new Set(((state.draftCatalog || {}).maps || []).map((m) => m.key));
+    const existingMapKeys = new Set((state.draftCatalog || {}).sharedMaps || []);
+    const existingAgentNames = new Set(catalogAgentNameList(state.draftCatalog));
     const envCarriesValues = (a) => (a.env_sets || [])
       .some((s) => (s.vars || []).some((v) => v.value));
     // Lint: a step prompt naming a map value literally, without using the map,
@@ -852,6 +888,22 @@ export async function chatView(args, ctx) {
     const defCheck = (kind, d, sub) => `<label class="draft-def">`
       + `<input type="checkbox" data-def-check="${kind}:${esc(d.key)}" checked>`
       + `<span><b>${esc(d.name || d.key)}</b> <span class="faint">${sub}</span></span></label>`;
+    const attachRow = (a) => (a.map_keys?.length && existingAgentNames.has(a.name))
+      ? `<label class="draft-def draft-attach"><input type="checkbox" data-attach-map="${esc(a.key)}">`
+        + `<span class="faint">also append the map(s) to the existing agent “${esc(a.name)}”</span></label>` : '';
+    const mapSectionFor = (keyName) => {
+      const m = defMaps.find((x) => x.key === keyName);
+      return m ? draftMapSectionJs(m) : `Shared map "${keyName}" (from the registry)`;
+    };
+    const skillPreview = (a) => {
+      let text = a.skill_prompt || '';
+      for (const mk of a.map_keys || []) {
+        const section = mapSectionFor(mk);
+        text = text.trim() ? `${text.replace(/\s+$/, '')}\n\n${section}` : section;
+      }
+      return text.trim()
+        ? `<details><summary class="tiny faint">final skill_prompt preview</summary><pre class="draft-prompt">${esc(text)}</pre></details>` : '';
+    };
     const defsHtml = hasDefs ? `<div class="draft-defs">
       <div class="tiny faint">Missing definitions — ${scope === 'project' ? 'created in the chosen project' : 'created in the global library'} on save:</div>
       ${defMaps.map((m) => `<div class="draft-def">Shared map <b>${esc(m.key)}</b> <span class="faint">· ${esc(m.path || '')} · ${Object.keys(m.entries || {}).length} entries · used by ${mapUsers(m.key).map(esc).join(', ') || '—'}${existingMapKeys.has(m.key) ? ' · existing — the stored version will be used' : ''}</span></div>`).join('')}
@@ -859,7 +911,7 @@ export async function chatView(args, ctx) {
         `${esc(a.engine || '')}${a.model ? `/${esc(a.model)}` : ''}`
         + `${a.files?.length ? ` · ${a.files.length} file(s)` : ''}`
         + `${a.map_keys?.length ? ` · maps: ${a.map_keys.join(', ')}` : ''}`
-        + `${envCarriesValues(a) ? ' · <span class="chip">contains env values</span>' : ''}`)).join('')}
+        + `${envCarriesValues(a) ? ' · <span class="chip">contains env values</span>' : ''}`) + attachRow(a) + skillPreview(a)).join('')}
       ${defCommands.map((c) => defCheck('command', c,
         `<span class="mono">${esc((c.command || '').slice(0, 80))}</span>`)).join('')}
     </div>` : '';
@@ -1406,7 +1458,10 @@ export async function chatView(args, ctx) {
               const check = card && card.querySelector(`[data-def-check="${kind}:${d.key}"]`);
               return !check || check.checked;
             });
-            const pickAgents = picked('agent', defs.agents);
+            const pickAgents = picked('agent', defs.agents).map((a) => {
+              const attachBox = card && card.querySelector(`[data-attach-map="${a.key}"]`);
+              return attachBox && attachBox.checked ? { ...a, attach_maps: true } : a;
+            });
             const pickCommands = picked('command', defs.commands);
             const usedMaps = new Set([
               ...pickAgents.flatMap((a) => a.map_keys || []),

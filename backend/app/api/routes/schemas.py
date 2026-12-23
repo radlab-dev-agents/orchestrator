@@ -276,6 +276,9 @@ class DraftAgentIn(BaseModel):
     capabilities: dict = Field(default_factory=dict)
     files: list[DraftFileIn] = Field(default_factory=list, max_length=20)
     map_keys: list[str] = Field(default_factory=list, max_length=10)
+    # User opt-in from the draft card: when the agent already exists, append its
+    # maps to the existing definition instead of only warning.
+    attach_maps: bool = False
 
     @field_validator("effort")
     @classmethod

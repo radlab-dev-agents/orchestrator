@@ -40,7 +40,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   appended to that step). Drafted maps are now registered by key in the target
   scope (`/api/shared-maps` CRUD): later drafts see them in the catalog and
   reference them by key alone, and redefining an existing key resolves to the
-  stored map with a warning instead of staging a divergent copy.
+  stored map with a warning instead of staging a divergent copy. When a drafted
+  agent already exists, the card offers an opt-in to append its maps directly to
+  the existing definition (skill prompt + file, versioned like any agent edit;
+  idempotent on re-apply), and previews exactly what the server appends — to a
+  step's prompt for node-level maps and to a new agent's final skill prompt.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the

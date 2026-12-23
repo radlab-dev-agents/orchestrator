@@ -410,11 +410,46 @@ async def flow_draft_apply(body: DraftApplyIn):
         for a in defs.agents:
             existing = await _draft_find_agent(db, a.name, target_pid)
             if existing is not None:
-                for mk in a.map_keys:
-                    map_rec(mk, f"agent '{a.key}'")
-                    warnings.append(
-                        f"agent '{a.name}' already exists — map '{mk}' was not added "
-                        "to its definition (reference it on the node instead)")
+                if a.attach_maps and a.map_keys:
+                    skill = existing.skill_prompt or ""
+                    files = agent_files.clean_refs(existing.files)
+                    present = {(f["batch"], f["path"]) for f in files}
+                    changed = False
+                    for mk in a.map_keys:
+                        rec = map_rec(mk, f"agent '{a.key}'")
+                        section = _draft_map_section(rec)
+                        if section not in skill:
+                            skill = _append_section(skill, section)
+                            changed = True
+                        if (rec["ref"]["batch"], rec["ref"]["path"]) not in present:
+                            files.append(rec["ref"])
+                            present.add((rec["ref"]["batch"], rec["ref"]["path"]))
+                            changed = True
+                        if a.name not in rec["used_by"]:
+                            rec["used_by"].append(a.name)
+                    if changed:
+                        caps = dict(existing.capabilities or {})
+                        if files and not caps.get("ingest"):
+                            caps["ingest"] = {"folder": ""}
+                        existing.skill_prompt = skill
+                        existing.files = files
+                        existing.capabilities = caps
+                        db.add(existing)
+                        await db.flush()
+                        _log(db, "agent.updated", "agent", existing.id,
+                             {"via": "flow-draft", "maps": list(a.map_keys)})
+                        await db.flush()
+                        await versions.record_version(
+                            db, "agent", existing.id,
+                            await versions.agent_payload(db, existing), source="update")
+                        warnings.append(f"agent '{a.name}': maps {', '.join(a.map_keys)} "
+                                        "were appended to the existing definition")
+                else:
+                    for mk in a.map_keys:
+                        map_rec(mk, f"agent '{a.key}'")
+                        warnings.append(
+                            f"agent '{a.name}' already exists — map '{mk}' was not added "
+                            "to its definition (reference it on the node instead)")
                 agent_ids[a.key] = existing.id
                 created_agents.append({"key": a.key, "id": existing.id,
                                        "name": existing.name, "reused": True})

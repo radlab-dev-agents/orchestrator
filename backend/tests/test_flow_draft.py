@@ -613,3 +613,60 @@ def test_shared_map_crud_routes(env):
         asyncio.run(shared_maps_mod.update_shared_map(
             row["id"], SharedMapUpdateIn(entries={"A": "z.md"})))
     assert excinfo.value.status_code == 404
+
+
+# -- patch C+D: attach maps to reused agents (D is frontend-only) ------------
+
+def _attach_payload(veteran_id, attach):
+    return {
+        "scope": "global", "project_id": None,
+        "flow": {"name": "Attach", "description": "", "project_id": None,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Scan",
+                            "agent_key": "vet", "prompt": "Scan it"}],
+                 "edges": [], "groups": []},
+        "definitions": {
+            "maps": [{"key": "targets", "path": "maps/targets.md",
+                      "entries": {"SCOPE": "docs/scope.md"}}],
+            "agents": [{"key": "vet", "name": "Veteran", "engine": "demo",
+                        "skill_prompt": "Drafted skill (ignored on reuse).",
+                        "map_keys": ["targets"], "attach_maps": attach}],
+            "commands": []},
+    }
+
+
+def _veteran(factory):
+    async def scenario():
+        async with factory() as s:
+            return (await s.execute(_sel(Agent).where(Agent.name == "Veteran"))).scalars().first()
+    return asyncio.run(scenario())
+
+
+def test_attach_maps_appends_to_existing_definition_once(env):
+    factory = env
+    _agent(factory, "Veteran", skill_prompt="Original instructions.")
+    result = _apply(_attach_payload(None, attach=True))
+    assert result["created"]["agents"][0]["reused"] is True
+    assert any("appended to the existing definition" in w for w in result["warnings"])
+
+    vet = _veteran(factory)
+    assert vet.skill_prompt.startswith("Original instructions.")
+    assert vet.skill_prompt.count('Shared map "targets"') == 1
+    assert "- SCOPE -> docs/scope.md" in vet.skill_prompt
+    assert [f["path"] for f in vet.files] == ["maps/targets.md"]
+    assert vet.capabilities.get("ingest") is not None
+
+    # Second attach is a no-op: no duplicated section, no second file ref.
+    _apply(_attach_payload(None, attach=True))
+    vet = _veteran(factory)
+    assert vet.skill_prompt.count('Shared map "targets"') == 1
+    assert len(vet.files) == 1
+
+
+def test_reused_agent_without_attach_only_warns(env):
+    factory = env
+    _agent(factory, "Veteran", skill_prompt="Original instructions.")
+    result = _apply(_attach_payload(None, attach=False))
+    assert any("was not added" in w for w in result["warnings"])
+    vet = _veteran(factory)
+    assert vet.skill_prompt == "Original instructions."
+    assert not vet.files
