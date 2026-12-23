@@ -11,6 +11,22 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Version history keeps everything; the flow editor's right-click no longer summons
+  Properties; pickers say whose library an item is from; run actions confirm; the list
+  layouts line up.** Definition versions are no longer pruned: every version of an
+  agent or flow — including intermediate saves that never ran — stays in the history
+  and can be viewed, compared and rolled back to (previously only the current version
+  and the ones a run launched with survived, so the history usually showed just the
+  newest). In the flow editor, right-clicking a node or an edge shows only the context
+  menu; the Properties panel opens on left-click. The editor palette (agents, commands,
+  groups), the Planned palette (flows) and the inspector pickers (agent, predefined
+  command, sub-flow and fan-out flow) are grouped by scope — **This project** /
+  **Other projects** / **Global**. The run view asks for confirmation before **Stop**,
+  **Approve**, **Reject** and **Retry** (Delete and Merge already did). And the Flows,
+  Agents and Runs table layouts are fixed: the bulk checkbox now sits in its own
+  column instead of being squeezed into the name cell, which used to shift every
+  column after it.
+
 - **Reconnect notices are transient; the chat Inspector remembers itself; Global has a
   default working directory; lists select in bulk.** A CLI's "Reconnecting... (stream
   disconnected...)" line no longer fails the turn or sticks in the transcript: adapters
