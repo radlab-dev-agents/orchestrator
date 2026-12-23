@@ -92,7 +92,8 @@ export async function flowsView(args, ctx) {
       const nodes = (flow.graph?.nodes || []).length;
       const edges = (flow.graph?.edges || []).length;
       return `<tr data-filter-name="${esc(flow.name)}">
-        <td><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"> <b>${esc(flow.name)}</b>
+        <td><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"></td>
+        <td><b>${esc(flow.name)}</b>
           ${chip(flow)}
           <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div></td>
         <td>${run
@@ -648,6 +649,7 @@ async function editor(flowId, ctx) {
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
+    projectId: flow.project_id || null,
     // A sub-flow or fan-out node links to the flow it runs; leaving saves the draft.
     onOpenFlow: (id) => ctx.navigate(`#/flows/${id}`),
     templates: groupTemplates,

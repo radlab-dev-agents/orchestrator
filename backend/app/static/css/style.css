@@ -881,6 +881,11 @@ select.draft-scope-select:disabled { opacity: .45; }
 .fc-pal-item:hover { background: var(--bg-hover); border-color: var(--border-strong); }
 .fc-pal-item:active { cursor: grabbing; }
 .fc-agents { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 14px; }
+.fc-pal-scope {
+  margin: 8px 0 4px; font-size: 10px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .08em; color: var(--text-faint);
+}
+.fc-agents > .fc-pal-scope:first-child { margin-top: 0; }
 .fc-agent {
   display: flex; gap: 7px; align-items: center; padding: 6px 9px; cursor: grab;
   border: 1px solid var(--border); border-radius: 5px; font-size: 12.5px;

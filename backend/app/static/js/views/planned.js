@@ -756,6 +756,7 @@ async function editor(ctx, chainId = null) {
     host: ctx.view.querySelector('#fc-host'),
     graph: { nodes: [], edges: [], groups: [] },
     flows,
+    projectId: projectId || null,
     chains: initialChains,
     singleChain: singlePlan,
     onNewPlan: singlePlan ? () => leave('#/planned/chains/new') : null,

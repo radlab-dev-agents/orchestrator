@@ -101,8 +101,8 @@ export async function agentsView(_args, ctx) {
     const engine = engines[agent.engine] || {};
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
     return `<tr data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
+      <td><input type="checkbox" class="bulk-check" data-bulk-id="${agent.id}" title="Select agent"></td>
       <td><div class="row" style="gap:8px;align-items:center">
-        <input type="checkbox" class="bulk-check" data-bulk-id="${agent.id}" title="Select agent">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
         <div><b>${esc(agent.name)}</b>
           <div class="tiny faint mono">${esc(agent.slug)}</div></div>
