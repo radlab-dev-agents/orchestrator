@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Runs list: filter by flow.** Chips above the runs list (one per flow in scope, plus
+  *All flows*) pick one or several flows; the runs are then fetched filtered on the server
+  (`GET /api/flow-runs` takes repeated `flow_id` parameters) instead of mixing every flow's
+  history into one list. The choice is remembered between visits, and the name filter keeps
+  working on top of it. The rerun duration is fixed along the way: a rerun resets the run's
+  `started_at`, so the displayed duration covers the rerun itself instead of spanning the
+  idle gap since the first launch.
 - **Definition versions for agents and flows (snapshots, diff, rollback).** Every save that
   changes an agent or flow definition appends a numbered snapshot (`definition_versions`);
   history keeps the current version and every version a run was launched with (pinned

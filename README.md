@@ -31,7 +31,9 @@ the agents do.
   Projects, Environments) switches between card layout and one-row-per-item with the
   two-button toggle in the top bar; the choice is remembered per view.
 - **Filter by name, duplicate** — every list has a *Filter by name* box (case and accents
-  make no difference), and an agent or a flow can be duplicated in one click
+  make no difference); the **Runs** list additionally has a row of flow chips above it —
+  pick one or several flows and only their runs are fetched (the choice is remembered
+  between visits). An agent or a flow can be duplicated in one click
   (`Name (copy 00)`, `01`, …; an agent keeps its environment sets, a flow keeps its graph —
   triggers and history stay with the original).
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
