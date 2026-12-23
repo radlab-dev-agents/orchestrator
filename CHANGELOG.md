@@ -26,7 +26,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   keeps the arrow's condition; the second runs after the new step succeeded (an `always` arrow
   stays `always`, except after an approval). On the Planned canvas drop a flow on an arrow of a
   plan: a scheduled or webhook step keeps its trigger, “after the previous flow” moves to the
-  new one. Cards move apart when there is no room, and one undo takes it all back.
+  new one. Dragging a block already on the canvas onto an arrow does the same in both editors:
+  in the flow editor its old arrows are removed, in Planned its step moves with it (a plan it
+  leaves closes ranks, and one left empty is pruned on save). Cards move apart when there is
+  no room, and one undo takes it all back.
 - **Drag tests.** `tests/drag_smoke.py` (Playwright) drags on the flow editor, the Planned
   canvas and a run diagram and checks what gets saved (`requirements-ui.txt`). CI runs it as a
   third job; the workflow is back in `.github/workflows/`, and `ruff check .` is clean.
