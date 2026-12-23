@@ -439,6 +439,23 @@ class CommandDef(Base, TimestampMixin):
         sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
 
 
+class SharedMap(Base, TimestampMixin):
+    """A named registry of logical names → real paths/names (e.g. status files).
+
+    Referenced by `key` from drafted agents/nodes so the names stay identical
+    across agents; materialized as ONE staged file (`file_ref`). Scope: NULL
+    project = global, otherwise only that project (same rule as Agent).
+    """
+    __tablename__ = "shared_maps"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    key: Mapped[str] = mapped_column(sa.String(60))
+    path: Mapped[str] = mapped_column(sa.String(300), default="maps/map.md")
+    entries: Mapped[dict] = mapped_column(sa.JSON, default=dict)
+    file_ref: Mapped[dict] = mapped_column(sa.JSON, default=dict)
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+
+
 class GroupTemplate(Base, TimestampMixin):
     """A named, reusable piece of a flow graph: nodes plus the edges between them.
 

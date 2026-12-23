@@ -308,6 +308,21 @@ class DraftApplyIn(BaseModel):
     definitions: DraftDefinitionsIn = Field(default_factory=DraftDefinitionsIn)
 
 
+class SharedMapIn(BaseModel):
+    """One registered shared map (logical name -> real path/name), staged once."""
+    key: str = Field(pattern=r"^[A-Za-z0-9_-]+$", max_length=60)
+    path: str = Field(default="maps/map.md", max_length=300)
+    content: str = ""
+    entries: dict[str, str] = {}
+    project_id: str | None = None
+
+
+class SharedMapUpdateIn(BaseModel):
+    path: str | None = Field(default=None, max_length=300)
+    content: str | None = None
+    entries: dict[str, str] | None = None
+
+
 class LimitsIn(BaseModel):
     """Concurrency limits (Settings page); a field left out keeps its value."""
     max_agents: int | None = Field(default=None, ge=1, le=MAX_LIMIT)

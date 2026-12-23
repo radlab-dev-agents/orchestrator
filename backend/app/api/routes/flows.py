@@ -34,6 +34,7 @@ from ...models import (
     NodeRun,
     Project,
     Runner,
+    SharedMap,
     Turn,
     utcnow,
 )
@@ -241,7 +242,9 @@ async def flow_draft_catalog(scope: str = "global", project_id: str | None = Non
             "flows": slim(cat["flows"]),
             "engines": cat.get("engines") or [], "runners": cat.get("runners") or [],
             "env_sets": cat.get("env_sets") or [],
-            "permission_presets": cat.get("permission_presets") or []}
+            "permission_presets": cat.get("permission_presets") or [],
+            "maps": [{"id": m["id"], "key": m["key"], "path": m["path"],
+                      "project_id": m["project_id"]} for m in cat.get("maps") or []]}
 
 
 _MAX_DRAFT_FILE_BYTES = 200_000
@@ -294,6 +297,20 @@ async def _draft_find_command(db, name: str, target_pid: str | None):
     return None
 
 
+async def _draft_find_map(db, key: str, target_pid: str | None):
+    """Stored-map lookup: the target scope's own map first, then the global one."""
+    rows = (await db.execute(
+        sa.select(SharedMap).where(SharedMap.key == key))).scalars().all()
+    if target_pid:
+        for row in rows:
+            if row.project_id == target_pid:
+                return row
+    for row in rows:
+        if row.project_id is None:
+            return row
+    return None
+
+
 @router.post("/flow-draft/apply")
 async def flow_draft_apply(body: DraftApplyIn):
     """Create the drafted definitions and save their flow, in one transaction.
@@ -330,12 +347,34 @@ async def flow_draft_apply(body: DraftApplyIn):
         # -- shared maps: staged once, referenced by key from here on
         maps_by_key: dict[str, dict] = {}
         for m in defs.maps:
+            stored = await _draft_find_map(db, m.key, target_pid)
+            if stored is not None:
+                if (m.entries and dict(m.entries) != dict(stored.entries or {})) or m.content:
+                    warnings.append(f"map '{m.key}' already exists in this scope — "
+                                    "the stored map was used; this draft's version was ignored")
+                maps_by_key[m.key] = {"key": m.key, "path": stored.path,
+                                      "ref": stored.file_ref,
+                                      "entries": dict(stored.entries or {}), "used_by": [],
+                                      "reused": True}
+                continue
             content = m.content or "\n".join(
                 f"{k}: {v}" for k, v in sorted(m.entries.items()))
             bill(content, f"map '{m.key}'")
             ref = await _draft_stage(m.path, content, "att-" + uuid4().hex[:10])
+            db.add(SharedMap(key=m.key, path=ref["path"], entries=dict(m.entries),
+                             file_ref=ref, project_id=target_pid))
             maps_by_key[m.key] = {"key": m.key, "path": ref["path"], "ref": ref,
-                                  "entries": dict(m.entries), "used_by": []}
+                                  "entries": dict(m.entries), "used_by": [], "reused": False}
+
+        # Keys referenced but not (re)defined here resolve to the stored registry.
+        referenced = {mk for a in defs.agents for mk in a.map_keys}
+        referenced |= {str(mk) for n in body.flow.nodes for mk in (n.get("map_keys") or [])}
+        for key in sorted(referenced - set(maps_by_key)):
+            stored = await _draft_find_map(db, key, target_pid)
+            if stored is not None:
+                maps_by_key[key] = {"key": key, "path": stored.path, "ref": stored.file_ref,
+                                    "entries": dict(stored.entries or {}), "used_by": [],
+                                    "reused": True}
 
         def map_rec(key: str, who: str) -> dict:
             rec = maps_by_key.get(key)
@@ -586,6 +625,7 @@ async def flow_draft_apply(body: DraftApplyIn):
         return {"flow": flow,
                 "created": {"agents": created_agents, "commands": created_commands,
                             "maps": [{"key": r["key"], "path": r["path"],
+                                      "reused": bool(r.get("reused")),
                                       "used_by": r["used_by"]} for r in maps_by_key.values()]},
                 "warnings": warnings}
 
