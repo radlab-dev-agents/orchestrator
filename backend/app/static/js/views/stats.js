@@ -1,270 +1,285 @@
 import { api } from '../api.js';
-import { esc, icon, money, toast } from '../ui.js';
+import { esc, icon, money } from '../ui.js';
 import { getProjects } from '../context.js';
 
-// The Analytics view — cost, token and reliability roll-ups.
-// Read-only: it only GETs /api/stats/overview and draws. No chart library —
-// the trend chart is hand-built SVG so the app stays dependency-free.
-
-// State survives re-renders (a refresh must not reset the range the user picked).
-let state = { range: '30', from: '', to: '', project: '', metric: 'turns' };
-
-// Module-level so both the view and load() can reference it.
-// Order matches the toggle: Turns first, Cost last.
+// Read-only roll-ups, with a dependency-free SVG chart.
+const state = { range: '30', from: '', to: '', project: '', metric: 'turns' };
+let chartObserver;
 const METRICS = [
   ['turns', 'Turns'],
   ['tokens_in', 'Tokens in'],
   ['tokens_out', 'Tokens out'],
   ['cost_usd', 'Cost'],
 ];
+const DAY = 86400000;
 
 function todayStr() {
   return new Date().toISOString().slice(0, 10);
 }
 function daysAgoStr(n) {
   const d = new Date();
-  d.setDate(d.getDate() - n);
+  d.setUTCDate(d.getUTCDate() - n);
   return d.toISOString().slice(0, 10);
 }
-
-function fmtMetric(metric, v) {
-  if (metric === 'cost_usd') return money(v);
-  if (metric === 'turns') return `${v} turn${v === 1 ? '' : 's'}`;
-  return `${(v || 0).toLocaleString()} tok`;
+function fmtMetric(metric, value) {
+  if (metric === 'cost_usd') return money(value);
+  const unit = metric === 'turns' ? 'turn' : 'token';
+  return `${(value || 0).toLocaleString()} ${unit}${value === 1 ? '' : 's'}`;
 }
-
-// Compact form for the Y-axis tick labels (no units, no decimals).
-function fmtTick(metric, v) {
-  if (metric === 'cost_usd') return '$' + Number(v || 0).toFixed(2);
-  if (metric === 'turns') return String(Math.round(v || 0));
-  return Math.round(v || 0).toLocaleString();
+function fmtTick(metric, value) {
+  const number = value.toLocaleString('en-US', {
+    notation: 'compact', maximumFractionDigits: metric === 'cost_usd' && value < 0.01 ? 4 : 2,
+  });
+  return metric === 'cost_usd' ? '$' + number : number;
 }
-
 function fmtSec(s) {
   s = Math.round(Number(s) || 0);
   if (s < 60) return `${s} s`;
   return `${Math.floor(s / 60)} min ${s % 60} s`;
 }
-
 function rateBadge(rate) {
   const pct = Math.round((rate || 0) * 100);
   const cls = pct >= 90 ? 'ok' : pct >= 70 ? 'warn' : 'err';
   return `<span class="badge dot ${cls}">${pct}%</span>`;
 }
-
-// ---------------------------------------------------------------------------
-//  Daily trend — a bare SVG bar chart, no dependencies.
-//  Emitted at its real pixel size (no viewBox scaling) so axis labels stay
-//  at their CSS font-size instead of growing with the container width.
-//  yAxisW leaves room on the left for the Y scale labels (max / mid / 0).
-// ---------------------------------------------------------------------------
-function barChart(daily, metric, containerW) {
-  if (!daily.length) return '<p class="empty">No activity in this range.</p>';
-  const H = 160, yAxisW = 44, pad = 6, base = H - 22;
-  const W = Math.max(yAxisW + 40, Math.min(containerW || 700, 1400));
-  const max = Math.max(1, ...daily.map((d) => d[metric] || 0));
-  const bw = (W - yAxisW - pad * 2) / daily.length;
-  // Fewer, wider-spaced ticks so full dates (YYYY-MM-DD) never collide.
-  const labelEvery = Math.max(1, Math.ceil(daily.length / 4));
-  const bars = daily.map((d, i) => {
-    const v = d[metric] || 0;
-    const h = Math.round((v / max) * (base - pad));
-    const x = yAxisW + pad + i * bw;
-    const y = base - h;
-    return `<rect x="${x.toFixed(1)}" y="${y}" width="${Math.max(1, bw - 2).toFixed(1)}" `
-      + `height="${h}" rx="1.5" class="bar"><title>${esc(d.date)} · ${esc(fmtMetric(metric, v))}</title></rect>`;
-  }).join('');
-  const labels = daily.map((d, i) => {
-    if (i % labelEvery !== 0 && i !== daily.length - 1) return '';
-    const x = yAxisW + pad + i * bw + bw / 2;
-    return `<text x="${x.toFixed(1)}" y="${H - 6}" class="axis" text-anchor="middle">${esc(d.date)}</text>`;
-  }).join('');
-  const yLabels = [0, max / 2, max].map((val, idx) =>
-    `<text x="${yAxisW - 6}" y="${(base - idx * (base - pad) / 2 + 4).toFixed(1)}" class="axis ytick" text-anchor="end">${esc(fmtTick(metric, val))}</text>`
-  ).join('');
-  return `<svg class="stat-chart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" `
-    + `aria-label="daily ${metric} trend">`
-    + `<line x1="${yAxisW}" y1="${pad}" x2="${yAxisW}" y2="${base}" class="axis"/>`
-    + `<line x1="${yAxisW}" y1="${base}" x2="${W - pad}" y2="${base}" class="axis"/>`
-    + `${yLabels}${bars}${labels}</svg>`;
+function emptyState(title, detail) {
+  return `<div class="stat-empty">${icon('runs', 22)}<b>${esc(title)}</b><span>${esc(detail)}</span></div>`;
 }
 
-// ---------------------------------------------------------------------------
-//  Tables
-// ---------------------------------------------------------------------------
+// Render at the container's actual width so fonts never shrink with a viewBox.
+// Grid lines and text have separate classes: text must not inherit a stroke.
+function barChart(daily, metric, width, range) {
+  if (!daily.length) return emptyState('No activity in this range', 'Try a longer date range or another project.');
+  const W = Math.max(280, Math.floor(width)), H = 252;
+  const top = 14, base = H - 34, right = 12;
+  const max = Math.max(0, ...daily.map((d) => d[metric] || 0));
+  const rawStep = (max || 1) / 4;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const niceStep = [1, 2, 2.5, 5, 10].find((n) => n * magnitude >= rawStep) * magnitude;
+  const step = metric === 'cost_usd' ? Math.max(0.0001, niceStep) : Math.max(1, Math.ceil(niceStep));
+  const tickCount = Math.max(1, Math.ceil(max / step));
+  const ceiling = step * tickCount;
+  const left = Math.max(42, fmtTick(metric, ceiling).length * 7 + 16);
+  const plotW = Math.max(1, W - left - right);
+  const start = Date.parse((range?.from || daily[0].date).slice(0, 10));
+  const end = Date.parse((range?.to || daily[daily.length - 1].date).slice(0, 10));
+  const days = Math.max(1, Math.round((end - start) / DAY) + 1);
+  const slot = plotW / days;
+  const barW = Math.min(36, Math.max(1, slot * 0.68));
+  const grid = Array.from({ length: tickCount + 1 }, (_, i) => {
+    const y = base - i / tickCount * (base - top);
+    return `<line x1="${left}" y1="${y}" x2="${W - right}" y2="${y}" class="stat-gridline${i === 0 ? ' baseline' : ''}"/>
+      <text x="${left - 12}" y="${y + 4}" class="stat-tick" text-anchor="end">${esc(fmtTick(metric, i * step))}</text>`;
+  }).join('');
+  // Sparse activity keeps its actual position on the calendar axis.
+  const bars = daily.map((d) => {
+    const value = d[metric] || 0;
+    const height = value / ceiling * (base - top);
+    const x = left + ((Date.parse(d.date) - start) / DAY + 0.5) * slot - barW / 2;
+    return `<rect x="${x.toFixed(2)}" y="${(base - height).toFixed(2)}" width="${barW.toFixed(2)}"
+      height="${height.toFixed(2)}" rx="3" class="stat-bar"><title>${esc(d.date)} · ${esc(fmtMetric(metric, value))}</title></rect>`;
+  }).join('');
+  // Full dates need about 90px each. Evenly spaced indices include both ends
+  // without the old extra last label colliding with the previous one.
+  const labelCount = Math.min(days, Math.max(1, Math.floor(plotW / 105)));
+  const labels = Array.from({ length: labelCount }, (_, i) => {
+    const day = labelCount === 1 ? Math.floor((days - 1) / 2) : Math.round(i * (days - 1) / (labelCount - 1));
+    const x = left + (day + 0.5) * slot;
+    const anchor = x - left < 36 ? 'start' : W - right - x < 36 ? 'end' : 'middle';
+    const date = new Date(start + day * DAY).toISOString().slice(0, 10);
+    return `<text x="${x.toFixed(2)}" y="${H - 9}" class="stat-tick" text-anchor="${anchor}">${date}</text>`;
+  }).join('');
+  return `<svg class="stat-chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img"
+    aria-label="Daily ${esc(metric)} from ${esc(range?.from?.slice(0, 10) || daily[0].date)} to ${esc(range?.to?.slice(0, 10) || daily[daily.length - 1].date)}">
+    ${grid}${bars}${labels}</svg>`;
+}
+
 function agentTable(rows) {
-  if (!rows.length) return '<p class="empty">No agent activity yet.</p>';
+  if (!rows.length) return emptyState('No agent activity yet', 'Agent usage will appear here after a turn runs.');
   const body = rows.map((a) => `<tr>
-    <td><span class="dot" style="background:${esc(a.color || '#888')}"></span> ${esc(a.emoji || '')} ${esc(a.name)}</td>
-    <td class="mono tiny">${esc(a.engine)}${a.model ? ':' + esc(a.model) : ''}</td>
-    <td class="right">${a.turns}</td>
-    <td class="right">${money(a.cost_usd)}</td>
+    <td><span class="stat-agent">${a.emoji ? `<span class="stat-avatar">${esc(a.emoji)}</span>` : icon('agent', 17)}<span>${esc(a.name)}</span></span></td>
+    <td><span class="stat-engine">${esc(a.engine)}</span><span class="stat-model mono">${esc(a.model || 'Default model')}</span></td>
+    <td class="right">${(a.turns || 0).toLocaleString()}</td>
+    <td class="right stat-cost">${money(a.cost_usd)}</td>
     <td class="right">${(a.tokens_in || 0).toLocaleString()}</td>
     <td class="right">${(a.tokens_out || 0).toLocaleString()}</td>
     <td class="right">${rateBadge(a.success_rate)}</td>
   </tr>`).join('');
-  return `<table class="table">
-    <thead><tr><th>Agent</th><th>Engine</th><th class="right">Turns</th><th class="right">Cost</th>
-      <th class="right">Tok in</th><th class="right">Tok out</th><th class="right">Success</th></tr></thead>
-    <tbody>${body}</tbody></table>`;
+  return `<table class="table stat-agent-table"><thead><tr><th>Agent</th><th>Engine / model</th>
+    <th class="right">Turns</th><th class="right">Cost</th><th class="right">Tokens in</th>
+    <th class="right">Tokens out</th><th class="right">Success</th></tr></thead><tbody>${body}</tbody></table>`;
 }
-
 function projectTable(rows) {
-  if (!rows.length) return '<p class="empty">No activity yet.</p>';
-  const body = rows.map((p) => `<tr>
-    <td>${esc(p.name)}</td>
-    <td class="right">${p.turns}</td>
-    <td class="right">${money(p.cost_usd)}</td>
-    <td class="right">${rateBadge(p.success_rate)}</td>
-  </tr>`).join('');
-  return `<table class="table">
-    <thead><tr><th>Project</th><th class="right">Turns</th><th class="right">Cost</th><th class="right">Success</th></tr></thead>
-    <tbody>${body}</tbody></table>`;
+  if (!rows.length) return emptyState('No project activity yet', 'Project totals will appear here as agents run.');
+  return `<table class="table"><thead><tr><th>Project</th><th class="right">Turns</th>
+    <th class="right">Cost</th><th class="right">Success</th></tr></thead><tbody>${rows.map((p) => `<tr>
+    <td>${esc(p.name)}</td><td class="right">${(p.turns || 0).toLocaleString()}</td>
+    <td class="right stat-cost">${money(p.cost_usd)}</td><td class="right">${rateBadge(p.success_rate)}</td>
+  </tr>`).join('')}</tbody></table>`;
 }
-
 function engineTable(rows) {
-  if (!rows.length) return '<p class="empty">No activity yet.</p>';
-  const body = rows.map((e) => `<tr>
-    <td class="mono">${esc(e.engine)}${e.model ? ':' + esc(e.model) : ''}</td>
-    <td class="right">${e.turns}</td>
-    <td class="right">${money(e.cost_usd)}</td>
-    <td class="right">${(e.tokens_in || 0).toLocaleString()}</td>
-    <td class="right">${(e.tokens_out || 0).toLocaleString()}</td>
-  </tr>`).join('');
-  return `<table class="table">
-    <thead><tr><th>Engine</th><th class="right">Turns</th><th class="right">Cost</th>
-      <th class="right">Tok in</th><th class="right">Tok out</th></tr></thead>
-    <tbody>${body}</tbody></table>`;
+  if (!rows.length) return emptyState('No engine activity yet', 'Compare engine and model usage here after a turn runs.');
+  return `<table class="table"><thead><tr><th>Engine / model</th><th class="right">Turns</th>
+    <th class="right">Cost</th><th class="right">Tokens in</th><th class="right">Tokens out</th></tr></thead>
+    <tbody>${rows.map((e) => `<tr><td><span class="stat-engine">${esc(e.engine)}</span>
+      <span class="stat-model mono">${esc(e.model || 'Default model')}</span></td>
+      <td class="right">${(e.turns || 0).toLocaleString()}</td><td class="right stat-cost">${money(e.cost_usd)}</td>
+      <td class="right">${(e.tokens_in || 0).toLocaleString()}</td><td class="right">${(e.tokens_out || 0).toLocaleString()}</td>
+    </tr>`).join('')}</tbody></table>`;
+}
+function tableCard(title, subtitle, glyph, rows, table, extraClass = '') {
+  return `<section class="card stat-table-card ${extraClass}"><header class="stat-card-head">
+    <div class="stat-card-title"><span class="stat-section-icon">${icon(glyph, 16)}</span>
+      <div><h3>${title} <span class="stat-count">${rows.length}</span></h3><p>${subtitle}</p></div></div>
+    </header><div class="stat-table-scroll" tabindex="0" role="region" aria-label="${title}">${table(rows)}</div></section>`;
+}
+function kpiCard(label, value, sub, glyph, extraClass = '') {
+  return `<div class="kpi ${extraClass}"><div class="kpi-head"><span>${label}</span>${icon(glyph, 16)}</div>
+    <div class="kpi-val">${value}</div><div class="kpi-sub">${sub}</div></div>`;
 }
 
-function kpiCard(label, value, sub) {
-  return `<div class="kpi"><div class="kpi-lbl">${esc(label)}</div>
-    <div class="kpi-val">${value}</div>${sub ? `<div class="kpi-sub">${sub}</div>` : ''}</div>`;
-}
-
-// ---------------------------------------------------------------------------
-//  View
-// ---------------------------------------------------------------------------
 export async function statsView(args, ctx) {
-  const projects = getProjects() || [];
-
-  const actions = `
-    <label class="mini">Range
-      <select id="stat-range">
-        <option value="7">7 days</option>
-        <option value="30"${state.range === '30' ? ' selected' : ''}>30 days</option>
-        <option value="90">90 days</option>
-        <option value="custom"${state.range === 'custom' ? ' selected' : ''}>Custom</option>
-      </select>
-    </label>
-    <span id="stat-custom" class="mini"${state.range === 'custom' ? '' : ' hidden'}>
-      <input type="date" id="stat-from" value="${esc(state.from)}"> –
-      <input type="date" id="stat-to" value="${esc(state.to)}">
-      <button class="btn ghost sm" id="stat-apply" title="Apply custom range">${icon('check', 13)} Apply</button>
-    </span>
-    <label class="mini">Project
-      <select id="stat-project">
-        <option value="">All projects</option>
-        ${projects.map((p) => `<option value="${esc(p.id)}"${state.project === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}
-      </select>
-    </label>
-    <button class="btn ghost sm" id="stat-refresh" title="Reload">${icon('rerun', 13)} Reload</button>`;
-  ctx.setChrome('Analytics', actions);
-
-  // The toolbar lives in the top bar — wire it once, then only re-fetch on change.
-  const rangeSel = document.getElementById('stat-range');
-  const custom = document.getElementById('stat-custom');
-  const projectSel = document.getElementById('stat-project');
-  const reload = document.getElementById('stat-refresh');
-  if (rangeSel) {
-    rangeSel.onchange = () => {
-      state.range = rangeSel.value;
-      if (state.range === 'custom') {
-        custom.hidden = false;
-        if (!state.from) state.from = daysAgoStr(30);
-        if (!state.to) state.to = todayStr();
-      } else {
-        custom.hidden = true;
-        state.to = todayStr();
-        state.from = daysAgoStr(Number(state.range));
-      }
-      document.getElementById('stat-from').value = state.from;
-      document.getElementById('stat-to').value = state.to;
-      load(ctx);
-    };
-  }
-  if (projectSel) projectSel.onchange = () => { state.project = projectSel.value; load(ctx); };
-  if (reload) reload.onclick = () => load(ctx);
-  // Custom range: re-fetch whenever either date changes.
-  const fromInput = document.getElementById('stat-from');
-  const toInput = document.getElementById('stat-to');
-  if (fromInput) fromInput.onchange = () => { state.from = fromInput.value; load(ctx); };
-  if (toInput) toInput.onchange = () => { state.to = toInput.value; load(ctx); };
-  // Explicit Apply button as a deterministic fallback (some date pickers
-  // only commit on blur; this always re-runs the query with current values).
-  const applyBtn = document.getElementById('stat-apply');
-  if (applyBtn) applyBtn.onclick = () => {
-    if (fromInput) state.from = fromInput.value;
-    if (toInput) state.to = toInput.value;
-    load(ctx);
-  };
-
-  if (!state.from) { state.from = daysAgoStr(30); state.to = todayStr(); }
-  await load(ctx);
-}
-
-async function load(ctx) {
-  const params = new URLSearchParams();
-  params.set('from', state.from);
-  params.set('to', state.to);
-  if (state.project) params.set('project_id', state.project);
-
-  ctx.view.innerHTML = '<div class="empty">loading…</div>';
-  let data;
-  try {
-    data = await api.get(`/api/stats/overview?${params.toString()}`);
-  } catch (err) {
-    if (!ctx.stale) ctx.view.innerHTML = `<div class="notice err">Failed to load analytics: ${esc(err.message)}</div>`;
-    return;
-  }
+  chartObserver?.disconnect();
+  const projects = getProjects().length ? getProjects() : await api.get('/api/projects');
   if (ctx.stale) return;
+  if (!state.from) { state.from = daysAgoStr(30); state.to = todayStr(); }
+  ctx.setChrome('Analytics', `<button class="btn sm" id="stat-refresh" title="Reload analytics">${icon('rerun', 13)} Reload</button>`);
+  ctx.view.classList.add('stats-dashboard');
+  ctx.view.innerHTML = `<section class="stat-overview">
+    <div class="stat-heading"><h2>Activity overview</h2><p>Monitor usage, spend and reliability across your agents.</p></div>
+    <div class="stat-filters">
+      <label class="stat-filter">Date range<select id="stat-range">
+        ${[['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['custom', 'Custom range']].map(([value, label]) =>
+          `<option value="${value}"${state.range === value ? ' selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+      <label class="stat-filter">Project<select id="stat-project"><option value="">All projects</option>
+        ${projects.map((p) => `<option value="${esc(p.id)}"${state.project === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}
+      </select></label>
+    </div>
+    <div id="stat-custom" class="stat-custom"${state.range === 'custom' ? '' : ' hidden'}>
+      <label class="stat-filter">From<input type="date" id="stat-from" value="${esc(state.from)}"></label>
+      <label class="stat-filter">To<input type="date" id="stat-to" value="${esc(state.to)}"></label>
+      <button class="btn sm" id="stat-apply">${icon('check', 13)} Apply range</button>
+    </div>
+  </section><div id="stat-feedback" role="status"></div><div id="stat-results" class="stat-results"></div>`;
 
-  const t = data.totals || {};
-  const fr = data.flow_runs || {};
-  const kpis = `<div class="kpi-grid">
-    ${kpiCard('Turns', (t.turns || 0).toLocaleString(), `${(t.succeeded || 0)} succeeded`)}
-    ${kpiCard('Cost', money(t.cost_usd || 0), 'total spend')}
-    ${kpiCard('Tokens', `${(t.tokens_in || 0).toLocaleString()}<span class="tiny faint"> in</span> / ${(t.tokens_out || 0).toLocaleString()}<span class="tiny faint"> out</span>`)}
-    ${kpiCard('Success rate', rateBadge(t.success_rate), `${(t.failed || 0)} failed`)}
-    ${kpiCard('Avg turn', fmtSec(t.avg_duration_s), 'wall time')}
-  </div>`;
+  const find = (selector) => ctx.view.querySelector(selector);
+  const results = find('#stat-results');
+  const feedback = find('#stat-feedback');
+  const reload = document.getElementById('stat-refresh');
+  let data, requestId = 0, chartWidth = 0;
 
-  const metricToggle = `<div class="seg" id="stat-metrics">${METRICS.map(([key, label]) =>
-    `<button class="seg-btn${state.metric === key ? ' on' : ''}" data-metric="${key}">${esc(label)}</button>`).join('')}</div>`;
+  function drawChart() {
+    const host = find('#stat-chart');
+    if (!host || !data) return;
+    chartWidth = host.clientWidth;
+    host.innerHTML = barChart(data.daily || [], state.metric, chartWidth, data.range);
+    find('#stat-chart-value').textContent = fmtMetric(state.metric, data.totals?.[state.metric]);
+    find('#stat-chart-legend').textContent = METRICS.find(([key]) => key === state.metric)[1];
+    find('#stat-metrics').querySelectorAll('[data-metric]').forEach((btn) => {
+      const selected = btn.dataset.metric === state.metric;
+      btn.classList.toggle('on', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    });
+  }
 
-  const metricLabel = (METRICS.find((m) => m[0] === state.metric) || [state.metric, state.metric])[1];
-  const containerW = (ctx.view && ctx.view.clientWidth) || 700;
-  const chartCard = `<section class="card">
-    <header class="card-head"><h3>Daily trend · ${esc(metricLabel)}</h3>${metricToggle}</header>
-    ${barChart(data.daily || [], state.metric, containerW)}
-  </section>`;
+  function render() {
+    const t = data.totals || {}, fr = data.flow_runs || {};
+    const totalTokens = (t.tokens_in || 0) + (t.tokens_out || 0);
+    const hasCompleted = (t.succeeded || 0) + (t.failed || 0) > 0;
+    results.innerHTML = `<div class="kpi-grid">
+      ${kpiCard('Total turns', (t.turns || 0).toLocaleString(), `${(t.succeeded || 0).toLocaleString()} succeeded`, 'chat')}
+      ${kpiCard('Total spend', money(t.cost_usd), 'USD across all turns', 'globe', 'kpi-spend')}
+      ${kpiCard('Tokens used', totalTokens.toLocaleString(), `${(t.tokens_in || 0).toLocaleString()} in <span aria-hidden="true">·</span> ${(t.tokens_out || 0).toLocaleString()} out`, 'runs')}
+      ${kpiCard('Success rate', hasCompleted ? `${Math.round((t.success_rate || 0) * 100)}<span class="kpi-unit">%</span>` : '—', hasCompleted ? `${(t.failed || 0).toLocaleString()} failed` : 'No completed turns', 'check')}
+      ${kpiCard('Avg. turn time', t.turns ? esc(fmtSec(t.avg_duration_s)) : '—', 'Wall time per turn', 'clock')}
+    </div>
+    <section class="card stat-trend"><header class="stat-card-head">
+      <div><h3>Daily activity</h3><p>Usage over the selected date range</p></div>
+      <div class="seg stat-metrics" id="stat-metrics" role="group" aria-label="Chart metric">${METRICS.map(([key, label]) =>
+        `<button class="seg-btn" data-metric="${key}" aria-pressed="false">${label}</button>`).join('')}</div>
+      </header><div class="stat-chart-summary"><strong id="stat-chart-value"></strong><span>in selected range</span></div>
+      <div class="stat-chart-wrap" id="stat-chart"></div>
+      <footer class="stat-chart-footer"><span class="stat-legend"><i aria-hidden="true"></i><span id="stat-chart-legend"></span></span>
+        <span>${esc(data.range?.from?.slice(0, 10) || state.from)} <span aria-hidden="true">→</span> ${esc(data.range?.to?.slice(0, 10) || state.to)} <span class="faint">(UTC)</span></span></footer>
+    </section>
+    ${tableCard('By agent', 'Usage and success across your agents', 'agent', data.by_agent || [], agentTable)}
+    <div class="stat-breakdowns">
+      ${tableCard('By project', 'Activity grouped by project', 'folder', data.by_project || [], projectTable, 'stat-projects')}
+      ${tableCard('By engine', 'Token usage and spend by model', 'script', data.by_engine || [], engineTable, 'stat-engines')}
+    </div>
+    <section class="card stat-flows"><div class="stat-card-title"><span class="stat-section-icon">${icon('flow', 18)}</span>
+      <div><h3>Flow runs</h3><p>Turn metrics above include chat and flow-node turns.</p></div></div>
+      <dl class="stat-flow-totals"><div><dt>Total</dt><dd>${(fr.total || 0).toLocaleString()}</dd></div>
+        <div><dt>Succeeded</dt><dd class="stat-success">${(fr.succeeded || 0).toLocaleString()}</dd></div>
+        <div><dt>Failed</dt><dd>${(fr.failed || 0).toLocaleString()}</dd></div>
+        <div><dt>Success rate</dt><dd>${fr.succeeded || fr.failed ? Math.round((fr.success_rate || 0) * 100) + '%' : '—'}</dd></div>
+      </dl></section>`;
+    find('#stat-metrics').querySelectorAll('[data-metric]').forEach((btn) => {
+      btn.onclick = () => { state.metric = btn.dataset.metric; drawChart(); };
+    });
+    drawChart();
+  }
 
-  const cols = `<div class="stat-cols">
-    <section class="card"><header class="card-head"><h3>By agent</h3></header>${agentTable(data.by_agent || [])}</section>
-    <section class="card"><header class="card-head"><h3>By project</h3></header>${projectTable(data.by_project || [])}</section>
-    <section class="card"><header class="card-head"><h3>By engine</h3></header>${engineTable(data.by_engine || [])}</section>
-  </div>`;
+  async function load() {
+    // Invalidate earlier requests even when the new range fails validation.
+    const currentRequest = ++requestId;
+    feedback.innerHTML = '';
+    if (!state.from || !state.to || state.from > state.to) {
+      feedback.innerHTML = `<div class="notice err">Choose a valid date range with the start on or before the end.${data ? ' Showing the previous results.' : ''}</div>`;
+      if (!data) results.innerHTML = '';
+      results.setAttribute('aria-busy', 'false');
+      reload.disabled = false;
+      return;
+    }
+    const params = new URLSearchParams({ from: state.from, to: state.to });
+    if (state.project) params.set('project_id', state.project);
+    results.setAttribute('aria-busy', 'true');
+    reload.disabled = true;
+    if (!data) results.innerHTML = '<div class="stat-loading" role="status">Loading analytics…</div>';
+    try {
+      const response = await api.get(`/api/stats/overview?${params}`);
+      if (ctx.stale || currentRequest !== requestId) return;
+      data = response;
+      render();
+    } catch (err) {
+      if (ctx.stale || currentRequest !== requestId) return;
+      feedback.innerHTML = `<div class="notice err">Failed to load analytics: ${esc(err.message)}${data ? ' Showing the previous results.' : ''}</div>`;
+      if (!data) results.innerHTML = '';
+    } finally {
+      if (!ctx.stale && currentRequest === requestId) {
+        results.setAttribute('aria-busy', 'false');
+        reload.disabled = false;
+      }
+    }
+  }
 
-  const flowNote = `<div class="notice tiny">
-    Flow runs: <b>${fr.total || 0}</b> total ·
-    <b>${(fr.succeeded || 0)}</b> succeeded · <b>${(fr.failed || 0)}</b> failed
-    (${Math.round((fr.success_rate || 0) * 100)}% success).
-    Turn-based KPIs above include both chat and flow-node turns.</div>`;
-
-  ctx.view.innerHTML = `${kpis}${chartCard}${cols}${flowNote}`;
-
-  const metricBox = document.getElementById('stat-metrics');
-  if (metricBox) metricBox.querySelectorAll('[data-metric]').forEach((btn) => {
-    btn.onclick = () => { state.metric = btn.dataset.metric; load(ctx); };
+  find('#stat-range').onchange = (event) => {
+    state.range = event.target.value;
+    find('#stat-custom').hidden = state.range !== 'custom';
+    if (state.range !== 'custom') {
+      state.from = daysAgoStr(Number(state.range));
+      state.to = todayStr();
+      find('#stat-from').value = state.from;
+      find('#stat-to').value = state.to;
+    }
+    load();
+  };
+  find('#stat-project').onchange = (event) => { state.project = event.target.value; load(); };
+  const applyDates = () => {
+    state.from = find('#stat-from').value;
+    state.to = find('#stat-to').value;
+    load();
+  };
+  find('#stat-from').onchange = applyDates;
+  find('#stat-to').onchange = applyDates;
+  find('#stat-apply').onclick = applyDates;
+  reload.onclick = load;
+  const observer = new ResizeObserver(() => {
+    if (ctx.stale || !ctx.view.isConnected) { observer.disconnect(); return; }
+    if (find('#stat-chart')?.clientWidth !== chartWidth) drawChart();
   });
+  chartObserver = observer;
+  observer.observe(ctx.view);
+  await load();
 }

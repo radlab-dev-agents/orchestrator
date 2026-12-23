@@ -532,7 +532,15 @@ async function editor(flowId, ctx) {
       .map((f) => `<a href="#/flows/${esc(f.id)}">sub-flow of “${esc(f.name)}” →</a>`),
   ];
 
+  let detailsOpen = true;
+  try { detailsOpen = localStorage.getItem('orch_flow_details_open') !== 'false'; } catch { /* private mode */ }
   ctx.view.innerHTML = `
+    <div class="fc-workspace">
+    <details class="fc-details" id="fc-details"${detailsOpen ? ' open' : ''}>
+      <summary><span class="fc-details-title">${icon('settings', 14)} Flow details</span>
+        <span class="fc-details-hint">Name, project, description and files</span>
+        <span class="fc-dirty" id="fc-dirty"></span>
+        ${icon('chevronDown', 14, 'fc-details-chevron')}</summary>
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
         <input type="text" id="f-name" value="${esc(flow.name)}"></label>
@@ -541,14 +549,15 @@ async function editor(flowId, ctx) {
           <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
-      <span class="fc-dirty" id="fc-dirty"></span>
       <label class="field fc-desc"><span class="lbl">Description</span>
         <textarea id="f-desc" rows="2" placeholder="What this flow does">${esc(flow.description || '')}</textarea></label>
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
     </div>
+    </details>
     <div class="fc-shell" id="fc-host"></div>
+    </div>
     <div id="problems"></div>
     ${usedIn.length ? `<div class="row wrap tiny" style="margin-top:12px;gap:14px">
       <span class="faint">Used in:</span> ${usedIn.join('')}</div>` : ''}
@@ -558,6 +567,11 @@ async function editor(flowId, ctx) {
       <div id="runs"></div>
     </div>
   `;
+
+  const details = ctx.view.querySelector('#fc-details');
+  details.addEventListener('toggle', () => {
+    try { localStorage.setItem('orch_flow_details_open', String(details.open)); } catch { /* private mode */ }
+  });
 
   let dirty = false;
   let stored = null;       // the flow as the server holds it: the JSON of what a save sends
