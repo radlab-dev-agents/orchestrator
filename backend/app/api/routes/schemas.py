@@ -223,6 +223,91 @@ class RunFilesIn(BaseModel):
     for_fields: list[str] = Field(default_factory=list, max_length=500)  # held by an input
 
 
+class DraftEnvVarIn(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    value: str = ""          # stored encrypted, like every env var (see services/secretbox)
+    is_secret: bool = True
+
+
+class DraftEnvSetIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = ""
+    vars: list[DraftEnvVarIn] = Field(default_factory=list)
+
+
+class DraftFileIn(BaseModel):
+    """One inline text file for a drafted agent (a file name map, notes, …)."""
+    path: str = Field(min_length=1, max_length=300)
+    content: str = ""
+
+
+class DraftMapIn(BaseModel):
+    """A shared name→path dictionary under a key, used by many agents/nodes."""
+    key: str = Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9_-]+$")
+    path: str = "maps/map.md"
+    content: str = ""
+    entries: dict[str, str] = Field(default_factory=dict)
+
+
+class DraftAgentIn(BaseModel):
+    """A proposed new agent definition (the full AgentIn option set + draft extras)."""
+    key: str = Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    emoji: str = "🤖"
+    color: str = "#6366f1"
+    engine: str = "claude"
+    model: str = ""
+    effort: str = ""
+    system_prompt: str = ""
+    skill_prompt: str = ""
+    working_dir: str = ""
+    permission_preset: str = "safe-edit"
+    isolate_worktree: bool = True
+    max_turns: int = Field(default=40, ge=0, le=10000)
+    max_budget_usd: float | None = None
+    turn_timeout_s: int = 1800
+    concurrency_limit: int = Field(default=1, ge=1, le=100)
+    engine_opts: dict = Field(default_factory=dict)
+    env_set_ids: list[str] = Field(default_factory=list)
+    env_sets: list[DraftEnvSetIn] = Field(default_factory=list, max_length=10)
+    runner_id: str | None = None
+    approval_bridge: bool = False
+    capabilities: dict = Field(default_factory=dict)
+    files: list[DraftFileIn] = Field(default_factory=list, max_length=20)
+    map_keys: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("effort")
+    @classmethod
+    def _known_effort(cls, value: str) -> str:
+        return clean_effort(value)
+
+
+class DraftCommandIn(BaseModel):
+    key: str = Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    command: str = Field(min_length=1, max_length=20000)
+    timeout_s: int = Field(default=900, ge=1, le=86400)
+    runner_id: str | None = None
+
+
+class DraftDefinitionsIn(BaseModel):
+    agents: list[DraftAgentIn] = Field(default_factory=list, max_length=20)
+    commands: list[DraftCommandIn] = Field(default_factory=list, max_length=20)
+    maps: list[DraftMapIn] = Field(default_factory=list, max_length=10)
+
+
+class DraftApplyIn(BaseModel):
+    """Create the drafted definitions (reusing by name in scope), rewire the
+    flow's agent_key/command_key references to the real ids, and save the flow —
+    all in one transaction."""
+    scope: str = "global"                    # "global" | "project"
+    project_id: str | None = None            # target project when scope is "project"
+    flow: FlowIn
+    definitions: DraftDefinitionsIn = Field(default_factory=DraftDefinitionsIn)
+
+
 class LimitsIn(BaseModel):
     """Concurrency limits (Settings page); a field left out keeps its value."""
     max_agents: int | None = Field(default=None, ge=1, le=MAX_LIMIT)

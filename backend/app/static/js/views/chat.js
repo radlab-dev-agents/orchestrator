@@ -432,6 +432,7 @@ export async function chatView(args, ctx) {
     draftCatalog: null,     // {agents, commands, flows} id -> name, for draft cards
     draftCards: new Map(),  // card uid -> parsed draft JSON
     savedDrafts: new Map(), // card uid -> created flow id
+    appliedDrafts: new Map(), // card uid -> {agents,commands,maps,warnings} from apply
     queueTimer: null,  // see watchQueue()
   };
 
@@ -754,10 +755,21 @@ export async function chatView(args, ctx) {
     return { order, level, edges };
   }
 
-  function draftRefName(node) {
+  function draftRefName(node, draft) {
     const cat = state.draftCatalog || { agents: {}, commands: {}, flows: {} };
-    if (node.kind === 'agent') return cat.agents[node.agent_id] || node.agent_id || 'no agent';
+    const defs = (draft && draft.definitions) || {};
+    if (node.kind === 'agent') {
+      if (node.agent_key) {
+        const def = (defs.agents || []).find((a) => a.key === node.agent_key);
+        return def ? `${def.name} (new)` : node.agent_key;
+      }
+      return cat.agents[node.agent_id] || node.agent_id || 'no agent';
+    }
     if (node.kind === 'script') {
+      if (node.command_key) {
+        const def = (defs.commands || []).find((c) => c.key === node.command_key);
+        return def ? `${def.name} (new)` : node.command_key;
+      }
       return node.command_id ? (cat.commands[node.command_id] || node.command_id) : 'inline command';
     }
     if (node.kind === 'subflow') return cat.flows[node.flow_id] || node.flow_id || 'sub-flow';
@@ -789,22 +801,57 @@ export async function chatView(args, ctx) {
         .map((e) => `→ ${esc(byKey[String(e.to)]?.label || e.to)}${e.condition ? ` (${esc(e.condition)})` : ''}`)
         .join(' ');
       const detail = node.prompt || node.command || node.message || '';
-      const ref = draftRefName(node);
+      const ref = draftRefName(node, draft);
       return `<li><b>${esc(node.label || keyName)}</b>`
         + `<span class="faint"> · ${esc(node.kind || 'agent')}${ref ? ` · ${esc(ref)}` : ''}</span>`
         + `${outs ? `<span class="faint"> ${outs}</span>` : ''}`
         + `${detail ? `<details><summary class="faint">prompt</summary><pre class="draft-prompt">${esc(detail)}</pre></details>` : ''}</li>`;
     }).join('');
+    const defs = draft.definitions || {};
+    const defAgents = defs.agents || [];
+    const defCommands = defs.commands || [];
+    const defMaps = defs.maps || [];
+    const hasDefs = !!(defAgents.length || defCommands.length || defMaps.length);
+    const mapUsers = (keyName) => [...new Set([
+      ...defAgents.filter((a) => (a.map_keys || []).includes(keyName)).map((a) => a.name || a.key),
+      ...(draft.nodes || []).filter((n) => (n.map_keys || []).includes(keyName))
+        .map((n) => n.label || n.key),
+    ])];
+    const envCarriesValues = (a) => (a.env_sets || [])
+      .some((s) => (s.vars || []).some((v) => v.value));
+    const defCheck = (kind, d, sub) => `<label class="draft-def">`
+      + `<input type="checkbox" data-def-check="${kind}:${esc(d.key)}" checked>`
+      + `<span><b>${esc(d.name || d.key)}</b> <span class="faint">${sub}</span></span></label>`;
+    const defsHtml = hasDefs ? `<div class="draft-defs">
+      <div class="tiny faint">Missing definitions — ${scope === 'project' ? 'created in the chosen project' : 'created in the global library'} on save:</div>
+      ${defMaps.map((m) => `<div class="draft-def">Shared map <b>${esc(m.key)}</b> <span class="faint">· ${esc(m.path || '')} · ${Object.keys(m.entries || {}).length} entries · used by ${mapUsers(m.key).map(esc).join(', ') || '—'}</span></div>`).join('')}
+      ${defAgents.map((a) => defCheck('agent', a,
+        `${esc(a.engine || '')}${a.model ? `/${esc(a.model)}` : ''}`
+        + `${a.files?.length ? ` · ${a.files.length} file(s)` : ''}`
+        + `${a.map_keys?.length ? ` · maps: ${a.map_keys.join(', ')}` : ''}`
+        + `${envCarriesValues(a) ? ' · <span class="chip">contains env values</span>' : ''}`)).join('')}
+      ${defCommands.map((c) => defCheck('command', c,
+        `<span class="mono">${esc((c.command || '').slice(0, 80))}</span>`)).join('')}
+    </div>` : '';
+    const applied = state.appliedDrafts.get(uid);
+    const appliedHtml = applied ? `<div class="tiny faint" style="margin-top:6px">${[
+      applied.agents?.length ? `Agents: ${applied.agents.map((a) => `${esc(a.name)}${a.reused ? ' (reused)' : ' (new)'}`).join(', ')}` : '',
+      applied.commands?.length ? `Commands: ${applied.commands.map((c) => `${esc(c.name)}${c.reused ? ' (reused)' : ' (new)'}`).join(', ')}` : '',
+      applied.maps?.length ? `Maps: ${applied.maps.map((m) => `${esc(m.key)} → ${esc(m.used_by.join(', ') || '—')}`).join(', ')}` : '',
+    ].filter(Boolean).join(' · ')}</div>`
+      + (applied.warnings || []).map((w) => `<div class="tiny faint">Warning: ${esc(w)}</div>`).join('') : '';
     return `<div class="draft-card" data-draft-card="${esc(uid)}">
       <div class="row draft-head">
         <b>${esc(draft.name || 'Untitled flow')}</b>
         <span class="chip on">${scopeChip}</span>
         <span class="right">${savedId
           ? `<a class="btn small ghost" href="#/flows/${esc(savedId)}">Open in editor</a>`
-          : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}">Save as flow</button>`}</span>
+          : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}">${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}</span>
       </div>
       ${draft.description ? `<div class="tiny faint">${esc(draft.description)}</div>` : ''}
       <ol class="draft-steps">${steps}</ol>
+      ${defsHtml}
+      ${appliedHtml}
       ${inputs.length ? `<div class="tiny faint">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : ''}
       ${savedId ? '' : '<div class="tiny faint">Not saved yet — Save as flow adds it to the Flows list.</div>'}
       <div class="draft-err tiny"></div>
@@ -1233,6 +1280,26 @@ export async function chatView(args, ctx) {
 
 
   function bindTurnActions(root = paneEl) {
+    root.querySelectorAll('[data-def-check]').forEach((box) => {
+      box.onchange = () => {
+        const card = box.closest('.draft-card');
+        const btn = card && card.querySelector('[data-act="draft-save"]');
+        const errBox = card && card.querySelector('.draft-err');
+        if (!card || !btn) return;
+        const draft = state.draftCards.get(card.dataset.draftCard);
+        let problem = '';
+        for (const node of (draft && draft.nodes) || []) {
+          for (const [kind, k] of [['agent', node.agent_key], ['command', node.command_key]]) {
+            const check = k && card.querySelector(`[data-def-check="${kind}:${k}"]`);
+            if (check && !check.checked) {
+              problem = `Step "${node.label || node.key}" needs ${kind} "${k}", which is unchecked.`;
+            }
+          }
+        }
+        btn.disabled = !!problem;
+        if (errBox) errBox.textContent = problem;
+      };
+    });
     root.querySelectorAll('[data-act]').forEach((btn) => {
       btn.onclick = async () => {
         const turnId = btn.dataset.turn;
@@ -1302,12 +1369,44 @@ export async function chatView(args, ctx) {
               .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
               .map((e) => ({ from: String(e.from), to: String(e.to),
                              ...(e.condition ? { condition: e.condition } : {}) }));
-            const flow = await api.post('/api/flows', {
-              name: draft.name || 'Untitled flow',
-              description: draft.description || '',
-              project_id: scope === 'project' ? (draft.project_id || state.session.project_id || null) : null,
-              nodes, edges,
+            const card = btn.closest('.draft-card');
+            const defs = draft.definitions || {};
+            const picked = (kind, list) => (list || []).filter((d) => {
+              const check = card && card.querySelector(`[data-def-check="${kind}:${d.key}"]`);
+              return !check || check.checked;
             });
+            const pickAgents = picked('agent', defs.agents);
+            const pickCommands = picked('command', defs.commands);
+            const usedMaps = new Set([
+              ...pickAgents.flatMap((a) => a.map_keys || []),
+              ...(draft.nodes || []).flatMap((n) => n.map_keys || []),
+            ]);
+            const pickMaps = (defs.maps || []).filter((m) => usedMaps.has(m.key));
+            const targetPid = scope === 'project'
+              ? (draft.project_id || state.session.project_id || null) : null;
+            let flow;
+            if (pickAgents.length || pickCommands.length || pickMaps.length) {
+              const result = await api.post('/api/flow-draft/apply', {
+                scope, project_id: targetPid,
+                flow: {
+                  name: draft.name || 'Untitled flow',
+                  description: draft.description || '',
+                  project_id: targetPid,
+                  nodes, edges,
+                },
+                definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
+              });
+              flow = result.flow;
+              state.appliedDrafts.set(btn.dataset.draft,
+                { ...(result.created || {}), warnings: result.warnings || [] });
+            } else {
+              flow = await api.post('/api/flows', {
+                name: draft.name || 'Untitled flow',
+                description: draft.description || '',
+                project_id: targetPid,
+                nodes, edges,
+              });
+            }
             state.savedDrafts.set(btn.dataset.draft, flow.id);
             toast('Flow saved', 'ok');
             renderTurnBody(paneEl.querySelector(`[data-turn="${btn.dataset.turn}"]`),

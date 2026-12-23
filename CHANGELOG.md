@@ -21,6 +21,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   generic (project specifics travel as run inputs), so one reusable flow — e.g. a
   pentest — can be drafted once and run in any project; a project draft may be
   tailored to the session's repository. Works from project and global sessions.
+- **Draft flows can propose missing definitions.** When the flow needs an agent,
+  command or shared map that does not exist yet, the agent may put it under the
+  draft's `definitions` (`agent_key`/`command_key` on nodes) instead of
+  substituting a worse fit. The card lists every proposal with a checkbox —
+  agents with their engine/files, commands, and *shared maps* (one mapping file
+  referenced by key from many agents, so file names stay identical everywhere) —
+  and one *Create missing & save flow* button creates the checked members in the
+  draft's scope (reusing a same-name member when one exists), rewires the nodes
+  to the real ids and saves the flow, all in one transaction. The catalog in the
+  turn now also carries creation options (engines, machines, env sets by id and
+  var names, permission presets); env values the agent supplies are stored
+  encrypted and chipped on the card.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the

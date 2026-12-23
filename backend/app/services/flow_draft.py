@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 
-from ..models import Agent, CommandDef, Flow, Project
+from ..engines.base import PERMISSION_PRESETS
+from ..engines.registry import engine_names
+from ..models import Agent, CommandDef, EnvSet, EnvVar, Flow, Project, Runner
 
 MAX_CATALOG_ITEMS = 80        # per kind; the section rides in every draft turn
 _MAX_DESCRIPTION = 200
@@ -65,6 +67,19 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
         .where(_in_scope(Flow.project_id, scope, project_id))
         .order_by(Flow.name)
         .limit(MAX_CATALOG_ITEMS))).scalars().all()
+    runners = (await db.execute(
+        sa.select(Runner).order_by(Runner.name)
+        .limit(MAX_CATALOG_ITEMS))).scalars().all()
+    env_sets = (await db.execute(
+        sa.select(EnvSet).order_by(EnvSet.name)
+        .limit(MAX_CATALOG_ITEMS))).scalars().all()
+    env_keys: dict[str, list[str]] = {}
+    if env_sets:
+        for var in (await db.execute(
+                sa.select(EnvVar)
+                .where(EnvVar.env_set_id.in_([s.id for s in env_sets]))
+                .order_by(EnvVar.key))).scalars().all():
+            env_keys.setdefault(var.env_set_id, []).append(var.key)
     return {
         "scope": scope,
         "project_id": project_id if scope == "project" else None,
@@ -79,6 +94,15 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
             "command": _short(c.command, _MAX_COMMAND), "project_id": c.project_id,
         } for c in commands],
         "flows": [{"id": f.id, "name": f.name, "project_id": f.project_id} for f in flows],
+        "engines": sorted(engine_names()),
+        "runners": [{
+            "id": r.id, "name": r.name,
+            "engines": (r.capabilities or {}).get("engines") or [],
+            "platform": (r.capabilities or {}).get("platform", ""),
+        } for r in runners],
+        "env_sets": [{"id": s.id, "name": s.name, "vars": env_keys.get(s.id, [])}
+                     for s in env_sets],
+        "permission_presets": sorted(PERMISSION_PRESETS),
     }
 
 
@@ -134,9 +158,9 @@ def catalog_section(cat: dict) -> str:
         '"nodes": [...], "edges": [...]}',
         "",
         "Rules for the JSON:",
-        "- Use ONLY ids copied from the catalog below; never invent an id. If a needed "
-        "capability is missing, say so in the prose and substitute a script or "
-        "approval node instead.",
+        "- Use ONLY ids copied from the catalog below, or keys from your own "
+        "\"definitions\" block; never invent an id. Propose a definition only for a "
+        "real gap (a missing agent, command or shared map) — say so in the prose.",
         '- Node kinds: "agent" (agent_id + a concrete prompt template), "script" '
         "(command_id, or an explicit command), \"approval\" (message), \"subflow\" "
         "(flow_id). One node = one responsibility; prompts name the exact work.",
@@ -155,6 +179,34 @@ def catalog_section(cat: dict) -> str:
         "",
         "Existing flows you may call as sub-flows:",
         *([f"- `{f['id']}` — {f['name']}" for f in cat["flows"]] or ["- (none)"]),
+        "",
+        "Creation options — if the flow needs an agent/command/map that is not in the "
+        "catalog, propose it under \"definitions\" instead of substituting a worse fit:",
+        f"- Engines for new agents: {', '.join(cat.get('engines') or [])} "
+        "(custom requires engine_opts.command)",
+        "- Machines for runner_id: "
+        + ("; ".join(f"`{r['id']}` — {r['name']}" for r in cat.get("runners") or [])
+           or "(none — the local machine)"),
+        "- Existing env sets for env_set_ids (values are never shown): "
+        + ("; ".join(f"`{s['id']}` — {s['name']} (vars: {', '.join(s['vars']) or 'none'})"
+                     for s in cat.get("env_sets") or []) or "(none)"),
+        f"- Permission presets: {', '.join(cat.get('permission_presets') or [])} "
+        "(autonomous only when the server allows it, else it becomes safe-edit)",
+        '- definitions.agents: full agent fields — name, description, engine, model, '
+        "effort, system_prompt, skill_prompt, working_dir, permission_preset, "
+        "isolate_worktree, max_turns, max_budget_usd, turn_timeout_s, concurrency_limit, "
+        "engine_opts, capabilities ({input_vars: true} | {ingest: {folder}} | "
+        "{review: {base}} | {output: {schema}}), files [{path, content}] (text maps/"
+        "notes the agent receives), env_sets [{name, vars: [{key, value}]}] (new sets), "
+        "env_set_ids (existing), runner_id, approval_bridge. The server forces the "
+        "draft target scope on every created member.",
+        "- definitions.commands: {key, name, description, command, timeout_s, runner_id}",
+        "- Shared maps: definitions.maps [{key, path, content, entries {NAME: path}}] — "
+        "one map file shared by every agent/node listing its key in map_keys, so file "
+        "names stay identical across agents. Refer to maps by key; never copy a "
+        "mapping into several prompts by hand.",
+        "- Nodes reference creations by agent_key / command_key and catalog members by "
+        "agent_id / command_id. Keys are unique within the draft.",
         "",
         "Reminder: prose plan first, then ONE ```flow-draft block with the complete "
         "draft. Print the draft in your reply — do not create or edit files for it; "

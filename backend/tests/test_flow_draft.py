@@ -287,3 +287,173 @@ def test_global_draft_saves_as_a_global_flow(env):
     flow = asyncio.run(scenario())
     assert flow["project_id"] is None
     assert flow["graph"]["nodes"] and len(flow["graph"]["nodes"]) == 4
+
+
+# -- draft v2: definitions + shared maps --------------------------------------
+
+from app.api.routes.schemas import DraftApplyIn
+from app.models import EnvSet, EnvVar
+from sqlalchemy import select as _sel
+
+
+def _apply(payload):
+    return asyncio.run(flows_routes.flow_draft_apply(DraftApplyIn(**payload)))
+
+
+def _pentest_payload(scope="global", project_id=None, agent_name="SecOps"):
+    return {
+        "scope": scope,
+        "project_id": project_id,
+        "flow": {
+            "name": "Pentest", "description": "", "project_id": project_id,
+            "nodes": [
+                {"key": "a1", "kind": "agent", "label": "Scan", "agent_key": "sec",
+                 "prompt": "Scan {{ inputs.target }}"},
+                {"key": "a2", "kind": "agent", "label": "Report", "agent_key": "rep",
+                 "prompt": "Write the report"},
+                {"key": "c1", "kind": "script", "label": "Nmap", "command_key": "nmap"},
+            ],
+            "edges": [{"from": "a1", "to": "a2"}, {"from": "a2", "to": "c1"}],
+            "groups": [],
+        },
+        "definitions": {
+            "maps": [{"key": "targets", "path": "maps/targets.md",
+                      "entries": {"SCOPE": "docs/scope.md", "CREDS": "secrets/creds.md"}}],
+            "agents": [
+                {"key": "sec", "name": agent_name, "engine": "demo",
+                 "skill_prompt": "Be the scanner.", "map_keys": ["targets"],
+                 "files": [{"path": "notes.md", "content": "hello"}]},
+                {"key": "rep", "name": "Reporter", "engine": "demo",
+                 "skill_prompt": "Be the writer.", "map_keys": ["targets"]},
+            ],
+            "commands": [{"key": "nmap", "name": "Nmap scan", "command": "nmap -sV x"}],
+        },
+    }
+
+
+def _agents_by_name(factory):
+    async def scenario():
+        async with factory() as s:
+            rows = (await s.execute(_sel(Agent))).scalars().all()
+            return {a.name: a for a in rows}
+    return asyncio.run(scenario())
+
+
+def test_apply_creates_definitions_shared_map_and_flow(env):
+    factory = env
+    result = _apply(_pentest_payload())
+    created = result["created"]
+    assert [a["name"] for a in created["agents"]] == ["SecOps", "Reporter"]
+    assert all(not a["reused"] for a in created["agents"])
+    assert created["commands"][0]["name"] == "Nmap scan"
+    assert created["maps"][0]["key"] == "targets"
+    assert set(created["maps"][0]["used_by"]) == {"SecOps", "Reporter"}
+
+    agents = _agents_by_name(factory)
+    sec, rep = agents["SecOps"], agents["Reporter"]
+    sec_map = [f for f in sec.files if f["path"] == "maps/targets.md"]
+    rep_map = [f for f in rep.files if f["path"] == "maps/targets.md"]
+    assert len(sec_map) == 1 and len(rep_map) == 1
+    assert sec_map[0]["batch"] == rep_map[0]["batch"]  # one shared staged file
+    assert 'Shared map "targets"' in sec.skill_prompt
+    assert "- SCOPE -> docs/scope.md" in sec.skill_prompt
+    assert sec.capabilities.get("ingest") is not None
+
+    flow_id = result["flow"]["id"]
+
+    async def scenario():
+        async with factory() as s:
+            flow = await s.get(Flow, flow_id)
+            return flow.graph
+    graph = asyncio.run(scenario())
+    nodes = {n["key"]: n for n in graph["nodes"]}
+    assert nodes["a1"]["agent_id"] == sec.id and "agent_key" not in nodes["a1"]
+    assert nodes["a2"]["agent_id"] == rep.id
+    assert nodes["c1"]["command_id"] == created["commands"][0]["id"]
+
+
+def test_apply_reuses_by_name_and_scopes_to_project(env):
+    factory = env
+    _apply(_pentest_payload())
+    again = _apply(_pentest_payload(agent_name="SecOps"))
+    assert again["created"]["agents"][0]["reused"] is True
+    assert len(_agents_by_name(factory)) == 2
+
+    proj = _project(factory, "Targets")
+    payload = _pentest_payload(scope="project", project_id=proj,
+                               agent_name="ProjSec")
+    result = _apply(payload)
+    # Reporter already exists globally; a project draft reuses the global member
+    assert result["created"]["agents"][1]["reused"] is True
+    agents = _agents_by_name(factory)
+    assert agents["ProjSec"].project_id == proj
+    flow_id = result["flow"]["id"]
+
+    async def scenario():
+        async with factory() as s:
+            return (await s.get(Flow, flow_id)).project_id
+    assert asyncio.run(scenario()) == proj
+
+
+def test_apply_env_values_warn_and_bad_engine_rolls_back(env):
+    factory = env
+    payload = _pentest_payload()
+    payload["definitions"]["agents"][0]["env_sets"] = [{
+        "name": "Pentest keys",
+        "vars": [{"key": "API_TOKEN", "value": "s3cr3t-value", "is_secret": True}]}]
+    result = _apply(payload)
+    assert any("values" in w for w in result["warnings"])
+    assert "s3cr3t-value" not in str(result)
+
+    async def scenario():
+        async with factory() as s:
+            eset = (await s.execute(_sel(EnvSet))).scalars().first()
+            var = (await s.execute(_sel(EnvVar))).scalars().first()
+            return eset, var
+    eset, var = asyncio.run(scenario())
+    assert eset.name == "Pentest keys"
+    assert var.key == "API_TOKEN" and var.value_enc != "s3cr3t-value" and var.is_secret
+
+    bad = _pentest_payload(agent_name="BadEngine")
+    bad["definitions"]["agents"][0]["engine"] = "no-such-engine"
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(bad)
+    assert excinfo.value.status_code == 400
+    assert "BadEngine" not in _agents_by_name(factory)
+
+
+def test_apply_node_map_on_existing_agent_leaves_definition(env):
+    factory = env
+    veteran = _agent(factory, "Veteran", skill_prompt="Original instructions.")
+    payload = {
+        "scope": "global", "project_id": None,
+        "flow": {"name": "Legacy", "description": "", "project_id": None,
+                 "nodes": [{"key": "a1", "kind": "agent", "label": "Scan",
+                            "agent_id": veteran, "prompt": "Scan it",
+                            "map_keys": ["targets"]}],
+                 "edges": [], "groups": []},
+        "definitions": {"agents": [], "commands": [],
+                        "maps": [{"key": "targets", "path": "maps/targets.md",
+                                  "entries": {"SCOPE": "docs/scope.md"}}]},
+    }
+    result = _apply(payload)
+    assert set(result["created"]["maps"][0]["used_by"]) == {"Veteran"}
+    flow_id = result["flow"]["id"]
+
+    async def scenario():
+        async with factory() as s:
+            flow = await s.get(Flow, flow_id)
+            agent = await s.get(Agent, veteran)
+            return flow.graph["nodes"][0]["prompt"], agent.skill_prompt, agent.files
+    prompt, skill, files = asyncio.run(scenario())
+    assert 'Shared map "targets"' in prompt
+    assert skill == "Original instructions."
+    assert not files
+
+
+def test_catalog_carries_creation_options(env):
+    result = asyncio.run(flows_routes.flow_draft_catalog(scope="global"))
+    assert "demo" in result["engines"] or result["engines"]
+    assert result["runners"] == [] or isinstance(result["runners"], list)
+    assert isinstance(result["env_sets"], list)
+    assert "autonomous" in result["permission_presets"]
