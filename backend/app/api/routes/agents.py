@@ -34,14 +34,23 @@ def _new_files(refs: list, have: list | None) -> list[dict]:
 #  Agents
 # --------------------------------------------------------------------------- #
 @router.get("/agents")
-async def list_agents(project_id: str | None = None):
+async def list_agents(project_id: str | None = None, strict: bool = False):
     """`project_id` — a project id = the global library plus that project's own
     agents; the literal `global` = only agents without a project; absent = every
     agent (the old behaviour). An agent bound to a project is visible only in
-    its context, a global one everywhere — same rule as sessions."""
+    its context, a global one everywhere — same rule as sessions.
+
+    `strict` is the list tabs' view of the same scope: a project lists only its
+    own agents (no global mixing), and no `project_id` means global only. The
+    editor, which needs project + global together, keeps the loose form."""
     async with session_scope() as db:
         stmt = sa.select(Agent).order_by(Agent.created_at)
-        if project_id == "global":
+        if strict:
+            if project_id and project_id != "global":
+                stmt = stmt.where(Agent.project_id == project_id)
+            else:
+                stmt = stmt.where(Agent.project_id.is_(None))
+        elif project_id == "global":
             stmt = stmt.where(Agent.project_id.is_(None))
         elif project_id:
             stmt = stmt.where(sa.or_(Agent.project_id.is_(None),

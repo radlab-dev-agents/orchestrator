@@ -30,6 +30,7 @@ from app.models import (
     Agent,
     AgentEnvSet,
     Artifact,
+    CommandDef,
     EnvSet,
     Flow,
     FlowChain,
@@ -159,17 +160,66 @@ def test_flows_can_be_global_and_lists_include_them(db):
         names = {
             key: [f["name"] for f in await flows_mod.list_flows(value)]
             for key, value in (("project", project.id), ("global", "global"), ("all", None))}
+        # strict is the Flows tab: only the scope's own flows
+        strict_names = {
+            key: [f["name"] for f in await flows_mod.list_flows(value, strict=True)]
+            for key, value in (("project", project.id), ("global", "global"), ("none", None))}
         # a PATCH without the key keeps the project; an explicit null frees the flow
         kept = await flows_mod.update_flow(own["id"], FlowIn(name="p2"))
         freed = await flows_mod.update_flow(own["id"], FlowIn(name="p3", project_id=None))
         with pytest.raises(HTTPException):
             await flows_mod.create_flow(FlowIn(name="x", project_id="nope"))
-        return project, glob, names, kept, freed
+        return project, glob, names, strict_names, kept, freed
 
-    project, glob, names, kept, freed = asyncio.run(scenario())
+    project, glob, names, strict_names, kept, freed = asyncio.run(scenario())
     assert glob["project_id"] is None
     assert names == {"project": ["g", "p"], "global": ["g"], "all": ["g", "p"]}
+    assert strict_names == {"project": ["p"], "global": ["g"], "none": ["g"]}
     assert kept["project_id"] == project.id and freed["project_id"] is None
+
+
+def test_strict_lists_show_only_the_scopes_own_agents_and_commands(db, monkeypatch):
+    from app.api.routes import commands as commands_mod
+
+    # the shared fixture patches session_scope for the other route modules
+    @asynccontextmanager
+    async def scope():
+        async with db() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+    monkeypatch.setattr(commands_mod, "session_scope", scope)
+
+    async def scenario():
+        project = await _project(db)
+        other = await _project(db, "other")
+        await _add(db, Agent(name="Glob", slug="glob", engine="demo"),
+                   Agent(name="Own", slug="own", engine="demo", project_id=project.id),
+                   Agent(name="Other", slug="other", engine="demo", project_id=other.id))
+        await _add(db, CommandDef(name="G", command="true"),
+                   CommandDef(name="O", command="true", project_id=project.id),
+                   CommandDef(name="X", command="true", project_id=other.id))
+        loose = [a["name"] for a in await agents_mod.list_agents(project.id)]
+        strict = [a["name"] for a in await agents_mod.list_agents(project.id, strict=True)]
+        global_strict = [a["name"] for a in await agents_mod.list_agents("global", strict=True)]
+        cmds_loose = [c["name"] for c in await commands_mod.list_commands(project.id)]
+        cmds_strict = [c["name"] for c in await commands_mod.list_commands(project.id, strict=True)]
+        cmds_global = [c["name"] for c in await commands_mod.list_commands("global", strict=True)]
+        return loose, strict, global_strict, cmds_loose, cmds_strict, cmds_global
+
+    loose, strict, global_strict, cmds_loose, cmds_strict, cmds_global = \
+        asyncio.run(scenario())
+    # the editor's loose form still mixes global + the project's own
+    assert loose == ["Glob", "Own"]
+    assert cmds_loose == ["G", "O"]
+    # the list tabs' strict form shows only the scope's own
+    assert strict == ["Own"]
+    assert global_strict == ["Glob"]
+    assert cmds_strict == ["O"]
+    assert cmds_global == ["G"]
 
 
 def test_a_global_flow_runs_where_the_caller_says(db):

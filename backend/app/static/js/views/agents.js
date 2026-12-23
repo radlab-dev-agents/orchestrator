@@ -28,10 +28,11 @@ export async function agentsView(_args, ctx) {
   ctx.setChrome('Agents', viewToggle('agents', mode)
     + `<button class="btn primary" id="new-agent">+ New agent</button>`);
   wireViewToggle(() => agentsView(_args, ctx));
-  // The context decides what is on the list: in a project — its own agents
-  // plus the global library; in Global — only the global ones.
+  // The list shows only the context's own agents: a project lists its own
+  // (strict), Global lists the global ones. Global agents are offered where
+  // they are used — in the flow editor's panel, not here.
   const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
-    api.get(`/api/agents?${ctxQuery()}`), api.get('/api/projects'),
+    api.get(`/api/agents?${ctxQuery()}&strict=true`), api.get('/api/projects'),
     api.get('/api/system/engines'), api.get('/api/env-sets'), api.get('/api/runners'),
   ]);
   if (ctx.stale) return;
@@ -123,7 +124,7 @@ export async function agentsView(_args, ctx) {
       An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
       Every session and every flow run creates its own session inside that agent.
       ${projectId
-        ? `Showing the agents of <b>${esc(projectName)}</b> and every <b>global</b> agent — a project's own agent lives only in its context.`
+        ? `Showing only the agents of <b>${esc(projectName)}</b> — global agents are offered in the flow editor, not listed here.`
         : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}
     </div>
     ${agents.length ? filterBox('agents') : ''}

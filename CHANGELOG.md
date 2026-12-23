@@ -314,6 +314,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **The list tabs show only the scope's own.** The Agents, Commands and Flows tabs mixed the
+  global library into every project's list; now a project lists its own, Global the global
+  ones. The endpoints take a `strict` flag for it; the editors keep the loose form, so global
+  items are still offered where they are used.
 - **Switching a plan off stops its triggers.** Its cron does not run, its webhook answers 409
   (“switched off with its plan …”) and a finished flow does not start the next one. Until now
   the plan only left the diagram while its triggers went on firing. The triggers keep their own
