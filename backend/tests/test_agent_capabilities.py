@@ -279,18 +279,20 @@ def test_attachments_need_the_ingest_capability(env):
     factory, _ = env
     agent_id = _agent(factory, {})          # no capabilities at all
     session_id = _session(factory, agent_id)
-    staged = _upload(session_id)
+    # The staging endpoint itself refuses: no file is written for an agent
+    # without "Attachments", not only the turn that would use it.
+    with pytest.raises(HTTPException) as exc:
+        _upload(session_id)
+    assert exc.value.status_code == 400
+    assert "does not accept attachments" in str(exc.value.detail)
 
     async def scenario():
-        with pytest.raises(HTTPException) as exc:
-            await sessions_mod.create_turn(
-                session_id, TurnIn(prompt="x", attachment_ids=[staged["id"]]))
         # a path-shaped id never reaches the filesystem
         with pytest.raises(HTTPException) as exc2:
             await sessions_mod.create_turn(
                 session_id, TurnIn(prompt="x", attachment_ids=["../escape"]))
-        return exc.value.status_code, exc2.value.status_code
-    assert asyncio.run(scenario()) == (400, 400)
+        return exc2.value.status_code
+    assert asyncio.run(scenario()) == 400
 
 
 def test_invalid_attachment_folder_is_refused(env):

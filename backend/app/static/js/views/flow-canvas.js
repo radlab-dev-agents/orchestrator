@@ -3874,7 +3874,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   /** The files of an agent step: the agent's own, and those of this step only. */
   function fileFields(node) {
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
-    const remote = agent?.runner_id
+    // Only an agent with "Attachments" (capabilities.ingest) takes files at
+    // all — without it the step shows no file fields (like the chat composer
+    // and the agent form). Files already saved stay saved, just unsent.
+    if (!agent?.capabilities?.ingest) return '';
+    const remote = agent.runner_id
       ? ' <b>This agent runs on a remote machine — files are not sent there.</b>' : '';
     const agentFiles = agent && onAgentFiles
       ? group(`Files of the agent “${esc(agent.name)}”`, attachedFilesHtml(`agent:${agent.id}`),
@@ -3887,6 +3891,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   function wireFileFields(node) {
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
+    // Mirror fileFields: no file boxes exist for an agent without
+    // "Attachments", and a stale inspector must not start uploads either.
+    if (!agent?.capabilities?.ingest) return;
     if (agent && onAgentFiles) {
       const change = async (patch) => {
         agent.files = await onAgentFiles(agent.id, patch);
