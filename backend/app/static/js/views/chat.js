@@ -247,6 +247,7 @@ export async function chatView(args, ctx) {
   ctx.view.innerHTML = `<div class="chat">
     <div class="chat-list" id="chat-list"></div>
     <div class="chat-pane" id="chat-pane"></div>
+    <aside class="chat-side" id="chat-side"></aside>
   </div>`;
 
   const listEl = ctx.view.querySelector('#chat-list');
@@ -433,6 +434,9 @@ export async function chatView(args, ctx) {
     draftCards: new Map(),  // card uid -> parsed draft JSON
     savedDrafts: new Map(), // card uid -> created flow id
     appliedDrafts: new Map(), // card uid -> {agents,commands,maps,warnings} from apply
+    draftOverrides: new Map(), // card uid -> user-"Tidied" draft JSON (transforms)
+    sideOpen: true,            // Inspector panel visibility
+    convMapNote: '',           // last outcome of "map from conversation" (panel)
     queueTimer: null,  // see watchQueue()
   };
 
@@ -546,6 +550,8 @@ export async function chatView(args, ctx) {
         </div>
         <div class="right row">
           <span class="badge">${money(session.total_cost_usd)}</span>
+          <button class="btn small ghost" id="btn-side"
+            title="Toggle the inspector panel (draft state, conversation files, session memory)">Inspector</button>
           <button class="btn small ghost" id="btn-rules"
             title="Approval rules remembered for this session">Rules</button>
           <button class="btn small danger" id="del-session">Delete</button>
@@ -603,6 +609,7 @@ export async function chatView(args, ctx) {
     }
 
     bind();
+    renderSide();
     state.turns.filter((t) => ACTIVE.includes(t.status)).forEach((t) => openSocket(t));
     watchQueue();
   }
@@ -611,6 +618,180 @@ export async function chatView(args, ctx) {
     const transcript = paneEl.querySelector('#transcript');
     if (!transcript) return true;
     return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 120;
+  }
+
+  // --- Inspector panel: draft state, conversation files, session memory ----
+
+  function latestDraft() {
+    let last = null;
+    for (const [uid, d] of state.draftCards) {
+      if ((state.turns || []).some((t) => t.id === uid.split(':')[0])) {
+        last = { uid, draft: state.draftOverrides.get(uid) || d };
+      }
+    }
+    return last;
+  }
+
+  function sideDraftSection() {
+    const found = latestDraft();
+    if (!found) {
+      return `<div class="side-sec"><h4>Draft state</h4>`
+        + `<div class="tiny faint">No draft yet in this session. Enable <b>Draft flow</b> `
+        + `and ask the agent for a flow.</div></div>`;
+    }
+    const { draft } = found;
+    const cat = state.draftCatalog || { agents: {}, commands: {} };
+    const defs = draft.definitions || {};
+    const defAgents = new Set((defs.agents || []).map((a) => a.key));
+    const defCommands = new Set((defs.commands || []).map((c) => c.key));
+    const defMaps = new Set((defs.maps || []).map((m) => m.key));
+    const regMaps = new Set(cat.sharedMaps || []);
+    const lines = [];
+    let ok = 0;
+    let bad = 0;
+    for (const n of draft.nodes || []) {
+      let mark = '✓';
+      let note = '';
+      if ((n.kind || 'agent') === 'agent') {
+        if (n.agent_key && !defAgents.has(n.agent_key)) { mark = '✗'; note = `missing agent “${n.agent_key}”`; }
+        else if (!n.agent_key && !n.agent_id) { mark = '✗'; note = 'no agent'; }
+      } else if (n.kind === 'script') {
+        if (n.command_key && !defCommands.has(n.command_key)) { mark = '✗'; note = `missing command “${n.command_key}”`; }
+        else if (!n.command_key && !n.command_id && !n.command) { mark = '✗'; note = 'no command'; }
+      }
+      for (const mk of n.map_keys || []) {
+        if (!defMaps.has(mk) && !regMaps.has(mk)) { mark = '✗'; note = `unknown map “${mk}”`; }
+      }
+      if (mark === '✗') bad++; else ok++;
+      lines.push(`<div class="side-row"><span>${mark} ${esc(n.label || n.key)}</span><span class="faint">${esc(note)}</span></div>`);
+    }
+    const total = (draft.nodes || []).length;
+    return `<div class="side-sec"><h4>Draft state</h4>`
+      + `<div class="side-row"><span><b>${esc(draft.name || 'Draft')}</b></span>`
+      + `<span class="faint">${ok}/${total} resolved</span></div>`
+      + lines.join('')
+      + `<div class="tiny faint" style="margin-top:4px">Definitions: ${(defs.agents || []).length} agent(s), `
+      + `${(defs.commands || []).length} command(s), ${(defs.maps || []).length} map(s)`
+      + `${bad ? ` · <b>${bad} unresolved</b>` : ''}</div></div>`;
+  }
+
+  function conversationFiles() {
+    const texts = [];
+    for (const t of state.turns || []) {
+      texts.push(t.prompt || '');
+      for (const e of state.events.get(t.id) || []) {
+        const p = e.payload || {};
+        if (typeof p.text === 'string') texts.push(p.text);
+      }
+    }
+    const found = new Map();
+    const re = /[\w][\w\-]*\.(?:md|txt|json|log|csv|yml|yaml|html?|pdf|docx?|xlsx?|png|jpe?g)\b/gi;
+    for (const m of texts.join('\n').matchAll(re)) {
+      found.set(m[0], true);
+      if (found.size >= 40) break;
+    }
+    return [...found.keys()];
+  }
+
+  function entryNameFor(fname) {
+    const base = fname.replace(/\.[^.]+$/, '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    return /^[A-Z]/.test(base) ? base : `F_${base}`;
+  }
+
+  function convEntries(files) {
+    const out = {};
+    const used = new Set();
+    for (const f of files) {
+      let name = entryNameFor(f);
+      const base = name;
+      let i = 2;
+      while (used.has(name)) name = `${base}_${i++}`;
+      used.add(name);
+      out[name] = f;
+    }
+    return out;
+  }
+
+  async function ensureConversationMap(entries) {
+    const key = 'conversation-files';
+    const scopePid = state.session?.project_id || null;
+    const list = await api.get(`/api/shared-maps?project_id=${scopePid ? encodeURIComponent(scopePid) : 'global'}`);
+    const sameScope = (list || []).find((m) => m.key === key && (m.project_id || null) === scopePid);
+    if (sameScope) {
+      const existing = sameScope.entries || {};
+      const seenVals = new Set(Object.values(existing));
+      const added = {};
+      for (const [k, v] of Object.entries(entries)) {
+        if (seenVals.has(v)) continue;
+        let name = k;
+        let i = 2;
+        while (existing[name] && existing[name] !== v) name = `${k}_${i++}`;
+        added[name] = v;
+      }
+      if (!Object.keys(added).length) {
+        state.convMapNote = `Map “${key}” already covers those files.`;
+      } else {
+        await api.put(`/api/shared-maps/${sameScope.id}`, { entries: { ...existing, ...added } });
+        state.convMapNote = `Added ${Object.keys(added).length} file(s) to map “${key}” — `
+          + `reference it with map_keys: ["${key}"].`;
+      }
+    } else {
+      await api.post('/api/shared-maps',
+        { key, path: 'maps/conversation-files.md', entries, project_id: scopePid });
+      state.convMapNote = `Created map “${key}” from this conversation — `
+        + `reference it with map_keys: ["${key}"].`;
+    }
+    renderSide();
+  }
+
+  function sideFilesSection() {
+    const files = conversationFiles();
+    if (!files.length) {
+      return `<div class="side-sec"><h4>Files in this conversation</h4>`
+        + `<div class="tiny faint">No file names mentioned yet.</div></div>`;
+    }
+    const rows = files.slice(0, 14).map((f) => `<div class="side-row"><span class="mono">${esc(f)}</span>`
+      + `<button class="btn tiny ghost" data-file-map="${esc(f)}">map it</button></div>`).join('');
+    const more = files.length > 14 ? `<div class="tiny faint">…and ${files.length - 14} more</div>` : '';
+    return `<div class="side-sec"><h4>Files in this conversation</h4>${rows}${more}`
+      + `<button class="btn tiny" data-side-map-all style="margin-top:6px">`
+      + `Create/update map “conversation-files” from all</button>`
+      + `${state.convMapNote ? `<div class="tiny" style="margin-top:6px">${esc(state.convMapNote)}</div>` : ''}</div>`;
+  }
+
+  function sideMemorySection() {
+    const rows = (state.turns || []).slice(-6).reverse().map((t) => `<div class="side-row">`
+      + `<span class="faint">${esc((t.prompt || '').slice(0, 42))}</span>`
+      + `<span>${esc(t.status || '')}</span></div>`).join('');
+    const failed = (state.turns || []).filter((t) => /fail|error/i.test(t.status || '')).length;
+    const applied = [...state.appliedDrafts.values()].slice(-3)
+      .flatMap((a) => (a.agents || []).map((x) => x.name));
+    return `<div class="side-sec"><h4>Session memory</h4>`
+      + `${rows || '<div class="tiny faint">No turns yet.</div>'}`
+      + `<div class="tiny faint" style="margin-top:4px">Saved drafts: ${state.savedDrafts.size}`
+      + `${applied.length ? ` · definitions created here: ${applied.map(esc).join(', ')}` : ''}`
+      + `${failed ? ` · <b>${failed} failed turn(s)</b>` : ''}</div></div>`;
+  }
+
+  function renderSide() {
+    const el = document.querySelector('#chat-side');
+    if (!el) return;
+    el.classList.toggle('closed', !state.sideOpen);
+    el.classList.toggle('open', !!state.sideOpen);
+    if (!state.sideOpen) return;
+    el.innerHTML = `<div class="side-head"><b>Inspector</b>`
+      + `<button class="btn tiny ghost" id="side-close" title="Hide the inspector">×</button></div>`
+      + sideDraftSection() + sideFilesSection() + sideMemorySection();
+    el.querySelector('#side-close').onclick = () => { state.sideOpen = false; renderSide(); };
+    el.querySelectorAll('[data-file-map]').forEach((btn) => {
+      btn.onclick = () => ensureConversationMap(convEntries([btn.dataset.fileMap]))
+        .catch((e) => { state.convMapNote = `Could not map files: ${e.message || e}`; renderSide(); });
+    });
+    const all = el.querySelector('[data-side-map-all]');
+    if (all) {
+      all.onclick = () => ensureConversationMap(convEntries(conversationFiles()))
+        .catch((e) => { state.convMapNote = `Could not map files: ${e.message || e}`; renderSide(); });
+    }
   }
 
   function turnShell(turn) {
@@ -683,6 +864,7 @@ export async function chatView(args, ctx) {
     const stick = isNearBottom();
     el.innerHTML = turnHtml(turn, events);
     bindTurnActions(el);
+    renderSide();
     // files are looked for once the turn is over: until then they may not be there yet
     if (!ACTIVE.includes(turn.status)) linkFiles(el, turn.id);
     if (stick && transcript) transcript.scrollTop = transcript.scrollHeight;
@@ -796,8 +978,81 @@ export async function chatView(args, ctx) {
     return '';
   }
 
+  function draftStreamingHtml(text) {
+    const open = /```(?:flow-draft|flow|draft|json)?[ \t]*\n([\s\S]*)$/.exec(String(text || ''));
+    if (!open || open[1].includes('```')) return '';
+    const labels = [...open[1].matchAll(/"label"\s*:\s*"([^"]{1,60})"/g)].map((m) => m[1]).slice(0, 10);
+    const keys = [...open[1].matchAll(/"(?:agent_key|command_key)"\s*:\s*"([^"]{1,60})"/g)]
+      .map((m) => m[1]).slice(0, 10);
+    const bits = [...labels, ...keys.map((k) => `new: ${k}`)];
+    return `<div class="draft-streaming tiny"><span class="draft-pulse">✎</span> Draft composing…`
+      + `${bits.length ? ` ${esc(bits.join(' → '))}` : ''}</div>`;
+  }
+
+  function draftTransform(draft, kind) {
+    const d = JSON.parse(JSON.stringify(draft));
+    const nodes = d.nodes || [];
+    const byKey = Object.fromEntries(nodes.map((n) => [String(n.key), n]));
+    if (kind === 'parallel') {
+      d.edges = (d.edges || []).filter((e) => {
+        const from = byKey[String(e.from)];
+        const to = byKey[String(e.to)];
+        if (!from || !to) return false;
+        if (from.kind === 'approval' || to.kind === 'approval') return true;
+        if (e.condition && e.condition !== 'always') return true;
+        const prompt = String(to.prompt || '');
+        return prompt.includes(`nodes.${e.from}.`) || prompt.includes(`nodes.${e.from} `)
+          || prompt.includes(`nodes.${e.from}}`);
+      });
+    } else if (kind === 'gate') {
+      const edges = d.edges || [];
+      const gated = new Set(edges.filter((e) => byKey[String(e.from)]?.kind === 'approval')
+        .map((e) => String(e.to)));
+      for (const n of nodes.filter((x) => x.kind === 'script' && !gated.has(String(x.key)))) {
+        let gk = `gate_${n.key}`;
+        let i = 2;
+        while (byKey[gk]) gk = `gate_${n.key}_${i++}`;
+        const gate = { key: gk, kind: 'approval', label: `Approve ${n.label || n.key}`,
+                       message: `Approve before “${n.label || n.key}” runs` };
+        nodes.push(gate);
+        byKey[gk] = gate;
+        for (const e of edges) if (String(e.to) === String(n.key)) e.to = gk;
+        edges.push({ from: gk, to: n.key, condition: 'always' });
+      }
+      d.edges = edges;
+    } else if (kind === 'literals') {
+      const maps = (d.definitions?.maps || []).slice()
+        .sort((a, b) => JSON.stringify(b.entries || {}).length - JSON.stringify(a.entries || {}).length);
+      const applyTo = (obj) => {
+        if (!obj || typeof obj !== 'object') return;
+        for (const field of ['prompt', 'skill_prompt']) {
+          if (typeof obj[field] !== 'string') continue;
+          let text = obj[field];
+          const used = new Set(obj.map_keys || []);
+          for (const m of maps) {
+            for (const [name, val] of Object.entries(m.entries || {})) {
+              if (val && text.includes(val)) {
+                text = text.split(val).join(`${name} (from map ${m.key})`);
+                used.add(m.key);
+              }
+            }
+          }
+          obj[field] = text;
+          if (used.size) obj.map_keys = [...used];
+        }
+      };
+      nodes.forEach(applyTo);
+      ((d.definitions || {}).agents || []).forEach(applyTo);
+    } else if (kind === 'unmap') {
+      nodes.forEach((n) => { delete n.map_keys; });
+      ((d.definitions || {}).agents || []).forEach((a) => { delete a.map_keys; });
+    }
+    return d;
+  }
+
   function draftCardHtml(turn, draft, index) {
     const uid = `${turn.id}:${index}`;
+    draft = state.draftOverrides.get(uid) || draft;
     // The card's scope: the draft's own field, else the scope the turn was
     // queued with (agents forget the field; the prompt section knows).
     const scope = (draft.scope === 'project' || draft.scope === 'global')
@@ -885,6 +1140,38 @@ export async function chatView(args, ctx) {
     const litWarningsHtml = litWarnings.length
       ? `<div class="draft-lit-warn">${litWarnings
         .map((w) => `<div class="tiny">${esc(w)}</div>`).join('')}</div>` : '';
+    const diffHtml = (() => {
+      let prev = null;
+      for (const [k2, v2] of state.draftCards) {
+        if (k2 === uid) break;
+        prev = state.draftOverrides.get(k2) || v2;
+      }
+      if (!prev) return '';
+      const lines = [];
+      const pNodes = Object.fromEntries((prev.nodes || []).map((n) => [String(n.key), n]));
+      const cNodes = Object.fromEntries((draft.nodes || []).map((n) => [String(n.key), n]));
+      for (const k of Object.keys(cNodes)) {
+        if (!pNodes[k]) lines.push(`+ step “${cNodes[k].label || k}”`);
+        else if ((pNodes[k].prompt || '') !== (cNodes[k].prompt || '')) {
+          lines.push(`~ step “${cNodes[k].label || k}” prompt changed`);
+        }
+      }
+      for (const k of Object.keys(pNodes)) {
+        if (!cNodes[k]) lines.push(`− step “${pNodes[k].label || k}”`);
+      }
+      const defKeys = (d2, kind) => new Set((((d2 || {}).definitions || {})[kind] || []).map((x) => x.key));
+      for (const kind of ['agents', 'commands', 'maps']) {
+        for (const k of defKeys(draft, kind)) {
+          if (!defKeys(prev, kind).has(k)) lines.push(`+ ${kind.slice(0, -1)} “${k}”`);
+        }
+        for (const k of defKeys(prev, kind)) {
+          if (!defKeys(draft, kind).has(k)) lines.push(`− ${kind.slice(0, -1)} “${k}”`);
+        }
+      }
+      return lines.length
+        ? `<details class="draft-diff"><summary class="tiny faint">Changes vs previous draft (${lines.length})</summary>`
+          + `<div class="tiny">${lines.map((l) => `<div>${esc(l)}</div>`).join('')}</div></details>` : '';
+    })();
     const defCheck = (kind, d, sub) => `<label class="draft-def">`
       + `<input type="checkbox" data-def-check="${kind}:${esc(d.key)}" checked>`
       + `<span><b>${esc(d.name || d.key)}</b> <span class="faint">${sub}</span></span></label>`;
@@ -934,6 +1221,12 @@ export async function chatView(args, ctx) {
       <ol class="draft-steps">${steps}</ol>
       ${defsHtml}
       ${litWarningsHtml}
+      ${diffHtml}
+      ${savedId ? '' : `<div class="row draft-transforms"><span class="tiny faint">Tidy:</span>
+        <button class="btn tiny ghost" data-transform="parallel">Parallelize independent steps</button>
+        <button class="btn tiny ghost" data-transform="gate">Approval before scripts</button>
+        <button class="btn tiny ghost" data-transform="literals">Literals → map keys</button>
+        <button class="btn tiny ghost" data-transform="unmap">Detach maps</button></div>`}
       ${appliedHtml}
       ${inputs.length ? `<div class="tiny faint">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : ''}
       ${savedId ? '' : '<div class="tiny faint">Not saved yet — Save as flow adds it to the Flows list.</div>'}
@@ -1004,7 +1297,10 @@ export async function chatView(args, ctx) {
     const flowHtml = flow.map((item, index) => {
       if (item.kind === 'text') {
         // Only the segment that is still receiving deltas gets the blinking cursor.
-        if (isActive) return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`;
+        if (isActive) {
+          return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`
+            + draftStreamingHtml(item.text);
+        }
         const drafts = draftParse(item.text, turn);
         if (drafts.length) {
           const prose = item.text
@@ -1297,6 +1593,11 @@ export async function chatView(args, ctx) {
       toast('Chat deleted', 'ok');
       ctx.navigate('#/chat');
     };
+    paneEl.querySelector('#btn-side').onclick = () => {
+      state.sideOpen = !state.sideOpen;
+      renderSide();
+    };
+
     paneEl.querySelector('#btn-rules').onclick = async () => {
       let rows = [];
       try {
@@ -1363,6 +1664,17 @@ export async function chatView(args, ctx) {
 
 
   function bindTurnActions(root = paneEl) {
+    root.querySelectorAll('[data-transform]').forEach((btn) => {
+      btn.onclick = () => {
+        const cardEl = btn.closest('.draft-card');
+        if (!cardEl) return;
+        const uid2 = cardEl.dataset.draftCard;
+        const current = state.draftOverrides.get(uid2) || state.draftCards.get(uid2);
+        if (!current) return;
+        state.draftOverrides.set(uid2, draftTransform(current, btn.dataset.transform));
+        renderPane({ keepScroll: true });
+      };
+    });
     root.querySelectorAll('[data-def-check]').forEach((box) => {
       box.onchange = () => {
         const card = box.closest('.draft-card');

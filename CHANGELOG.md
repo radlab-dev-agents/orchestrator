@@ -46,7 +46,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   idempotent on re-apply), and previews exactly what the server appends — to a
   step's prompt for node-level maps and to a new agent's final skill prompt.
   Map entries are validated (identifier names, non-empty values); duplicate
-  targets warn at apply time and are rejected by the registry API.
+  targets warn at apply time and are rejected by the registry API. The chat
+  gains an **Inspector** side panel: live draft coverage (resolved/missing
+  steps), file names mined from the conversation with one-click creation of a
+  `conversation-files` shared map, and a session-memory digest of turns and
+  saved drafts. While an agent streams its draft, a composing skeleton lists
+  the steps as they appear. Draft cards show a diff against the previous draft
+  in the session and offer **Tidy** transforms on the unsaved draft —
+  parallelize independent steps, gate script steps behind an approval,
+  rewrite literal file names to map keys, detach maps.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the
