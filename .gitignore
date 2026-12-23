@@ -11,3 +11,4 @@ data/
 /demo-repo/
 *.patch
 *.diff
+/polecenie.md
