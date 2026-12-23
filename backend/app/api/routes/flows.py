@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...config import settings
 from ...db import session_scope
@@ -458,13 +458,19 @@ async def run_flow(flow_id: str, body: FlowRunIn):
 
 
 @router.get("/flow-runs")
-async def list_flow_runs(flow_id: str | None = None, limit: int = 50,
+async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit: int = 50,
                          project_id: str | None = None):
-    """Runs of one flow, or of every flow of one project (the project filter)."""
+    """Runs of one flow (or several, `?flow_id=a&flow_id=b`), or of every flow
+    of one project (the project filter).
+
+    `Query(...)` on `flow_id` is load-bearing: a bare `list[str]` annotation is
+    taken as a request body by FastAPI, and the parameter then silently
+    disappears from this GET route."""
     async with session_scope() as db:
         stmt = sa.select(FlowRun).order_by(FlowRun.created_at.desc()).limit(limit)
-        if flow_id:
-            stmt = stmt.where(FlowRun.flow_id == flow_id)
+        flow_ids = [flow_id] if isinstance(flow_id, str) else (flow_id or [])
+        if flow_ids:
+            stmt = stmt.where(FlowRun.flow_id.in_(flow_ids))
         if project_id == "global":
             stmt = stmt.where(FlowRun.project_id.is_(None))
         elif project_id:

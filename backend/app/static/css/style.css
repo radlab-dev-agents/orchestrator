@@ -1400,6 +1400,9 @@ details.tool .tools-body {
 /* ---------- scope chips (project vs global) ---------- */
 .chip.proj { border: 1px solid rgba(37, 99, 235, .35); background: var(--accent-soft); color: var(--accent-text); }
 .chip.glob { border: 1px solid var(--border); background: var(--bg-hover); color: var(--text-dim); }
+button.chip { font-family: inherit; cursor: pointer; }
+button.chip:hover { border-color: var(--border-strong); color: var(--text); }
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .chip.running {
   border: 1px solid color-mix(in srgb, var(--green) 42%, transparent);
   background: color-mix(in srgb, var(--green) 10%, transparent);

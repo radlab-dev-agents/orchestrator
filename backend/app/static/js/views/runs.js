@@ -6,6 +6,27 @@ import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { openVersions } from './versions.js';
 
+// --- flows picker -----------------------------------------------------------
+// Which flows the runs list shows, kept between visits in localStorage. An
+// empty choice means "all flows" (the request carries no flow_id at all);
+// otherwise the runs are fetched filtered on the server, one repeated
+// `flow_id` parameter per chosen flow.
+const FLOW_PICK_KEY = 'orch_run_flows';
+
+function readFlowPick() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FLOW_PICK_KEY) || '[]');
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === 'string') : [];
+  } catch { return []; }
+}
+
+function writeFlowPick(ids) {
+  try {
+    if (ids.length) localStorage.setItem(FLOW_PICK_KEY, JSON.stringify(ids));
+    else localStorage.removeItem(FLOW_PICK_KEY);
+  } catch { /* storage unavailable — the picker just won't stick */ }
+}
+
 export async function runsView(args, ctx) {
   const runId = args[0];
   if (runId) return detail(runId, ctx);
@@ -16,13 +37,19 @@ export async function runsView(args, ctx) {
   ctx.setChrome('Runs', viewToggle('runs', mode)
     + '<button class="btn" id="refresh">Refresh</button>');
   wireViewToggle(() => runsView(args, ctx));
-  const [runs, flows, projects, pending] = await Promise.all([
-    api.get(`/api/flow-runs?limit=80${qs}`), api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
+  const [flows, projects, pending] = await Promise.all([
+    api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
     api.get('/api/projects'),
     // what is still waiting on a human, grouped per run for the status cell
     api.get(`/api/approvals/pending${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)]);
   if (ctx.stale) return;
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
+  // Ids from another scope (a project switch since the pick was made) drop out.
+  const selectedFlows = readFlowPick().filter((id) => flowsById[id]);
+  const flowQs = selectedFlows.map((id) => `&flow_id=${encodeURIComponent(id)}`).join('');
+  const limit = selectedFlows.length ? 200 : 80;
+  const runs = await api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}`);
+  if (ctx.stale) return;
   const pendingByRun = {};
   pending.forEach((a) => {
     if (a.run_id) (pendingByRun[a.run_id] = pendingByRun[a.run_id] || []).push(a);
@@ -39,6 +66,14 @@ export async function runsView(args, ctx) {
   const scopeChip = projectId
     ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
     : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">all projects</span></span>`;
+  // One chip per flow in scope; clicking toggles it in the server-side filter
+  // ("All flows" clears the choice). Rendered whenever there is a choice to
+  // make — also when the filtered list comes back empty.
+  const flowChips = flows.length > 1 ? `<div class="row wrap" style="gap:6px;margin-bottom:10px">
+      <span class="tiny faint">Flow:</span>
+      <button type="button" class="chip ${selectedFlows.length ? '' : 'on'}" data-pick="">All flows</button>
+      ${flows.map((f) => `<button type="button" class="chip ${selectedFlows.includes(f.id) ? 'on' : ''}" data-pick="${f.id}">${esc(f.name)}</button>`).join('')}
+    </div>` : '';
 
   const listTable = `
     <table class="table">
@@ -82,11 +117,28 @@ export async function runsView(args, ctx) {
 
   ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
     ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
+    flowChips +
     (runs.length
       ? filterBox('runs', 'Filter by flow name…') + (mode === 'list' ? listTable : gridHtml)
-      : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
+      : selectedFlows.length
+        ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
+        : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
 
   wireFilter(ctx.view, 'runs');
+  // Flow chips: toggle the flow in the server-side filter and reload. The
+  // text filter survives on its own (filterBox keeps its text, wireFilter
+  // re-applies it to the fresh rows).
+  ctx.view.querySelectorAll('[data-pick]').forEach((chip) => {
+    chip.onclick = () => {
+      const id = chip.dataset.pick;          // '' = "All flows"
+      const next = !id ? []
+        : selectedFlows.includes(id)
+          ? selectedFlows.filter((x) => x !== id)
+          : [...selectedFlows, id];
+      writeFlowPick(next);
+      runsView([], ctx);
+    };
+  });
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
     row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);
   });

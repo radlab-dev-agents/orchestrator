@@ -296,3 +296,43 @@ def test_rerun_measures_duration_from_the_rerun(temp_db, monkeypatch):
     assert run.started_at.replace(tzinfo=UTC) >= before - timedelta(seconds=1)
     assert run.started_at.replace(tzinfo=UTC) > old_start + timedelta(hours=1)
     assert run.finished_at is None
+
+
+def test_list_flow_runs_filters_by_several_flows(temp_db, monkeypatch):
+    """`GET /flow-runs?flow_id=a&flow_id=b` — the Runs view's flow filter."""
+    from app.api.routes import flows as flows_routes
+
+    @asynccontextmanager
+    async def scope():
+        async with temp_db() as db:
+            yield db
+
+    monkeypatch.setattr(flows_routes, "session_scope", scope)
+
+    async def seed():
+        async with temp_db() as db:
+            flows = [Flow(name="a", graph={"nodes": [], "edges": []}),
+                     Flow(name="b", graph={"nodes": [], "edges": []}),
+                     Flow(name="c", graph={"nodes": [], "edges": []})]
+            db.add_all(flows)
+            await db.flush()
+            runs = [FlowRun(flow_id=flows[0].id, status="succeeded", inputs={}, context={}),
+                    FlowRun(flow_id=flows[1].id, status="failed", inputs={}, context={}),
+                    FlowRun(flow_id=flows[2].id, status="succeeded", inputs={}, context={})]
+            db.add_all(runs)
+            await db.flush()
+            await db.commit()
+            return [f.id for f in flows]
+
+    a_id, b_id, c_id = asyncio.run(seed())
+
+    async def listed(**kwargs):
+        return await flows_routes.list_flow_runs(**kwargs)
+
+    # (flow_id=None spelled out: bypassing FastAPI, the Query() default is an object)
+    everything = asyncio.run(listed(flow_id=None))
+    assert {r["flow_id"] for r in everything} == {a_id, b_id, c_id}
+    two = asyncio.run(listed(flow_id=[a_id, b_id]))
+    assert {r["flow_id"] for r in two} == {a_id, b_id}
+    one = asyncio.run(listed(flow_id=a_id))            # a bare string still works
+    assert [r["flow_id"] for r in one] == [a_id]
