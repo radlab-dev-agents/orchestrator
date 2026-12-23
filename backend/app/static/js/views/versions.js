@@ -3,11 +3,12 @@
 // the run view (which opens it pinned to the version its run launched with).
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, fmtTime } from '../ui.js';
+import { fileEntries } from '../attached-files.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 
 const SOURCE_LABEL = {
   create: 'created', save: 'edited', rollback: 'rollback',
-  run: 'run snapshot', backfill: 'backfilled',
+  run: 'run snapshot', backfill: 'backfilled', import: 'imported',
 };
 
 const AGENT_FIELDS = [
@@ -24,15 +25,12 @@ const AGENT_FIELDS = [
   ['concurrency_limit', 'Concurrency limit'],
 ];
 
+const PROMPTS = new Set(['system_prompt', 'skill_prompt']);
+
 function isEmpty(value) {
   return value === null || value === undefined || value === ''
     || (Array.isArray(value) && !value.length)
     || (typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length);
-}
-
-function valueText(value) {
-  if (typeof value === 'string') return value;
-  return JSON.stringify(value, null, 2);
 }
 
 function shortText(value, limit = 220) {
@@ -41,26 +39,47 @@ function shortText(value, limit = 220) {
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }
 
-function agentPayloadHtml(payload) {
-  const seen = new Set();
+// One definition as quiet label/value rows: empty fields are left out entirely
+// (a prompt that is empty still says so), short values sit inline, and only a
+// long text or a nested object gets a reading block.
+function definitionRows(payload, fields) {
   const rows = [];
+  const seen = new Set();
+  const row = (label, html) => rows.push(
+    `<div class="ver-row"><span class="ver-k">${esc(label)}</span><span class="ver-v">${html}</span></div>`);
   const field = (key, label) => {
-    if (!(key in payload) || key === 'system_prompt' && isEmpty(payload[key])
-        || key === 'skill_prompt' && isEmpty(payload[key])) {
-      if (key === 'system_prompt' || key === 'skill_prompt') {
-        rows.push(`<div class="ver-field"><div class="ver-label">${esc(label)}</div>
-          <div class="tiny faint">(empty)</div></div>`);
+    if (!(key in payload)) return;
+    seen.add(key);
+    const value = payload[key];
+    if (isEmpty(value)) {
+      if (PROMPTS.has(key)) row(label, '<span class="faint">(empty)</span>');
+      return;
+    }
+    if (key === 'emoji') { row(label, `<span class="ver-emoji">${esc(value)}</span>`); return; }
+    if (key === 'files') {
+      row(label, esc(fileEntries(value).map((e) => e.name).join(', ')));
+      return;
+    }
+    if (key === 'env_set_ids') {
+      row(label, `<span class="mono tiny">${value.length} attached · ${esc(value.join(', '))}</span>`);
+      return;
+    }
+    if (typeof value === 'string') {
+      if (PROMPTS.has(key) || value.length > 90 || value.includes('\n')) {
+        row(label, `<span class="ver-text">${esc(value)}</span>`);
+      } else {
+        row(label, `<span class="mono">${esc(value)}</span>`);
       }
       return;
     }
-    seen.add(key);
-    rows.push(`<div class="ver-field"><div class="ver-label">${esc(label)}</div>
-      <pre>${esc(valueText(payload[key]))}</pre></div>`);
+    if (typeof value === 'boolean') { row(label, value ? 'yes' : '<span class="faint">no</span>'); return; }
+    if (typeof value === 'number') { row(label, `<span class="mono">${esc(String(value))}</span>`); return; }
+    row(label, `<pre class="ver-json">${esc(JSON.stringify(value, null, 2))}</pre>`);
   };
-  AGENT_FIELDS.forEach(([key, label]) => field(key, label));
+  fields.forEach(([key, label]) => field(key, label));
   Object.keys(payload).filter((key) => !seen.has(key) && !isEmpty(payload[key]))
     .sort().forEach((key) => field(key, key));
-  return rows.join('') || '<p class="hint">An empty definition.</p>';
+  return rows.join('');
 }
 
 function flowPayloadHtml(payload) {
@@ -68,12 +87,12 @@ function flowPayloadHtml(payload) {
   const nodes = (graph.nodes || []).length;
   const edges = (graph.edges || []).length;
   return `
-    ${(payload.description || '').trim()
-      ? `<p class="muted" style="font-size:12.5px;margin:0 0 8px">${esc(payload.description)}</p>` : ''}
-    <div class="tiny faint" style="margin-bottom:8px">
-      ${nodes} node${nodes === 1 ? '' : 's'} · ${edges} edge${edges === 1 ? '' : 's'}
-      · ${(payload.files || []).length} file(s)${payload.project_id ? ' · in a project' : ' · global'}
-    </div>
+    ${definitionRows({
+      description: payload.description,
+      project_id: payload.project_id ? 'in a project' : 'global',
+      size: `${nodes} node${nodes === 1 ? '' : 's'} · ${edges} edge${edges === 1 ? '' : 's'}`,
+      files: (payload.files || []).length ? fileEntries(payload.files).map((e) => e.name).join(', ') : [],
+    }, [['description', 'Description'], ['size', 'Graph'], ['project_id', 'Scope'], ['files', 'Files']])}
     <div class="ver-diagram" id="ver-diagram"></div>`;
 }
 
@@ -97,32 +116,31 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
 
   const itemHtml = (v) => `
     <button class="ver-item ${selected && v.id === selected.id ? 'sel' : ''}" data-ver="${esc(v.id)}">
-      <span class="row wrap" style="gap:6px">
+      <span class="row wrap" style="gap:6px;align-items:center">
         <span class="ver-no">v${v.version_no}</span>
         ${v.current ? '<span class="badge ok">current</span>' : ''}
         ${versionId && v.id === versionId ? '<span class="badge accent">this run</span>' : ''}
-        ${v.runs ? `<span class="badge" title="${v.runs} run(s) launched with this version — it is kept while they exist">${icon('play', 10)} ${v.runs} run${v.runs === 1 ? '' : 's'}</span>` : ''}
+        ${v.runs ? `<span class="badge" title="${v.runs} run(s) launched with this version — it is kept while they exist">${icon('play', 10)} ${v.runs}</span>` : ''}
       </span>
       <span class="tiny faint">${esc(fmtTime(v.created_at))} · ${esc(SOURCE_LABEL[v.source] || v.source)}${v.label ? ` · ${esc(v.label)}` : ''}</span>
     </button>`;
 
   const options = versions.map((v) =>
     `<option value="${esc(v.id)}">v${v.version_no}${v.version_no === currentNo ? ' (current)' : ''}</option>`).join('');
-  const selectHtml = (idAttr, value) =>
-    `<select id="${idAttr}" class="ver-select">${options}</select>`;
+  const selectHtml = (idAttr) => `<select id="${idAttr}" class="ver-select">${options}</select>`;
 
   modal({
     title: `Versions · ${name || (kind === 'agent' ? 'agent' : 'flow')}`,
     wide: true,
     body: `
-      <p class="hint" style="margin:0 0 12px">Every change to this definition is kept —
-        the last <b>${listing.keep || 10}</b>, plus any version a run was launched with.
-        Rolling back applies the old definition as a new version; history is never rewritten.</p>
+      <p class="hint" style="margin:0 0 12px">The last <b>${listing.keep || 10}</b> changes are kept,
+        plus any version a run launched with. Rolling back applies the old definition as a new
+        version — history is never rewritten.</p>
       <div class="ver-layout">
         <div class="ver-list" id="ver-list">${versions.map(itemHtml).join('')}</div>
         <div class="ver-detail" id="ver-detail"><p class="hint">Loading…</p></div>
       </div>
-      <div class="ver-diff">
+      <div class="ver-diffbar">
         <div class="row wrap" style="gap:8px;align-items:center">
           <b style="font-size:13px">Compare</b>
           ${selectHtml('ver-a')} <span class="faint">→</span> ${selectHtml('ver-b')}
@@ -158,18 +176,19 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
         const payload = full.payload || {};
         const isCurrent = version.version_no === currentNo;
         detailEl.innerHTML = `
-          <div class="row wrap" style="gap:8px;margin-bottom:10px;align-items:center">
-            <b>v${full.version_no}</b>
+          <div class="row wrap" style="gap:8px;align-items:center">
+            <b style="font-size:14px">v${full.version_no}</b>
             ${isCurrent ? '<span class="badge ok">current</span>' : ''}
             ${versionId && full.id === versionId ? '<span class="badge accent">this run</span>' : ''}
-            ${full.runs ? `<span class="badge">${icon('play', 10)} ${full.runs} run${full.runs === 1 ? '' : 's'}</span>` : ''}
-            <span class="tiny faint mono">#${esc(full.hash || '')}</span>
-            <span class="tiny faint">${esc(fmtTime(full.created_at))} · ${esc(SOURCE_LABEL[full.source] || full.source)}${full.label ? ` · ${esc(full.label)}` : ''}</span>
+            ${full.runs ? `<span class="badge" title="${full.runs} run(s) launched with this version">${icon('play', 10)} ${full.runs} run${full.runs === 1 ? '' : 's'}</span>` : ''}
             <span class="right">
               ${isCurrent ? '' : `<button class="btn small" id="ver-rollback">${icon('rerun', 12)} Roll back to v${full.version_no}</button>`}
             </span>
           </div>
-          ${kind === 'agent' ? agentPayloadHtml(payload) : flowPayloadHtml(payload)}
+          <div class="tiny faint" style="margin:2px 0 10px">
+            ${esc(fmtTime(full.created_at))} · ${esc(SOURCE_LABEL[full.source] || full.source)}${full.label ? ` · ${esc(full.label)}` : ''} · <span class="mono">#${esc(full.hash || '')}</span>
+          </div>
+          ${kind === 'agent' ? definitionRows(payload, AGENT_FIELDS) : flowPayloadHtml(payload)}
           <details class="tool" style="margin-top:10px"><summary>raw definition (JSON)</summary>
             <div class="tools-body">${esc(JSON.stringify(payload, null, 2))}</div></details>`;
         if (kind === 'flow') {
