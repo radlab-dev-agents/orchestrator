@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from ..db import session_scope
 from ..models import Flow, FlowChain, FlowRun, Trigger, utcnow
 from ..realtime import bus
-from . import run_check
+from . import run_check, versions
 
 log = logging.getLogger("orchestrator.triggers")
 
@@ -225,6 +225,7 @@ async def fire(trigger_id: str, inputs: dict | None = None,
             run.context = {**run.context, "result": {"nodes": {}, "status": "failed"}}
         db.add(run)
         await db.flush()             # the id is client-side generated — it exists now
+        await versions.stamp_run(db, run, flow)
         trigger.last_fired_at = utcnow()
         trigger.last_flow_run_id = run.id
         await db.flush()

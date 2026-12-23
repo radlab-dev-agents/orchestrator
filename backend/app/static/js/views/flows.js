@@ -7,6 +7,7 @@ import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
+import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 
 const KINDS = {
@@ -65,6 +66,7 @@ export async function flowsView(args, ctx) {
           <button class="btn small" data-open="${flow.id}">Edit</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
           <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+          <button class="btn small ico-only" data-versions="${flow.id}" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
           <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
           <button class="btn small danger right" data-del="${flow.id}">Delete</button>
         </div>
@@ -93,6 +95,7 @@ export async function flowsView(args, ctx) {
           <button class="btn small" data-open="${flow.id}">Edit</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
           <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+          <button class="btn small ico-only" data-versions="${flow.id}" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
           <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
           <button class="btn small danger" data-del="${flow.id}">Delete</button>
         </td>
@@ -142,6 +145,13 @@ export async function flowsView(args, ctx) {
   });
   ctx.view.querySelectorAll('[data-triggers]').forEach((b) => {
     b.onclick = () => triggersModal(b.dataset.triggers, ctx);
+  });
+  ctx.view.querySelectorAll('[data-versions]').forEach((b) => {
+    b.onclick = () => {
+      const flow = flows.find((f) => f.id === b.dataset.versions);
+      openVersions({ kind: 'flow', id: b.dataset.versions, name: flow?.name || '',
+                     onChanged: () => flowsView([], ctx) });
+    };
   });
   ctx.view.querySelectorAll('[data-run-flow]').forEach((b) => {
     b.onclick = () => runFlowModal(b.dataset.runFlow, flows, ctx);
@@ -524,6 +534,7 @@ async function editor(flowId, ctx) {
     <button class="btn small" id="btn-autolayout">Auto layout</button>
     <button class="btn small" id="btn-validate">Validate</button>
     <button class="btn small" id="btn-triggers">Triggers</button>
+    <button class="btn small" id="btn-versions">Versions</button>
     <button class="btn small" id="btn-save">Save</button>
     <button class="btn small primary" id="btn-run">Run ▶</button>`);
 
@@ -776,6 +787,11 @@ async function editor(flowId, ctx) {
   };
 
   document.getElementById('btn-triggers').onclick = () => triggersModal(flowId, ctx);
+
+  document.getElementById('btn-versions').onclick = () => openVersions({
+    kind: 'flow', id: flowId, name: flow.name,
+    onChanged: () => editor(flowId, ctx),
+  });
 
   document.getElementById('btn-validate').onclick = async () => {
     await save({ silent: true });

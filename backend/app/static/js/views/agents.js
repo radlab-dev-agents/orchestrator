@@ -3,6 +3,7 @@ import { attachedFilesHtml, attachmentBoxes, fileEntries } from '../attached-fil
 import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
+import { openVersions } from './versions.js';
 
 // Single characters only (no ZWJ sequences) — such emoji render everywhere,
 // including older systems and browsers without a profession-family emoji font.
@@ -80,6 +81,7 @@ export async function agentsView(_args, ctx) {
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
+        <button class="btn small ico-only" data-act="versions" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
         <button class="btn small ico-only" data-act="duplicate" title="Duplicate this agent" aria-label="Duplicate this agent">${icon('copy', 12)}</button>
         <button class="btn small ghost right" data-act="archive">Archive</button>
         <button class="btn small danger" data-act="delete" title="Delete the agent and its sessions">Delete</button>
@@ -112,6 +114,7 @@ export async function agentsView(_args, ctx) {
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
+        <button class="btn small ico-only" data-act="versions" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
         <button class="btn small ico-only" data-act="duplicate" title="Duplicate this agent" aria-label="Duplicate this agent">${icon('copy', 12)}</button>
         <button class="btn small ghost" data-act="archive">Archive</button>
         <button class="btn small danger" data-act="delete">Delete</button>
@@ -148,6 +151,10 @@ export async function agentsView(_args, ctx) {
   ctx.view.querySelectorAll('[data-agent]').forEach((card) => {
     const agent = agents.find((a) => a.id === card.dataset.agent);
     card.querySelector('[data-act="edit"]').onclick = () => openAgentForm(agent, projects, engines, ctx, envSets, runners);
+    card.querySelector('[data-act="versions"]').onclick = () => openVersions({
+      kind: 'agent', id: agent.id, name: agent.name,
+      onChanged: () => agentsView(_args, ctx),
+    });
     card.querySelector('[data-act="duplicate"]').onclick = async (event) => {
       event.currentTarget.disabled = true;
       try {

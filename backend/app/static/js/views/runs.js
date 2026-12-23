@@ -4,6 +4,28 @@ import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDura
          wireFilter } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
+import { openVersions } from './versions.js';
+
+// --- flows picker -----------------------------------------------------------
+// Which flows the runs list shows, kept between visits in localStorage. An
+// empty choice means "all flows" (the request carries no flow_id at all);
+// otherwise the runs are fetched filtered on the server, one repeated
+// `flow_id` parameter per chosen flow.
+const FLOW_PICK_KEY = 'orch_run_flows';
+
+function readFlowPick() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FLOW_PICK_KEY) || '[]');
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === 'string') : [];
+  } catch { return []; }
+}
+
+function writeFlowPick(ids) {
+  try {
+    if (ids.length) localStorage.setItem(FLOW_PICK_KEY, JSON.stringify(ids));
+    else localStorage.removeItem(FLOW_PICK_KEY);
+  } catch { /* storage unavailable — the picker just won't stick */ }
+}
 
 export async function runsView(args, ctx) {
   const runId = args[0];
@@ -15,13 +37,19 @@ export async function runsView(args, ctx) {
   ctx.setChrome('Runs', viewToggle('runs', mode)
     + '<button class="btn" id="refresh">Refresh</button>');
   wireViewToggle(() => runsView(args, ctx));
-  const [runs, flows, projects, pending] = await Promise.all([
-    api.get(`/api/flow-runs?limit=80${qs}`), api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
+  const [flows, projects, pending] = await Promise.all([
+    api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
     api.get('/api/projects'),
     // what is still waiting on a human, grouped per run for the status cell
     api.get(`/api/approvals/pending${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)]);
   if (ctx.stale) return;
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
+  // Ids from another scope (a project switch since the pick was made) drop out.
+  const selectedFlows = readFlowPick().filter((id) => flowsById[id]);
+  const flowQs = selectedFlows.map((id) => `&flow_id=${encodeURIComponent(id)}`).join('');
+  const limit = selectedFlows.length ? 200 : 80;
+  const runs = await api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}`);
+  if (ctx.stale) return;
   const pendingByRun = {};
   pending.forEach((a) => {
     if (a.run_id) (pendingByRun[a.run_id] = pendingByRun[a.run_id] || []).push(a);
@@ -35,9 +63,14 @@ export async function runsView(args, ctx) {
       ? `<span class="chip proj ${cls}" style="${style}">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(id))}</span></span>`
       : `<span class="chip glob ${cls}" style="${style}">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
   };
-  const scopeChip = projectId
-    ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
-    : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">all projects</span></span>`;
+  // One chip per flow in scope; clicking toggles it in the server-side filter
+  // ("All flows" clears the choice). Rendered whenever there is a choice to
+  // make — also when the filtered list comes back empty.
+  const flowChips = flows.length > 1 ? `<div class="row wrap" style="gap:6px;margin-bottom:10px">
+      <span class="tiny faint">Flow:</span>
+      <button type="button" class="chip ${selectedFlows.length ? '' : 'on'}" data-pick="">All flows</button>
+      ${flows.map((f) => `<button type="button" class="chip ${selectedFlows.includes(f.id) ? 'on' : ''}" data-pick="${f.id}">${esc(f.name)}</button>`).join('')}
+    </div>` : '';
 
   const listTable = `
     <table class="table">
@@ -79,13 +112,28 @@ export async function runsView(args, ctx) {
       </div>
     </div>`).join('')}</div>`;
 
-  ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
-    ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
+  ctx.view.innerHTML = flowChips +
     (runs.length
       ? filterBox('runs', 'Filter by flow name…') + (mode === 'list' ? listTable : gridHtml)
-      : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
+      : selectedFlows.length
+        ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
+        : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
 
   wireFilter(ctx.view, 'runs');
+  // Flow chips: toggle the flow in the server-side filter and reload. The
+  // text filter survives on its own (filterBox keeps its text, wireFilter
+  // re-applies it to the fresh rows).
+  ctx.view.querySelectorAll('[data-pick]').forEach((chip) => {
+    chip.onclick = () => {
+      const id = chip.dataset.pick;          // '' = "All flows"
+      const next = !id ? []
+        : selectedFlows.includes(id)
+          ? selectedFlows.filter((x) => x !== id)
+          : [...selectedFlows, id];
+      writeFlowPick(next);
+      runsView([], ctx);
+    };
+  });
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
     row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);
   });
@@ -255,10 +303,14 @@ async function detail(runId, ctx) {
       - (orderIndex[b.node_key] ?? Number.MAX_SAFE_INTEGER));
     const graphNodes = (graph.nodes || []);
     const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
-    const [agentCache, cmdCache, pending] = await Promise.all([
+    const [agentCache, cmdCache, pending, runDefinition] = await Promise.all([
       api.get('/api/agents'), api.get('/api/commands'),
       api.get(`/api/approvals/pending?run_id=${runId}`),
+      // the definition versions this run was launched with (null for old runs)
+      api.get(`/api/flow-runs/${runId}/definition`).catch(() => null),
     ]);
+    const agentDefs = Object.fromEntries(
+      (runDefinition?.agents || []).map((entry) => [entry.entity_id, entry]));
     if (ctx.stale) return;
     const agentsById = Object.fromEntries(agentCache.map((a) => [a.id, a]));
     const cmdsById = Object.fromEntries(cmdCache.map((c) => [c.id, c]));
@@ -278,6 +330,8 @@ async function detail(runId, ctx) {
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
             : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
+          ${runDefinition?.flow?.version
+            ? `<button class="btn small ghost" id="run-flow-version" title="The flow definition this run was launched with — view it, compare it with today's, roll back">${icon('history', 11)} flow v${runDefinition.flow.version.version_no}${runDefinition.flow.current_version && runDefinition.flow.version.id !== runDefinition.flow.current_version.id ? ' · changed since' : ''}</button>` : ''}
           ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
           ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
           <div class="right row">
@@ -329,6 +383,7 @@ async function detail(runId, ctx) {
         ${orderedNodes.map((node) => {
           const definition = byKey[node.node_key] || {};
           const agent = definition.agent_id ? agentsById[definition.agent_id] : null;
+          const agentDef = definition.agent_id ? agentDefs[definition.agent_id] : null;
           const outputs = node.outputs || {};
           const text = outputs.text || '';
           const structured = outputs.structured;
@@ -351,6 +406,8 @@ async function detail(runId, ctx) {
                   ${node.kind === 'subflow' && children.length
                     ? `<a class="btn small ghost" href="#/runs/${esc(children[0].id)}"
                         title="The run of the sub-flow">sub-flow run →</a>` : ''}
+                  ${agentDef?.version
+                    ? `<button class="btn small ghost" data-agent-version="${esc(definition.agent_id)}" title="The agent definition this node ran with — view it, compare with today's, roll back">${icon('history', 12)} agent v${agentDef.version.version_no}</button>` : ''}
                   ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
                   ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
                   ${node.status === 'waiting' ? `
@@ -417,6 +474,22 @@ async function detail(runId, ctx) {
         if (event.target.closest('button, a, details, summary')) return;
         togglePreview(row);
       };
+    });
+
+    // "what exactly ran then?" — the definition versions pinned to this run
+    const flowVersionBtn = document.getElementById('run-flow-version');
+    if (flowVersionBtn) {
+      flowVersionBtn.onclick = () => openVersions({
+        kind: 'flow', id: run.flow_id, name: flow?.name || '',
+        versionId: runDefinition?.flow?.version?.id || null,
+      });
+    }
+    ctx.view.querySelectorAll('[data-agent-version]').forEach((b) => {
+      b.onclick = () => openVersions({
+        kind: 'agent', id: b.dataset.agentVersion,
+        name: agentsById[b.dataset.agentVersion]?.name || '',
+        versionId: agentDefs[b.dataset.agentVersion]?.version?.id || null,
+      });
     });
 
     async function rerunFrom(key) {

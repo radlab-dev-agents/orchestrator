@@ -169,6 +169,11 @@ class Turn(Base, TimestampMixin):
     # The agent's system / skill prompt with [[KEY]] bound at queue time, like `prompt`
     # itself; NULL — the agent's own, as defined.
     role_prompts: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    # The definition version of the agent this turn was queued with (flow nodes
+    # only; a chat turn follows the live agent). The runner executes the turn
+    # from that snapshot, so editing the agent cannot change a run under way.
+    agent_version_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
     output: Mapped[dict] = mapped_column(JSONType, default=dict)   # structured_output / metadata
 
 
@@ -277,8 +282,46 @@ class FlowRun(Base, TimestampMixin):
     parent_run_id: Mapped[str | None] = mapped_column(
         sa.String(36), nullable=True, index=True)
     parent_node_id: Mapped[str | None] = mapped_column(sa.String(80), nullable=True)
+    # Definition versions this run was launched with (services/versions.py): the
+    # flow version, and {agent_id: version_id} for every agent node in it. Plain
+    # pointers, not foreign keys — a run's history must survive edits (and even
+    # pruning) of the live definitions it ran on.
+    flow_version_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
+    agent_versions: Mapped[dict] = mapped_column(JSONType, default=dict)
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class DefinitionVersion(Base, TimestampMixin):
+    """One saved state of an agent or a flow definition (services/versions.py).
+
+    `payload` is the whole definition as the API stores it (every editable agent
+    field resp. name/description/project/graph/files of a flow), so a version can
+    be viewed, diffed and rolled back without the live row. `entity_id` is a
+    plain pointer, not a foreign key: versions are the history of a definition
+    that may later be deleted — and a version a run points at is exactly the one
+    that must outlive edits. History keeps only the newest version and the ones
+    a run launched with (see versions.prune) — intermediate saves that never ran
+    are pruned, so rollback always lands on a state that actually executed.
+    """
+    __tablename__ = "definition_versions"
+    __table_args__ = (
+        sa.UniqueConstraint("entity_type", "entity_id", "version_no",
+                            name="uq_definition_versions_no"),
+        sa.Index("ix_definition_versions_entity", "entity_type", "entity_id"),
+    )
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    entity_type: Mapped[str] = mapped_column(sa.String(16), index=True)   # agent|flow
+    entity_id: Mapped[str] = mapped_column(sa.String(36))
+    version_no: Mapped[int] = mapped_column(sa.Integer)
+    payload: Mapped[dict] = mapped_column(JSONType, default=dict)
+    # sha256 of the *semantic* payload (flow node positions and edge ports are
+    # geometry, not definition — a drag on the canvas is not a new version).
+    hash: Mapped[str] = mapped_column(sa.String(64), default="")
+    source: Mapped[str] = mapped_column(sa.String(24), default="save")
+    # "rollback to v3", "run <flow_run_id[:8]>"… empty = plain save.
+    label: Mapped[str] = mapped_column(sa.String(200), default="")
 
 
 class NodeRun(Base, TimestampMixin):

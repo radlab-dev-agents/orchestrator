@@ -3,7 +3,7 @@ import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, j
          emptyState, confirmAction, filterBox, wireFilter } from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
-import { currentProjectId, currentProject, ctxQuery, getProjects } from '../context.js';
+import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
@@ -251,16 +251,10 @@ export async function chatView(args, ctx) {
   const listEl = ctx.view.querySelector('#chat-list');
   const paneEl = ctx.view.querySelector('#chat-pane');
 
-  const projectName = (id) => (projects.length ? projects : getProjects())
-    .find((p) => p.id === id)?.name || 'project';
-  const scopeHtml = projectId
-    ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
-    : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}</div>
-    <div style="padding:8px 10px 2px">${scopeHtml}
-      <span class="tiny faint" style="display:block;margin-top:4px">${
-        projectId ? 'sessions of this project' : 'chats without a project'}</span></div>
+    <div style="padding:8px 10px 2px">
+      <span class="tiny faint">${projectId ? 'sessions of this project' : 'chats without a project'}</span></div>
     <div style="padding:6px 10px 8px">
       <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>

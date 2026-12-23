@@ -31,7 +31,9 @@ the agents do.
   Projects, Environments) switches between card layout and one-row-per-item with the
   two-button toggle in the top bar; the choice is remembered per view.
 - **Filter by name, duplicate** — every list has a *Filter by name* box (case and accents
-  make no difference), and an agent or a flow can be duplicated in one click
+  make no difference); the **Runs** list additionally has a row of flow chips above it —
+  pick one or several flows and only their runs are fetched (the choice is remembered
+  between visits). An agent or a flow can be duplicated in one click
   (`Name (copy 00)`, `01`, …; an agent keeps its environment sets, a flow keeps its graph —
   triggers and history stay with the original).
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
@@ -343,6 +345,8 @@ After opening a specific run (Runs → click a row) you see:
 * clicking a node highlights and scrolls to the matching timeline entry below;
 * the run links to its flow, its trigger and its parent run; a sub-flow step to the child
   run, a fan-out step to the run of every item;
+* the **flow vN** chip (and an **agent vN** button at every agent node) opens the exact
+  definition versions this run was launched with — see *Definition versions* below;
 * a graph without stored positions gets a computed layout (layers by dependency);
 * the drawing scales to the card width; the wheel or − / fit / + zoom, dragging pans, and a
   live refresh keeps the view.
@@ -412,6 +416,43 @@ that node. *Retry* on the failed step's message in the chat re-runs that very tu
 in the same conversation, and the flow run reopens and carries on from it.
 
 Component: `static/js/views/flow-diagram.js` (read-only), `.fd-*` styles in `style.css`.
+
+## Definition versions: snapshots, diff, rollback
+
+Every save of an agent or a flow definition that actually changes it appends a numbered
+snapshot (`definition_versions`, `services/versions.py`): the whole definition as the API
+stores it — prompts, engine settings, env-set attachments, the graph. History keeps only
+the current version and every version a run was launched with (pinned while the run
+exists) — an intermediate save that never ran is editing scaffolding, and is pruned when
+the next version lands, so rollback always lands on a state that actually executed.
+Dragging a node on the canvas is geometry, not a definition, and does
+not burn a version — and never rewrites a pinned snapshot. Every path that changes a
+definition records one: form saves, file attach/detach, rollback, a backup import, even
+the cleanup that detaches archived agents from a deleted machine.
+
+* **What ran then?** A flow run is stamped at creation with the flow version and the
+  version of every agent its nodes use. The run executes the *snapshot* graph, and an
+  agent node queues its turn against the snapshot agent — editing a prompt mid-run (or
+  while a turn waits in the queue) cannot change the run under way. The run view draws
+  the launched graph and offers the pinned versions: the **flow vN** chip in the header,
+  **agent vN** at each agent step.
+* **Compare.** The **Versions** window (🕘 on an agent card, **Versions** in the flow
+  editor's toolbar and on flow cards) lists the snapshots; pick any two and compare —
+  a leaf-by-leaf diff (flow nodes and edges are matched by key, so a moved node diffs
+  as itself).
+* **Rollback.** Applying an old version writes it as a *new* current version — history is
+  never rewritten, and runs that already launched are untouched. A rollback whose
+  pointers have died since (a machine unregistered, a project deleted) falls back to
+  none instead of resurrecting them.
+
+API: `GET /agents/{id}/versions`, `GET /agents/{id}/versions/{vid}`,
+`GET /agents/{id}/versions/{vid}/diff?against={vid2}`,
+`POST /agents/{id}/versions/{vid}/rollback` (the same four under `/flows/…`), and
+`GET /flow-runs/{id}/definition` — what a run launched with, payloads included.
+Definitions saved before versioning existed get a *backfill* v1 the first time they are
+listed or run. Chat turns follow the live agent; only flow nodes are pinned. Env sets
+are referenced by id in a snapshot and resolved live at execution, so a rotated secret
+takes effect everywhere at once.
 
 ## Triggers: cron schedules, webhooks, and "after another flow finishes"
 

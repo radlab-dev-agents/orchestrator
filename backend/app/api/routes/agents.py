@@ -12,7 +12,7 @@ from ...db import session_scope
 from ...engines.registry import engine_names
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
-from ...services import agent_files
+from ...services import agent_files, versions
 from ...services.capabilities import MAX_ATTACHMENTS, takes_files
 from ...services.envs import agent_env_summary
 from .common import _log, _rows, _slugify, copy_name
@@ -103,6 +103,8 @@ async def create_agent(body: AgentIn):
         await _apply_env_sets(db, agent.id, env_ids)
         _log(db, "agent.created", "agent", agent.id, {"engine": agent.engine})
         await db.flush()
+        await versions.record_version(
+            db, "agent", agent.id, await versions.agent_payload(db, agent), source="create")
         return _rows(agent)
 
 
@@ -132,6 +134,9 @@ async def duplicate_agent(agent_id: str):
         await _apply_env_sets(db, agent.id, list(env_ids))
         _log(db, "agent.duplicated", "agent", agent.id, {"from": source.id})
         await db.flush()
+        await versions.record_version(
+            db, "agent", agent.id, await versions.agent_payload(db, agent),
+            source="create", label="duplicate")
         return _rows(agent)
 
 
@@ -175,6 +180,8 @@ async def update_agent(agent_id: str, body: AgentIn):
                                     "fill \"Command\" in the agent form")
         _log(db, "agent.updated", "agent", agent.id)
         await db.flush()
+        await versions.record_version(
+            db, "agent", agent.id, await versions.agent_payload(db, agent))
         return _rows(agent)
 
 
@@ -199,6 +206,8 @@ async def update_agent_files(agent_id: str, body: AgentFilesIn):
         agent.files = kept + new
         _log(db, "agent.files", "agent", agent.id, {"added": len(new), "removed": len(gone)})
         await db.flush()
+        await versions.record_version(
+            db, "agent", agent.id, await versions.agent_payload(db, agent), label="files")
         return {"files": agent.files}
 
 

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from ...db import session_scope
 from ...models import Agent, CommandDef, Runner, utcnow
 from ...runners.hub import hub, new_secret
+from ...services import versions
 from .common import _log
 from .schemas import RunnerIn
 
@@ -131,6 +132,11 @@ async def delete_runner(runner_id: str):
         # Archived agents do not block the cleanup — we detach them from the machine being deleted.
         for agent in linked:
             agent.runner_id = None
+        await db.flush()
+        for agent in linked:      # the detachment is a definition change — version it
+            await versions.record_version(db, "agent", agent.id,
+                                          await versions.agent_payload(db, agent),
+                                          label="machine removed")
         await db.delete(row)
         _log(db, "runner.deleted", "runner", runner_id)
     return {"ok": True}

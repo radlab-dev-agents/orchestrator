@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...config import settings
 from ...db import session_scope
@@ -20,7 +20,7 @@ from ...flows.templates import build_context, referenced_nodes, render
 from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
-from ...services import agent_files, run_check, run_files, worktrees
+from ...services import agent_files, run_check, run_files, versions, worktrees
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn, RunFormIn
 
@@ -186,6 +186,8 @@ async def create_flow(body: FlowIn):
         db.add(flow)
         _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
         await db.flush()
+        await versions.record_version(
+            db, "flow", flow.id, versions.flow_payload(flow), source="create")
         return _rows(flow)
 
 
@@ -214,6 +216,7 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow.graph = _graph(nodes, body.edges, body.groups)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
+        await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
         return _rows(flow)
 
 
@@ -242,6 +245,9 @@ async def duplicate_flow(flow_id: str):
         db.add(flow)
         await db.flush()
         _log(db, "flow.duplicated", "flow", flow.id, {"from": source.id})
+        await versions.record_version(
+            db, "flow", flow.id, versions.flow_payload(flow),
+            source="create", label="duplicate")
         return _rows(flow)
 
 
@@ -444,19 +450,27 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         db.add(flow_run)
         _log(db, "flow_run.started", "flow_run", flow_run.id, {"flow": flow.name})
         await db.flush()
+        await versions.stamp_run(db, flow_run, flow)
+        await db.flush()
         row = _rows(flow_run)
     supervisor.launch(row["id"])
     return row
 
 
 @router.get("/flow-runs")
-async def list_flow_runs(flow_id: str | None = None, limit: int = 50,
+async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit: int = 50,
                          project_id: str | None = None):
-    """Runs of one flow, or of every flow of one project (the project filter)."""
+    """Runs of one flow (or several, `?flow_id=a&flow_id=b`), or of every flow
+    of one project (the project filter).
+
+    `Query(...)` on `flow_id` is load-bearing: a bare `list[str]` annotation is
+    taken as a request body by FastAPI, and the parameter then silently
+    disappears from this GET route."""
     async with session_scope() as db:
         stmt = sa.select(FlowRun).order_by(FlowRun.created_at.desc()).limit(limit)
-        if flow_id:
-            stmt = stmt.where(FlowRun.flow_id == flow_id)
+        flow_ids = [flow_id] if isinstance(flow_id, str) else (flow_id or [])
+        if flow_ids:
+            stmt = stmt.where(FlowRun.flow_id.in_(flow_ids))
         if project_id == "global":
             stmt = stmt.where(FlowRun.project_id.is_(None))
         elif project_id:
@@ -478,7 +492,8 @@ async def get_flow_run(flow_run_id: str):
         nodes = (await db.execute(sa.select(NodeRun).where(NodeRun.flow_run_id == flow_run_id)
                                   .order_by(NodeRun.created_at))).scalars().all()
         flow = await db.get(Flow, flow_run.flow_id)
-        graph = (flow.graph if flow else {}) or {}
+        # The picture of the run: the graph it was launched with, not today's.
+        graph = await versions.graph_for_run(db, flow_run, flow)
         # The order the run executes its nodes in — the run view sorts the steps by it
         # instead of by `created_at` (which says when a row was made, not when it runs).
         order = execution_order(graph)
@@ -491,8 +506,11 @@ async def get_flow_run(flow_run_id: str):
                     row["queued"] = True
                     row["waiting_for"] = await runner.waiting_reason(db, turn)
             node_rows.append(row)
+        flow_row = _rows(flow) if flow else None
+        if flow_row is not None:
+            flow_row["graph"] = graph        # the launched graph, not today's edit
         return {"flow_run": _rows(flow_run), "node_runs": node_rows,
-                "flow": _rows(flow) if flow else None,
+                "flow": flow_row,
                 "execution_order": order, "steps": node_steps(graph),
                 "waiting_for": await supervisor.waiting_reason(db, flow_run)}
 
