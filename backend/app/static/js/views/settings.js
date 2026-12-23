@@ -1,5 +1,5 @@
 import { api, setToken, token } from '../api.js';
-import { esc, icon, toast, fmtTime } from '../ui.js';
+import { esc, icon, toast, fmtTime, infoButton } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
@@ -53,7 +53,8 @@ const APPEARANCE = [
 ];
 
 export async function settingsView(_args, ctx) {
-  ctx.setChrome('Settings', '<button class="btn" id="refresh">Refresh</button>');
+  ctx.setChrome('Settings', '<button class="btn" id="refresh">Refresh</button>',
+    infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
   const refreshBtn = document.getElementById('refresh');
   if (refreshBtn) refreshBtn.onclick = () => settingsView([], ctx);
 
@@ -211,7 +212,8 @@ export async function settingsView(_args, ctx) {
 // visit. The value lives in .env as APP_TOKEN=… (init.sh or the startup
 // enforcement writes it there when APP_HOST points outside loopback).
 function tokenGate(ctx) {
-  ctx.setChrome('Settings');
+  ctx.setChrome('Settings', '',
+    infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
   ctx.view.innerHTML = `
     <div class="card" style="max-width:560px">
       <b>API token required</b>

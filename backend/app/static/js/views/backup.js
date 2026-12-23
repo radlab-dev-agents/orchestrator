@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, fmtTime, toast, confirmAction } from '../ui.js';
+import { esc, fmtTime, toast, confirmAction, infoButton } from '../ui.js';
 
 // The "Backup" view — the whole configuration as one JSON file.
 // Export: pick sections, download. Import: pick a file, preview, merge it back.
@@ -29,7 +29,8 @@ function sectionRow([key, label, hint], count, forImport) {
 }
 
 export async function backupView(_args, ctx) {
-  ctx.setChrome('Backup');
+  ctx.setChrome('Backup', '',
+    infoButton(`Export downloads one JSON file with the selected definitions — agents, machines, commands, projects, environments, flows and triggers. History (chats, runs, events) is not exported and stays in the database. Import reads such a file back, section by section. With <b>Secret values</b> on, environment secrets travel in plain text — treat the file like a password.`));
   const counts = await api.get('/api/transfer/sections');
   if (ctx.stale) return;
 

@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { attachedFilesHtml, attachmentBoxes, fileEntries } from '../attached-files.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, infoButton } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
 import { openVersions } from './versions.js';
@@ -26,8 +26,15 @@ const PRESets = {
 
 export async function agentsView(_args, ctx) {
   const mode = viewMode('agents', 'grid');
+  const projectId = currentProjectId();
+  const projectName = currentProject()?.name || 'project';
   ctx.setChrome('Agents', viewToggle('agents', mode)
-    + `<button class="btn primary" id="new-agent">+ New agent</button>`);
+    + `<button class="btn primary" id="new-agent">+ New agent</button>`,
+    infoButton(`An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
+      Every session and every flow run creates its own session inside that agent.
+      ${projectId
+        ? `Showing only the agents of <b>${esc(projectName)}</b> — global agents are offered in the flow editor, not listed here.`
+        : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}`));
   wireViewToggle(() => agentsView(_args, ctx));
   // The list shows only the context's own agents: a project lists its own
   // (strict), Global lists the global ones. Global agents are offered where
@@ -39,8 +46,6 @@ export async function agentsView(_args, ctx) {
   if (ctx.stale) return;
   const engines = {};
   (engineInfo.engines || []).forEach((e) => { engines[e.name] = e; });
-  const projectId = currentProjectId();
-  const projectName = currentProject()?.name || 'project';
 
   const cards = agents.filter((a) => !a.is_archived).map((agent) => {
     const engine = engines[agent.engine] || {};
@@ -123,13 +128,6 @@ export async function agentsView(_args, ctx) {
   }).join('');
 
   ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:14px">
-      An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
-      Every session and every flow run creates its own session inside that agent.
-      ${projectId
-        ? `Showing only the agents of <b>${esc(projectName)}</b> — global agents are offered in the flow editor, not listed here.`
-        : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}
-    </div>
     ${agents.length ? filterBox('agents') : ''}
     ${agents.filter((a) => !a.is_archived).length
       ? (mode === 'list'

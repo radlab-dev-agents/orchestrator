@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter } from '../ui.js';
+         filterBox, wireFilter, infoButton } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 
 /**
@@ -34,7 +34,13 @@ export async function projectsView(args, ctx) {
 
   const mode = viewMode('projects', 'list');
   ctx.setChrome('Projects', viewToggle('projects', mode)
-    + '<button class="btn primary" id="new-project">+ New project</button>');
+    + '<button class="btn primary" id="new-project">+ New project</button>',
+    infoButton(`A project is the basis of work: <b>plans live inside a project</b>, a flow belongs to
+      one or is <b>global</b> (it then runs in the project you pick when you start it), and
+      sessions are created in the project the switcher (top right) points at — or without
+      one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
+      or <b>bound to one project</b> — visible only while that project is the context.
+      Environments stay a global library.`));
   wireViewToggle(() => projectsView(args, ctx));
   const projects = await api.get('/api/projects');
   if (ctx.stale) return;
@@ -121,14 +127,6 @@ export async function projectsView(args, ctx) {
   }).join('')}</div>`;
 
   ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:14px">
-      A project is the basis of work: <b>plans live inside a project</b>, a flow belongs to
-      one or is <b>global</b> (it then runs in the project you pick when you start it), and
-      sessions are created in the project the switcher (top right) points at — or without
-      one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
-      or <b>bound to one project</b> — visible only while that project is the context.
-      Environments stay a global library.
-    </div>
     ${projects.length ? filterBox('projects') + (mode === 'list' ? listHtml : gridHtml) : emptyState('No projects yet',
       'Create the first one — a directory with a git repository the agents work in.')}`;
 
@@ -227,7 +225,8 @@ async function projectDetail(projectId, ctx) {
   ctx.setChrome(`Project: ${project.name}`, `
     <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} In context` : 'Use as context'}</button>
     <button class="btn" id="p-edit">Edit</button>
-    <button class="btn primary" id="p-new-flow">+ New flow</button>`);
+    <button class="btn primary" id="p-new-flow">+ New flow</button>`,
+    infoButton(`This project's home base: its working tree (root path) and git status, counts of sessions, flows, plans, runs and agents, pending approvals, and the project's own flows. <b>Use as context</b> makes it the project the top-right switcher points at — new chats, flows and plans are then created inside it, and lists narrow to it (plus the globals where they belong).`));
 
   ctx.view.innerHTML = `
     <div class="proj-hero">

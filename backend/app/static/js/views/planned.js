@@ -1,6 +1,6 @@
 import { api, openSocket } from '../api.js';
 import { esc, icon, statusBadge, triggerChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
-         confirmAction, promptText, modal, filterBox, wireFilter } from '../ui.js';
+         confirmAction, promptText, modal, filterBox, wireFilter, infoButton } from '../ui.js';
 import { currentProjectId, getProjects, setProjectId } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
@@ -488,7 +488,8 @@ export async function plannedView(args, ctx) {
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   ctx.setChrome('Planned', `
     ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}
-    <button class="btn ghost" id="refresh">Refresh</button>`);
+    <button class="btn ghost" id="refresh">Refresh</button>`,
+    infoButton(`A <b>plan</b> is a line of flows: each step starts when its arrow's condition fires — after success, after failure, always, or on a cron/webhook trigger. Plans live inside a project: pick one in the switcher (top right) to draw or run them; with no project picked, this page is an index of what exists where. <b>+ New plan</b> opens the canvas editor. Below your plans are the standalone triggers and recent plan runs.`));
   const [data, projects] = await Promise.all([
     api.get(`/api/planned-runs${qs}`), api.get('/api/projects'),
   ]);
@@ -735,10 +736,7 @@ async function editor(ctx, chainId = null) {
   ctx.setChrome(title, `
     <button class="btn" id="btn-back">← list</button>
     ${singlePlan ? '<button class="btn ghost" id="btn-all-plans">All plans</button>' : ''}
-    <button class="btn primary" id="btn-save-chains">Save</button>`);
-  ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:12px">
-      ${singlePlan
+    <button class="btn primary" id="btn-save-chains">Save</button>`, infoButton(singlePlan
         ? 'Drag flows from the left onto the canvas (or double-click a flow to add it). '
           + 'Drop one <b>on another flow</b> or drag from a dot to a dot to connect them — '
           + 'click an arrow to set its trigger (after success, failure, any, cron, or webhook). '
@@ -750,8 +748,8 @@ async function editor(ctx, chainId = null) {
           + 'Drop it on an empty spot to start a new plan. Click the strip of a plan to '
           + 'rename it or <b>Run</b> it, and <b>Save</b> to keep the whole drawing. Drop a '
           + 'flow on another one of its plan to reorder it, or on an arrow to insert it '
-          + '(a block already on the canvas goes between the two the same way).'}
-    </div>
+          + '(a block already on the canvas goes between the two the same way).'));
+  ctx.view.innerHTML = `
     <div class="fc-shell planned" id="fc-host"></div>`;
 
   const canvas = createFlowCanvas({

@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter } from '../ui.js';
+         filterBox, wireFilter, infoButton } from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -45,7 +45,10 @@ function setCard(set) {
 export async function envsView(args, ctx) {
   const mode = viewMode('envs', 'grid');
   ctx.setChrome('Environments', viewToggle('envs', mode)
-    + '<button class="btn primary" id="new-env-set">+ New set</button>');
+    + '<button class="btn primary" id="new-env-set">+ New set</button>', infoButton(`Environment variable library. You attach a set to an agent in the agent form —
+      on every run its process receives these variables. Values are encrypted
+      (key: <span class="mono">ORCH_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)
+      and never travel back to the browser in plain text.`));
   wireViewToggle(() => envsView(args, ctx));
   const sets = await api.get('/api/env-sets');
   if (ctx.stale) return;
@@ -76,12 +79,6 @@ export async function envsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    <div class="notice">
-      Environment variable library. You attach a set to an agent in the agent form —
-      on every run its process receives these variables. Values are encrypted
-      (key: <span class="mono">ORCH_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)
-      and never travel back to the browser in plain text.
-    </div>
     ${sets.length
       ? filterBox('envs') + (mode === 'list' ? listHtml : sets.map(setCard).join(''))
       : '<p class="empty">No sets yet. Start with "+ New set".</p>'}

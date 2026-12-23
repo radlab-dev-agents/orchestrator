@@ -1,6 +1,6 @@
 import { api, openSocket } from '../api.js';
 import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter } from '../ui.js';
+         filterBox, wireFilter, infoButton } from '../ui.js';
 
 // The "Machines" view — remote computers on which the agents should run (workers).
 // The worker connects TO us (pull), so no ports need to be opened on the remote machine.
@@ -48,7 +48,10 @@ function card(runner) {
 export async function machinesView(_args, ctx) {
   const mode = viewMode('machines', 'grid');
   ctx.setChrome('Machines', viewToggle('machines', mode)
-    + '<button class="btn primary" id="new-machine">+ New machine</button>');
+    + '<button class="btn primary" id="new-machine">+ New machine</button>', infoButton(`An agent can run locally or on another machine. On a remote one you start
+      <span class="mono">./run-worker.sh</span> — the worker connects to this app itself
+      (no ports to open, it works through NAT too). The client secret is shown
+      <b>once</b>, only its hash stays in the database; "Revoke" drops the connection instantly.`));
   wireViewToggle(() => machinesView(_args, ctx));
   const runners = await api.get('/api/runners');
   if (ctx.stale) return;
@@ -77,12 +80,6 @@ export async function machinesView(_args, ctx) {
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:14px">
-      An agent can run locally or on another machine. On a remote one you start
-      <span class="mono">./run-worker.sh</span> — the worker connects to this app itself
-      (no ports to open, it works through NAT too). The client secret is shown
-      <b>once</b>, only its hash stays in the database; "Revoke" drops the connection instantly.
-    </div>
     ${live.length ? filterBox('machines') : ''}
     ${live.length
       ? (mode === 'list'

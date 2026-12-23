@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter } from '../ui.js';
+         filterBox, wireFilter, infoButton } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 
 // The "Commands" view — a library of predefined commands (shell scripts) that
@@ -43,8 +43,18 @@ function commandCard(cmd, runners, projects) {
 
 export async function commandsView(_args, ctx) {
   const mode = viewMode('commands', 'grid');
+  const projectId = currentProjectId();
+  const projectName = currentProject()?.name || 'project';
   ctx.setChrome('Commands', viewToggle('commands', mode)
-    + '<button class="btn primary" id="new-command">+ New command</button>');
+    + '<button class="btn primary" id="new-command">+ New command</button>', infoButton(`A predefined command is to a script node what an agent is to an agent node:
+      name, shell text, timeout and <b>the machine it runs on</b> (this computer or a
+      remote one — exactly like an agent's "Where this agent runs"). In the flow editor
+      pick it from the inspector or drag it from the left column; the definition stays
+      the source of truth, so editing it here updates every flow that uses it.
+      The text supports templates: <span class="mono">{{ inputs.task }}</span>.
+      ${projectId
+        ? `Scope: only the commands of <b>${esc(projectName)}</b> — global commands are offered in the flow editor.`
+        : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}`));
   wireViewToggle(() => commandsView(_args, ctx));
   // The list shows only the context's own commands (strict), like agents:
   // a project lists its own, Global lists the global library only.
@@ -53,8 +63,6 @@ export async function commandsView(_args, ctx) {
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
-  const projectId = currentProjectId();
-  const projectName = currentProject()?.name || 'project';
 
   // The same commands as one row each — both data-act buttons live in the row,
   // so the bindings below work in either layout.
@@ -74,17 +82,6 @@ export async function commandsView(_args, ctx) {
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:14px">
-      A predefined command is to a script node what an agent is to an agent node:
-      name, shell text, timeout and <b>the machine it runs on</b> (this computer or a
-      remote one — exactly like an agent's "Where this agent runs"). In the flow editor
-      pick it from the inspector or drag it from the left column; the definition stays
-      the source of truth, so editing it here updates every flow that uses it.
-      The text supports templates: <span class="mono">{{ inputs.task }}</span>.
-      ${projectId
-        ? `Scope: only the commands of <b>${esc(projectName)}</b> — global commands are offered in the flow editor.`
-        : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}
-    </div>
     ${commands.length ? filterBox('commands') : ''}
     ${commands.length
       ? (mode === 'list'

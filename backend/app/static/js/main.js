@@ -30,9 +30,10 @@ function createViewContext() {
   return {
     view: element,
     get stale() { return myEpoch !== epoch; },
-    setChrome(title, actionsHtml = '') {
+    setChrome(title, actionsHtml = '', infoHtml = '') {
       if (this.stale) return;
       document.getElementById('view-title').textContent = title;
+      document.getElementById('view-info').innerHTML = infoHtml;
       document.getElementById('topbar-actions').innerHTML = actionsHtml;
     },
     flush(fullscreen) {

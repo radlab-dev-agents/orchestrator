@@ -18,6 +18,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   working on top of it. The rerun duration is fixed along the way: a rerun resets the run's
   `started_at`, so the displayed duration covers the rerun itself instead of spanning the
   idle gap since the first launch.
+- **Header info tooltips on the remaining pages.** Sessions, Runs (list and run detail),
+  the Planned list, Analytics, Backup, Settings, the flow editor and the project page now
+  carry the same info button next to their title, opening a short tooltip that explains
+  what the page is and how its main controls behave.
+- **View introductions hide behind the header info button.** The one-paragraph explanations
+  on top of Projects, Agents, Flows, Groups, Machines, Commands, Environments and the
+  Planned editor are no longer shown all the time: an info button next to the view title
+  in the top bar opens the text as a tooltip under the header (click elsewhere or press
+  Escape to close).
 - **No project-name chip above the Runs and Sessions lists.** The scope chip that repeated
   the current project's name (or `all projects` / `global`) is removed from both views —
   the project is picked from the top-bar switcher, so restating it above the list was

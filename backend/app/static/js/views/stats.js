@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, money } from '../ui.js';
+import { esc, icon, money, infoButton } from '../ui.js';
 import { getProjects } from '../context.js';
 
 // Read-only roll-ups, with a dependency-free SVG chart.
@@ -143,7 +143,8 @@ export async function statsView(args, ctx) {
   const projects = getProjects().length ? getProjects() : await api.get('/api/projects');
   if (ctx.stale) return;
   if (!state.from) { state.from = daysAgoStr(30); state.to = todayStr(); }
-  ctx.setChrome('Analytics', `<button class="btn sm" id="stat-refresh" title="Reload analytics">${icon('rerun', 13)} Reload</button>`);
+  ctx.setChrome('Analytics', `<button class="btn sm" id="stat-refresh" title="Reload analytics">${icon('rerun', 13)} Reload</button>`,
+    infoButton(`Usage and cost across all agent turns, aggregated over the chosen range (30 days by default): KPI cards, a daily chart, and breakdowns per agent, project and engine/model. This view has its own project filter, so the top-right switcher does not apply here. Read-only — it only summarizes recorded turns.`));
   ctx.view.classList.add('stats-dashboard');
   ctx.view.innerHTML = `<section class="stat-overview">
     <div class="stat-heading"><h2>Activity overview</h2><p>Monitor usage, spend and reliability across your agents.</p></div>

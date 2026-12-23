@@ -26,6 +26,7 @@ const ICONS = {
   user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
   x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>',
   // Versions of a definition: a clock turning back.
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/>',
@@ -495,4 +496,42 @@ export function wireFilter(root, key, onChange) {
   }
   apply();
   return apply;
+}
+
+/**
+ * The "about this view" tooltip: an info button for the top bar (passed to
+ * `setChrome` as its third argument, rendered right after the title). The
+ * text used to sit on top of every list view whether it was read or not; now
+ * it opens as a tooltip under the header on click. One delegated listener
+ * drives every copy — the top bar is re-rendered on each navigation, and
+ * delegation survives that. Clicking the button again, clicking elsewhere,
+ * or Escape closes the tip; clicking inside it (e.g. to select text) doesn't.
+ */
+export function infoButton(html) {
+  return `<span class="info-wrap"><button type="button" class="btn small ghost info-btn" data-info-btn aria-expanded="false" aria-label="About this view" title="About this view">${icon('info', 14)}</button><span class="info-tip notice" hidden>${html}</span></span>`;
+}
+
+function closeInfoTips(except = null) {
+  document.querySelectorAll('.info-tip').forEach((tip) => { if (tip !== except) tip.hidden = true; });
+  document.querySelectorAll('[data-info-btn]').forEach((btn) => {
+    if (btn.parentElement.querySelector('.info-tip') !== except) btn.setAttribute('aria-expanded', 'false');
+  });
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-info-btn]');
+    if (!btn) {
+      if (!event.target.closest('.info-tip')) closeInfoTips();
+      return;
+    }
+    const tip = btn.parentElement.querySelector('.info-tip');
+    const open = tip.hidden;
+    closeInfoTips(tip);
+    tip.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeInfoTips();
+  });
 }

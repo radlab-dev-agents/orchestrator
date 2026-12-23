@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction, emptyState,
-         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal } from '../ui.js';
+         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal, infoButton } from '../ui.js';
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
@@ -45,6 +45,15 @@ export async function flowsView(args, ctx) {
     if (a.flow_id) (pendingByFlow[a.flow_id] = pendingByFlow[a.flow_id] || []).push(a);
   });
   const projectName = (id) => projects.find((p) => p.id === id)?.name || 'project';
+  // The header tooltip names the current project, which needs the fetched
+  // list — paint it now that the data is in (setChrome ran before the fetch).
+  document.getElementById('view-info').innerHTML = infoButton(`A flow is a graph: when one agent node finishes, the next one starts. All nodes of a
+      single run share the same working tree, so the reviewer sees the author's changes.
+      ${inProject
+        ? `Listed: the flows of <b>${esc(projectName(projectId))}</b> and the <b>global</b> ones,
+           which run in whatever project you start them in.`
+        : `A flow created here is <b>global</b> — it has no project of its own, you pick one
+           when you run it.`}`);
   // Inside a project only the global flows need telling apart.
   const chip = (flow) => (inProject && flow.project_id ? ''
     : scopeChip(flow.project_id, { projects }));
@@ -103,15 +112,6 @@ export async function flowsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:14px">
-      A flow is a graph: when one agent node finishes, the next one starts. All nodes of a
-      single run share the same working tree, so the reviewer sees the author's changes.
-      ${inProject
-        ? `Listed: the flows of <b>${esc(projectName(projectId))}</b> and the <b>global</b> ones,
-           which run in whatever project you start them in.`
-        : `A flow created here is <b>global</b> — it has no project of its own, you pick one
-           when you run it.`}
-    </div>
     ${flows.length
       ? filterBox('flows') + (mode === 'list' ? listHtml : gridHtml)
       : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
@@ -536,7 +536,8 @@ async function editor(flowId, ctx) {
     <button class="btn small" id="btn-triggers">Triggers</button>
     <button class="btn small" id="btn-versions">Versions</button>
     <button class="btn small" id="btn-save">Save</button>
-    <button class="btn small primary" id="btn-run">Run ▶</button>`);
+    <button class="btn small primary" id="btn-run">Run ▶</button>`,
+    infoButton(`The canvas is the flow definition: drag nodes from the left palette, wire them with arrows — the arrow's condition decides when the next step starts — and click a node to edit it in the inspector. Dragging a node type, agent or command onto an arrow inserts it mid-chain. <b>Save</b> persists the graph as a new definition version; <b>Run</b> starts it in the current project (or one you pick, for a global flow). Node positions are geometry, not definition — dragging on the canvas does not burn a version.`));
 
   const usedIn = [
     ...(allPlans || []).filter((c) => (c.steps || []).some((s) => s.flow_id === flowId))

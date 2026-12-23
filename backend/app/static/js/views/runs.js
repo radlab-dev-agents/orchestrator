@@ -1,7 +1,7 @@
 import { api, openSocket } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          money, confirmAction, viewMode, viewToggle, wireViewToggle, filterBox,
-         wireFilter } from '../ui.js';
+         wireFilter, infoButton } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { openVersions } from './versions.js';
@@ -35,7 +35,8 @@ export async function runsView(args, ctx) {
   const qs = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
   const mode = viewMode('runs', 'list');
   ctx.setChrome('Runs', viewToggle('runs', mode)
-    + '<button class="btn" id="refresh">Refresh</button>');
+    + '<button class="btn" id="refresh">Refresh</button>',
+    infoButton(`A <b>run</b> is one execution of a flow. The list is newest first; the <b>Flow</b> chips above it narrow it to one or several flows (the pick is remembered), and the filter box searches by flow name on top of that. Duration counts from the last (re)start, so after a rerun it shows the rerun's own time — not the gap since the first attempt. A <b>plan n/m</b> chip marks a run that is one step of a plan. Click a row to open its diagram and timeline.`));
   wireViewToggle(() => runsView(args, ctx));
   const [flows, projects, pending] = await Promise.all([
     api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
@@ -319,7 +320,8 @@ async function detail(runId, ctx) {
     ctx.setChrome(`Run · ${flow?.name || ''}`,
       `<button class="btn" id="back">← list</button>
        ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}
-       <button class="btn danger" id="delete-run">Delete</button>`);
+       <button class="btn danger" id="delete-run">Delete</button>`,
+      infoButton(`The diagram is drawn exactly like the editor — the graph this run was launched with, in status colours. Click a node to jump to its step on the timeline below. Rerunning from a node replays that node and everything downstream of it; the earlier steps keep their results, so a fix in step 3 does not cost steps 1–2. When a version chip is shown, it opens the exact definition snapshot this run was launched with.`));
 
     const diagramView = diagram?.view();    // read before the redraw drops the old one
     ctx.view.innerHTML = `

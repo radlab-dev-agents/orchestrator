@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, toast, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter } from '../ui.js';
+         filterBox, wireFilter, infoButton } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 
 // The "Groups" view — the library of reusable pieces of a flow.
@@ -119,7 +119,13 @@ async function openFlowPicker(template, ctx) {
 export async function groupsView(_args, ctx) {
   const mode = viewMode('groups', 'grid');
   ctx.setChrome('Groups', viewToggle('groups', mode)
-    + '<button class="btn primary" id="to-flows">Create one in the flow editor</button>');
+    + '<button class="btn primary" id="to-flows">Create one in the flow editor</button>', infoButton(`A group is a piece of a flow you build once and drop into any other flow.
+      You make one in the editor: select a few nodes (Ctrl+click or Shift+drag) →
+      right-click → <b>Save selection as a group</b>. A group saved in a project
+      belongs to it (global groups form the shared library). From here you can
+      <b>rename</b> it or <b>delete</b> it. Deleting removes it from this shelf only —
+      flows that already use those nodes keep them, because an inserted group is
+      copied, not linked.`));
   wireViewToggle(() => groupsView(_args, ctx));
   const projectId = currentProjectId();
   // The palette rule, mirrored: a project sees its own groups + the shared
@@ -155,15 +161,6 @@ export async function groupsView(_args, ctx) {
   }).join('');
 
   ctx.view.innerHTML = `
-    <div class="notice" style="margin-bottom:14px">
-      A group is a piece of a flow you build once and drop into any other flow.
-      You make one in the editor: select a few nodes (Ctrl+click or Shift+drag) →
-      right-click → <b>Save selection as a group</b>. A group saved in a project
-      belongs to it (global groups form the shared library). From here you can
-      <b>rename</b> it or <b>delete</b> it. Deleting removes it from this shelf only —
-      flows that already use those nodes keep them, because an inserted group is
-      copied, not linked.
-    </div>
     ${projectId ? '' : '<div class="notice warn" style="margin-bottom:14px"><b>Global library</b> — project groups are visible inside their project.</div>'}
     ${templates.length ? filterBox('groups') : ''}
     ${templates.length

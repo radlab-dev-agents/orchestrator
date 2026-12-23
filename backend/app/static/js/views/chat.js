@@ -1,6 +1,6 @@
 import { api, openSocket as connectSocket, upload } from '../api.js';
 import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
-         emptyState, confirmAction, filterBox, wireFilter } from '../ui.js';
+         emptyState, confirmAction, filterBox, wireFilter, infoButton } from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
@@ -226,7 +226,8 @@ function structuredArtifactsHtml(turn) {
 
 export async function chatView(args, ctx) {
   const sessionId = args[0] || null;
-  ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">+ New session</button>`);
+  ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">+ New session</button>`,
+    infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion.`));
   ctx.flush(true);
 
   // Two kinds of sessions: plain chats (Sessions) and the ones a flow run
