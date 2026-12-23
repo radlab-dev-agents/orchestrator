@@ -18,6 +18,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   working on top of it. The rerun duration is fixed along the way: a rerun resets the run's
   `started_at`, so the displayed duration covers the rerun itself instead of spanning the
   idle gap since the first launch.
+- **No project-name chip above the Runs and Sessions lists.** The scope chip that repeated
+  the current project's name (or `all projects` / `global`) is removed from both views —
+  the project is picked from the top-bar switcher, so restating it above the list was
+  noise. The small scope note under the Sessions tabs stays, and per-item project chips
+  are untouched: in the global view they still show whose each run, agent or flow is.
 - **Definition versions for agents and flows (snapshots, diff, rollback).** Every save that
   changes an agent or flow definition appends a numbered snapshot (`definition_versions`);
   history keeps the current version and every version a run was launched with (pinned

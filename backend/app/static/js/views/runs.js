@@ -63,9 +63,6 @@ export async function runsView(args, ctx) {
       ? `<span class="chip proj ${cls}" style="${style}">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(id))}</span></span>`
       : `<span class="chip glob ${cls}" style="${style}">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
   };
-  const scopeChip = projectId
-    ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(projectId))}</span></span>`
-    : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">all projects</span></span>`;
   // One chip per flow in scope; clicking toggles it in the server-side filter
   // ("All flows" clears the choice). Rendered whenever there is a choice to
   // make — also when the filtered list comes back empty.
@@ -115,9 +112,7 @@ export async function runsView(args, ctx) {
       </div>
     </div>`).join('')}</div>`;
 
-  ctx.view.innerHTML = `<div style="margin-bottom:10px">${scopeChip}
-    ${projectId ? '' : '<span class="tiny faint" style="margin-left:8px">pick a project to narrow it down</span>'}</div>` +
-    flowChips +
+  ctx.view.innerHTML = flowChips +
     (runs.length
       ? filterBox('runs', 'Filter by flow name…') + (mode === 'list' ? listTable : gridHtml)
       : selectedFlows.length
