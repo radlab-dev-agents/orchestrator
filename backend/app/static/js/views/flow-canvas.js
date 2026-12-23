@@ -1,5 +1,6 @@
 import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
+import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
@@ -87,7 +88,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    onNewChain = null, onSaveChain = null,
                                    onDeleteChain = null, onRenameChain = null,
                                    onRunChain = null, singleChain = false,
-                                   onNewPlan = null, onStepFiles = null, onOpenFlow = null }) {
+                                   onNewPlan = null, onAgentFiles = null, onStepFiles = null,
+                                   onOpenFlow = null }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -238,6 +240,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   const tempPath = host.querySelector('#fc-temp');
   let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
+  // Files attached to agents and steps — uploads outlive a re-render of the inspector.
+  const fileBoxes = attachmentBoxes(host);
+  const stepScopes = new WeakMap();      // node -> its box (the key may be renamed)
+  let stepScopeCount = 0;
+  const stepScope = (node) => {
+    if (!stepScopes.has(node)) stepScopes.set(node, `step:${++stepScopeCount}`);
+    return stepScopes.get(node);
+  };
 
   graph.nodes = graph.nodes || [];
   graph.edges = graph.edges || [];
@@ -497,6 +507,25 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     });
   }
 
+  /** 📎 on an agent step: the agent's files plus the step's own. */
+  function fileBadge(node) {
+    if (node.kind !== 'agent') return '';
+    const own = node.files?.length || 0;
+    const agents = agentsById[node.agent_id]?.files?.length || 0;
+    if (!own && !agents) return '';
+    return `<span class="fc-badge files" title="Attached files — the agent's: ${agents}, `
+      + `this step's: ${own}">${icon('attach', 9)} ${own + agents}</span>`;
+  }
+
+  /** Update the badges in place — a full render would take the focus away. */
+  function paintFileBadges() {
+    canvas.querySelectorAll('.fc-node').forEach((el) => {
+      const node = graph.nodes.find((n) => n.key === el.dataset.key);
+      el.querySelector('.fc-badge.files')?.remove();
+      if (node) el.querySelector('.fc-node-head').insertAdjacentHTML('beforeend', fileBadge(node));
+    });
+  }
+
   function nodeHtml(node, parallel, joinCount) {
     const meta = KINDS[node.kind] || KINDS.agent;
     const p = pos(node);
@@ -554,6 +583,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         ${missingTarget ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
         ${parallel ? '<span class="fc-badge par" title="This branch can run in parallel with others">⟂</span>' : ''}
         ${joinCount > 1 ? `<span class="fc-badge" title="This node has ${joinCount} inputs">Σ ${node.join === 'any' ? 'any' : 'all'}</span>` : ''}
+        ${fileBadge(node)}
       </div>
       <div class="fc-node-sub">${esc(subtitle.length > 30 ? `${subtitle.slice(0, 30)}…` : subtitle)}${remoteDot}</div>
       <div class="fc-node-key mono">${esc(node.flow_id || node.key)}</div>
@@ -3826,6 +3856,45 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       hint ? `<span class="hint">${hint}</span>` : ''}</div>`;
   }
 
+  /** The files of an agent step: the agent's own, and those of this step only. */
+  function fileFields(node) {
+    const agent = node.agent_id ? agentsById[node.agent_id] : null;
+    const remote = agent?.runner_id
+      ? ' <b>This agent runs on a remote machine — files are not sent there.</b>' : '';
+    const agentFiles = agent && onAgentFiles
+      ? group(`Files of the agent “${esc(agent.name)}”`, attachedFilesHtml(`agent:${agent.id}`),
+        'Saved to the agent right away — every chat and flow step of this agent gets them.' + remote)
+      : '';
+    return agentFiles + group('Files for this step only', attachedFilesHtml(stepScope(node)),
+      'Saved with the flow. Files are copied into <span class="mono">agent-files/</span> in the '
+      + 'working directory and named in the prompt.' + (agentFiles ? '' : remote));
+  }
+
+  function wireFileFields(node) {
+    const agent = node.agent_id ? agentsById[node.agent_id] : null;
+    if (agent && onAgentFiles) {
+      const change = async (patch) => {
+        agent.files = await onAgentFiles(agent.id, patch);
+        paintFileBadges();
+      };
+      fileBoxes.wire(`agent:${agent.id}`, {
+        list: () => agent.files || [],
+        add: (refs) => change({ add: refs }),
+        remove: (refs) => change({ remove: refs }),
+      });
+    }
+    const changed = () => { chainChange?.(); paintFileBadges(); };
+    fileBoxes.wire(stepScope(node), {
+      list: () => node.files || [],
+      add: (refs) => { node.files = [...(node.files || []), ...refs]; changed(); },
+      remove: (gone) => {
+        node.files = (node.files || []).filter((ref) => !gone.includes(ref));
+        if (!node.files.length) delete node.files;
+        changed();
+      },
+    });
+  }
+
   /** The inputs a sub-flow node hands its child: one field per input the child reads. */
   function childInputs(id, node) {
     return kvEditor(id, {
@@ -4404,6 +4473,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </select>`, agentPrompt(agentsById[node.agent_id])
           ? 'The agent\'s own prompt from its definition fills in "Prompt".'
           : 'This agent has no prompt — the node keeps its own text.')}
+        ${fileFields(node)}
         ${field('Prompt', `<textarea id="fc-prompt" style="min-height:130px">${esc(node.prompt || '')}</textarea>`,
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
@@ -4527,6 +4597,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         render();
       };
     };
+    if (node.kind === 'agent') wireFileFields(node);
     bind('#fc-label', 'label');
     bind('#fc-message', 'message');
     bind('#fc-command', 'command');

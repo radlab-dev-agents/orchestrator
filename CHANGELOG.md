@@ -11,6 +11,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **An analytics dashboard (costs / tokens / KPIs).** A new **Analytics** view in the Insights
+  nav group. `GET /api/stats/overview` (`from`, `to`, `project_id` — read-only aggregation over
+  `turns`, no schema changes) sums the last 30 days by default: KPI cards (turns, cost, input
+  and output tokens, succeeded / failed / success rate, average duration), a daily bar chart
+  (turns, tokens in / out or cost, switchable) with full `YYYY-MM-DD` dates, and tables of the
+  totals per agent, per project and per engine. The toolbar has a range selector (last 7 / 30 /
+  90 days, *Custom* with date fields and an *Apply* button) and a project filter. Because the
+  view carries its own project filter, the shared Global/project context switcher is hidden in
+  Analytics (and in Settings, Backup and Environments, which work the same way) and restored in
+  every other view.
 - **Inserting a step on an arrow.** Drag a node type (not a note), an agent or a command from
   the palette of the flow editor onto an arrow: `A → B` becomes `A → new → B`. The first half
   keeps the arrow's condition; the second runs after the new step succeeded (an `always` arrow

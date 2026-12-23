@@ -37,6 +37,7 @@ from .capabilities import (
     MAX_UPLOAD_BYTES,
     MAX_UPLOAD_DEPTH,
     CapabilityError,
+    ensure_upload_directory,
     free_name,
     keep_out_of_git,
     safe_name,
@@ -105,36 +106,46 @@ def source(ref: dict) -> Path:
 async def stage(batch: str, upload, path: str = "") -> dict:
     """Store one uploaded file. `path` is its place inside a picked folder
     ("docs/api/a.md"); the files of one pick share a `batch`."""
-    if not _BATCH.fullmatch(batch or ""):
-        raise AgentFilesError("unknown file upload")
-    directory = settings.agent_files_dir / batch
-    directory.mkdir(parents=True, exist_ok=True)
-    if sum(1 for item in directory.rglob("*") if item.is_file()) >= MAX_ATTACHMENTS:
-        raise AgentFilesError(f"at most {MAX_ATTACHMENTS} files at once")
-    if path:
-        try:
-            parts = safe_upload_path(path)
-        except CapabilityError as exc:
-            raise AgentFilesError(str(exc)) from None
-    else:
-        parts = [safe_name(Path(upload.filename or "attachment").name)]
-    if parts == [".gitignore"]:          # the folder of the copies has one of its own
-        parts = ["gitignore"]
-    folder = directory.joinpath(*parts[:-1])
-    folder.mkdir(parents=True, exist_ok=True)
-    name = free_name(folder, parts[-1])
-    target = folder / name
-    target.touch()                       # takes the name before the first await
-    size = 0
-    with target.open("wb") as handle:
-        while chunk := await upload.read(1 << 16):
-            size += len(chunk)
-            if size > MAX_UPLOAD_BYTES:
-                handle.close()
+    target: Path | None = None
+    created = False
+    try:
+        if not _BATCH.fullmatch(batch or ""):
+            raise AgentFilesError("unknown file upload")
+        directory = settings.agent_files_dir / batch
+        await ensure_upload_directory(directory)
+        if sum(1 for item in directory.rglob("*") if item.is_file()) >= MAX_ATTACHMENTS:
+            raise AgentFilesError(f"at most {MAX_ATTACHMENTS} files at once")
+        if path:
+            try:
+                parts = safe_upload_path(path)
+            except CapabilityError as exc:
+                raise AgentFilesError(str(exc)) from None
+        else:
+            parts = [safe_name(Path(upload.filename or "attachment").name)]
+        if parts == [".gitignore"]:      # the folder of the copies has one of its own
+            parts = ["gitignore"]
+        folder = directory.joinpath(*parts[:-1])
+        await ensure_upload_directory(folder)
+        name = free_name(folder, parts[-1])
+        target_path = folder / name
+        target = target_path
+        target_path.touch()               # reserves the name before reading the upload
+        created = True
+        size = 0
+        with target_path.open("wb") as handle:
+            while chunk := await upload.read(1 << 16):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise OverflowError("the file is larger than 20 MB")
+                handle.write(chunk)
+        return {"batch": batch, "path": "/".join([*parts[:-1], name]), "size": size}
+    except BaseException:
+        if created and target is not None:
+            try:
                 target.unlink(missing_ok=True)
-                raise OverflowError("the file is larger than 20 MB")
-            handle.write(chunk)
-    return {"batch": batch, "path": "/".join([*parts[:-1], name]), "size": size}
+            except OSError:
+                pass
+        raise
 
 
 # --------------------------------------------------------------------------- #

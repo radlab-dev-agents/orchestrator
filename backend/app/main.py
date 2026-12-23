@@ -187,6 +187,24 @@ async def token_guard(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def upload_error_diagnostics(request: Request, call_next):
+    if request.method != "POST" or request.url.path.rstrip("/") not in {
+        "/api/agent-files", "/api/run-files",
+    }:
+        return await call_next(request)
+    try:
+        return await call_next(request)
+    except Exception:
+        reference = secrets.token_hex(8)
+        log.exception("upload request failed: %s reference=%s", request.url.path, reference)
+        return JSONResponse(
+            {"detail": f"Upload failed unexpectedly. Error reference: {reference}. "
+                       "Check the server log.", "reference": reference},
+            status_code=500,
+        )
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     return templates.TemplateResponse(

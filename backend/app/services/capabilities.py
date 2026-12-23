@@ -52,6 +52,7 @@ MAX_ATTACHMENTS = 500          # files of one turn — an uploaded directory cou
 MAX_UPLOAD_DEPTH = 20
 MAX_VARS = 50
 MAX_VAR_VALUE = 4000
+_UPLOAD_DIR_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 
 class CapabilityError(ValueError):
@@ -98,6 +99,34 @@ def safe_folder(folder: str) -> str:
 
 def upload_root() -> Path:
     return settings.uploads_dir
+
+
+async def ensure_upload_directory(directory: Path) -> None:
+    """Allow briefly missing parents on network storage to recover before upload.
+
+    Retry only ENOENT and only before reserving a file or reading its contents.
+    Permission errors, full disks and other storage failures propagate immediately.
+    Waiting asynchronously lets other requests continue during recovery.
+    """
+    for delay in _UPLOAD_DIR_RETRY_DELAYS:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            return
+        except FileNotFoundError:
+            await asyncio.sleep(delay)
+    directory.mkdir(parents=True, exist_ok=True)
+
+
+def upload_error_detail(exc: OSError) -> str:
+    if isinstance(exc, FileNotFoundError):
+        return (
+            "Server upload storage is unavailable. Check DATA_DIR and make sure "
+            "its directory or network drive is mounted and writable."
+        )
+    return (
+        "Could not save uploaded file. Check server storage permissions "
+        "and available disk space."
+    )
 
 
 def takes_files(agent) -> bool:
