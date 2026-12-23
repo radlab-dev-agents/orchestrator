@@ -1,12 +1,15 @@
 """Exercise multipart uploads through the application, not just route functions."""
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
 
+from app import main
 from app.config import settings
 from app.main import app
+from app.services import agent_files, run_files
 from app_harness import app_env_fixture  # noqa: F401
 
 
@@ -77,3 +80,54 @@ def test_upload_write_error_through_http_is_reported_and_partial_file_removed(
     assert "disk full" not in response.json()["detail"]
     assert "disk full" in caplog.text
     assert not list((settings.data_dir / directory).rglob("plik.txt"))
+
+
+@pytest.mark.parametrize(("endpoint", "service", "batch"), [
+    ("agent-files", agent_files, "att-0123456789"),
+    ("run-files", run_files, "run-0123456789"),
+])
+def test_unexpected_upload_exception_has_reference_and_server_log(
+        app_env, monkeypatch, caplog, endpoint, service, batch):
+    async def fail(*args):
+        raise RuntimeError("unexpected upload failure")
+
+    monkeypatch.setattr(service, "stage", fail)
+
+    async def scenario():
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test") as client:
+            return await client.post(f"/api/{endpoint}", data={"batch": batch},
+                                     files={"file": ("plik.txt", b"private contents")})
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 500
+    reference = response.json()["reference"]
+    assert reference in caplog.text
+    assert f"/api/{endpoint}" in caplog.text
+    assert "unexpected upload failure" in caplog.text
+    assert "unexpected upload failure" not in response.text
+    assert "private contents" not in caplog.text
+
+
+def test_unexpected_upload_error_before_route_is_logged(app_env, monkeypatch, caplog):
+    monkeypatch.setattr(main, "settings", replace(settings, auth_token="test-token"))
+
+    def fail(*args):
+        raise RuntimeError("authentication failure")
+
+    monkeypatch.setattr(main.hmac, "compare_digest", fail)
+
+    async def scenario():
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test") as client:
+            return await client.post("/api/agent-files", headers={"X-App-Token": "test-token"},
+                                     data={"batch": "att-0123456789"},
+                                     files={"file": ("plik.txt", b"private contents")})
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 500
+    assert response.json()["reference"] in caplog.text
+    assert "authentication failure" in caplog.text
+    assert "test-token" not in caplog.text

@@ -49,12 +49,25 @@ export async function upload(path, file, fields = {}) {
   const headers = {};
   const t = token();
   if (t) headers['X-App-Token'] = t;
-  const res = await fetch(path, { method: 'POST', headers, body: fd });
+  let res;
+  try {
+    res = await fetch(path, { method: 'POST', headers, body: fd });
+  } catch (err) {
+    console.error('[upload] Network request failed', { path: path.split('?')[0] });
+    throw err;
+  }
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
   if (!res.ok) {
-    const detail = (data && (data.detail || data.message)) || res.statusText;
+    const type = res.headers.get('content-type') || '';
+    console.error('[upload] HTTP request failed', {
+      path: path.split('?')[0], status: res.status, contentType: type,
+    });
+    const plain = type.toLowerCase().startsWith('text/plain') && data?.raw
+      ? data.raw.trim().slice(0, 300) : '';
+    const detail = (data && (data.detail || data.message)) || plain || res.statusText
+      || `HTTP ${res.status}`;
     throw new ApiError(typeof detail === 'string' ? detail : JSON.stringify(detail), res.status);
   }
   return data;
