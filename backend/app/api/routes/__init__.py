@@ -31,6 +31,7 @@ from . import (
     transfer,
     triggers,
     turn_files,
+    versions,
 )
 
 __all__ = ["AgentIn", "browse_dirs", "hook_router", "router"]
@@ -42,7 +43,8 @@ from .system import browse_dirs
 router = APIRouter(prefix="/api")
 # Same registration order as the old single module (route matching is order-sensitive).
 for _module in (system, projects, agents, approvals, runners, envs, commands, sessions,
-                stats, flows, groups, triggers, chains, transfer, run_files, turn_files, agent_files):
+                stats, flows, groups, triggers, chains, transfer, run_files, turn_files, agent_files,
+                versions):
     router.include_router(_module.router)
 
 # Webhook entry point: lives OUTSIDE the /api prefix on purpose — the outside

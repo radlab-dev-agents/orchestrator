@@ -20,7 +20,7 @@ from ...flows.templates import build_context, referenced_nodes, render
 from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
-from ...services import agent_files, run_check, run_files, worktrees
+from ...services import agent_files, run_check, run_files, versions, worktrees
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn, RunFormIn
 
@@ -186,6 +186,8 @@ async def create_flow(body: FlowIn):
         db.add(flow)
         _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
         await db.flush()
+        await versions.record_version(
+            db, "flow", flow.id, versions.flow_payload(flow), source="create")
         return _rows(flow)
 
 
@@ -214,6 +216,7 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow.graph = _graph(nodes, body.edges, body.groups)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
+        await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
         return _rows(flow)
 
 
@@ -242,6 +245,9 @@ async def duplicate_flow(flow_id: str):
         db.add(flow)
         await db.flush()
         _log(db, "flow.duplicated", "flow", flow.id, {"from": source.id})
+        await versions.record_version(
+            db, "flow", flow.id, versions.flow_payload(flow),
+            source="create", label="duplicate")
         return _rows(flow)
 
 
