@@ -133,6 +133,11 @@ async function route({ switched = false } = {}) {
   document.querySelectorAll('#nav a').forEach((a) => {
     a.classList.toggle('active', a.dataset.route === name || (!name && a.dataset.route === 'agents'));
   });
+  // Analytics is global-by-default: its own project dropdown lives in the
+  // toolbar, so the shared context switcher is hidden there and restored
+  // when leaving the view.
+  const ctxSwitch = document.getElementById('ctx-switch');
+  if (ctxSwitch) ctxSwitch.style.display = name === 'stats' ? 'none' : '';
   closeAllSockets();
   const viewCtx = createViewContext();
   viewCtx.switched = switched;          // drawn again because the project context changed

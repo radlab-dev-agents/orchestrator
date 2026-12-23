@@ -160,6 +160,7 @@ export async function statsView(args, ctx) {
     <span id="stat-custom" class="mini"${state.range === 'custom' ? '' : ' hidden'}>
       <input type="date" id="stat-from" value="${esc(state.from)}"> –
       <input type="date" id="stat-to" value="${esc(state.to)}">
+      <button class="btn ghost sm" id="stat-apply" title="Apply custom range">${icon('check', 13)} Apply</button>
     </span>
     <label class="mini">Project
       <select id="stat-project">
@@ -194,6 +195,19 @@ export async function statsView(args, ctx) {
   }
   if (projectSel) projectSel.onchange = () => { state.project = projectSel.value; load(ctx); };
   if (reload) reload.onclick = () => load(ctx);
+  // Custom range: re-fetch whenever either date changes.
+  const fromInput = document.getElementById('stat-from');
+  const toInput = document.getElementById('stat-to');
+  if (fromInput) fromInput.onchange = () => { state.from = fromInput.value; load(ctx); };
+  if (toInput) toInput.onchange = () => { state.to = toInput.value; load(ctx); };
+  // Explicit Apply button as a deterministic fallback (some date pickers
+  // only commit on blur; this always re-runs the query with current values).
+  const applyBtn = document.getElementById('stat-apply');
+  if (applyBtn) applyBtn.onclick = () => {
+    if (fromInput) state.from = fromInput.value;
+    if (toInput) state.to = toInput.value;
+    load(ctx);
+  };
 
   if (!state.from) { state.from = daysAgoStr(30); state.to = todayStr(); }
   await load(ctx);
