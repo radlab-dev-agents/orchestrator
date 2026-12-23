@@ -24,7 +24,7 @@ import sqlalchemy as sa
 
 from ..engines.base import PERMISSION_PRESETS
 from ..engines.registry import engine_names
-from ..models import Agent, CommandDef, EnvSet, EnvVar, Flow, Project, Runner
+from ..models import Agent, CommandDef, EnvSet, EnvVar, Flow, Project, Runner, SharedMap
 
 MAX_CATALOG_ITEMS = 80        # per kind; the section rides in every draft turn
 _MAX_DESCRIPTION = 200
@@ -80,9 +80,17 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
                 .where(EnvVar.env_set_id.in_([s.id for s in env_sets]))
                 .order_by(EnvVar.key))).scalars().all():
             env_keys.setdefault(var.env_set_id, []).append(var.key)
+    maps = (await db.execute(
+        sa.select(SharedMap)
+        .where(_in_scope(SharedMap.project_id, scope, project_id))
+        .order_by(SharedMap.key)
+        .limit(MAX_CATALOG_ITEMS))).scalars().all()
     return {
         "scope": scope,
         "project_id": project_id if scope == "project" else None,
+        "maps": [{"id": m.id, "key": m.key, "path": m.path,
+                  "entries": m.entries or {}, "project_id": m.project_id}
+                 for m in maps],
         "agents": [{
             "id": a.id, "name": a.name, "description": _short(a.description, _MAX_DESCRIPTION),
             "engine": a.engine, "model": a.model or "",
@@ -180,6 +188,12 @@ def catalog_section(cat: dict) -> str:
         "Existing flows you may call as sub-flows:",
         *([f"- `{f['id']}` — {f['name']}" for f in cat["flows"]] or ["- (none)"]),
         "",
+        "Shared maps in the catalog — reference one by listing its key in map_keys "
+        "(on the agent definition or the node); do NOT redefine it in definitions.maps:",
+        *([f"- `{m['key']}` ({m['path']}): "
+           + ", ".join(f"{k} -> {v}" for k, v in sorted((m.get("entries") or {}).items()))
+           for m in cat.get("maps") or []] or ["- (none)"]),
+        "",
         "Creation options — if the flow needs an agent/command/map that is not in the "
         "catalog, propose it under \"definitions\" instead of substituting a worse fit:",
         f"- Engines for new agents: {', '.join(cat.get('engines') or [])} "
@@ -209,7 +223,9 @@ def catalog_section(cat: dict) -> str:
         "value = the real path/name) and refer to that key in the step prompts — "
         "never copy literal file names into several prompts, never invent variant "
         "names per step, and never restate the mapping by hand. The server appends "
-        "the rendered map to the prompt of every step/agent that lists the key.",
+        "the rendered map to the prompt of every step/agent that lists the key. "
+        "definitions.maps is for NEW maps only; a key already in the catalog above "
+        "resolves to the stored map.",
         "- If no catalog agent should carry a map, propose a dedicated agent in "
         "definitions.agents whose map_keys hold it (a mapping keeper), instead of "
         "attaching the map to an unrelated agent.",
