@@ -113,6 +113,14 @@ class CommandIn(BaseModel):
     project_id: str | None = None     # NULL = global (usable in every project)
 
 
+class ChatPromptIn(BaseModel):
+    """One predefined Draft-flow prompt: a name, a picker description and the body."""
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    body: str = Field(min_length=1, max_length=20000)
+    project_id: str | None = None     # NULL = global (offered in every project)
+
+
 class EnvSetIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = ""

@@ -439,6 +439,27 @@ class CommandDef(Base, TimestampMixin):
         sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
 
 
+class ChatPrompt(Base, TimestampMixin):
+    """A reusable instruction for the chat's Draft-flow mode.
+
+    Picked from the composer's Prompts menu, the body lands in the message
+    box (the user edits it, then sends) — so a prompt is a scenario recipe:
+    how to shape the drafted flow, which mechanisms to use, what to propose
+    when the catalog lacks a fit. Scope follows the agents: NULL project =
+    global (offered everywhere), otherwise the prompt belongs to one project
+    and is offered only in its context. `position` orders the library
+    (the seeds carry their file order).
+    """
+    __tablename__ = "chat_prompts"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120))
+    description: Mapped[str] = mapped_column(sa.Text, default="")
+    body: Mapped[str] = mapped_column(sa.Text, default="")
+    position: Mapped[int] = mapped_column(sa.Integer, default=0)
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+
+
 class SharedMap(Base, TimestampMixin):
     """A named registry of logical names → real paths/names (e.g. status files).
 

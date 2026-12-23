@@ -142,6 +142,13 @@ async def lifespan(app: FastAPI):
         await _lift_step_files()
     except Exception as exc:  # noqa: BLE001
         log.warning("moving step files to their flows failed: %s", exc)
+    try:
+        from .db import session_scope as _scope
+        from .services.chat_prompts import seed_chat_prompts
+        async with _scope() as _db:
+            await seed_chat_prompts(_db)
+    except Exception as exc:  # noqa: BLE001 — the starter prompts are a convenience, not a boot requirement
+        log.warning("seeding chat prompts failed: %s", exc)
     await runner.start()
     await supervisor.start()
     await plan_supervisor.start()      # plans that were mid-flight when we stopped

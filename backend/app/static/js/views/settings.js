@@ -62,7 +62,7 @@ export async function settingsView(_args, ctx) {
   try {
     fetched = await Promise.all([
       api.get('/api/system'), api.get('/api/system/engines'),
-      api.get('/api/projects'), api.get('/api/system/audit?limit=40'),
+      api.get('/api/system/audit?limit=40'),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -72,7 +72,7 @@ export async function settingsView(_args, ctx) {
     if (err && err.status === 401) { tokenGate(ctx); return; }
     throw err;
   }
-  const [info, engines, projects, audit] = fetched;
+  const [info, engines, audit] = fetched;
   const mode = themeMode();
 
   ctx.view.innerHTML = `
@@ -155,25 +155,6 @@ export async function settingsView(_args, ctx) {
           ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:8px">The server requires a token (APP_TOKEN is set).</div>' : ''}
         </div>
 
-        <div class="card">
-          <div class="row" style="margin-bottom:10px"><b>Projects</b>
-            <a href="#/projects" class="btn small right">open the Projects view</a></div>
-          <p class="tiny faint" style="margin-top:0">
-            Projects are units of work: sessions, flows and plans live inside them (a flow
-            can also be global).
-            Creating and editing them moved to its own view.
-          </p>
-          ${projects.length ? `<table class="table"><tbody>
-            ${projects.map((p) => `<tr>
-              <td><b>${esc(p.name)}</b>
-                <div class="tiny mono faint" style="margin-top:2px;overflow-wrap:anywhere">${esc(p.root_path)}</div>
-                <div class="row wrap card-tags" style="margin-top:5px">
-                  ${p.is_git ? '<span class="badge ok">git</span>' : '<span class="badge err">no git — no worktree isolation</span>'}
-                  ${p.exists ? '' : '<span class="badge err">directory does not exist</span>'}
-                </div>
-              </td>
-            </tr>`).join('')}
-          </tbody></table>` : '<div class="tiny faint">no projects</div>'}
         </div>
       </div>
     </div>`;
@@ -203,8 +184,8 @@ export async function settingsView(_args, ctx) {
     toast('Token removed');
     settingsView([], ctx);
   };
-  // Project create/edit/delete lives in the dedicated Projects view (#/projects);
-  // this card only lists them and links across.
+  // Projects are managed in their own view (#/projects, first in the sidebar) —
+  // this page stays app-wide only.
 }
 
 // Shown when the API answers 401: renders ONLY the token form (no /api calls),

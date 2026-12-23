@@ -11,6 +11,24 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Predefined prompts for Draft-flow mode, managed in their own Prompts tab.**
+  While Draft flow is on, the composer's new **Prompts** button lists a library of
+  scenario recipes (global ones plus the current project's own); picking one drops
+  its body into the message box — edit it, add your specifics, send. Prompts are a
+  small CRUD library (`/api/chat-prompts`, scope rules like agents/commands: a
+  project prompt is offered only in its context) managed from the new **Prompts**
+  tab under Workforce. A starter library of ten detailed recipes ships as
+  `chat_prompts_seed.json` and loads on first start only while the table is empty,
+  so user edits are never overwritten: *Flow from this conversation*, *Flow from
+  attached artifacts*, *Bugfix pipeline*, *Feature implementation*, *Code review
+  with fix loop*, *Repository audit*, *Test coverage push*, *Procedure to flow*,
+  *Security review* and *Documentation from code*. Each body speaks to the drafting
+  agent in terms of the full mechanism set — catalog reuse vs `definitions`
+  proposals, decision nodes and bounded conditional cycles, approval gates before
+  risky steps, sub-flows and fan-out, one shared map for artefacts several steps
+  must agree on, script steps for mechanical proof routed on `exit_code`, and
+  `{{ inputs.* }}` instead of hardcoded specifics.
+
 - **Version history keeps everything; the flow editor's right-click no longer summons
   Properties; pickers say whose library an item is from; run actions confirm; the list
   layouts line up.** Definition versions are no longer pruned: every version of an
