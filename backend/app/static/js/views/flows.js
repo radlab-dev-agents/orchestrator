@@ -651,11 +651,16 @@ async function editor(flowId, ctx) {
         project_id: shareGlobally ? null : (flow.project_id || null),
         make_global: shareGlobally ? make_global : false,
       });
-      groupTemplates = [...groupTemplates, created];
+      // A global share of an already-shared group returns the stored template
+      // instead of a new one — do not list it twice in the palette.
+      if (!groupTemplates.some((t) => t.id === created.id))
+        groupTemplates = [...groupTemplates, created];
       canvas.setTemplates(groupTemplates);
-      toast(shareGlobally
-        ? `Group “${created.name}” shared globally`
-        : `Group “${created.name}” saved to the library`, 'ok');
+      toast(created.already_global
+        ? `Group “${created.name}” is already in the global library`
+        : shareGlobally
+          ? `Group “${created.name}” shared globally`
+          : `Group “${created.name}” saved to the library`, 'ok');
       return created;
     },
     onRenameGroup: async (template, name) => {

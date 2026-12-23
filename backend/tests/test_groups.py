@@ -327,6 +327,82 @@ def test_a_global_share_promotes_commands_and_sub_flows_too(temp_db):
     assert _project_id(temp_db, Flow, flow_id) is None
 
 
+def test_sharing_the_same_global_group_twice_does_not_duplicate(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            agent = Agent(name="Shared", slug="shared", engine="demo")
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return agent.id
+    agent_id = asyncio.run(seed())
+    node = {**_agent_node(agent_id), "prompt": "do the thing"}
+
+    first = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[node], project_id=None)))
+    second = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[node], project_id=None)))
+    assert second["id"] == first["id"]
+    assert second.get("already_global") is True
+
+    async def count():
+        async with temp_db() as db:
+            return len((await db.execute(
+                sa.select(groups_mod.GroupTemplate))).scalars().all())
+    assert asyncio.run(count()) == 1
+
+    # A different member under the same name is a different group.
+    async def seed_other():
+        async with temp_db() as db:
+            other = Agent(name="Other", slug="other", engine="demo")
+            db.add(other)
+            await db.flush()
+            await db.commit()
+            return other.id
+    other_id = asyncio.run(seed_other())
+    third = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[{**_agent_node(other_id), "prompt": "do the thing"}],
+        project_id=None)))
+    assert third["id"] != first["id"]
+    assert "already_global" not in third
+    assert asyncio.run(count()) == 2
+
+    # Same member, different prompt — also a different group.
+    fourth = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Shared", nodes=[{**_agent_node(agent_id), "prompt": "do it again"}],
+        project_id=None)))
+    assert fourth["id"] not in (first["id"], third["id"])
+
+
+def test_a_project_group_is_not_deduped_against_a_global_one(temp_db):
+    async def seed():
+        async with temp_db() as db:
+            project = Project(name="P", root_path="/tmp/p")
+            db.add(project)
+            await db.flush()
+            agent = Agent(name="Local", slug="local", engine="demo",
+                          project_id=project.id)
+            db.add(agent)
+            await db.flush()
+            await db.commit()
+            return project.id, agent.id
+    project_id, agent_id = asyncio.run(seed())
+    node = {**_agent_node(agent_id), "prompt": "p"}
+
+    asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Team", nodes=[node], project_id=project_id)))
+    shared = asyncio.run(groups_mod.create_node_group(GroupTemplateIn(
+        name="Team", nodes=[node], project_id=None, make_global=True)))
+    assert shared["project_id"] is None
+    assert "already_global" not in shared
+
+    async def count():
+        async with temp_db() as db:
+            return len((await db.execute(
+                sa.select(groups_mod.GroupTemplate))).scalars().all())
+    assert asyncio.run(count()) == 2
+
+
 def test_patch_to_global_needs_the_same_acceptance(temp_db):
     async def seed():
         async with temp_db() as db:

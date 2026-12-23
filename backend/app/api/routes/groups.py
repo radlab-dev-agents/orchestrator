@@ -97,6 +97,33 @@ async def _check_scope(db, nodes: list[dict], project_id: str | None,
                  {"name": row.name, "from": member["project_id"]})
 
 
+def _signature(nodes: list[dict], edges: list[dict] | None) -> tuple:
+    """The identity of a group for global dedupe: its members, their prompts
+    and the wiring between them — not the ephemeral node keys (a paste
+    regenerates those). Two shares of the same group from the same flow, or
+    of a template and its insert, land on the same signature.
+    """
+    def key(node: dict) -> str:
+        kind = node.get("kind", "agent")
+        if kind in ("subflow", "foreach"):
+            return f"flow:{node.get('flow_id') or ''}"
+        if kind == "script":
+            return (f"command:{node.get('command_id')}"
+                    if node.get("command_id")
+                    else f"script:{(node.get('command') or '').strip()}")
+        if kind == "agent":
+            return f"agent:{node.get('agent_id') or ''}|{(node.get('prompt') or '').strip()}"
+        return f"{kind}:{(node.get('label') or '').strip()}"
+
+    keys = {node.get("key"): key(node) for node in nodes or []
+            if isinstance(node, dict)}
+    members = sorted(keys.values())
+    wiring = sorted(
+        f"{keys.get(edge.get('from'), '')}->{keys.get(edge.get('to'), '')}"
+        for edge in edges or [] if isinstance(edge, dict))
+    return tuple(members), tuple(wiring)
+
+
 def _row(template: GroupTemplate, *, full: bool = True) -> dict:
     out = _rows(template, ["id", "name", "description", "project_id",
                            "created_at", "updated_at"])
@@ -145,9 +172,27 @@ async def create_node_group(body: GroupTemplateIn):
     if not nodes:
         raise HTTPException(400, "a group needs at least one node")
     project_id = (body.project_id or "").strip() or None
+    name = body.name.strip()
     async with session_scope() as db:
         if project_id and await db.get(Project, project_id) is None:
             raise HTTPException(422, "the project does not exist")
+        if project_id is None:
+            # Sharing the same group twice must not stack up global copies:
+            # a global template with this name and this exact membership is
+            # the same group — refresh it in place and say so.
+            for existing in (await db.execute(sa.select(GroupTemplate).where(
+                    GroupTemplate.project_id.is_(None),
+                    GroupTemplate.name == name))).scalars().all():
+                if _signature(existing.nodes or [], existing.edges or []) == \
+                        _signature(nodes, edges):
+                    existing.nodes = nodes
+                    existing.edges = edges
+                    if body.description:
+                        existing.description = body.description
+                    await db.flush()
+                    out = _row(existing)
+                    out["already_global"] = True
+                    return out
         # A global share promotes project-local members (make_global), a
         # project group may not use another project's members at all.
         await _check_scope(db, nodes, project_id, make_global=body.make_global)
