@@ -126,6 +126,10 @@ function wireCtxSwitch() {
   });
 }
 
+// Views that manage their own project filter in their toolbar and therefore
+// hide the shared Global/project context switcher (see route() below).
+const NO_CTX_VIEWS = new Set(['stats', 'envs', 'backup', 'settings']);
+
 async function route({ switched = false } = {}) {
   const raw = (location.hash || '#/agents').replace(/^#\/?/, '');
   const [name, ...args] = raw.split('/').filter(Boolean);
@@ -133,11 +137,11 @@ async function route({ switched = false } = {}) {
   document.querySelectorAll('#nav a').forEach((a) => {
     a.classList.toggle('active', a.dataset.route === name || (!name && a.dataset.route === 'agents'));
   });
-  // Analytics is global-by-default: its own project dropdown lives in the
-  // toolbar, so the shared context switcher is hidden there and restored
-  // when leaving the view.
+  // These views are global-by-default (their own project filter lives in
+  // their toolbar), so the shared context switcher is hidden there and
+  // restored when leaving the view.
   const ctxSwitch = document.getElementById('ctx-switch');
-  if (ctxSwitch) ctxSwitch.style.display = name === 'stats' ? 'none' : '';
+  if (ctxSwitch) ctxSwitch.style.display = NO_CTX_VIEWS.has(name) ? 'none' : '';
   closeAllSockets();
   const viewCtx = createViewContext();
   viewCtx.switched = switched;          // drawn again because the project context changed
