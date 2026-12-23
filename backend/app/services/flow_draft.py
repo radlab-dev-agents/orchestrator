@@ -186,18 +186,27 @@ def catalog_section(cat: dict) -> str:
         "after the block.",
         '- Node kinds: "agent" (agent_id + a concrete prompt template), "script" '
         "(command_id, or an explicit command), \"approval\" (message), \"subflow\" "
-        "(flow_id). One node = one responsibility; prompts name the exact work.",
+        "(flow_id), \"decision\" (cases [{label, when}] — routes by an earlier node's "
+        "output). One node = one responsibility; prompts name the exact work.",
         "- Templates: run data as `{{ inputs.<name> }}`; an earlier node's result as "
         "`{{ nodes.<key>.output.<field> }}`. Give an agent node an `output_schema` "
         "whenever a later node consumes its result.",
         '- Edges are {"from": key, "to": key, "condition": ...} with condition one of '
         '"always", "on_success", "on_failure" — set it explicitly on every edge.',
-        "- The graph is a DAG: number the steps in your plan line (1..N) and let "
-        "edges only go from a lower number to a higher one. Never add a back-edge — "
-        "retry/re-test logic becomes new sequential steps (fix, then re-test as its "
-        "own step), never a cycle.",
-        "Self-check before sending: every edge endpoint is an existing node key; no "
-        "path loops back; every agent step has agent_id from the catalog or "
+        "- Branching: a \"decision\" node routes by output — {\"key\": \"gate\", \"kind\": "
+        "\"decision\", \"cases\": [{\"label\": \"clean\", \"when\": \"nodes.scan.output.critical "
+        "== 0\"}, {\"label\": \"fix\", \"when\": \"nodes.scan.output.critical > 0\"}]}. Its "
+        "outgoing edges carry \"condition\": \"clean\" / \"fix\" (or \"default\" when no "
+        "case matches). Plain edges may also carry a custom condition expression "
+        "over nodes.<key>.output / inputs instead of always/on_success/on_failure.",
+        "- The graph is a DAG by default: number steps in your plan line (1..N); "
+        "edges go from lower to higher numbers. A cycle is allowed ONLY through a "
+        "conditional edge or a decision branch (fix -> re-test -> decision -> back "
+        "to fix), and every node in the cycle needs \"max_iterations\" (default 10) "
+        "so the loop is guaranteed to stop.",
+        "Self-check before sending: every edge endpoint is an existing node key; "
+        "every cycle passes a conditional/decision edge and its nodes have "
+        "max_iterations; every agent step has agent_id from the catalog or "
         "agent_key from definitions; every script step has command_id/command_key "
         "or an inline command; prompts are non-empty.",
         f'- "scope" must be exactly "{scope}". Node positions are optional.',

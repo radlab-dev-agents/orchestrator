@@ -19,7 +19,12 @@ from ...db import session_scope
 from ...engines.base import clean_effort
 from ...engines.registry import engine_names
 from ...flows.engine import RerunError, apply_rerun, supervisor
-from ...flows.order import execution_order
+from ...flows.order import (
+    conditional_cycle_problems,
+    decision_problems,
+    execution_order,
+    max_iterations_problems,
+)
 from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
 from ...models import (
@@ -145,7 +150,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # Per-kind fields the editor stores — without this pass-through the
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
-        for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys"):
+        for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
+                      "cases", "max_iterations"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -633,24 +639,9 @@ async def flow_draft_apply(body: DraftApplyIn):
         if not target_pid and len(owners) > 1:
             problems.append("this global flow uses agents of different projects — "
                             "one run works in one project; use global agents")
-        runnable = {n["key"] for n in graph["nodes"] if (n.get("kind") or "agent") != "note"}
-        indegree = dict.fromkeys(runnable, 0)
-        outgoing: dict[str, list[str]] = {k: [] for k in runnable}
-        for e in graph["edges"]:
-            if e["from"] in runnable and e["to"] in runnable:
-                outgoing[e["from"]].append(e["to"])
-                indegree[e["to"]] += 1
-        queue = [k for k in runnable if indegree[k] == 0]
-        seen = 0
-        while queue:
-            cur = queue.pop()
-            seen += 1
-            for nxt in outgoing[cur]:
-                indegree[nxt] -= 1
-                if indegree[nxt] == 0:
-                    queue.append(nxt)
-        if seen < len(runnable):
-            problems.append("cycle detected in the flow graph")
+        problems.extend(conditional_cycle_problems(graph))
+        problems.extend(decision_problems(graph))
+        problems.extend(max_iterations_problems(graph))
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
@@ -738,30 +729,14 @@ async def validate_flow(flow_id: str):
             raise HTTPException(404, "flow does not exist")
         graph = flow.graph or {}
         nodes = {n["key"]: n for n in graph.get("nodes", [])}
-        edges = graph.get("edges", [])
         problems: list[str] = []
 
-        # Cycles are looked for among transitions only: you cannot loop through a
-        # note, because the flow does not pass through one.
-        runnable = {k for k, node in nodes.items() if (node.get("kind") or "agent") != "note"}
-        adjacency: dict[str, list[str]] = {k: [] for k in nodes}
-        for edge in edges:
-            if edge["from"] in runnable and edge["to"] in runnable:
-                adjacency.setdefault(edge["from"], []).append(edge["to"])
-        state: dict[str, int] = {}
-
-        def dfs(node: str, path: list[str]) -> None:
-            state[node] = 1
-            for nxt in adjacency.get(node, []):
-                if state.get(nxt) == 1:
-                    problems.append(f"cycle: {' -> '.join([*path, node, nxt])}")
-                elif not state.get(nxt):
-                    dfs(nxt, [*path, node])
-            state[node] = 2
-
-        for key in nodes:
-            if not state.get(key):
-                dfs(key, [])
+        # Conditional cycles are legal (order.conditional_cycle_problems);
+        # unconditional ones are not. Decision cases / condition expressions are
+        # checked exactly as at draft-apply time.
+        problems.extend(conditional_cycle_problems(graph))
+        problems.extend(decision_problems(graph))
+        problems.extend(max_iterations_problems(graph))
 
         agents = {a.id: a for a in (await db.execute(sa.select(Agent))).scalars().all()}
         commands = {c.id: c for c in (await db.execute(

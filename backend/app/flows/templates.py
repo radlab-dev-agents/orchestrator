@@ -5,6 +5,7 @@ user, but they must never be able to execute code.
 """
 from __future__ import annotations
 
+import ast
 import re
 from typing import Any
 
@@ -81,6 +82,35 @@ def _dot(value: Any) -> Any:
     if isinstance(value, list):
         return [_dot(v) for v in value]
     return value
+
+
+# Condition words with a fixed meaning in the engine (see _readiness); a
+# decision case label may not reuse one of them, and "default" is special:
+# only an edge leaving a decision node may carry it.
+RESERVED_CONDITIONS = {"always", "on_success", "on_failure", "true", "false", "never"}
+
+
+def validate_condition(expression: Any) -> str:
+    """Syntax/safety check for an edge condition or a decision `when`.
+
+    Returns "" when valid, else a human-readable problem. Mirrors
+    `evaluate_condition`'s grammar — one expression over nodes/inputs/flow_run
+    with any/all/len/str/int — but never executes it: compile + AST walk that
+    rejects private/dunder access before the value is ever stored.
+    """
+    expr = str(expression or "").strip()
+    if expr in ("", "always", "on_success", "on_failure", "true", "false", "never", "default"):
+        return ""
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as exc:
+        return f"invalid condition '{expr}': {exc.msg}"
+    for part in ast.walk(tree):
+        if isinstance(part, ast.Name) and part.id.startswith("_"):
+            return f"invalid condition '{expr}': name '{part.id}' is not allowed"
+        if isinstance(part, ast.Attribute) and part.attr.startswith("_"):
+            return f"invalid condition '{expr}': attribute '{part.attr}' is not allowed"
+    return ""
 
 
 def evaluate_condition(expression: str, context: dict[str, Any]) -> bool:
