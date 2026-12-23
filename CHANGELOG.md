@@ -23,7 +23,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   snapshots, compares any two leaf by leaf, and rolls back by applying an old version as a
   new current one — history is never rewritten. API: `GET|POST /agents/{id}/versions…` and
   `/flows/{id}/versions…`, plus `GET /flow-runs/{id}/definition`. Pre-versioning definitions
-  are backfilled as v1 on first use.
+  are backfilled as v1 on first use. Every mutation path records a version
+  (form saves, file changes, backup import, machine-removal cleanup), and a geometry-only
+  resave never rewrites a snapshot a run launched with. The Versions window was reworked:
+  one scroll region, the definition as compact rows (empty fields omitted), and the
+  compare bar stuck to the bottom of the window.
 - **An analytics dashboard (costs / tokens / KPIs).** A new **Analytics** view in the Insights
   nav group. `GET /api/stats/overview` (`from`, `to`, `project_id` — read-only aggregation over
   `turns`, no schema changes) sums the last 30 days by default: KPI cards (turns, cost, input

@@ -422,7 +422,9 @@ snapshot (`definition_versions`, `services/versions.py`): the whole definition a
 stores it — prompts, engine settings, env-set attachments, the graph. The last **10** are
 kept per definition, plus every version a run was launched with (those are pinned while
 the run exists). Dragging a node on the canvas is geometry, not a definition, and does
-not burn a version.
+not burn a version — and never rewrites a pinned snapshot. Every path that changes a
+definition records one: form saves, file attach/detach, rollback, a backup import, even
+the cleanup that detaches archived agents from a deleted machine.
 
 * **What ran then?** A flow run is stamped at creation with the flow version and the
   version of every agent its nodes use. The run executes the *snapshot* graph, and an
