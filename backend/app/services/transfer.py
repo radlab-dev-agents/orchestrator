@@ -54,7 +54,7 @@ from ..models import (
     new_id,
     utcnow,
 )
-from . import agent_files
+from . import agent_files, versions
 from .secretbox import decrypt, encrypt, preview
 from .triggers import CronError, parse_cron
 
@@ -480,6 +480,9 @@ async def _import_agents(db, item, on_match, id_map):
         row.project_id = project_id
         row.runner_id = runner_id
         await _apply_agent_env_sets(db, row.id, env_ids)
+        await versions.record_version(db, "agent", row.id,
+                                      await versions.agent_payload(db, row),
+                                      source="import")
         return "updated", row.id
     # The slug stays a local identifier: on create we take the file's one when
     # it is free, otherwise we derive it from the name (with a counter until free).
@@ -494,6 +497,9 @@ async def _import_agents(db, item, on_match, id_map):
     db.add(agent)
     await db.flush()
     await _apply_agent_env_sets(db, agent.id, env_ids)
+    await versions.record_version(db, "agent", agent.id,
+                                  await versions.agent_payload(db, agent),
+                                  source="import")
     return "created", agent.id
 
 
@@ -560,10 +566,14 @@ async def _import_flows(db, item, on_match, id_map):
             return "skipped", row.id
         for key, value in data.items():
             setattr(row, key, value)
+        await versions.record_version(db, "flow", row.id,
+                                      versions.flow_payload(row), source="import")
         return "updated", row.id
     flow = Flow(id=item.get("id") or new_id(), **data)
     db.add(flow)
     await db.flush()
+    await versions.record_version(db, "flow", flow.id,
+                                  versions.flow_payload(flow), source="import")
     return "created", flow.id
 
 

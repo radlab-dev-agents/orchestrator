@@ -32,6 +32,7 @@ import sqlalchemy as sa
 
 from ..config import settings
 from ..models import Agent, Flow, GroupTemplate
+from . import versions
 from .capabilities import (
     MAX_ATTACHMENTS,
     MAX_UPLOAD_BYTES,
@@ -253,6 +254,8 @@ async def lift_step_files(db) -> int:
         flow.files, nodes = flow_files(flow.files, nodes)
         flow.graph = {**flow.graph, "nodes": nodes}
         moved += 1
+        await versions.record_version(db, "flow", flow.id,
+                                      versions.flow_payload(flow), label="files lift")
     return moved
 
 

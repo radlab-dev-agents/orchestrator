@@ -16,7 +16,7 @@ from app.api.routes import flows as flows_routes
 from app.api.routes import versions as versions_routes
 from app.api.routes.schemas import AgentIn, FlowIn, FlowRunIn
 from app.engines.demo import DemoEngine
-from app.models import Agent, Turn
+from app.models import Agent, Project, Turn
 from app.services import versions as versions_service
 from app_harness import app_env_fixture, make_agent, make_flow, run_app, wait_for_runs  # noqa: F401
 
@@ -222,5 +222,74 @@ def test_retention_keeps_ten_and_pinned(app_env, monkeypatch):
         assert numbers[0] == 13
         assert len(numbers) == 11                 # v1 + the newest ten
         assert listing["keep"] == 10
+
+    run_app(monkeypatch, scenario)
+
+
+# --- every definition mutator records: transfer import ------------------------- #
+def test_imported_definitions_get_versions(app_env, monkeypatch):
+    from app.services import transfer
+
+    async def scenario():
+        await db_mod.init_db()
+        agent_item = {"name": "Imported", "slug": "imported", "engine": "demo",
+                      "system_prompt": "from backup"}
+        doc = {"format": transfer.FORMAT, "version": 1,
+               "sections": {"agents": [agent_item],
+                            "flows": [{"name": "Imported flow",
+                                       "graph": {"nodes": [], "edges": []}}]}}
+        async with db_mod.session_scope() as s:
+            report = await transfer.apply_import(s, doc)
+            assert report["sections"]["agents"]["created"] == 1
+        async with db_mod.session_scope() as s:
+            agent_id = (await s.execute(sa.select(Agent.id))).scalar_one()
+        listing = await versions_routes.list_agent_versions(agent_id)
+        assert [(v["version_no"], v["source"]) for v in listing["versions"]] == [(1, "import")]
+
+        # importing the same agent again changed: a new version, not silent drift
+        agent_item["system_prompt"] = "from a newer backup"
+        async with db_mod.session_scope() as s:
+            await transfer.apply_import(s, doc)
+        listing = await versions_routes.list_agent_versions(agent_id)
+        assert [(v["version_no"], v["source"]) for v in listing["versions"]] == \
+            [(2, "import"), (1, "import")]
+        detail = await versions_routes.get_agent_version(agent_id, listing["versions"][0]["id"])
+        assert detail["payload"]["system_prompt"] == "from a newer backup"
+
+        async with db_mod.session_scope() as s:
+            from app.models import Flow
+            flow_id = (await s.execute(sa.select(Flow.id))).scalar_one()
+        flow_listing = await versions_routes.list_flow_versions(flow_id)
+        assert [(v["version_no"], v["source"]) for v in flow_listing["versions"]] == \
+            [(1, "import")]
+        await db_mod.engine.dispose()
+
+    run_app(monkeypatch, lambda *_: scenario())
+
+
+# --- a geometry-only resave must not rewrite a run's pinned snapshot ---------- #
+def test_geometry_resave_keeps_the_pinned_snapshot(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        agent_id = await make_agent(app_env, "A")
+        async with db_mod.session_scope() as s:
+            project = (await s.execute(sa.select(Project.id))).scalar_one()
+        made = await flows_routes.create_flow(FlowIn(
+            name="f", project_id=project, nodes=[_node(agent_id, "task")]))
+        flow_id = made["id"]
+        run = await flows_routes.run_flow(flow_id, FlowRunIn())
+        await wait_for_runs([run["id"]])
+
+        moved = _node(agent_id, "task", position={"x": 999, "y": 1})
+        saved = await flows_routes.update_flow(flow_id, FlowIn(name="f", nodes=[moved]))
+        assert saved["graph"]["nodes"][0]["position"]["x"] == 999      # live row moved
+
+        listing = await versions_routes.list_flow_versions(flow_id)
+        assert [v["version_no"] for v in listing["versions"]] == [1]  # still one version
+        pinned = await versions_routes.get_flow_version(flow_id, listing["versions"][0]["id"])
+        assert pinned["payload"]["graph"]["nodes"][0]["position"]["x"] == 10   # snapshot intact
+
+        launched = await versions_routes.flow_run_definition(run["id"])
+        graph = launched["flow"]["version"]["payload"]["graph"]
+        assert graph["nodes"][0]["position"]["x"] == 10
 
     run_app(monkeypatch, scenario)

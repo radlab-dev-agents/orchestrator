@@ -181,7 +181,12 @@ async def record_version(db, entity_type: str, entity_id: str, payload: dict, *,
     latest = await latest_version(db, entity_type, entity_id)
     if latest is not None and latest.hash == digest:
         if latest.payload != payload:
-            latest.payload = copy.deepcopy(payload)
+            # A geometry-only resave refreshes the layout in place — unless a
+            # run launched with this version: its snapshot must stay exactly
+            # what ran, positions included.
+            pinned = await referenced_version_ids(db, entity_type, entity_id)
+            if latest.id not in pinned:
+                latest.payload = copy.deepcopy(payload)
         return latest, False
     highest = (await db.execute(
         sa.select(sa.func.max(DefinitionVersion.version_no))
