@@ -134,7 +134,7 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
     wide: true,
     body: `
       <p class="hint" style="margin:0 0 12px">History keeps the current definition and every version
-        a run launched with — intermediate edits that never ran are not stored. Rolling back applies
+        a run launched with — every save in between is kept too, so any earlier state can be viewed, compared and rolled back to. Rolling back applies
         an old version as a new one; history is never rewritten.</p>
       <div class="ver-layout">
         <div class="ver-list" id="ver-list">${versions.map(itemHtml).join('')}</div>

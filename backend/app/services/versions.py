@@ -3,11 +3,11 @@
 Every save of an agent or a flow definition that actually *changes* it (see
 `semantic_payload` — a dragged node is geometry, not a definition) appends a
 row here: the whole definition as the API stores it, numbered per entity.
-History keeps only what is worth rolling back to: the newest version (the
-current definition) and every version a run was launched with. Those are
-pinned while the run exists, because "what exactly ran then?" is the question
-they exist to answer — an intermediate save that never ran is building
-scaffolding, not history, and is pruned when the next version lands.
+Every version is kept: the newest (the current definition), every version a
+run was launched with — pinned while the run exists, because "what exactly
+ran then?" is the question they exist to answer — and every intermediate
+save along the way, so any earlier state can be viewed, diffed and rolled
+back to.
 
 A flow run is stamped at creation (`stamp_run`): the flow version and the
 version of every agent its nodes use. The engine then executes the *snapshot*
@@ -156,23 +156,6 @@ async def referenced_counts(db, entity_type: str, version_ids: set[str]) -> dict
     return counts
 
 
-async def prune(db, entity_type: str, entity_id: str) -> None:
-    """Keep the newest version (the current definition) and every version a
-    run launched with; prune intermediate saves that never ran — they are
-    scaffolding from editing, not states worth rolling back to."""
-    rows = (await db.execute(
-        sa.select(DefinitionVersion)
-        .where(DefinitionVersion.entity_type == entity_type,
-               DefinitionVersion.entity_id == entity_id)
-        .order_by(DefinitionVersion.version_no.desc()))).scalars().all()
-    if len(rows) <= 1:
-        return
-    referenced = await referenced_version_ids(db, entity_type, entity_id)
-    for row in rows[1:]:
-        if row.id not in referenced:
-            await db.delete(row)
-
-
 async def record_version(db, entity_type: str, entity_id: str, payload: dict, *,
                          source: str = "save", label: str = "") -> tuple[DefinitionVersion, bool]:
     """Append `payload` as the next version — unless the newest already says
@@ -199,7 +182,6 @@ async def record_version(db, entity_type: str, entity_id: str, payload: dict, *,
         payload=copy.deepcopy(payload), hash=digest, source=source, label=label)
     db.add(version)
     await db.flush()
-    await prune(db, entity_type, entity_id)
     return version, True
 
 
