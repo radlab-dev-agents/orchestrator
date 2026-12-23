@@ -11,6 +11,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Conditional edges, decision nodes and loops in flows.** Edge conditions may now be
+  arbitrary expressions over `nodes.<key>.output` / `inputs` (validated before saving —
+  no dunders, no builtins), not just always/on_success/on_failure. A new **Decision**
+  node kind (`cases: [{label, when}]`) routes by output with no agent turn: the first
+  matching case wins, outgoing edges carry its label (or `default` when nothing
+  matches), and the node succeeds with `{verdict}` either way. Cycles are legal when
+  they pass a conditional edge or a decision branch — the engine re-runs settled nodes
+  whose taken inputs changed, bounded per node by `max_iterations` (default 10) and
+  run-wide by an execution cap — while unconditional cycles are still rejected with a
+  readable message. The editor gains the Decision palette item, a cases editor, label
+  pickers on both the edge inspector and the right-click menu, and a max-iterations
+  field; the draft prompt now teaches decision routing and conditional loops.
+
 - **Draft flows from a chat session.** The composer's *Draft flow* toggle (with a
   Project/Global target switch) makes the server append a catalog of your agents,
   commands and flows plus the draft contract to the turn. The agent replies with a
