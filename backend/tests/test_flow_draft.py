@@ -457,3 +457,19 @@ def test_catalog_carries_creation_options(env):
     assert result["runners"] == [] or isinstance(result["runners"], list)
     assert isinstance(result["env_sets"], list)
     assert "autonomous" in result["permission_presets"]
+
+
+def test_catalog_section_instructs_shared_maps():
+    section = flow_draft.catalog_section({
+        "scope": "global", "project_id": None,
+        "agents": [], "commands": [], "flows": [],
+        "engines": ["demo"], "runners": [], "env_sets": [],
+        "permission_presets": ["readonly"],
+    })
+    # shared artefacts go in ONE map and are referenced by key, not copied as literals
+    assert "definitions.maps" in section
+    assert "put them in ONE map" in section
+    assert "never copy literal file names into several prompts" in section
+    assert "never invent variant names" in section
+    # no natural carrier -> propose a dedicated mapping-keeper agent
+    assert "mapping keeper" in section

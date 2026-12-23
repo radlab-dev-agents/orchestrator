@@ -32,7 +32,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   to the real ids and saves the flow, all in one transaction. The catalog in the
   turn now also carries creation options (engines, machines, env sets by id and
   var names, permission presets); env values the agent supplies are stored
-  encrypted and chipped on the card.
+  encrypted and chipped on the card. The draft instructions require step prompts
+  to refer to shared files/artefacts by map key instead of repeating literal
+  names, and a map with no natural carrier gets its own dedicated agent.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the

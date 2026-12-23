@@ -203,8 +203,16 @@ def catalog_section(cat: dict) -> str:
         "- definitions.commands: {key, name, description, command, timeout_s, runner_id}",
         "- Shared maps: definitions.maps [{key, path, content, entries {NAME: path}}] — "
         "one map file shared by every agent/node listing its key in map_keys, so file "
-        "names stay identical across agents. Refer to maps by key; never copy a "
-        "mapping into several prompts by hand.",
+        "names and other shared artefacts stay identical across agents. When a step "
+        "prompt names files or artefacts that several steps must agree on (status "
+        "files, reports, conventions), put them in ONE map (key = logical name, "
+        "value = the real path/name) and refer to that key in the step prompts — "
+        "never copy literal file names into several prompts, never invent variant "
+        "names per step, and never restate the mapping by hand. The server appends "
+        "the rendered map to the prompt of every step/agent that lists the key.",
+        "- If no catalog agent should carry a map, propose a dedicated agent in "
+        "definitions.agents whose map_keys hold it (a mapping keeper), instead of "
+        "attaching the map to an unrelated agent.",
         "- Nodes reference creations by agent_key / command_key and catalog members by "
         "agent_id / command_id. Keys are unique within the draft.",
         "",
