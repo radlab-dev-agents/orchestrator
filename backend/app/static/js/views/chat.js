@@ -6,6 +6,15 @@ import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
 
+// Inspector panel visibility: hidden by default, remembered across visits
+// (localStorage, like the sidebar and the scope switcher).
+function sideIsOpen() {
+  try { return localStorage.getItem('orch_chat_side') === '1'; } catch { return false; }
+}
+function storeSide(open) {
+  try { localStorage.setItem('orch_chat_side', open ? '1' : '0'); } catch { /* ignore */ }
+}
+
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
 const MAX_FILES = 500;                       // per turn — the server's limit too
 // Never worth sending along with a directory (and `.git` is refused by the server).
@@ -435,7 +444,7 @@ export async function chatView(args, ctx) {
     savedDrafts: new Map(), // card uid -> created flow id
     appliedDrafts: new Map(), // card uid -> {agents,commands,maps,warnings} from apply
     draftOverrides: new Map(), // card uid -> user-"Tidied" draft JSON (transforms)
-    sideOpen: true,            // Inspector panel visibility
+    sideOpen: sideIsOpen(),    // Inspector panel visibility (hidden unless remembered open)
     convMapNote: '',           // last outcome of "map from conversation" (panel)
     queueTimer: null,  // see watchQueue()
   };
@@ -782,7 +791,7 @@ export async function chatView(args, ctx) {
     el.innerHTML = `<div class="side-head"><b>Inspector</b>`
       + `<button class="btn tiny ghost" id="side-close" title="Hide the inspector">×</button></div>`
       + sideDraftSection() + sideFilesSection() + sideMemorySection();
-    el.querySelector('#side-close').onclick = () => { state.sideOpen = false; renderSide(); };
+    el.querySelector('#side-close').onclick = () => { state.sideOpen = false; storeSide(false); renderSide(); };
     el.querySelectorAll('[data-file-map]').forEach((btn) => {
       btn.onclick = () => ensureConversationMap(convEntries([btn.dataset.fileMap]))
         .catch((e) => { state.convMapNote = `Could not map files: ${e.message || e}`; renderSide(); });
@@ -1247,8 +1256,17 @@ export async function chatView(args, ctx) {
     // A partial stream repeats its text as a full `message` event too — when
     // deltas exist, only they build the text (the same rule as before).
     const hasDeltas = events.some((e) => e.type === 'message.delta');
+    // A "reconnecting" notice is transient: it lives only until the next
+    // real event (the CLI reconnected and carries on) — then it is gone.
+    const dropTransients = () => {
+      for (let i = flow.length - 1; i >= 0; i--) {
+        if (flow[i].transient) flow.splice(i, 1);
+      }
+    };
     for (const event of events) {
       const payload = event.payload || {};
+      const isReconnecting = event.type === 'info' && payload.level === 'reconnecting';
+      if (!isReconnecting) dropTransients();
       if (event.type === 'message.delta' || (event.type === 'message' && !hasDeltas)) {
         const chunk = payload.text || '';
         if (!chunk) continue;
@@ -1277,6 +1295,9 @@ export async function chatView(args, ctx) {
         flow.push({ kind: 'notice', level: 'err', message: payload.message || payload.subtype || 'error' });
       } else if (event.type === 'info' && payload.level === 'warning') {
         flow.push({ kind: 'notice', level: 'warn', message: payload.message });
+      } else if (isReconnecting) {
+        dropTransients();   // only the latest reconnect attempt shows
+        flow.push({ kind: 'notice', level: 'warn', message: payload.message, transient: true });
       } else if (event.type === 'info' && payload.attached) {
         flow.push({ kind: 'attached', names: payload.attached });   // the agent's files
       } else if (event.type === 'turn.failed') {
@@ -1285,6 +1306,7 @@ export async function chatView(args, ctx) {
     }
 
     const isActive = ACTIVE.includes(turn.status);
+    if (!isActive) dropTransients();   // a finished turn keeps no reconnecting notice
     const isDraftTurn = !!draftTargetOf(turn);
     const hasDraft = !isActive && flow.some((item) => item.kind === 'text'
       && draftParse(item.text, turn).length);
@@ -1595,6 +1617,7 @@ export async function chatView(args, ctx) {
     };
     paneEl.querySelector('#btn-side').onclick = () => {
       state.sideOpen = !state.sideOpen;
+      storeSide(state.sideOpen);
       renderSide();
     };
 

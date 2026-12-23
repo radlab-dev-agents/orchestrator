@@ -21,6 +21,7 @@ from .base import (
     TurnRequest,
     as_obj,
     compose_env,
+    is_reconnect_notice,
     truncate,
 )
 
@@ -230,6 +231,11 @@ class ClaudeEngine:
         # --- everything else ---
         if kind in ("system", "error"):
             payload: dict[str, Any] = {"subtype": sub, "message": truncate(obj.get("message"))}
+            if is_reconnect_notice(str(obj.get("message") or "")):
+                state.warnings.append(str(obj.get("message")))
+                return [NormalizedEvent("info", {"level": "reconnecting",
+                                                 "message": payload["message"]},
+                                        raw_type=f"{kind}/reconnecting")]
             if sub in ("error", "warning"):
                 state.warnings.append(str(obj.get("message") or sub))
             return [NormalizedEvent("error" if kind == "error" else "info", payload,
