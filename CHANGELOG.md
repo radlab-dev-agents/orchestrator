@@ -11,6 +11,20 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Reconnect notices are transient; the chat Inspector remembers itself; Global has a
+  default working directory; lists select in bulk.** A CLI's "Reconnecting... (stream
+  disconnected...)" line no longer fails the turn or sticks in the transcript: adapters
+  emit it as a transient notice that the chat removes as soon as the next real event
+  arrives. The chat **Inspector** panel starts hidden and remembers open/closed between
+  visits (localStorage). `ORCH_GLOBAL_WORKDIR` in `.env` names the working directory
+  Global things use by default — chat turns of global agents and project-less flow runs
+  (shown in Settings → Environment via `/api/system`) instead of erroring out or falling
+  back to a per-run scratch dir. Agents, Projects, Flows and Runs lists get per-item
+  checkboxes (plus select-all in table layouts) and a bulk bar: **Delete** the selection
+  (one confirmation, per-item failures reported together) and — except for projects —
+  **Move to** a chosen project or back to Global, via small dedicated move endpoints
+  (`PATCH /agents/{id}/project`, `/flows/{id}/project`, `/flow-runs/{id}`).
+
 - **Conditional edges, decision nodes and loops in flows.** Edge conditions may now be
   arbitrary expressions over `nodes.<key>.output` / `inputs` (validated before saving —
   no dunders, no builtins), not just always/on_success/on_failure. A new **Decision**
