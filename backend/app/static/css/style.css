@@ -815,6 +815,9 @@ details.tool .tools-body {
   flex: 1; min-height: 0;
 }
 .fc-grid.fc-no-inspector { grid-template-columns: 218px minmax(0, 1fr); }
+.fc-workspace .fc-grid:not(.fc-no-inspector) {
+  grid-template-columns: 218px minmax(0, 1fr) clamp(318px, 32vw, 560px);
+}
 .fc-palette {
   border-right: 1px solid var(--border); padding: 12px; overflow-y: auto;
   background: var(--bg-soft);
