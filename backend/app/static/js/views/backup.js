@@ -107,9 +107,22 @@ export async function backupView(_args, ctx) {
 
   el('do-export').onclick = async () => {
     const btn = el('do-export');
+    const only = [...ctx.view.querySelectorAll('[data-sec]:checked')].map((input) => input.dataset.sec);
+    if (!only.length) { toast('Select at least one section to export', 'err'); return; }
+    // One misclick here downloads the whole configuration — with secret values
+    // in plain text when that box is on — so spell out exactly what is about
+    // to leave before the file is built.
+    const withSecrets = el('inc-secrets').checked && only.includes('env_sets');
+    const labels = SECTIONS.filter(([key]) => only.includes(key)).map(([, label]) => label);
+    const scopeText = only.length === SECTIONS.length
+      ? `all ${SECTIONS.length} sections (${labels.join(', ')})`
+      : `${labels.length} section(s): ${labels.join(', ')}`;
+    if (!await confirmAction(
+      `Download the backup JSON now — ${scopeText}?`
+      + (withSecrets ? ' Secret values are included in plain text: treat the file like a password.' : '')
+      + ' Nothing in the app changes; this only downloads a file.', 'Export')) return;
     btn.disabled = true;
     try {
-      const only = [...ctx.view.querySelectorAll('[data-sec]:checked')].map((input) => input.dataset.sec);
       const params = new URLSearchParams({ include_secrets: String(el('inc-secrets').checked) });
       if (only.length !== SECTIONS.length) params.set('only', only.join(','));
       const document_ = await api.get(`/api/transfer/export?${params.toString()}`);
