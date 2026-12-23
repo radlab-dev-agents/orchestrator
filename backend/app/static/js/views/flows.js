@@ -608,6 +608,9 @@ async function editor(flowId, ctx) {
     // A sub-flow or fan-out node links to the flow it runs; leaving saves the draft.
     onOpenFlow: (id) => ctx.navigate(`#/flows/${id}`),
     templates: groupTemplates,
+    // The inspector of an agent step can attach files to the agent itself.
+    onAgentFiles: async (agentId, patch) => (
+      await api.patch(`/api/agents/${agentId}/files`, patch)).files,
     // A pasted step (or a group saved by an earlier version) may bring files of its
     // own: they join the files of the flow.
     onStepFiles: (refs) => {

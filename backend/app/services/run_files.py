@@ -70,44 +70,54 @@ def _files_dir(batch: str) -> Path:
 async def stage(batch: str, upload, path: str, pick: str) -> dict:
     """Keep one uploaded file. `path` is its place inside a picked directory
     ("src/app.py"), `pick` tells the files of one directory pick apart."""
-    files = _files_dir(batch)
-    files.mkdir(parents=True, exist_ok=True)
-    if sum(1 for item in files.rglob("*") if item.is_file()) >= MAX_ATTACHMENTS:
-        raise RunFilesError(f"at most {MAX_ATTACHMENTS} files per run")
-    original = safe_name(Path(upload.filename or "attachment").name)
-    if path:
-        try:
-            parts = safe_upload_path(path)
-        except CapabilityError as exc:
-            raise RunFilesError(str(exc)) from None
-    else:
-        parts = [original]
-    if parts == [".gitignore"]:          # the folder of the copies has one of its own
-        parts = ["gitignore"]
-    if len(parts) > 1:                  # one directory pick keeps one name
-        key = (batch, pick, parts[0])
-        if key not in _names:
-            top = free_name(files, parts[0], is_dir=True)
-            (files / top).mkdir()
-            _names[key] = top
-        parts[0] = _names[key]
-    directory = files.joinpath(*parts[:-1])
-    directory.mkdir(parents=True, exist_ok=True)
-    name = free_name(directory, parts[-1])
-    target = directory / name
-    target.touch()                      # takes the name before the first await
-    size = 0
-    with target.open("wb") as handle:
-        while chunk := await upload.read(1 << 16):
-            size += len(chunk)
-            if size > MAX_UPLOAD_BYTES:
-                handle.close()
+    target: Path | None = None
+    created = False
+    try:
+        files = _files_dir(batch)
+        files.mkdir(parents=True, exist_ok=True)
+        if sum(1 for item in files.rglob("*") if item.is_file()) >= MAX_ATTACHMENTS:
+            raise RunFilesError(f"at most {MAX_ATTACHMENTS} files per run")
+        original = safe_name(Path(upload.filename or "attachment").name)
+        if path:
+            try:
+                parts = safe_upload_path(path)
+            except CapabilityError as exc:
+                raise RunFilesError(str(exc)) from None
+        else:
+            parts = [original]
+        if parts == [".gitignore"]:      # the folder of the copies has one of its own
+            parts = ["gitignore"]
+        if len(parts) > 1:              # one directory pick keeps one name
+            key = (batch, pick, parts[0])
+            if key not in _names:
+                top = free_name(files, parts[0], is_dir=True)
+                (files / top).mkdir()
+                _names[key] = top
+            parts[0] = _names[key]
+        directory = files.joinpath(*parts[:-1])
+        directory.mkdir(parents=True, exist_ok=True)
+        name = free_name(directory, parts[-1])
+        target_path = directory / name
+        target = target_path
+        target_path.touch()               # takes the name before the first await
+        created = True
+        size = 0
+        with target_path.open("wb") as handle:
+            while chunk := await upload.read(1 << 16):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise OverflowError("the file is larger than 20 MB")
+                handle.write(chunk)
+        ident = "/".join([*parts[:-1], name])
+        return {"batch": batch, "id": ident, "name": name, "size": size,
+                "path": f"{DEFAULT_FOLDER}/{label(batch)}/{ident}"}
+    except BaseException:
+        if created and target is not None:
+            try:
                 target.unlink(missing_ok=True)
-                raise OverflowError("the file is larger than 20 MB")
-            handle.write(chunk)
-    ident = "/".join([*parts[:-1], name])
-    return {"batch": batch, "id": ident, "name": name, "size": size,
-            "path": f"{DEFAULT_FOLDER}/{label(batch)}/{ident}"}
+            except OSError:
+                pass
+        raise
 
 
 def _source(batch: str, ident: str) -> Path:
