@@ -819,6 +819,35 @@ export async function chatView(args, ctx) {
     ])];
     const envCarriesValues = (a) => (a.env_sets || [])
       .some((s) => (s.vars || []).some((v) => v.value));
+    // Lint: a step prompt naming a map value literally, without using the map,
+    // means the rendered map section will NOT be appended to that step.
+    const nodeCoveredMaps = (node) => {
+      const covered = new Set(node.map_keys || []);
+      if (node.agent_key) {
+        const def = defAgents.find((a) => a.key === node.agent_key);
+        (def?.map_keys || []).forEach((k) => covered.add(k));
+      }
+      return covered;
+    };
+    const litWarnings = [];
+    for (const node of draft.nodes || []) {
+      const promptText = String(node.prompt || '');
+      if (!promptText || !defMaps.length) continue;
+      const covered = nodeCoveredMaps(node);
+      for (const m of defMaps) {
+        if (covered.has(m.key)) continue;
+        const hit = Object.values(m.entries || {})
+          .find((v) => v && v.length >= 5 && promptText.includes(v));
+        if (hit) {
+          litWarnings.push(`Step "${node.label || node.key}" names ${hit} literally`
+            + ` but does not use map "${m.key}" — the map will not be appended to it.`
+            + ' Add the map to the step/agent map_keys or refer to the key instead.');
+        }
+      }
+    }
+    const litWarningsHtml = litWarnings.length
+      ? `<div class="draft-lit-warn">${litWarnings
+        .map((w) => `<div class="tiny">${esc(w)}</div>`).join('')}</div>` : '';
     const defCheck = (kind, d, sub) => `<label class="draft-def">`
       + `<input type="checkbox" data-def-check="${kind}:${esc(d.key)}" checked>`
       + `<span><b>${esc(d.name || d.key)}</b> <span class="faint">${sub}</span></span></label>`;
@@ -851,6 +880,7 @@ export async function chatView(args, ctx) {
       ${draft.description ? `<div class="tiny faint">${esc(draft.description)}</div>` : ''}
       <ol class="draft-steps">${steps}</ol>
       ${defsHtml}
+      ${litWarningsHtml}
       ${appliedHtml}
       ${inputs.length ? `<div class="tiny faint">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : ''}
       ${savedId ? '' : '<div class="tiny faint">Not saved yet — Save as flow adds it to the Flows list.</div>'}

@@ -34,7 +34,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   var names, permission presets); env values the agent supplies are stored
   encrypted and chipped on the card. The draft instructions require step prompts
   to refer to shared files/artefacts by map key instead of repeating literal
-  names, and a map with no natural carrier gets its own dedicated agent.
+  names, and a map with no natural carrier gets its own dedicated agent. The
+  draft card also lints step prompts: naming a map's file literally in a step
+  that does not use the map is flagged before saving (the map would not be
+  appended to that step).
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the
