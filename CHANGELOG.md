@@ -54,7 +54,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the steps as they appear. Draft cards show a diff against the previous draft
   in the session and offer **Tidy** transforms on the unsaved draft —
   parallelize independent steps, gate script steps behind an approval,
-  rewrite literal file names to map keys, detach maps.
+  rewrite literal file names to map keys, detach maps. The draft prompt now
+  draws first: the block is the turn's only deliverable (one short numbered
+  plan line, the complete block, then brief assumptions — no clarifying
+  questions, no file-writing, no deferring), with an example skeleton to copy,
+  an explicit DAG rule (retry logic becomes sequential steps, never back-edges)
+  and a pre-send self-check.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the

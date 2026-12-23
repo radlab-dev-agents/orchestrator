@@ -188,8 +188,10 @@ def test_global_draft_section_uses_only_the_global_catalog(env):
     assert "GlobalRecon" in prompt and "PortScan" in prompt
     assert "ProjOnlyPentest" not in prompt          # project member stays out
     assert "Do not base it" in prompt               # reusable, not repo-tailored
-    assert "do not create or edit files" in prompt  # draft rides in the reply text
-    assert "instead of asking clarifying questions" in prompt
+    assert "do not write it to a file" in prompt  # draft rides in the reply text
+    assert "failed turn" in prompt and "ONLY deliverable" in prompt  # draw now, don't defer
+    assert "DAG" in prompt and "Self-check" in prompt  # no cycles, verify before sending
+    assert "instead of asking clarifying questions" not in prompt
     assert "<flow-draft" not in _turn_prompt(factory, plain_id)
 
 
