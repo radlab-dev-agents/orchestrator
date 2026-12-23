@@ -11,6 +11,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Definition versions for agents and flows (snapshots, diff, rollback).** Every save that
+  changes an agent or flow definition appends a numbered snapshot (`definition_versions`);
+  the last 10 are kept, except versions a run was launched with, which stay pinned while
+  the run exists. Node positions and edge ports are geometry, not definition — a canvas
+  drag does not burn a version. A flow run is stamped at creation with the flow version and
+  the version of every agent its nodes use, and the engine executes the snapshot graph and
+  snapshot agents, so editing a prompt mid-run cannot change the run under way; the run
+  view draws the launched graph and links the pinned versions (**flow vN** chip, **agent vN**
+  at each step). The **Versions** window (agent cards, flow editor and flow cards) lists the
+  snapshots, compares any two leaf by leaf, and rolls back by applying an old version as a
+  new current one — history is never rewritten. API: `GET|POST /agents/{id}/versions…` and
+  `/flows/{id}/versions…`, plus `GET /flow-runs/{id}/definition`. Pre-versioning definitions
+  are backfilled as v1 on first use.
 - **An analytics dashboard (costs / tokens / KPIs).** A new **Analytics** view in the Insights
   nav group. `GET /api/stats/overview` (`from`, `to`, `project_id` — read-only aggregation over
   `turns`, no schema changes) sums the last 30 days by default: KPI cards (turns, cost, input
