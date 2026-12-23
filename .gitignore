@@ -12,3 +12,4 @@ data/
 *.patch
 *.diff
 /polecenie.md
+/global-workdir/
