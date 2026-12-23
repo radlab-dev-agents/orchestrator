@@ -11,6 +11,36 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Draft flows from a chat session.** The composer's *Draft flow* toggle (with a
+  Project/Global target switch) makes the server append a catalog of your agents,
+  commands and flows plus the draft contract to the turn. The agent replies with a
+  plan and a `flow-draft` block, rendered in the transcript as a card — steps
+  resolved to catalog names, run inputs (`{{ inputs.* }}`) listed — with *Save as
+  flow* creating the flow through the usual validation and canvas positions laid
+  out automatically. A global draft sees only global members and must stay
+  generic (project specifics travel as run inputs), so one reusable flow — e.g. a
+  pentest — can be drafted once and run in any project; a project draft may be
+  tailored to the session's repository. Works from project and global sessions.
+- **Draft flows can propose missing definitions.** When the flow needs an agent,
+  command or shared map that does not exist yet, the agent may put it under the
+  draft's `definitions` (`agent_key`/`command_key` on nodes) instead of
+  substituting a worse fit. The card lists every proposal with a checkbox —
+  agents with their engine/files, commands, and *shared maps* (one mapping file
+  referenced by key from many agents, so file names stay identical everywhere) —
+  and one *Create missing & save flow* button creates the checked members in the
+  draft's scope (reusing a same-name member when one exists), rewires the nodes
+  to the real ids and saves the flow, all in one transaction. The catalog in the
+  turn now also carries creation options (engines, machines, env sets by id and
+  var names, permission presets); env values the agent supplies are stored
+  encrypted and chipped on the card. The draft instructions require step prompts
+  to refer to shared files/artefacts by map key instead of repeating literal
+  names, and a map with no natural carrier gets its own dedicated agent.
+- **Draft-flow target dropdown.** The scope chips in the chat composer are now a
+  dropdown (Global library + every project, defaulting to the session's own
+  scope) that always holds its place — toggling Draft flow no longer shifts the
+  button. A draft can be aimed at any project right from the composer, including
+  from a global chat; the catalog, the draft card's scope chip and the saved
+  flow all follow that choice.
 - **Runs list: filter by flow.** Chips above the runs list (one per flow in scope, plus
   *All flows*) pick one or several flows; the runs are then fetched filtered on the server
   (`GET /api/flow-runs` takes repeated `flow_id` parameters) instead of mixing every flow's
