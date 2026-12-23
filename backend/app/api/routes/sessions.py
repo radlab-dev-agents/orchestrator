@@ -25,7 +25,7 @@ from ...flows.engine import RerunError, apply_rerun
 from ...models import Agent, Approval, Artifact, ChatSession, NodeRun, Project, RunEvent, Turn
 from ...realtime import bus
 from ...runner import runner
-from ...services import worktrees
+from ...services import flow_draft, worktrees
 from ...services.capabilities import (
     MAX_ATTACHMENTS,
     MAX_UPLOAD_BYTES,
@@ -376,6 +376,19 @@ async def create_turn(session_id: str, body: TurnIn):
                     "size": source.stat().st_size}))
         if planned:
             prompt = prompt.rstrip() + "\n\n" + "\n".join(attachment_hints(planned))
+
+        # Draft-flow mode: the builder catalog + contract for the target
+        # scope, appended after prepare_prompt (like the attachment hints)
+        # so the catalog's braces never reach a template pass.
+        if body.flow_builder:
+            if body.draft_scope not in ("project", "global"):
+                raise HTTPException(400, "draft_scope must be 'project' or 'global'")
+            try:
+                section = await flow_draft.section_for_session(
+                    db, session, body.draft_scope, body.draft_project_id)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+            prompt = prompt.rstrip() + "\n\n" + section
 
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()

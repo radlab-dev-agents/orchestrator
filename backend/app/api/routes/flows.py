@@ -20,7 +20,7 @@ from ...flows.templates import build_context, referenced_nodes, render
 from ...models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ...realtime import bus
 from ...runner import runner
-from ...services import agent_files, run_check, run_files, versions, worktrees
+from ...services import agent_files, flow_draft, run_check, run_files, versions, worktrees
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import DecisionIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn, RunFormIn
 
@@ -189,6 +189,30 @@ async def create_flow(body: FlowIn):
         await versions.record_version(
             db, "flow", flow.id, versions.flow_payload(flow), source="create")
         return _rows(flow)
+
+
+@router.get("/flow-draft/catalog")
+async def flow_draft_catalog(scope: str = "global", project_id: str | None = None):
+    """Slim id+name catalog for resolving draft-card references in the chat UI.
+
+    Same scope rules as the prompt catalog (`services/flow_draft.py`): global
+    sees the global library only; project sees the project plus the globals.
+    """
+    if scope not in ("project", "global"):
+        raise HTTPException(400, "scope must be 'project' or 'global'")
+    async with session_scope() as db:
+        if scope == "project":
+            if not project_id:
+                raise HTTPException(400, "project_id is required for a project catalog")
+            project_id = await _checked_project(db, project_id)
+        cat = await flow_draft.catalog(db, scope=scope, project_id=project_id)
+
+    def slim(rows: list[dict]) -> list[dict]:
+        return [{"id": r["id"], "name": r["name"], "project_id": r["project_id"]} for r in rows]
+
+    return {"scope": cat["scope"], "project_id": cat["project_id"],
+            "agents": slim(cat["agents"]), "commands": slim(cat["commands"]),
+            "flows": slim(cat["flows"])}
 
 
 @router.get("/flows/{flow_id}")

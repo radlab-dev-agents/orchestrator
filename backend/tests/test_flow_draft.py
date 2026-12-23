@@ -1,0 +1,289 @@
+"""Draft-flow mode: the builder catalog scopes and the queue-time section.
+
+Route-level tests against a throwaway database with a stub runner/bus
+(the same shape as `test_agent_capabilities.py`): the catalog is whatever a
+turn's prompt actually carries, and a drafted global flow saves through the
+normal flow creation.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.api.routes import flows as flows_routes
+from app.api.routes import sessions as sessions_mod
+from app.api.routes.schemas import FlowIn, SessionIn, TurnIn
+from app.config import settings
+from app.db import Base
+from app.models import Agent, CommandDef, Flow, Project, Turn
+from app.services import capabilities as caps_mod
+from app.services import flow_draft
+
+
+class FakeRunner:
+    def __init__(self):
+        self.enqueued: list[str] = []
+
+    async def enqueue_turn(self, turn_id: str, priority: int = 100) -> str:
+        self.enqueued.append(turn_id)
+        return turn_id
+
+
+class FakeBus:
+    async def publish(self, topic: str, payload: dict) -> None:
+        pass
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'draft.db'}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def scope():
+        async with factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def prepare():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    asyncio.run(prepare())
+
+    monkeypatch.setattr(sessions_mod, "session_scope", scope)
+    monkeypatch.setattr(flows_routes, "session_scope", scope)
+    monkeypatch.setattr(caps_mod, "session_scope", scope)
+    monkeypatch.setattr(sessions_mod, "runner", FakeRunner())
+    monkeypatch.setattr(sessions_mod, "bus", FakeBus())
+
+    previous_data_dir = settings.data_dir
+    object.__setattr__(settings, "data_dir", tmp_path / "data")
+    (tmp_path / "data" / "uploads").mkdir(parents=True, exist_ok=True)
+
+    yield factory
+    object.__setattr__(settings, "data_dir", previous_data_dir)
+    asyncio.run(engine.dispose())
+
+
+def _project(factory, name="P") -> str:
+    async def scenario():
+        async with factory() as s:
+            project = Project(name=name, root_path="/tmp/proj")
+            s.add(project)
+            await s.commit()
+            return project.id
+    return asyncio.run(scenario())
+
+
+def _agent(factory, name, project_id=None, **kwargs) -> str:
+    async def scenario():
+        async with factory() as s:
+            agent = Agent(name=name, slug=f"draft-{uuid4().hex[:10]}", engine="demo",
+                          project_id=project_id, **kwargs)
+            s.add(agent)
+            await s.commit()
+            return agent.id
+    return asyncio.run(scenario())
+
+
+def _command(factory, name, project_id=None) -> str:
+    async def scenario():
+        async with factory() as s:
+            command = CommandDef(name=name, command="true", project_id=project_id)
+            s.add(command)
+            await s.commit()
+            return command.id
+    return asyncio.run(scenario())
+
+
+def _flow(factory, name, project_id=None) -> str:
+    async def scenario():
+        async with factory() as s:
+            flow = Flow(name=name, project_id=project_id,
+                        graph={"nodes": [], "edges": []})
+            s.add(flow)
+            await s.commit()
+            return flow.id
+    return asyncio.run(scenario())
+
+
+def _session(factory, agent_id, project_id) -> str:
+    async def scenario():
+        row = await sessions_mod.create_session(
+            SessionIn(agent_id=agent_id, title="draft", project_id=project_id))
+        return row["id"]
+    return asyncio.run(scenario())
+
+
+def _turn_prompt(factory, turn_id) -> str:
+    async def scenario():
+        async with factory() as s:
+            return (await s.get(Turn, turn_id)).prompt
+    return asyncio.run(scenario())
+
+
+def test_catalog_scopes_are_strict(env):
+    factory = env
+    proj, other = _project(factory, "P"), _project(factory, "Q")
+    _agent(factory, "GlobalSec")
+    _agent(factory, "ProjSec", project_id=proj)
+    _agent(factory, "OtherSec", project_id=other)
+    _agent(factory, "OldGlobal", is_archived=True)
+    _command(factory, "GlobalCmd")
+    _command(factory, "ProjCmd", project_id=proj)
+    _flow(factory, "GlobalFlow")
+    _flow(factory, "ProjFlow", project_id=proj)
+
+    async def scenario():
+        async with factory() as s:
+            glob = await flow_draft.catalog(s, scope="global")
+            proj_cat = await flow_draft.catalog(s, scope="project", project_id=proj)
+            with pytest.raises(ValueError):
+                await flow_draft.catalog(s, scope="project")
+            return glob, proj_cat
+
+    glob, proj_cat = asyncio.run(scenario())
+    assert [a["name"] for a in glob["agents"]] == ["GlobalSec"]
+    assert [c["name"] for c in glob["commands"]] == ["GlobalCmd"]
+    assert [f["name"] for f in glob["flows"]] == ["GlobalFlow"]
+    assert {a["name"] for a in proj_cat["agents"]} == {"GlobalSec", "ProjSec"}
+    assert {c["name"] for c in proj_cat["commands"]} == {"GlobalCmd", "ProjCmd"}
+
+
+def test_global_draft_section_uses_only_the_global_catalog(env):
+    factory = env
+    proj = _project(factory)
+    architect = _agent(factory, "Architect")
+    _agent(factory, "GlobalRecon")
+    _agent(factory, "ProjOnlyPentest", project_id=proj)
+    _command(factory, "PortScan")
+    session_id = _session(factory, architect, proj)
+
+    async def scenario():
+        drafted = await sessions_mod.create_turn(
+            session_id, TurnIn(prompt="prepare a reusable pentest flow",
+                               flow_builder=True, draft_scope="global"))
+        plain = await sessions_mod.create_turn(session_id, TurnIn(prompt="hello"))
+        return drafted["id"], plain["id"]
+
+    drafted_id, plain_id = asyncio.run(scenario())
+    prompt = _turn_prompt(factory, drafted_id)
+    assert "<flow-draft" in prompt and "`flow-draft`" in prompt
+    assert '"scope": "global"' in prompt
+    assert "GlobalRecon" in prompt and "PortScan" in prompt
+    assert "ProjOnlyPentest" not in prompt          # project member stays out
+    assert "Do not base it" in prompt               # reusable, not repo-tailored
+    assert "do not create or edit files" in prompt  # draft rides in the reply text
+    assert "instead of asking clarifying questions" in prompt
+    assert "<flow-draft" not in _turn_prompt(factory, plain_id)
+
+
+def test_project_scope_needs_a_project_session(env):
+    factory = env
+    architect = _agent(factory, "Architect")
+    global_session = _session(factory, architect, None)
+
+    async def scenario():
+        with pytest.raises(HTTPException) as bad_scope:
+            await sessions_mod.create_turn(
+                global_session, TurnIn(prompt="x", flow_builder=True, draft_scope="moon"))
+        with pytest.raises(HTTPException) as no_project:
+            await sessions_mod.create_turn(
+                global_session, TurnIn(prompt="x", flow_builder=True, draft_scope="project"))
+        return bad_scope.value, no_project.value
+
+    bad_scope, no_project = asyncio.run(scenario())
+    assert bad_scope.status_code == 400 and "draft_scope" in bad_scope.detail
+    assert no_project.status_code == 400 and "target project" in no_project.detail
+
+
+def test_global_session_can_draft_for_a_chosen_project(env):
+    factory = env
+    proj, other = _project(factory, "P"), _project(factory, "Q")
+    architect = _agent(factory, "Architect")
+    _agent(factory, "ProjSec", project_id=proj)
+    _agent(factory, "OtherSec", project_id=other)
+    global_session = _session(factory, architect, None)
+
+    async def scenario():
+        turn = await sessions_mod.create_turn(
+            global_session, TurnIn(prompt="draft it for that project",
+                                   flow_builder=True, draft_scope="project",
+                                   draft_project_id=proj))
+        with pytest.raises(HTTPException) as missing:
+            await sessions_mod.create_turn(
+                global_session, TurnIn(prompt="x", flow_builder=True,
+                                       draft_scope="project", draft_project_id="nope"))
+        return turn["id"], missing.value
+
+    turn_id, missing = asyncio.run(scenario())
+    prompt = _turn_prompt(factory, turn_id)
+    assert f'project-id="{proj}"' in prompt
+    assert "ProjSec" in prompt and "OtherSec" not in prompt
+    assert missing.status_code == 400 and "does not exist" in missing.detail
+
+
+def test_catalog_endpoint_scopes(env):
+    factory = env
+    proj = _project(factory)
+    _agent(factory, "GlobalSec")
+    _agent(factory, "ProjSec", project_id=proj)
+
+    async def scenario():
+        glob = await flows_routes.flow_draft_catalog(scope="global")
+        proj_cat = await flows_routes.flow_draft_catalog(scope="project", project_id=proj)
+        with pytest.raises(HTTPException):
+            await flows_routes.flow_draft_catalog(scope="project")
+        with pytest.raises(HTTPException):
+            await flows_routes.flow_draft_catalog(scope="moon")
+        return glob, proj_cat
+
+    glob, proj_cat = asyncio.run(scenario())
+    assert [a["name"] for a in glob["agents"]] == ["GlobalSec"]
+    assert {a["name"] for a in proj_cat["agents"]} == {"GlobalSec", "ProjSec"}
+    assert glob["project_id"] is None and proj_cat["project_id"] == proj
+
+
+def test_global_draft_saves_as_a_global_flow(env):
+    factory = env
+    recon = _agent(factory, "GlobalRecon")
+    reporter = _agent(factory, "GlobalReporter")
+    scan = _command(factory, "PortScan")
+
+    async def scenario():
+        flow = await flows_routes.create_flow(FlowIn(
+            name="Pentest (reusable)", description="Reusable pentest",
+            project_id=None,
+            nodes=[
+                {"key": "recon", "kind": "agent", "label": "Recon", "agent_id": recon,
+                 "prompt": "Recon the target {{ inputs.target }}"},
+                {"key": "scan", "kind": "script", "label": "Port scan",
+                 "command_id": scan},
+                {"key": "approve", "kind": "approval", "label": "Scope approved?",
+                 "message": "Approve the scope"},
+                {"key": "report", "kind": "agent", "label": "Report",
+                 "agent_id": reporter,
+                 "prompt": "Report from {{ nodes.recon.output.summary }}"},
+            ],
+            edges=[{"from": "recon", "to": "scan", "condition": "always"},
+                   {"from": "scan", "to": "approve", "condition": "on_success"},
+                   {"from": "approve", "to": "report", "condition": "always"}],
+        ))
+        return flow
+
+    flow = asyncio.run(scenario())
+    assert flow["project_id"] is None
+    assert flow["graph"]["nodes"] and len(flow["graph"]["nodes"]) == 4

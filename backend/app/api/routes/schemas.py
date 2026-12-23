@@ -151,6 +151,15 @@ class TurnIn(BaseModel):
     prompt: str = Field(min_length=1)
     # ids returned by POST /api/sessions/{id}/uploads (ingest-capable agents)
     attachment_ids: list[str] = Field(default_factory=list)
+    # Draft-flow mode (the chat composer's toggle): the server appends the
+    # builder catalog + contract for `draft_scope` — "project" | "global",
+    # the *target* scope of the flow being drafted, independent of the
+    # session's own scope (a project chat may draft a global flow).
+    flow_builder: bool = False
+    draft_scope: str = "global"
+    # When draft_scope is "project": the target project (any project, picked
+    # in the composer dropdown); omitted = the session's own project.
+    draft_project_id: str | None = None
 
 
 class BulkDeleteIn(BaseModel):
