@@ -766,6 +766,31 @@ details.tool .tools-body {
 .chip.warn { border: 1px solid rgba(180, 83, 9, .45); color: var(--amber); background: transparent; }
 
 /* --- graphical flow editor -------------------------------------------------- */
+.fc-workspace {
+  display: grid; grid-template-rows: auto minmax(460px, 1fr); gap: 12px;
+  height: calc(100dvh - 92px); min-height: min-content;
+}
+.fc-workspace > .fc-shell { height: auto; min-height: 0; }
+.fc-details { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft); }
+.fc-details > summary {
+  display: flex; align-items: center; gap: 12px; padding: 11px 14px;
+  cursor: pointer; list-style: none; user-select: none;
+}
+.fc-details > summary::-webkit-details-marker { display: none; }
+.fc-details > summary:hover { background: var(--bg-hover); }
+.fc-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius); }
+.fc-details-title { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.fc-details-title svg { color: var(--text-dim); }
+.fc-details-hint { font-size: 11.5px; color: var(--text-faint); }
+.fc-details > summary .fc-dirty { margin-left: auto; padding: 0; font-size: 11px; }
+.fc-details-chevron { flex-shrink: 0; color: var(--text-faint); transform: rotate(-90deg); }
+.fc-details[open] .fc-details-chevron { transform: none; }
+.fc-details[open] > summary { border-bottom: 1px solid var(--border-soft); }
+.fc-details .fc-meta { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); padding: 14px; margin: 0; }
+@media (max-width: 800px) {
+  .fc-details-hint { display: none; }
+  .fc-details .fc-meta { grid-template-columns: minmax(0, 1fr); }
+}
 .fc-meta {
   display: grid; grid-template-columns: 1.1fr 1fr auto; gap: 12px;
   align-items: end; margin-bottom: 12px;
@@ -781,15 +806,15 @@ details.tool .tools-body {
   background: var(--bg-soft); height: calc(100vh - 285px); min-height: 460px;
   display: flex; flex-direction: column;
 }
-.fc-meta + .fc-shell { height: calc(100vh - 355px); }   /* under the files of the flow */
 .af-buttons { gap: 6px; margin-top: 6px; }
 .fc-files .af-buttons { margin-top: 0; }
 /* The three columns of the editor (palette, stage, inspector). A planned canvas puts
    its bar above the shell, so the shell is a plain box and the grid lives inside. */
 .fc-grid {
-  display: grid; grid-template-columns: 218px 1fr 318px; gap: 0;
+  display: grid; grid-template-columns: 218px minmax(0, 1fr) 318px; gap: 0;
   flex: 1; min-height: 0;
 }
+.fc-grid.fc-no-inspector { grid-template-columns: 218px minmax(0, 1fr); }
 .fc-palette {
   border-right: 1px solid var(--border); padding: 12px; overflow-y: auto;
   background: var(--bg-soft);
@@ -1121,6 +1146,14 @@ details.tool .tools-body {
   border-left: 1px solid var(--border); padding: 14px; overflow-y: auto;
   background: var(--bg-soft);
 }
+.fc-inspector-closable { padding-top: 0; }
+.fc-inspector-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  position: sticky; top: 0; z-index: 1; margin: 0 -14px 14px; padding: 8px 10px 8px 14px;
+  background: var(--bg-soft); border-bottom: 1px solid var(--border-soft);
+  font-size: 11px; font-weight: 600; color: var(--text-dim);
+}
+.fc-stage:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .fc-inspector h4 {
   margin: 2px 0 10px; font-size: 10px; font-weight: 600; text-transform: uppercase;
   letter-spacing: .08em; color: var(--text-faint);

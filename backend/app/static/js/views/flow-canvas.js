@@ -123,7 +123,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let pointerHeld = false;      // no undo while something is being dragged
 
   host.innerHTML = `
-    <div class="fc-grid">
+    <div class="fc-grid${plannedMode ? '' : ' fc-no-inspector'}">
     <aside class="fc-palette">
       ${plannedMode ? `
       <h4>Flows</h4>
@@ -198,7 +198,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       </div>
     </aside>
     <div class="fc-stage-wrap">
-    <div class="fc-stage" id="fc-stage">
+    <div class="fc-stage" id="fc-stage" tabindex="0" aria-label="Flow diagram">
       <div class="fc-scaler" id="fc-scaler">
       <div class="fc-canvas" id="fc-canvas">
         <svg class="fc-edges" id="fc-edges" xmlns="http://www.w3.org/2000/svg">
@@ -226,7 +226,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       <button class="btn small ghost" data-dir title="Switch layout direction">↕</button>
     </div>
     </div>
-    <aside class="fc-inspector" id="fc-inspector"></aside>
+    <aside class="fc-inspector${plannedMode ? '' : ' fc-inspector-closable'}" id="fc-inspector-panel"
+           aria-label="Properties"${plannedMode ? '' : ' hidden'}>
+      ${plannedMode ? '' : `<div class="fc-inspector-toolbar"><span>Properties</span>
+        <button type="button" class="btn small ghost ico-only" id="fc-inspector-close"
+                aria-label="Close properties panel" title="Close properties panel">${icon('x', 15)}</button></div>`}
+      <div id="fc-inspector"></div>
+    </aside>
     </div>
   `;
 
@@ -240,6 +246,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   const tempPath = host.querySelector('#fc-temp');
   let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
+  const inspectorPanel = host.querySelector('#fc-inspector-panel');
+  const closeInspector = host.querySelector('#fc-inspector-close');
+  if (closeInspector) closeInspector.onclick = () => {
+    commitFocusedField();
+    clearSelection();
+    paintSelection();
+    renderInspector();
+    stage.focus({ preventScroll: true });
+  };
   // Files attached to agents and steps — uploads outlive a re-render of the inspector.
   const fileBoxes = attachmentBoxes(host);
   const stepScopes = new WeakMap();      // node -> its box (the key may be renamed)
@@ -3934,6 +3949,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     // A field being typed into (the textarea, the schema) is about to be replaced by
     // this very re-render — commit its value first, or the keystrokes are lost.
     commitFocusedField();
+    // Flow properties occupy space only while something is selected. Closing
+    // clears the selection, so later redraws keep the panel closed.
+    if (!plannedMode) {
+      const open = selectionSize() > 0;
+      inspectorPanel.hidden = !open;
+      host.querySelector('.fc-grid').classList.toggle('fc-no-inspector', !open);
+      if (!open) { inspector.innerHTML = ''; return; }
+    }
     // The sets decide what the inspector is about; `selected` only names the last item.
     if (selNodes.size + selEdges.size > 1) {
       const nodes = selNodes.size;
