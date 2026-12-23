@@ -6,9 +6,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-import pytest
 import sqlalchemy as sa
-from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -88,13 +86,13 @@ def test_agent_versions_and_rollback(app_env, monkeypatch):
         changes = {(c["path"], c["op"]) for c in diff["changes"]}
         assert ("system_prompt", "changed") in changes
 
-        # rollback applies v1 as a NEW version; the never-run v2 is pruned away
+        # rollback applies v1 as a NEW version; v2 stays in the history too
         rolled = await versions_routes.rollback_agent(agent_id, v1["id"])
         assert rolled["system_prompt"] == "Alpha prompt"
         assert rolled["version"]["version_no"] == 3
         assert rolled["version"]["source"] == "rollback"
         listing = await versions_routes.list_agent_versions(agent_id)
-        assert [v["version_no"] for v in listing["versions"]] == [3, 1]
+        assert [v["version_no"] for v in listing["versions"]] == [3, 2, 1]
         return agent_id
 
     run_app(monkeypatch, scenario)
@@ -114,14 +112,14 @@ def test_flow_geometry_resave_keeps_version(app_env, monkeypatch):
         # the newest payload carries the new layout, though
         detail = await versions_routes.get_flow_version(flow_id, listing["versions"][0]["id"])
         assert detail["payload"]["graph"]["nodes"][0]["position"]["x"] == 640
-        # a real change -> v2; v1 never ran, so history prunes it right away
+        # a real change -> v2; v1 is kept — every version stays in the history
         await flows_routes.update_flow(
             flow_id, FlowIn(name="f", nodes=[_node(agent_id, "p2")]))
         listing = await versions_routes.list_flow_versions(flow_id)
-        assert [v["version_no"] for v in listing["versions"]] == [2]
-        with pytest.raises(HTTPException) as gone:
-            await versions_routes.get_flow_version(flow_id, detail["id"])
-        assert gone.value.status_code == 404
+        assert [v["version_no"] for v in listing["versions"]] == [2, 1]
+        # the earlier version is still there to view and roll back to
+        old = await versions_routes.get_flow_version(flow_id, detail["id"])
+        assert old["payload"]["graph"]["nodes"][0]["prompt"] == "p1"
         return flow_id
 
     run_app(monkeypatch, scenario)
@@ -204,8 +202,8 @@ def test_turn_executes_the_pinned_agent_snapshot(app_env, monkeypatch):
     run_app(monkeypatch, scenario)
 
 
-# --- retention: only the current version and run-launched ones survive ------ #
-def test_retention_keeps_current_and_launched(app_env, monkeypatch):
+# --- retention: every version survives, run-launched ones report their runs -- #
+def test_every_version_is_kept(app_env, monkeypatch):
     async def scenario(queue, supervisor):
         agent_id = await make_agent(app_env, "A", system_prompt="p0")
         # a definition created behind the API gets its backfill on first use;
@@ -218,13 +216,13 @@ def test_retention_keeps_current_and_launched(app_env, monkeypatch):
             await agents_routes.update_agent(
                 agent_id, AgentIn(name="A", engine="demo", system_prompt=text))
 
-        # edits that never ran: only the newest survives each save
+        # edits that never ran are kept too — the whole history stays put
         await prompt("p1")
         await prompt("p2")
         listing = await versions_routes.list_agent_versions(agent_id)
-        assert [v["version_no"] for v in listing["versions"]] == [3]
+        assert [v["version_no"] for v in listing["versions"]] == [3, 2, 1]
 
-        # a run pins v3; further edits keep it (and only it) besides the newest
+        # a run pins v3; further edits add v4, v5 — nothing is pruned
         flow_id = await make_flow("f", {"nodes": [_node(agent_id, "task")], "edges": []})
         run = await flows_routes.run_flow(flow_id, FlowRunIn())
         await wait_for_runs([run["id"]])
@@ -232,9 +230,10 @@ def test_retention_keeps_current_and_launched(app_env, monkeypatch):
         await prompt("p4")
         listing = await versions_routes.list_agent_versions(agent_id)
         numbers = [v["version_no"] for v in listing["versions"]]
-        assert numbers == [5, 3]                  # current + the launched v3
+        assert numbers == [5, 4, 3, 2, 1]         # the whole history, newest first
         assert listing["versions"][0]["current"] is True
-        assert listing["versions"][1]["runs"] >= 1
+        launched = next(v for v in listing["versions"] if v["version_no"] == 3)
+        assert launched["runs"] >= 1
 
     run_app(monkeypatch, scenario)
 
@@ -259,13 +258,13 @@ def test_imported_definitions_get_versions(app_env, monkeypatch):
         listing = await versions_routes.list_agent_versions(agent_id)
         assert [(v["version_no"], v["source"]) for v in listing["versions"]] == [(1, "import")]
 
-        # importing the same agent again changed: a new version, not silent drift
-        # (the never-launched v1 is pruned — only the current version is kept)
+        # importing the same agent again changed: a new version, not silent drift;
+        # the earlier import stays in the history
         agent_item["system_prompt"] = "from a newer backup"
         async with db_mod.session_scope() as s:
             await transfer.apply_import(s, doc)
         listing = await versions_routes.list_agent_versions(agent_id)
-        assert [(v["version_no"], v["source"]) for v in listing["versions"]] == [(2, "import")]
+        assert [(v["version_no"], v["source"]) for v in listing["versions"]] == [(2, "import"), (1, "import")]
         detail = await versions_routes.get_agent_version(agent_id, listing["versions"][0]["id"])
         assert detail["payload"]["system_prompt"] == "from a newer backup"
 

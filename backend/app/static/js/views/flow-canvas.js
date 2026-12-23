@@ -84,6 +84,7 @@ function slug(text, fallback = 'step') {
 }
 
 export function createFlowCanvas({ host, graph, agents, commands, onChange, onSelect,
+                                   projectId = null,
                                    templates = [], onSaveGroup = null, onRenameGroup = null,
                                    onDeleteGroup = null, flows = [], chains = [],
                                    onNewChain = null, onSaveChain = null,
@@ -94,6 +95,22 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
+  // Everything the editor offers - agents, commands, groups, flows - belongs to
+  // this project's own library or to the global one (and, when a node or flow
+  // already uses it, another project's). The palette sections and the inspector
+  // pickers keep the scopes apart, so a name never has to guess its library.
+  const scopeOf = (item) => !item?.project_id ? 'global'
+    : (projectId && item.project_id === projectId) ? 'project' : 'other';
+  const SCOPE_LABELS = { project: 'This project', other: 'Other projects', global: 'Global' };
+  const scopeGroups = (items) => ['project', 'other', 'global']
+    .map((scope) => [scope, (items || []).filter((item) => scopeOf(item) === scope)])
+    .filter(([, list]) => list.length);
+  const scopedOptions = (items, optionHtml) => scopeGroups(items)
+    .map(([scope, list]) => `<optgroup label="${SCOPE_LABELS[scope]}">`
+      + `${list.map(optionHtml).join('')}</optgroup>`).join('');
+  const paletteGroups = (items, itemHtml) => scopeGroups(items)
+    .map(([scope, list]) => `<div class="fc-pal-scope">${SCOPE_LABELS[scope]}</div>`
+      + list.map(itemHtml).join('')).join('');
   let templatesList = templates || [];    // the group library shown in the palette
   // Planned mode: `flows` are the nodes you drag on, `chains` the lines already drawn
   // (each one a chain of the API, its steps pointing at flows and triggers). Both are
@@ -113,6 +130,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let selected = null;          // {type: 'node'|'edge'|'chain', key|index|id}
   const selNodes = new Set();   // node keys
   const selEdges = new Set();   // edge indexes
+  // A right-click may select (so its menu can act on the item), but that alone
+  // must not summon the Properties panel - only a left-click opens it. While
+  // held, graph redraws leave the inspector alone; a left-click clears it.
+  let inspectorHeld = false;
   // The clipboard lives at module level (`CLIPBOARD`): copy in one flow, paste in another.
   let zoomed = false;
   let linking = null;           // {from, x1, y1}
@@ -129,12 +150,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       ${plannedMode ? `
       <h4>Flows</h4>
       <div class="fc-agents" id="fc-flows">
-        ${flowsList.length ? flowsList.map((flow) => `
+        ${flowsList.length ? paletteGroups(flowsList, (flow) => `
           <div class="fc-agent" draggable="true" data-flow="${flow.id}"
                title="${esc(flow.name)} — drag onto the canvas or double-click">
             <span class="fc-agent-ico">${icon('flow', 14)}</span>
             <span class="fc-agent-name">${esc(flow.name)}</span>
-          </div>`).join('')
+          </div>`)
           : '<p class="tiny faint">No flows yet — add them in the Flows tab.</p>'}
       </div>
       ${singleChain ? '' : `
@@ -149,22 +170,22 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       </div>
       <h4>Agents</h4>
       <div class="fc-agents">
-        ${(agents || []).length ? agents.map((agent) => `
+        ${(agents || []).length ? paletteGroups(agents || [], (agent) => `
           <div class="fc-agent" draggable="true" data-agent="${agent.id}" title="Drag onto the canvas">
             <span class="fc-agent-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 14)}</span>
             <span class="fc-agent-name">${esc(agent.name)}</span>
             ${agent.runner_id ? `<span class="fc-dot" title="this agent runs on a remote machine">${icon('machine', 13)}</span>` : ''}
-          </div>`).join('') : '<p class="tiny faint">No agents — add them in the Agents tab.</p>'}
+          </div>`) : '<p class="tiny faint">No agents — add them in the Agents tab.</p>'}
       </div>
       <h4>Commands</h4>
       <div class="fc-agents">
-        ${(commands || []).length ? commands.map((cmd) => `
+        ${(commands || []).length ? paletteGroups(commands || [], (cmd) => `
           <div class="fc-agent" draggable="true" data-command="${cmd.id}"
                title="${esc(cmd.command)}">
             <span class="fc-agent-ico">${icon('script', 14)}</span>
             <span class="fc-agent-name">${esc(cmd.name)}</span>
             ${cmd.runner_id ? `<span class="fc-dot" title="this command runs on a remote machine">${icon('machine', 13)}</span>` : ''}
-          </div>`).join('') : '<p class="tiny faint">No commands — add them in the Commands tab.</p>'}
+          </div>`) : '<p class="tiny faint">No commands — add them in the Commands tab.</p>'}
       </div>
       <h4>Groups</h4>
       <div class="fc-agents" id="fc-tpls"></div>`}
@@ -652,7 +673,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bindNodes();
     bindGroups();
     if (plannedMode) { bindChains(); syncBar(); }
-    renderInspector();
+    refreshInspector();
     if (!zoomed) { fitZoom(); zoomed = true; } else { applyZoom(zoom); }
   }
 
@@ -1275,6 +1296,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     selected = null;
     selNodes.clear();
     selEdges.clear();
+    inspectorHeld = false;
   }
 
   /** A plain pick: one node, one edge or one chain, replacing whatever was selected. */
@@ -1284,7 +1306,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (target?.type === 'node') selNodes.add(target.key);
     if (target?.type === 'edge') selEdges.add(target.index);
     paintSelection();
-    if (!opts.keepInspector) renderInspector();
+    // Selecting from a right-click menu arms the menu; it does not open the
+    // Properties - a left-click does (in the flow editor; Planned has no panel).
+    inspectorHeld = Boolean(opts.fromMenu) && !plannedMode;
+    if (!opts.keepInspector && !inspectorHeld) renderInspector();
   }
 
   /** Ctrl/Cmd+click: this item joins (or leaves) the selection, nothing is lost. */
@@ -1302,6 +1327,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       set.add(value);
       selected = target;
     }
+    inspectorHeld = false;   // Ctrl+click is a left-click: the Properties may open
     paintSelection();
     renderInspector();
   }
@@ -1835,13 +1861,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function renderTemplateList() {
     const box = host.querySelector('#fc-tpls');
     if (!box) return;
-    box.innerHTML = templatesList.length ? templatesList.map((template) => `
+    box.innerHTML = templatesList.length ? paletteGroups(templatesList, (template) => `
       <div class="fc-agent fc-tpl" draggable="true" data-template="${esc(template.id)}"
            title="${esc(template.description || 'Drag onto the canvas to insert')}">
         <span class="fc-agent-ico">${icon('flow', 13)}</span>
         <span class="fc-agent-name">${esc(template.name)}</span>
         <span class="fc-dot tiny">${template.node_count ?? (template.nodes || []).length}</span>
-      </div>`).join('')
+      </div>`)
       : '<p class="tiny faint">Select nodes → right-click → “Save selection as a group”.</p>';
     box.querySelectorAll('[data-template]').forEach((item) => {
       const template = templatesList.find((t) => t.id === item.dataset.template);
@@ -2518,7 +2544,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function openNodeMenu(key, event) {
-    if (!selNodes.has(key)) select({ type: 'node', key });
+    if (!selNodes.has(key)) select({ type: 'node', key }, { fromMenu: true });
     const node = graph.nodes.find((n) => n.key === key);
     if (!node) return;
     if (plannedMode) {
@@ -2592,7 +2618,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function openEdgeMenu(index, event) {
-    if (!selEdges.has(index)) select({ type: 'edge', index });
+    if (!selEdges.has(index)) select({ type: 'edge', index }, { fromMenu: true });
     const edge = graph.edges[index];
     if (!edge) return;
     // An arrow of a chain: its trigger — what starts the flow it leads into.
@@ -2626,7 +2652,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       edge.condition = value;
       chainChange?.();
       drawEdges();
-      renderInspector();
+      refreshInspector();
     };
     const mark = (value) => (condition === value ? icon('check', 12) : '');
     const condItems = decLabels ? decLabels.map((l) => ({
@@ -2691,7 +2717,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (next.source_outcome) target.trigger.source_outcome = next.source_outcome;
       chainChange?.();
       drawEdges();
-      renderInspector();
+      refreshInspector();
     };
     const setOutcome = (value) => setTrigger({ kind: 'flow_run', source_outcome: value });
     const setCron = async () => {
@@ -4284,6 +4310,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     });
   }
 
+  /** Redraw the inspector unless a right-click selection is holding it closed. */
+  function refreshInspector() {
+    if (!inspectorHeld) renderInspector();
+  }
+
   function renderInspector() {
     // A field being typed into (the textarea, the schema) is about to be replaced by
     // this very re-render — commit its value first, or the keystrokes are lost.
@@ -4839,8 +4870,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const kindFields = node.kind === 'agent' ? `
         ${field('Agent', `<select id="fc-agent">
           <option value="">— select —</option>
-          ${(agents || []).map((a) => `<option value="${a.id}" ${node.agent_id === a.id ? 'selected' : ''}>
-            ${esc(a.emoji || '')} ${esc(a.name)}${a.runner_id ? ' (remote)' : ''}</option>`).join('')}
+          ${scopedOptions(agents, (a) => `<option value="${a.id}" ${node.agent_id === a.id ? 'selected' : ''}>${esc(a.emoji || '')} ${esc(a.name)}${a.runner_id ? ' (remote)' : ''}</option>`)}
         </select>`, agentPrompt(agentsById[node.agent_id])
           ? 'The agent\'s own prompt from its definition fills in "Prompt".'
           : 'This agent has no prompt — the node keeps its own text.')}
@@ -4899,7 +4929,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         ${field('Predefined command', `<select id="fc-cmdbase">
           <option value="" ${node.command_id ? '' : 'selected'}>— this node's own command —</option>
           ${node.command_id && !def ? `<option value="${esc(node.command_id)}" selected>⚠ missing command</option>` : ''}
-          ${(commands || []).map((c) => `<option value="${c.id}" ${node.command_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.runner_id ? ' (remote)' : ''}</option>`).join('')}
+          ${scopedOptions(commands, (c) => `<option value="${c.id}" ${node.command_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.runner_id ? ' (remote)' : ''}</option>`)}
         </select>`, def
           ? 'The text, the timeout and <b>the machine</b> come from the definition.'
           : 'Pick a command from the library — or type an ad-hoc one below.')}
@@ -4910,8 +4940,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       `;
     })() : node.kind === 'subflow' ? (() => {
       const opts = `<option value="">— select —</option>`
-        + (flowsList || []).map((f) =>
-          `<option value="${esc(f.id)}" ${node.flow_id === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+        + scopedOptions(flowsList, (f) =>
+          `<option value="${esc(f.id)}" ${node.flow_id === f.id ? 'selected' : ''}>${esc(f.name)}</option>`);
       return `
         ${field('Flow to run', `<select id="fc-subflow">${opts}</select>`,
           'The whole flow runs as one node — this node waits for its result.')}
@@ -4922,8 +4952,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       `;
     })() : node.kind === 'foreach' ? (() => {
       const opts = `<option value="">— select —</option>`
-        + (flowsList || []).map((f) =>
-          `<option value="${esc(f.id)}" ${node.flow_id === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+        + scopedOptions(flowsList, (f) =>
+          `<option value="${esc(f.id)}" ${node.flow_id === f.id ? 'selected' : ''}>${esc(f.name)}</option>`);
       return `
         ${field('Flow per item', `<select id="fc-foreach-flow">${opts}</select>`,
           'One child run of this flow per item — all of them share this run\u2019s working tree.')}

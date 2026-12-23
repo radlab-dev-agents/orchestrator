@@ -62,6 +62,17 @@ class TurnRequest:
     extra_env: dict[str, str] = field(default_factory=dict)
 
 
+def is_reconnect_notice(message: str) -> bool:
+    """A CLI's transient "the stream dropped, retrying" notice.
+
+    Codex (and Claude) print these mid-turn — `Reconnecting... 1/5 (stream
+    disconnected before response.completed)` — and then carry on. They are
+    progress, not failures: adapters must not record them as the turn error.
+    """
+    text = (message or "").strip().lower()
+    return text.startswith("reconnecting") or "stream disconnected" in text
+
+
 @dataclass
 class NormalizedEvent:
     """A single event in a format the UI and the database understand."""

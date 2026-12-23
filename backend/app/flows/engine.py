@@ -297,6 +297,12 @@ class FlowSupervisor:
                         ctx["worktree_error"] = str(exc)
                 if project:
                     ctx.setdefault("base_root", project.root_path)
+            if not flow_run.project_id and settings.global_workdir \
+                    and not ctx.get("worktree_path"):
+                # Project-less (global) run: the configured default working
+                # directory is the run's base — agent nodes work there and
+                # script nodes stop falling back to a per-run scratch dir.
+                ctx.setdefault("base_root", settings.global_workdir)
             flow_run.context = ctx
             await s.flush()
 

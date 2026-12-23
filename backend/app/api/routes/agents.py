@@ -16,7 +16,7 @@ from ...services import agent_files, versions
 from ...services.capabilities import MAX_ATTACHMENTS, takes_files
 from ...services.envs import agent_env_summary
 from .common import _log, _rows, _slugify, copy_name
-from .schemas import AgentFilesIn, AgentIn
+from .schemas import AgentFilesIn, AgentIn, ProjectMoveIn
 
 router = APIRouter()
 _files_lock = asyncio.Lock()     # two uploads finishing at once must not drop one
@@ -179,6 +179,24 @@ async def update_agent(agent_id: str, body: AgentIn):
             raise HTTPException(422, "the custom engine needs a command — "
                                     "fill \"Command\" in the agent form")
         _log(db, "agent.updated", "agent", agent.id)
+        await db.flush()
+        await versions.record_version(
+            db, "agent", agent.id, await versions.agent_payload(db, agent))
+        return _rows(agent)
+
+
+@router.patch("/agents/{agent_id}/project")
+async def move_agent(agent_id: str, body: ProjectMoveIn):
+    """Move an agent to another project (or to Global with a null project) —
+    the bulk-selection action; the definition itself is untouched."""
+    async with session_scope() as db:
+        agent = await db.get(Agent, agent_id)
+        if not agent:
+            raise HTTPException(404, "agent does not exist")
+        if body.project_id and await db.get(Project, body.project_id) is None:
+            raise HTTPException(422, "the project does not exist")
+        agent.project_id = body.project_id or None
+        _log(db, "agent.moved", "agent", agent.id, {"project_id": agent.project_id})
         await db.flush()
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent))

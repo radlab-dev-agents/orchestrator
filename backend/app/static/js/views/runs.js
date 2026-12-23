@@ -1,7 +1,7 @@
 import { api, openSocket } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
          money, confirmAction, viewMode, viewToggle, wireViewToggle, filterBox,
-         wireFilter, infoButton } from '../ui.js';
+         wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { openVersions } from './versions.js';
@@ -75,9 +75,10 @@ export async function runsView(args, ctx) {
 
   const listTable = `
     <table class="table">
-      <thead><tr><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
+      <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
         <tr data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
+          <td><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"></td>
           <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
             ${projectId ? '' : runChip(run, '', 'margin-left:6px')}
             ${run.context?.plan_run_id
@@ -95,7 +96,7 @@ export async function runsView(args, ctx) {
   // like the rows above (the delete handler stops the propagation itself).
   const gridHtml = `<div class="grid">${runs.map((run) => `
     <div class="card" data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
-      <div class="row"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
+      <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
         ${projectId ? '' : runChip(run, 'right')}
         ${run.context?.plan_run_id
           ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
@@ -115,12 +116,27 @@ export async function runsView(args, ctx) {
 
   ctx.view.innerHTML = flowChips +
     (runs.length
-      ? filterBox('runs', 'Filter by flow name…') + (mode === 'list' ? listTable : gridHtml)
+      ? filterBox('runs', 'Filter by flow name…') + bulkBarHtml() + (mode === 'list' ? listTable : gridHtml)
       : selectedFlows.length
         ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
         : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
 
   wireFilter(ctx.view, 'runs');
+  wireBulkBar(ctx.view, {
+    selected: new Set(), projects,
+    onDelete: async (ids) => {
+      if (!await confirmAction(
+        `Delete ${ids.length} run(s)? Their node runs, turns and chat sessions will be removed.`,
+        'Delete')) return;
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.del(`/api/flow-runs/${id}`))), 'run', () => runsView([], ctx));
+    },
+    onMove: async (ids, projectId) => {
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.patch(`/api/flow-runs/${id}`, { project_id: projectId }))), 'run',
+        () => runsView([], ctx));
+    },
+  });
   // Flow chips: toggle the flow in the server-side filter and reload. The
   // text filter survives on its own (filterBox keeps its text, wireFilter
   // re-applies it to the fresh rows).
@@ -544,9 +560,14 @@ async function detail(runId, ctx) {
     }
     const cancelBtn = document.getElementById('cancel-run');
     if (cancelBtn) cancelBtn.onclick = async () => {
-      await api.post(`/api/flow-runs/${runId}/cancel`);
-      toast('Flow stopped');
-      load();
+      if (!await confirmAction('Stop this run? The step in progress is terminated and the flow will not continue.', 'Stop')) return;
+      try {
+        await api.post(`/api/flow-runs/${runId}/cancel`);
+        toast('Flow stopped');
+        load();
+      } catch (err) {
+        toast(err.message || 'Could not stop the flow', 'err');
+      }
     };
     const deleteBtn = document.getElementById('delete-run');
     if (deleteBtn) deleteBtn.onclick = async () => {
@@ -582,6 +603,7 @@ async function detail(runId, ctx) {
     });
     ctx.view.querySelectorAll('[data-approve]').forEach((btn) => {
       btn.onclick = async () => {
+        if (!await confirmAction('Approve this step? The flow continues from it.', 'Approve')) return;
         await api.post(`/api/node-runs/${btn.dataset.approve}/approve`, { decision: 'approved' });
         toast('Approved', 'ok');
         setTimeout(load, 400);
@@ -589,6 +611,7 @@ async function detail(runId, ctx) {
     });
     ctx.view.querySelectorAll('[data-reject]').forEach((btn) => {
       btn.onclick = async () => {
+        if (!await confirmAction('Reject this step? The flow will not continue past it.', 'Reject')) return;
         await api.post(`/api/node-runs/${btn.dataset.reject}/approve`, {
           decision: 'rejected', note: 'rejected in the UI',
         });
@@ -598,6 +621,7 @@ async function detail(runId, ctx) {
     });
     ctx.view.querySelectorAll('[data-retry]').forEach((btn) => {
       btn.onclick = async () => {
+        if (!await confirmAction('Retry this step? It goes back to the queue and runs again.', 'Retry')) return;
         btn.disabled = true;
         try {
           await api.post(`/api/node-runs/${btn.dataset.retry}/retry`);

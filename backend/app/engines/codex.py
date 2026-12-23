@@ -39,6 +39,7 @@ from .base import (
     TurnRequest,
     as_obj,
     compose_env,
+    is_reconnect_notice,
     truncate,
 )
 
@@ -315,7 +316,16 @@ class CodexEngine:
             return [NormalizedEvent("turn.failed", {"message": state.error}, raw_type=kind)]
 
         if kind == "error":
-            state.error = str(obj.get("message") or "error")
+            message = str(obj.get("message") or "error")
+            if is_reconnect_notice(message):
+                # Transient: the CLI reconnects and resumes the same turn.
+                # Shown live as a reconnecting notice, cleared on the next
+                # event (see the chat renderer); never the turn error.
+                state.warnings.append(message)
+                return [NormalizedEvent("info", {"level": "reconnecting",
+                                                 "message": message},
+                                        raw_type="error/reconnecting")]
+            state.error = message
             return [NormalizedEvent("error", {"message": state.error}, raw_type=kind)]
 
         return []

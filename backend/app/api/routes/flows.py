@@ -48,7 +48,16 @@ from ...runner import runner
 from ...services import agent_files, flow_draft, run_check, run_files, versions, worktrees
 from ...services.secretbox import encrypt, preview
 from .common import _log, _rows, _slugify, copy_name
-from .schemas import DecisionIn, DraftApplyIn, FlowIn, FlowRerunIn, FlowRunIn, MergeIn, RunFormIn
+from .schemas import (
+    DecisionIn,
+    DraftApplyIn,
+    FlowIn,
+    FlowRerunIn,
+    FlowRunIn,
+    MergeIn,
+    ProjectMoveIn,
+    RunFormIn,
+)
 
 router = APIRouter()
 
@@ -689,6 +698,21 @@ async def update_flow(flow_id: str, body: FlowIn):
         return _rows(flow)
 
 
+@router.patch("/flows/{flow_id}/project")
+async def move_flow(flow_id: str, body: ProjectMoveIn):
+    """Move a flow to another project (or to Global with a null project) —
+    the bulk-selection action; the graph itself is untouched."""
+    async with session_scope() as db:
+        flow = await db.get(Flow, flow_id)
+        if not flow:
+            raise HTTPException(404, "flow does not exist")
+        flow.project_id = await _checked_project(db, body.project_id)
+        _log(db, "flow.moved", "flow", flow.id, {"project_id": flow.project_id})
+        await db.flush()
+        await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
+        return _rows(flow)
+
+
 @router.delete("/flows/{flow_id}")
 async def delete_flow(flow_id: str):
     async with session_scope() as db:
@@ -980,6 +1004,20 @@ async def rerun_flow_run(flow_run_id: str, body: FlowRerunIn):
         return await apply_rerun(flow_run_id, body.node_key)
     except RerunError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.patch("/flow-runs/{flow_run_id}")
+async def move_flow_run(flow_run_id: str, body: ProjectMoveIn):
+    """Re-home a past run under another project (or Global) — the record of
+    where it worked, used by the runs list scope filter."""
+    async with session_scope() as db:
+        run = await db.get(FlowRun, flow_run_id)
+        if not run:
+            raise HTTPException(404, "run does not exist")
+        run.project_id = await _checked_project(db, body.project_id)
+        _log(db, "flow_run.moved", "flow_run", run.id, {"project_id": run.project_id})
+        await db.flush()
+        return _rows(run)
 
 
 @router.delete("/flow-runs/{flow_run_id}")

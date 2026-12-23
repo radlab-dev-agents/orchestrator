@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { attachedFilesHtml, attachmentBoxes, fileEntries } from '../attached-files.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, infoButton } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
 import { openVersions } from './versions.js';
@@ -53,6 +53,7 @@ export async function agentsView(_args, ctx) {
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
     return `<div class="card" data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
       <div class="row">
+        <input type="checkbox" class="bulk-check" data-bulk-id="${agent.id}" title="Select agent">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
           <b>${esc(agent.name)}</b>
@@ -100,6 +101,7 @@ export async function agentsView(_args, ctx) {
     const engine = engines[agent.engine] || {};
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
     return `<tr data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
+      <td><input type="checkbox" class="bulk-check" data-bulk-id="${agent.id}" title="Select agent"></td>
       <td><div class="row" style="gap:8px;align-items:center">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
         <div><b>${esc(agent.name)}</b>
@@ -128,11 +130,11 @@ export async function agentsView(_args, ctx) {
   }).join('');
 
   ctx.view.innerHTML = `
-    ${agents.length ? filterBox('agents') : ''}
+    ${agents.length ? filterBox('agents') + bulkBarHtml() : ''}
     ${agents.filter((a) => !a.is_archived).length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th>Agent</th><th>Engine</th><th>Description</th><th>Sessions</th><th></th></tr></thead>
+            <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Agent</th><th>Engine</th><th>Description</th><th>Sessions</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${cards}</div>`)
       : emptyState('No agents yet', 'Create your first agent — e.g. "Implementer" on the demo engine, to try the app without tokens.')}
@@ -145,6 +147,23 @@ export async function agentsView(_args, ctx) {
 
   document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
   wireFilter(ctx.view, 'agents');
+  wireBulkBar(ctx.view, {
+    selected: new Set(), projects,
+    onDelete: async (ids) => {
+      if (!await confirmAction(
+        `Delete ${ids.length} agent(s) permanently? Their sessions and history go with them — `
+        + 'this cannot be undone. A flow that still uses an agent must be edited first.',
+        'Delete')) return;
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.del(`/api/agents/${id}?permanent=true`))), 'agent',
+        () => agentsView(_args, ctx));
+    },
+    onMove: async (ids, projectId) => {
+      bulkReport(await Promise.allSettled(
+        ids.map((id) => api.patch(`/api/agents/${id}/project`, { project_id: projectId }))), 'agent',
+        () => agentsView(_args, ctx));
+    },
+  });
 
   ctx.view.querySelectorAll('[data-agent]').forEach((card) => {
     const agent = agents.find((a) => a.id === card.dataset.agent);

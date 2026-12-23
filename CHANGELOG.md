@@ -11,6 +11,36 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Version history keeps everything; the flow editor's right-click no longer summons
+  Properties; pickers say whose library an item is from; run actions confirm; the list
+  layouts line up.** Definition versions are no longer pruned: every version of an
+  agent or flow — including intermediate saves that never ran — stays in the history
+  and can be viewed, compared and rolled back to (previously only the current version
+  and the ones a run launched with survived, so the history usually showed just the
+  newest). In the flow editor, right-clicking a node or an edge shows only the context
+  menu; the Properties panel opens on left-click. The editor palette (agents, commands,
+  groups), the Planned palette (flows) and the inspector pickers (agent, predefined
+  command, sub-flow and fan-out flow) are grouped by scope — **This project** /
+  **Other projects** / **Global**. The run view asks for confirmation before **Stop**,
+  **Approve**, **Reject** and **Retry** (Delete and Merge already did). And the Flows,
+  Agents and Runs table layouts are fixed: the bulk checkbox now sits in its own
+  column instead of being squeezed into the name cell, which used to shift every
+  column after it.
+
+- **Reconnect notices are transient; the chat Inspector remembers itself; Global has a
+  default working directory; lists select in bulk.** A CLI's "Reconnecting... (stream
+  disconnected...)" line no longer fails the turn or sticks in the transcript: adapters
+  emit it as a transient notice that the chat removes as soon as the next real event
+  arrives. The chat **Inspector** panel starts hidden and remembers open/closed between
+  visits (localStorage). `ORCH_GLOBAL_WORKDIR` in `.env` names the working directory
+  Global things use by default — chat turns of global agents and project-less flow runs
+  (shown in Settings → Environment via `/api/system`) instead of erroring out or falling
+  back to a per-run scratch dir. Agents, Projects, Flows and Runs lists get per-item
+  checkboxes (plus select-all in table layouts) and a bulk bar: **Delete** the selection
+  (one confirmation, per-item failures reported together) and — except for projects —
+  **Move to** a chosen project or back to Global, via small dedicated move endpoints
+  (`PATCH /agents/{id}/project`, `/flows/{id}/project`, `/flow-runs/{id}`).
+
 - **Conditional edges, decision nodes and loops in flows.** Edge conditions may now be
   arbitrary expressions over `nodes.<key>.output` / `inputs` (validated before saving —
   no dunders, no builtins), not just always/on_success/on_failure. A new **Decision**
