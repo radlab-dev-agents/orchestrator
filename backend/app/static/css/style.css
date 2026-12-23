@@ -1199,6 +1199,26 @@ details.tool .tools-body {
   background-size: 20px 20px;
 }
 .fd-stage.can-pan, .fd-stage.can-pan .fd-node { cursor: grab; }
+
+/* Definition versions modal (views/versions.js) */
+.ver-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 14px; }
+.ver-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 58vh; }
+.ver-item { text-align: left; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); cursor: pointer; }
+.ver-item:hover { background: var(--bg-hover); }
+.ver-item.sel { border-color: var(--accent); background: var(--accent-soft); }
+.ver-no { font-weight: 700; }
+.ver-detail { min-width: 0; overflow-y: auto; max-height: 58vh; padding-right: 2px; }
+.ver-field { margin-bottom: 10px; }
+.ver-field .ver-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-faint); }
+.ver-field pre { white-space: pre-wrap; word-break: break-word; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 4px 0 0;
+  font-size: 12px; max-height: 220px; overflow: auto; }
+.ver-diagram { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
+.ver-diff { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; }
+.ver-diff-row { display: flex; gap: 8px; align-items: baseline; padding: 5px 0;
+  border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; }
+.ver-select { max-width: 220px; }
 .fd-stage.panning, .fd-stage.panning .fd-node { cursor: grabbing; }
 .fd-scaler { position: relative; }
 .fd-canvas { position: relative; }

@@ -4,6 +4,7 @@ import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDura
          wireFilter } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram } from './flow-diagram.js';
+import { openVersions } from './versions.js';
 
 export async function runsView(args, ctx) {
   const runId = args[0];
@@ -255,10 +256,14 @@ async function detail(runId, ctx) {
       - (orderIndex[b.node_key] ?? Number.MAX_SAFE_INTEGER));
     const graphNodes = (graph.nodes || []);
     const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
-    const [agentCache, cmdCache, pending] = await Promise.all([
+    const [agentCache, cmdCache, pending, runDefinition] = await Promise.all([
       api.get('/api/agents'), api.get('/api/commands'),
       api.get(`/api/approvals/pending?run_id=${runId}`),
+      // the definition versions this run was launched with (null for old runs)
+      api.get(`/api/flow-runs/${runId}/definition`).catch(() => null),
     ]);
+    const agentDefs = Object.fromEntries(
+      (runDefinition?.agents || []).map((entry) => [entry.entity_id, entry]));
     if (ctx.stale) return;
     const agentsById = Object.fromEntries(agentCache.map((a) => [a.id, a]));
     const cmdsById = Object.fromEntries(cmdCache.map((c) => [c.id, c]));
@@ -278,6 +283,8 @@ async function detail(runId, ctx) {
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
             : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
+          ${runDefinition?.flow?.version
+            ? `<button class="btn small ghost" id="run-flow-version" title="The flow definition this run was launched with — view it, compare it with today's, roll back">${icon('history', 11)} flow v${runDefinition.flow.version.version_no}${runDefinition.flow.current_version && runDefinition.flow.version.id !== runDefinition.flow.current_version.id ? ' · changed since' : ''}</button>` : ''}
           ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
           ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
           <div class="right row">
@@ -329,6 +336,7 @@ async function detail(runId, ctx) {
         ${orderedNodes.map((node) => {
           const definition = byKey[node.node_key] || {};
           const agent = definition.agent_id ? agentsById[definition.agent_id] : null;
+          const agentDef = definition.agent_id ? agentDefs[definition.agent_id] : null;
           const outputs = node.outputs || {};
           const text = outputs.text || '';
           const structured = outputs.structured;
@@ -351,6 +359,8 @@ async function detail(runId, ctx) {
                   ${node.kind === 'subflow' && children.length
                     ? `<a class="btn small ghost" href="#/runs/${esc(children[0].id)}"
                         title="The run of the sub-flow">sub-flow run →</a>` : ''}
+                  ${agentDef?.version
+                    ? `<button class="btn small ghost" data-agent-version="${esc(definition.agent_id)}" title="The agent definition this node ran with — view it, compare with today's, roll back">${icon('history', 12)} agent v${agentDef.version.version_no}</button>` : ''}
                   ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
                   ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
                   ${node.status === 'waiting' ? `
@@ -417,6 +427,22 @@ async function detail(runId, ctx) {
         if (event.target.closest('button, a, details, summary')) return;
         togglePreview(row);
       };
+    });
+
+    // "what exactly ran then?" — the definition versions pinned to this run
+    const flowVersionBtn = document.getElementById('run-flow-version');
+    if (flowVersionBtn) {
+      flowVersionBtn.onclick = () => openVersions({
+        kind: 'flow', id: run.flow_id, name: flow?.name || '',
+        versionId: runDefinition?.flow?.version?.id || null,
+      });
+    }
+    ctx.view.querySelectorAll('[data-agent-version]').forEach((b) => {
+      b.onclick = () => openVersions({
+        kind: 'agent', id: b.dataset.agentVersion,
+        name: agentsById[b.dataset.agentVersion]?.name || '',
+        versionId: agentDefs[b.dataset.agentVersion]?.version?.id || null,
+      });
     });
 
     async function rerunFrom(key) {
