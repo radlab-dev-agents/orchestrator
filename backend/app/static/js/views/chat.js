@@ -817,6 +817,7 @@ export async function chatView(args, ctx) {
       ...(draft.nodes || []).filter((n) => (n.map_keys || []).includes(keyName))
         .map((n) => n.label || n.key),
     ])];
+    const existingMapKeys = new Set(((state.draftCatalog || {}).maps || []).map((m) => m.key));
     const envCarriesValues = (a) => (a.env_sets || [])
       .some((s) => (s.vars || []).some((v) => v.value));
     // Lint: a step prompt naming a map value literally, without using the map,
@@ -853,7 +854,7 @@ export async function chatView(args, ctx) {
       + `<span><b>${esc(d.name || d.key)}</b> <span class="faint">${sub}</span></span></label>`;
     const defsHtml = hasDefs ? `<div class="draft-defs">
       <div class="tiny faint">Missing definitions — ${scope === 'project' ? 'created in the chosen project' : 'created in the global library'} on save:</div>
-      ${defMaps.map((m) => `<div class="draft-def">Shared map <b>${esc(m.key)}</b> <span class="faint">· ${esc(m.path || '')} · ${Object.keys(m.entries || {}).length} entries · used by ${mapUsers(m.key).map(esc).join(', ') || '—'}</span></div>`).join('')}
+      ${defMaps.map((m) => `<div class="draft-def">Shared map <b>${esc(m.key)}</b> <span class="faint">· ${esc(m.path || '')} · ${Object.keys(m.entries || {}).length} entries · used by ${mapUsers(m.key).map(esc).join(', ') || '—'}${existingMapKeys.has(m.key) ? ' · existing — the stored version will be used' : ''}</span></div>`).join('')}
       ${defAgents.map((a) => defCheck('agent', a,
         `${esc(a.engine || '')}${a.model ? `/${esc(a.model)}` : ''}`
         + `${a.files?.length ? ` · ${a.files.length} file(s)` : ''}`
@@ -866,7 +867,7 @@ export async function chatView(args, ctx) {
     const appliedHtml = applied ? `<div class="tiny faint" style="margin-top:6px">${[
       applied.agents?.length ? `Agents: ${applied.agents.map((a) => `${esc(a.name)}${a.reused ? ' (reused)' : ' (new)'}`).join(', ')}` : '',
       applied.commands?.length ? `Commands: ${applied.commands.map((c) => `${esc(c.name)}${c.reused ? ' (reused)' : ' (new)'}`).join(', ')}` : '',
-      applied.maps?.length ? `Maps: ${applied.maps.map((m) => `${esc(m.key)} → ${esc(m.used_by.join(', ') || '—')}`).join(', ')}` : '',
+      applied.maps?.length ? `Maps: ${applied.maps.map((m) => `${esc(m.key)}${m.reused ? ' (existing)' : ''} → ${esc(m.used_by.join(', ') || '—')}`).join(', ')}` : '',
     ].filter(Boolean).join(' · ')}</div>`
       + (applied.warnings || []).map((w) => `<div class="tiny faint">Warning: ${esc(w)}</div>`).join('') : '';
     return `<div class="draft-card" data-draft-card="${esc(uid)}">

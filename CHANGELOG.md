@@ -37,7 +37,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   names, and a map with no natural carrier gets its own dedicated agent. The
   draft card also lints step prompts: naming a map's file literally in a step
   that does not use the map is flagged before saving (the map would not be
-  appended to that step).
+  appended to that step). Drafted maps are now registered by key in the target
+  scope (`/api/shared-maps` CRUD): later drafts see them in the catalog and
+  reference them by key alone, and redefining an existing key resolves to the
+  stored map with a warning instead of staging a divergent copy.
 - **Draft-flow target dropdown.** The scope chips in the chat composer are now a
   dropdown (Global library + every project, defaulting to the session's own
   scope) that always holds its place — toggling Draft flow no longer shifts the
