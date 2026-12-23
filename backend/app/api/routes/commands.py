@@ -46,12 +46,19 @@ def _command_out(row: CommandDef, runners: dict[str, Runner], live: dict,
 
 
 @router.get("/commands")
-async def list_commands(project_id: str | None = None):
+async def list_commands(project_id: str | None = None, strict: bool = False):
     """`project_id` — a project id = global commands plus that project's own;
-    `global` = only the global library; absent = everything (old behaviour)."""
+    `global` = only the global library; absent = everything (old behaviour).
+    `strict` (the list tabs) lists only the scope's own commands: a project
+    gets its own, no `project_id` means the global library only."""
     async with session_scope() as db:
         stmt = sa.select(CommandDef).order_by(CommandDef.created_at)
-        if project_id == "global":
+        if strict:
+            if project_id and project_id != "global":
+                stmt = stmt.where(CommandDef.project_id == project_id)
+            else:
+                stmt = stmt.where(CommandDef.project_id.is_(None))
+        elif project_id == "global":
             stmt = stmt.where(CommandDef.project_id.is_(None))
         elif project_id:
             stmt = stmt.where(sa.or_(CommandDef.project_id.is_(None),

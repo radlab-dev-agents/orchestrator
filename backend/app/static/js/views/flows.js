@@ -22,14 +22,17 @@ export async function flowsView(args, ctx) {
 
   const projectId = currentProjectId();
   const inProject = !!projectId;
-  // In a project: its flows and the global ones. In Global: every flow.
+  // The list shows only the context's own flows (strict): a project lists its
+  // own, Global lists the global ones. Runs/approvals keep the loose filter —
+  // they only decorate the cards of the flows that are listed.
   const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  const flowQs = `?project_id=${encodeURIComponent(projectId || 'global')}&strict=true`;
   const mode = viewMode('flows', 'grid');
   ctx.setChrome('Flows', viewToggle('flows', mode)
     + '<button class="btn primary" id="new-flow">+ New flow</button>');
   wireViewToggle(() => flowsView(args, ctx));
   const [flows, runs, projects, pending] = await Promise.all([
-    api.get(`/api/flows${qs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
+    api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
     // everything still waiting on a human — grouped per flow for the chip
     api.get(`/api/approvals/pending${qs}`),
   ]);

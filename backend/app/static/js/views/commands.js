@@ -46,10 +46,10 @@ export async function commandsView(_args, ctx) {
   ctx.setChrome('Commands', viewToggle('commands', mode)
     + '<button class="btn primary" id="new-command">+ New command</button>');
   wireViewToggle(() => commandsView(_args, ctx));
-  // In a project: its own commands plus the global library. In Global: the
-  // global library only — same rule as agents.
+  // The list shows only the context's own commands (strict), like agents:
+  // a project lists its own, Global lists the global library only.
   const [commands, runners, projects] = await Promise.all([
-    api.get(`/api/commands?${ctxQuery()}`), api.get('/api/runners'),
+    api.get(`/api/commands?${ctxQuery()}&strict=true`), api.get('/api/runners'),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
@@ -82,7 +82,7 @@ export async function commandsView(_args, ctx) {
       the source of truth, so editing it here updates every flow that uses it.
       The text supports templates: <span class="mono">{{ inputs.task }}</span>.
       ${projectId
-        ? `Scope: commands of <b>${esc(projectName)}</b> and every global command.`
+        ? `Scope: only the commands of <b>${esc(projectName)}</b> — global commands are offered in the flow editor.`
         : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}
     </div>
     ${commands.length ? filterBox('commands') : ''}

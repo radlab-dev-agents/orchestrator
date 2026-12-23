@@ -152,12 +152,20 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
 
 
 @router.get("/flows")
-async def list_flows(project_id: str | None = None):
+async def list_flows(project_id: str | None = None, strict: bool = False):
     """`project_id` — a project id = that project's flows plus the global ones;
-    the literal `global` = only flows without a project; absent = every flow."""
+    the literal `global` = only flows without a project; absent = every flow.
+    `strict` (the Flows tab) lists only the scope's own flows: a project gets
+    its own, no `project_id` means the global library only. The editor keeps
+    the loose form, where a flow's project and the global library meet."""
     async with session_scope() as db:
         stmt = sa.select(Flow).order_by(Flow.created_at)
-        if project_id == "global":
+        if strict:
+            if project_id and project_id != "global":
+                stmt = stmt.where(Flow.project_id == project_id)
+            else:
+                stmt = stmt.where(Flow.project_id.is_(None))
+        elif project_id == "global":
             stmt = stmt.where(Flow.project_id.is_(None))
         elif project_id:
             stmt = stmt.where(sa.or_(Flow.project_id == project_id,
