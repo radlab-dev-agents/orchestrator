@@ -64,6 +64,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Generating sessions/chats breathe on the lists.** `GET /api/sessions`
+  and `GET /api/provider-chats` now flag rows that are mid-reply (a queued,
+  running or waiting-approval turn; a chat with live background generation)
+  with `generating`. The Sessions and Chats lists render a pulsing green
+  dot on those rows before the title, and while anything is generating the
+  list quietly re-checks every few seconds (class toggles only — scroll
+  and selection survive) until the last reply settles.
 - **Sessions can be renamed.** The session pane header gains the same Edit
   affordance provider chats have: a small dialog for the session's title,
   saved through the existing session PATCH, updating the header and the
