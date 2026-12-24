@@ -1,0 +1,384 @@
+"""Conversation branches: regenerate-as-branch, branch switching, turn
+deletion, pins, checkpoints, fork-to-new-session and Markdown export.
+
+Route-level tests against a throwaway database with a stub runner (the same
+shape as `test_flow_draft.py`): turns stay queued unless a test flips their
+status to finished.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.api.routes import sessions as sessions_mod
+from app.api.routes.schemas import BranchIn, ForkSessionIn, PinIn, RegenerateIn, SessionIn, TurnIn
+from app.config import settings
+from app.db import Base
+from app.models import Agent, ChatBranch, ChatSession, Turn
+from app.services import capabilities as caps_mod
+from app.services.chat_branches import clean_prompt, context_text
+
+
+class FakeRunner:
+    def __init__(self):
+        self.enqueued: list[str] = []
+
+    async def enqueue_turn(self, turn_id: str, priority: int = 100) -> str:
+        self.enqueued.append(turn_id)
+        return turn_id
+
+    async def waiting_reason(self, db, turn) -> str | None:
+        return None
+
+
+class FakeBus:
+    async def publish(self, topic: str, payload: dict) -> None:
+        pass
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'branches.db'}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def scope():
+        async with factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def prepare():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    asyncio.run(prepare())
+
+    monkeypatch.setattr(sessions_mod, "session_scope", scope)
+    monkeypatch.setattr(caps_mod, "session_scope", scope)
+    monkeypatch.setattr(sessions_mod, "runner", FakeRunner())
+    monkeypatch.setattr(sessions_mod, "bus", FakeBus())
+
+    previous_data_dir = settings.data_dir
+    object.__setattr__(settings, "data_dir", tmp_path / "data")
+    (tmp_path / "data" / "uploads").mkdir(parents=True, exist_ok=True)
+
+    yield factory
+    object.__setattr__(settings, "data_dir", previous_data_dir)
+    asyncio.run(engine.dispose())
+
+
+async def _agent(factory) -> str:
+    async with factory() as s:
+        agent = Agent(name="Demo", slug=f"br-{uuid4().hex[:10]}", engine="demo")
+        s.add(agent)
+        await s.commit()
+        return agent.id
+
+
+async def _chat(factory, agent_id) -> str:
+    row = await sessions_mod.create_session(SessionIn(agent_id=agent_id))
+    return row["id"]
+
+
+async def _say(factory, session_id, prompt) -> dict:
+    return await sessions_mod.create_turn(session_id, TurnIn(prompt=prompt))
+
+
+async def _finish(factory, turn_id, result="done", status="succeeded", **kw):
+    async with factory() as s:
+        turn = await s.get(Turn, turn_id)
+        turn.status = status
+        turn.result_text = result
+        for key, value in kw.items():
+            setattr(turn, key, value)
+        await s.commit()
+
+
+async def _turn(factory, turn_id) -> Turn:
+    async with factory() as s:
+        return await s.get(Turn, turn_id)
+
+
+async def _path_ids(factory, session_id, branch_id="main") -> list[str]:
+    rows = await sessions_mod.session_branch_turns(session_id, branch_id)
+    return [r["id"] for r in rows]
+
+
+# --- chaining and the main branch -------------------------------------------------------- #
+
+def test_turns_chain_on_the_main_branch(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "first")
+        t2 = await _say(factory, sid, "second")
+        assert t1["branch_id"] == "main" and t1["parent_id"] is None
+        assert t2["branch_id"] == "main" and t2["parent_id"] == t1["id"]
+        data = await sessions_mod.get_session(sid)
+        assert [t["id"] for t in data["turns"]] == [t1["id"], t2["id"]]
+        assert data["branches"][0]["id"] == "main"
+        assert data["session"]["active_branch_id"] == "main"
+    asyncio.run(scenario())
+
+
+def test_pre_branch_session_gets_its_main_branch_lazily(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "legacy")
+        async with factory() as s:      # simulate a session from before branches
+            row = await s.get(ChatBranch, (sid, "main"))
+            await s.delete(row)
+            await s.commit()
+        data = await sessions_mod.get_session(sid)
+        assert any(b["id"] == "main" for b in data["branches"])
+        assert [t["id"] for t in data["turns"]] == [t1["id"]]
+    asyncio.run(scenario())
+
+
+# --- regenerate as a branch ---------------------------------------------------------------- #
+
+def test_regenerate_creates_a_branch_and_keeps_the_original(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="answer one")
+        t2 = await _say(factory, sid, "q2")
+        await _finish(factory, t2["id"], result="answer two")
+
+        res = await sessions_mod.regenerate_turn(
+            t2["id"], RegenerateIn(prompt="q2 edited"))
+        new_turn, bid = res["turn"], res["branch_id"]
+        assert new_turn["branch_id"] == bid and bid != "main"
+        assert new_turn["fork_of_id"] == t2["id"]
+        assert new_turn["parent_id"] == t1["id"]
+        # seeded with the ancestors' transcript, then the (edited) prompt
+        assert "<branch-context>" in new_turn["prompt"]
+        assert "answer one" in new_turn["prompt"]
+        assert "q2 edited" in new_turn["prompt"]
+
+        async with factory() as s:
+            session = await s.get(ChatSession, sid)
+            assert session.active_branch_id == bid
+        # the visible path is the new branch; main still holds the originals
+        data = await sessions_mod.get_session(sid)
+        assert [t["id"] for t in data["turns"]] == [t1["id"], new_turn["id"]]
+        assert await _path_ids(factory, sid, "main") == [t1["id"], t2["id"]]
+        assert len(data["branches"]) == 2
+        assert {b["id"] for b in data["branches"] if b["is_active"]} == {bid}
+    asyncio.run(scenario())
+
+
+def test_regenerating_the_first_turn_needs_no_context_seed(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "only question")
+        await _finish(factory, t1["id"], result="only answer")
+        res = await sessions_mod.regenerate_turn(t1["id"], RegenerateIn())
+        assert res["turn"]["prompt"] == "only question"
+        assert res["turn"]["fork_of_id"] == t1["id"]
+        assert res["turn"]["parent_id"] is None
+    asyncio.run(scenario())
+
+
+def test_running_turn_cannot_be_regenerated_or_deleted(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "working")     # stays queued
+        with pytest.raises(HTTPException) as err:
+            await sessions_mod.regenerate_turn(t1["id"], RegenerateIn())
+        assert err.value.status_code == 409
+        with pytest.raises(HTTPException) as err:
+            await sessions_mod.delete_turn(t1["id"])
+        assert err.value.status_code == 409
+        await _finish(factory, t1["id"])
+        res = await sessions_mod.delete_turn(t1["id"])
+        assert res["deleted"] == [t1["id"]]
+    asyncio.run(scenario())
+
+
+def test_flow_turns_are_never_branched_or_deleted_here(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "node work")
+        await _finish(factory, t1["id"], node_run_id=str(uuid4()))
+        for call in (sessions_mod.regenerate_turn(t1["id"], RegenerateIn()),
+                     sessions_mod.delete_turn(t1["id"]),
+                     sessions_mod.create_session_branch(
+                         sid, BranchIn(from_turn_id=t1["id"]))):
+            with pytest.raises(HTTPException) as err:
+                await call
+            assert err.value.status_code == 409
+    asyncio.run(scenario())
+
+
+# --- branch from here + switching ---------------------------------------------------------- #
+
+def test_branch_from_here_continues_with_context_and_switching(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="A1")
+        t2 = await _say(factory, sid, "q2")
+        await _finish(factory, t2["id"], result="A2")
+
+        summaries = await sessions_mod.create_session_branch(
+            sid, BranchIn(from_turn_id=t1["id"], name="alt"))
+        bid = next(b["id"] for b in summaries if b["is_active"])
+        assert bid != "main"
+
+        t3 = await _say(factory, sid, "continue from q1")
+        assert t3["branch_id"] == bid and t3["parent_id"] == t1["id"]
+        assert "A1" in t3["prompt"]                     # ancestors seeded
+        assert [t["id"] for t in (await sessions_mod.get_session(sid))["turns"]] \
+            == [t1["id"], t3["id"]]
+
+        await sessions_mod.activate_session_branch(sid, "main")
+        assert [t["id"] for t in (await sessions_mod.get_session(sid))["turns"]] \
+            == [t1["id"], t2["id"]]
+    asyncio.run(scenario())
+
+
+# --- deletion -------------------------------------------------------------------------------- #
+
+def test_delete_one_turn_bridges_the_hole_and_cascade_rewinds(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        ids = []
+        for i in (1, 2, 3):
+            t = await _say(factory, sid, f"q{i}")
+            await _finish(factory, t["id"], result=f"a{i}")
+            ids.append(t["id"])
+        res = await sessions_mod.delete_turn(ids[1])
+        assert res["deleted"] == [ids[1]]
+        assert await _path_ids(factory, sid) == [ids[0], ids[2]]
+        res = await sessions_mod.delete_turn(ids[0], cascade=True)
+        assert res["deleted"] == [ids[0], ids[2]]
+        assert await _path_ids(factory, sid) == []
+    asyncio.run(scenario())
+
+
+def test_deleting_a_fork_point_keeps_the_branch_alive(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="A1")
+        res = await sessions_mod.regenerate_turn(t1["id"], RegenerateIn())
+        bid = res["branch_id"]
+        await sessions_mod.delete_turn(t1["id"])        # the original goes away
+        assert await _path_ids(factory, sid, bid) == [res["turn"]["id"]]
+    asyncio.run(scenario())
+
+
+# --- pins, checkpoints -------------------------------------------------------------------------- #
+
+def test_pin_toggles(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "q")
+        row = await sessions_mod.pin_turn(t1["id"], PinIn(pinned=True))
+        assert row["pinned"] is True
+        row = await sessions_mod.pin_turn(t1["id"], PinIn(pinned=False))
+        assert row["pinned"] is False
+    asyncio.run(scenario())
+
+
+def test_checkpoint_turn_and_context_cutoff(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "long task")
+        await _finish(factory, t1["id"], result="OLD-CONTEXT-MARKER")
+        cp = await sessions_mod.create_checkpoint(sid)
+        assert cp["checkpoint"] is True and cp["pinned"] is True
+        assert cp["status"] == "queued" and "Summarize" in cp["prompt"]
+        await _finish(factory, cp["id"], result="THE-SUMMARY")
+        t3 = await _say(factory, sid, "what next")
+
+        path = [await _turn(factory, x) for x in (t1["id"], cp["id"], t3["id"])]
+        ctx = context_text(path)
+        assert "THE-SUMMARY" in ctx
+        assert "OLD-CONTEXT-MARKER" not in ctx
+        assert "what next" in ctx
+        assert "(checkpoint summary)" in ctx
+    asyncio.run(scenario())
+
+
+def test_clean_prompt_strips_the_draft_catalog():
+    assert clean_prompt("hello\n\n<flow-draft>x</flow-draft>") == "hello"
+    assert clean_prompt("plain") == "plain"
+
+
+# --- fork into a new session + export ------------------------------------------------------------ #
+
+def test_fork_session_carries_the_context_into_a_new_chat(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="A1")
+        t2 = await _say(factory, sid, "q2")
+        await _finish(factory, t2["id"], result="A2")
+
+        res = await sessions_mod.fork_session(
+            sid, ForkSessionIn(from_turn_id=t2["id"]))
+        new_sid = res["session_id"]
+        assert new_sid != sid
+        async with factory() as s:
+            session = await s.get(ChatSession, new_sid)
+            assert session.parent_session_id == sid
+            seed = await s.get(Turn, res["turn_id"])
+            assert seed.seq == 1 and seed.status == "queued"
+            assert "A1" in seed.prompt and "A2" in seed.prompt
+            assert "<branch-context>" in seed.prompt
+        data = await sessions_mod.get_session(new_sid)
+        assert [t["id"] for t in data["turns"]] == [res["turn_id"]]
+    asyncio.run(scenario())
+
+
+def test_export_markdown_strips_the_draft_catalog(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "hello")
+        await _finish(factory, t1["id"], result="the answer",
+                      prompt="hello\n\n<flow-draft>CATALOG-SECRET</flow-draft>")
+        doc = await sessions_mod.export_session_markdown(sid)
+        assert doc["filename"].endswith(".md")
+        assert "CATALOG-SECRET" not in doc["content"]
+        assert "hello" in doc["content"] and "the answer" in doc["content"]
+        assert "## Turn #1" in doc["content"]
+    asyncio.run(scenario())

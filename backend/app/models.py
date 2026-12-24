@@ -133,6 +133,29 @@ class ChatSession(Base, TimestampMixin):
     total_cost_usd: Mapped[float] = mapped_column(sa.Float, default=0.0)
     last_activity_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     parent_session_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    # The branch new turns are appended to (see ChatBranch): 'main' until the
+    # user regenerates/forks somewhere else; switching is session state.
+    active_branch_id: Mapped[str] = mapped_column(sa.String(36), default="main")
+
+
+class ChatBranch(Base, TimestampMixin):
+    """One conversational branch of a chat session (composite PK: the branch
+    id 'main' exists once per session).
+
+    A branch diverges from a fork turn: regenerating that turn re-runs its
+    prompt as the new branch's first turn (the old answer stays on the parent
+    branch), and "branch from here" starts an empty branch right after it.
+    Each branch owns its engine (CLI) session id — the first turn of a fork
+    starts fresh with the ancestors' transcript as context, later turns
+    resume the branch's own CLI session.
+    """
+    __tablename__ = "chat_branches"
+    session_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
+    branch_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(sa.String(120), default="")
+    forked_from_turn_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    engine_session_id: Mapped[str | None] = mapped_column(sa.String(120), nullable=True)
 
 
 class Turn(Base, TimestampMixin):
@@ -165,6 +188,15 @@ class Turn(Base, TimestampMixin):
     log_path: Mapped[str | None] = mapped_column(sa.String(1024), nullable=True)
     worktree_branch: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
     result_text: Mapped[str] = mapped_column(sa.Text, default="")
+    # Conversation branching (chat turns; flow turns stay on the default
+    # 'main' with no parent): which branch this turn belongs to, the previous
+    # turn on its path (NULL = continue by seq within the branch — the legacy
+    # shape), and the turn it was regenerated/forked from, if any.
+    branch_id: Mapped[str] = mapped_column(sa.String(36), default="main", index=True)
+    parent_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    fork_of_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    pinned: Mapped[bool] = mapped_column(sa.Boolean, default=False)
+    checkpoint: Mapped[bool] = mapped_column(sa.Boolean, default=False)
     output_schema: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     # The agent's system / skill prompt with [[KEY]] bound at queue time, like `prompt`
     # itself; NULL — the agent's own, as defined.

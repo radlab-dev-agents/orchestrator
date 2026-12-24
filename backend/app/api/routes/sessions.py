@@ -22,9 +22,10 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from ...config import settings
 from ...db import session_scope
 from ...flows.engine import RerunError, apply_rerun
-from ...models import Agent, Approval, Artifact, ChatSession, NodeRun, Project, RunEvent, Turn
+from ...models import Agent, Approval, Artifact, ChatBranch, ChatSession, NodeRun, Project, RunEvent, Turn
 from ...realtime import bus
 from ...runner import runner
+from ...services import chat_branches as branches
 from ...services import flow_draft, worktrees
 from ...services.capabilities import (
     MAX_ATTACHMENTS,
@@ -48,8 +49,12 @@ from ...services.capabilities import (
 from ...services.search import forget_turns
 from .common import _log, _rows
 from .schemas import (
+    BranchIn,
     BulkDeleteIn,
+    ForkSessionIn,
     MergeIn,
+    PinIn,
+    RegenerateIn,
     SessionIn,
     SessionPatchIn,
     SessionVarsIn,
@@ -118,6 +123,8 @@ async def create_session(body: SessionIn):
         _log(db, "session.created", "session", session.id,
              {"agent": agent.name, "project": project.name if project else None})
         await db.flush()
+        db.add(ChatBranch(session_id=session.id, branch_id=branches.MAIN, name="main"))
+        await db.flush()
         return _rows(session)
 
 
@@ -165,21 +172,31 @@ async def get_session(session_id: str):
         if not session:
             raise HTTPException(404, "session does not exist")
         agent = await db.get(Agent, session.agent_id)
-        turns = (await db.execute(sa.select(Turn).where(Turn.session_id == session_id)
-                                  .order_by(Turn.seq))).scalars().all()
-        artifacts = await _artifacts_for(db, [t.id for t in turns])
-        rows = []
-        for turn in turns:
-            item = _rows(turn)
-            item["artifacts"] = artifacts.get(turn.id, [])
-            if turn.status == "queued":
-                item["waiting_for"] = await runner.waiting_reason(db, turn)
-            rows.append(item)
+        branch = await branches.get_branch(
+            db, session_id, session.active_branch_id or branches.MAIN)
+        turns = (await branches.branch_path_turns(db, session_id, branch)
+                 if branch is not None else [])
+        rows = await _turn_rows(db, turns)
         return {
             "session": _rows(session),
             "agent": _rows(agent) if agent else None,
             "turns": rows,
+            "branches": await branches.branch_summaries(db, session),
         }
+
+
+async def _turn_rows(db, turns: list[Turn]) -> list[dict]:
+    """Turn rows with their artifacts (and the queue wait reason) — the shape
+    both the session payload and the per-branch turns endpoint return."""
+    artifacts = await _artifacts_for(db, [t.id for t in turns])
+    rows = []
+    for turn in turns:
+        item = _rows(turn)
+        item["artifacts"] = artifacts.get(turn.id, [])
+        if turn.status == "queued":
+            item["waiting_for"] = await runner.waiting_reason(db, turn)
+        rows.append(item)
+    return rows
 
 
 async def _wait_until_stopped(turn_ids: list[str], timeout: float = 12.0) -> None:
@@ -342,6 +359,21 @@ async def create_turn(session_id: str, body: TurnIn):
         prompt = prepared.prompt
         schema = prepared.schema
 
+        # Branching: the turn lands on the session's active branch. The FIRST
+        # turn of a forked branch starts a fresh engine session, so the
+        # ancestors' transcript rides along as context (later turns resume
+        # the branch's own CLI session instead).
+        branch_id = session.active_branch_id or branches.MAIN
+        branch = await branches.get_branch(db, session_id, branch_id)
+        parent_id = None
+        if branch is not None:
+            parent_turn = await branches.next_parent(db, session_id, branch)
+            parent_id = parent_turn.id if parent_turn else None
+            if parent_turn is not None and not await branches.leaf_turn(
+                    db, session_id, branch_id):
+                prompt = branches.with_context_prefix(
+                    prompt, await branches.turn_path(db, parent_turn))
+
         # --- ingest: the uploads must exist now; the bytes move at run time.
         planned: list[tuple[str, str]] = []
         staged: list[tuple[str, dict]] = []
@@ -395,7 +427,8 @@ async def create_turn(session_id: str, body: TurnIn):
         turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=prompt,
                     status="queued", working_dir=session.working_dir,
                     output_schema=schema if isinstance(schema, dict) else None,
-                    role_prompts=prepared.role)
+                    role_prompts=prepared.role,
+                    branch_id=branch_id, parent_id=parent_id)
         db.add(turn)
         await db.flush()
         artifacts = []
@@ -412,6 +445,328 @@ async def create_turn(session_id: str, body: TurnIn):
     await bus.publish("global", {"kind": "turn.queued", "turn_id": turn_row["id"],
                                  "session_id": session_id})
     return turn_row
+
+
+
+# --- conversation branches ----------------------------------------------------- #
+
+CHECKPOINT_PROMPT = (
+    "Summarize this conversation so far as a checkpoint another session could "
+    "continue from. Cover: the goal, decisions made and why, files and artefacts "
+    "produced or changed, anything still in progress, and open questions / next "
+    "steps. Be concrete (names, paths, values); leave out what a continuation "
+    "would not need. Write only the summary."
+)
+
+
+@router.get("/sessions/{session_id}/branches")
+async def list_session_branches(session_id: str):
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        return await branches.branch_summaries(db, session)
+
+
+@router.post("/sessions/{session_id}/branches")
+async def create_session_branch(session_id: str, body: BranchIn):
+    """Start an empty branch right after a turn ("continue from here") and
+    make it active: the next message continues that line of conversation."""
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        turn = await db.get(Turn, body.from_turn_id)
+        if turn is None or turn.session_id != session_id:
+            raise HTTPException(404, "turn does not exist")
+        if turn.node_run_id:
+            raise HTTPException(409, "only chat turns can be forked")
+        branch_id = str(uuid4())
+        db.add(ChatBranch(
+            session_id=session_id, branch_id=branch_id,
+            name=body.name.strip() or f"from #{turn.seq}",
+            forked_from_turn_id=turn.id))
+        session.active_branch_id = branch_id
+        _log(db, "branch.created", "session", session_id,
+             {"branch": branch_id, "from_turn": turn.id})
+        await db.flush()
+        return await branches.branch_summaries(db, session)
+
+
+@router.post("/sessions/{session_id}/branches/{branch_id}/activate")
+async def activate_session_branch(session_id: str, branch_id: str):
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        if await branches.get_branch(db, session_id, branch_id) is None:
+            raise HTTPException(404, "branch does not exist")
+        session.active_branch_id = branch_id
+        await db.flush()
+        return await branches.branch_summaries(db, session)
+
+
+@router.get("/sessions/{session_id}/turns")
+async def session_branch_turns(session_id: str, branch_id: str = "main"):
+    """The turns along one branch's path (the compare view reads two)."""
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        branch = await branches.get_branch(db, session_id, branch_id)
+        if branch is None:
+            raise HTTPException(404, "branch does not exist")
+        path = await branches.branch_path_turns(db, session_id, branch)
+        return await _turn_rows(db, path)
+
+
+@router.post("/turns/{turn_id}/regenerate")
+async def regenerate_turn(turn_id: str, body: RegenerateIn):
+    """Re-run a finished chat turn's prompt on a NEW branch: the previous
+    answer stays untouched on its branch, and the session switches to the
+    new one. (A failed turn's plain Retry — reset in place — stays as is.)"""
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if turn is None:
+            raise HTTPException(404, "turn does not exist")
+        if turn.node_run_id:
+            raise HTTPException(409, "flow turns regenerate via a node rerun")
+        if turn.status in ACTIVE_TURNS or turn.status == "waiting":
+            raise HTTPException(409, "the turn has not finished yet")
+        session = await db.get(ChatSession, turn.session_id)
+        agent = await db.get(Agent, session.agent_id) if session.agent_id else None
+        ancestors = (await branches.turn_path(db, turn))[:-1]
+        if body.prompt and body.prompt.strip():
+            try:
+                prepared = await prepare_prompt(db, session, agent, body.prompt)
+            except UnboundVarsError as exc:
+                raise HTTPException(400, f"{exc} — set them in the session's "
+                                         "variables (the button next to the prompt)") from None
+            except CapabilityError as exc:
+                raise HTTPException(400, f"review mode: {exc}") from None
+            prompt, role = prepared.prompt, prepared.role
+            if body.flow_builder:
+                if body.draft_scope not in ("project", "global"):
+                    raise HTTPException(400, "draft_scope must be 'project' or 'global'")
+                try:
+                    section = await flow_draft.section_for_session(
+                        db, session, body.draft_scope, body.draft_project_id)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+                prompt = prompt.rstrip() + "\n\n" + section
+        else:
+            prompt, role = turn.prompt, turn.role_prompts
+        prompt = branches.with_context_prefix(prompt, ancestors)
+
+        branch_id = str(uuid4())
+        db.add(ChatBranch(session_id=session.id, branch_id=branch_id,
+                          name=f"from #{turn.seq}", forked_from_turn_id=turn.id))
+        last = (await db.execute(sa.select(Turn.seq)
+                                 .where(Turn.session_id == session.id)
+                                 .order_by(Turn.seq.desc()).limit(1))).scalar()
+        new_turn = Turn(
+            session_id=session.id, seq=(last or 0) + 1, prompt=prompt,
+            status="queued", working_dir=session.working_dir,
+            output_schema=turn.output_schema, role_prompts=role,
+            branch_id=branch_id,
+            parent_id=ancestors[-1].id if ancestors else None,
+            fork_of_id=turn.id)
+        db.add(new_turn)
+        await db.flush()
+        # Attachments the original turn staged travel with the regeneration.
+        arts = (await db.execute(sa.select(Artifact).where(
+            Artifact.turn_id == turn.id, Artifact.kind == "attachment"))).scalars().all()
+        for art in arts:
+            db.add(Artifact(turn_id=new_turn.id, kind=art.kind, path=art.path,
+                            meta=art.meta))
+        session.active_branch_id = branch_id
+        _log(db, "turn.regenerated", "turn", new_turn.id,
+             {"from_turn": turn.id, "branch": branch_id})
+        await db.flush()
+        row = _rows(new_turn)
+        session_id = session.id
+    await runner.enqueue_turn(row["id"])
+    await bus.publish("global", {"kind": "turn.queued", "turn_id": row["id"],
+                                  "session_id": session_id})
+    return {"branch_id": branch_id, "turn": row}
+
+
+@router.delete("/turns/{turn_id}")
+async def delete_turn(turn_id: str, cascade: bool = False):
+    """Remove a chat turn from the transcript. `cascade` takes every later
+    turn on the same branch with it ("rewind to here"); forks of the deleted
+    turns keep their own copies and survive. Running turns must be stopped
+    first; flow turns are never deletable from here."""
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if turn is None:
+            raise HTTPException(404, "turn does not exist")
+        if turn.node_run_id:
+            raise HTTPException(409, "flow turns cannot be deleted here")
+        targets = [turn]
+        if cascade:
+            later = (await db.execute(
+                sa.select(Turn).where(Turn.session_id == turn.session_id,
+                                      Turn.branch_id == turn.branch_id,
+                                      Turn.seq > turn.seq)
+                .order_by(Turn.seq))).scalars().all()
+            targets += later
+        if any(t.status in ACTIVE_TURNS or t.status == "waiting" for t in targets):
+            raise HTTPException(409, "stop the running turn first")
+        ids = [t.id for t in targets]
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            await db.execute(sa.delete(Approval).where(Approval.turn_id.in_(chunk)))
+            await db.execute(sa.delete(Artifact).where(Artifact.turn_id.in_(chunk)))
+            await db.execute(sa.delete(RunEvent).where(RunEvent.turn_id.in_(chunk)))
+            await forget_turns(db, chunk)
+        await db.execute(sa.delete(Turn).where(Turn.id.in_(ids)))
+        _log(db, "turn.deleted", "turn", turn_id,
+             {"count": len(ids), "cascade": cascade})
+    return {"deleted": ids}
+
+
+@router.post("/turns/{turn_id}/pin")
+async def pin_turn(turn_id: str, body: PinIn):
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        if turn is None:
+            raise HTTPException(404, "turn does not exist")
+        turn.pinned = body.pinned
+        await db.flush()
+        return _rows(turn)
+
+
+@router.post("/sessions/{session_id}/checkpoint")
+async def create_checkpoint(session_id: str):
+    """Queue a summarize-me turn on the active branch (pinned, marked as a
+    checkpoint): future forks seed their context from it instead of carrying
+    the whole transcript."""
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        branch_id = session.active_branch_id or branches.MAIN
+        branch = await branches.get_branch(db, session_id, branch_id)
+        parent = await branches.next_parent(db, session_id, branch) if branch else None
+        prompt = CHECKPOINT_PROMPT
+        if parent is not None and not await branches.leaf_turn(db, session_id, branch_id):
+            prompt = branches.with_context_prefix(
+                prompt, await branches.turn_path(db, parent))
+        last = (await db.execute(sa.select(Turn.seq)
+                                 .where(Turn.session_id == session_id)
+                                 .order_by(Turn.seq.desc()).limit(1))).scalar()
+        turn = Turn(session_id=session_id, seq=(last or 0) + 1, prompt=prompt,
+                    status="queued", working_dir=session.working_dir,
+                    branch_id=branch_id,
+                    parent_id=parent.id if parent else None,
+                    pinned=True, checkpoint=True)
+        db.add(turn)
+        _log(db, "turn.checkpoint", "turn", turn.id, {"branch": branch_id})
+        await db.flush()
+        row = _rows(turn)
+    await runner.enqueue_turn(row["id"])
+    await bus.publish("global", {"kind": "turn.queued", "turn_id": row["id"],
+                                  "session_id": session_id})
+    return row
+
+
+@router.post("/sessions/{session_id}/fork")
+async def fork_session(session_id: str, body: ForkSessionIn):
+    """Continue from a turn in a brand-new session: the new chat inherits the
+    agent, project, working directory and variables, and its first (queued)
+    turn is seeded with the context up to the fork point."""
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        turn = await db.get(Turn, body.from_turn_id)
+        if turn is None or turn.session_id != session_id:
+            raise HTTPException(404, "turn does not exist")
+        if turn.node_run_id:
+            raise HTTPException(409, "only chat turns can be forked into a session")
+        path = await branches.turn_path(db, turn)
+        new_session = ChatSession(
+            agent_id=session.agent_id, project_id=session.project_id,
+            title=(f"{session.title} (fork)")[:200], origin="chat",
+            isolate_worktree=session.isolate_worktree,
+            working_dir=session.working_dir, vars=dict(session.vars or {}),
+            parent_session_id=session.id)
+        db.add(new_session)
+        await db.flush()
+        db.add(ChatBranch(session_id=new_session.id, branch_id=branches.MAIN,
+                          name="main"))
+        seed_prompt = branches.with_context_prefix(
+            "This chat continues an earlier conversation, forked at the point "
+            "above. Acknowledge briefly what we were doing and where it stopped, "
+            "then wait for my next message. Do not redo finished work and do not "
+            "ask clarifying questions.", path)
+        seed = Turn(session_id=new_session.id, seq=1, prompt=seed_prompt,
+                    status="queued", working_dir=new_session.working_dir,
+                    output={"forked_from_session": session.id,
+                            "forked_from_turn": turn.id})
+        db.add(seed)
+        _log(db, "session.forked", "session", new_session.id,
+             {"from_session": session.id, "from_turn": turn.id})
+        await db.flush()
+        new_id, seed_id = new_session.id, seed.id
+    await runner.enqueue_turn(seed_id)
+    await bus.publish("global", {"kind": "turn.queued", "turn_id": seed_id,
+                                  "session_id": new_id})
+    return {"session_id": new_id, "turn_id": seed_id}
+
+
+@router.get("/sessions/{session_id}/export")
+async def export_session_markdown(session_id: str):
+    """The active branch's transcript as a Markdown document (downloaded by
+    the chat's Export button). Draft catalogs are stripped from prompts."""
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        agent = await db.get(Agent, session.agent_id)
+        project = await db.get(Project, session.project_id) if session.project_id else None
+        branch = await branches.get_branch(
+            db, session_id, session.active_branch_id or branches.MAIN)
+        path = (await branches.branch_path_turns(db, session_id, branch)
+                if branch is not None else [])
+        from datetime import UTC, datetime
+        lines = [
+            f"# {session.title or 'Chat'}",
+            "",
+            f"- Session: `{session.id}`",
+            f"- Agent: {agent.name if agent else '?'}"
+            f" ({agent.engine if agent else ''})",
+            f"- Project: {project.name if project else 'global'}",
+            f"- Branch: {branch.name if branch else 'main'}"
+            f" ({len(path)} turn(s) on this path)",
+            f"- Exported: {datetime.now(UTC).isoformat()}",
+            "",
+        ]
+        for turn in path:
+            when = (turn.started_at or turn.created_at)
+            stamp = when.strftime("%Y-%m-%d %H:%M") if when else "?"
+            marks = (" · checkpoint" if turn.checkpoint else "") + \
+                    (" · pinned" if turn.pinned else "")
+            lines += [
+                f"## Turn #{turn.seq} — {turn.status} · {stamp}{marks}",
+                "",
+                "### Prompt",
+                "",
+                branches.clean_prompt(turn.prompt or "").strip(),
+                "",
+                "### Reply",
+                "",
+                (turn.result_text or "").strip() or "_(no reply)_",
+                "",
+            ]
+            if turn.error:
+                lines += ["### Error", "", turn.error.strip(), ""]
+        return {
+            "filename": f"chat-{session.id[:8]}-{branch.branch_id[:8] if branch else 'main'}.md",
+            "content_type": "text/markdown; charset=utf-8",
+            "content": "\n".join(lines),
+        }
 
 
 @router.patch("/turns/{turn_id}")

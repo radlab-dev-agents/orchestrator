@@ -1,0 +1,199 @@
+"""Conversation branches of a chat session: paths, forks and context text.
+
+A session's turns form a tree by parent links: every turn points at the
+previous turn on its path (`parent_id`), falling back to the previous turn
+in the same branch by `seq` when no parent is recorded (the shape every
+turn had before branches existed). A forked branch diverges at one turn:
+its first turn either re-runs that turn's prompt (`fork_of_id` set, parent
+skipping the turn — regenerate) or follows it (`forked_from_turn_id` on the
+branch row — "branch from here", the branch starts empty).
+
+The branch path is what the transcript shows and what a fresh engine
+session is seeded with (`context_text`): a checkpoint turn (a pinned
+summarize-me turn) replaces everything before it, so continuations stay
+bounded however long the conversation grows.
+"""
+from __future__ import annotations
+
+import sqlalchemy as sa
+
+from ..models import ChatBranch, ChatSession, Turn
+
+MAIN = "main"
+_PROMPT_CAP = 2000
+_RESULT_CAP = 6000
+_TOTAL_CAP = 80_000
+
+
+async def ensure_main_branch(db, session: ChatSession) -> ChatBranch:
+    """The main branch row of a session, created on first use (sessions made
+    before branches existed get theirs from the startup backfill; this is
+    the lazy twin for any session created without one)."""
+    row = await db.get(ChatBranch, (session.id, MAIN))
+    if row is None:
+        row = ChatBranch(session_id=session.id, branch_id=MAIN, name="main",
+                         engine_session_id=session.engine_session_id)
+        db.add(row)
+        await db.flush()
+    return row
+
+
+async def get_branch(db, session_id: str, branch_id: str) -> ChatBranch | None:
+    if branch_id == MAIN:
+        session = await db.get(ChatSession, session_id)
+        if session is not None:
+            return await ensure_main_branch(db, session)
+    return await db.get(ChatBranch, (session_id, branch_id))
+
+
+async def _prev_in_branch(db, turn: Turn) -> Turn | None:
+    return (await db.execute(
+        sa.select(Turn)
+        .where(Turn.session_id == turn.session_id,
+               Turn.branch_id == turn.branch_id,
+               Turn.seq < turn.seq)
+        .order_by(Turn.seq.desc()).limit(1))).scalar_one_or_none()
+
+
+async def parent_of(db, turn: Turn) -> Turn | None:
+    """The previous turn on this turn's path (see module docstring)."""
+    if turn.parent_id:
+        parent = await db.get(Turn, turn.parent_id)
+        if parent is not None and parent.session_id == turn.session_id:
+            return parent
+    if turn.fork_of_id:
+        fork = await db.get(Turn, turn.fork_of_id)
+        if fork is not None and fork.session_id == turn.session_id:
+            return await parent_of(db, fork)
+    return await _prev_in_branch(db, turn)
+
+
+async def turn_path(db, turn: Turn) -> list[Turn]:
+    """Root-to-turn chain, following `parent_of` (cycle-guarded)."""
+    chain: list[Turn] = []
+    seen: set[str] = set()
+    current: Turn | None = turn
+    while current is not None and current.id not in seen:
+        seen.add(current.id)
+        chain.append(current)
+        current = await parent_of(db, current)
+    chain.reverse()
+    return chain
+
+
+async def leaf_turn(db, session_id: str, branch_id: str) -> Turn | None:
+    """The latest turn recorded on a branch (by seq), or None if it is empty."""
+    return (await db.execute(
+        sa.select(Turn)
+        .where(Turn.session_id == session_id, Turn.branch_id == branch_id)
+        .order_by(Turn.seq.desc()).limit(1))).scalar_one_or_none()
+
+
+async def branch_path_turns(db, session_id: str, branch: ChatBranch) -> list[Turn]:
+    """What the transcript shows for a branch: the path to its latest turn —
+    or, for an empty fork, the path up to (and including) the fork turn."""
+    leaf = await leaf_turn(db, session_id, branch.branch_id)
+    if leaf is not None:
+        return await turn_path(db, leaf)
+    if branch.forked_from_turn_id:
+        fork = await db.get(Turn, branch.forked_from_turn_id)
+        if fork is not None and fork.session_id == session_id:
+            return await turn_path(db, fork)
+    return []
+
+
+async def next_parent(db, session_id: str, branch: ChatBranch) -> Turn | None:
+    """Where the next turn on this branch attaches: its leaf, or the fork
+    turn for a branch that has no turns yet."""
+    leaf = await leaf_turn(db, session_id, branch.branch_id)
+    if leaf is not None:
+        return leaf
+    if branch.forked_from_turn_id:
+        fork = await db.get(Turn, branch.forked_from_turn_id)
+        if fork is not None and fork.session_id == session_id:
+            return fork
+    return None
+
+
+async def branch_summaries(db, session: ChatSession) -> list[dict]:
+    """Every branch of a session for the switcher (main first, then forks
+    in creation order), with turn counts along each branch's own turns."""
+    rows = (await db.execute(
+        sa.select(ChatBranch)
+        .where(ChatBranch.session_id == session.id)
+        .order_by(sa.desc(ChatBranch.branch_id == MAIN),
+                  ChatBranch.created_at))).scalars().all()
+    if not rows:
+        await ensure_main_branch(db, session)
+        rows = [(await db.get(ChatBranch, (session.id, MAIN)))]
+    counts = dict((await db.execute(
+        sa.select(Turn.branch_id, sa.func.count())
+        .where(Turn.session_id == session.id)
+        .group_by(Turn.branch_id))).all())
+    active = session.active_branch_id or MAIN
+    forks = {r.branch_id: r.forked_from_turn_id for r in rows}
+    fork_seqs: dict[str, int | None] = {}
+    wanted = [t for t in forks.values() if t]
+    if wanted:
+        got = (await db.execute(
+            sa.select(Turn.id, Turn.seq).where(Turn.id.in_(wanted)))).all()
+        fork_seqs = dict(got)
+    out = []
+    for row in rows:
+        out.append({
+            "id": row.branch_id,
+            "name": row.name or row.branch_id,
+            "forked_from_turn_id": row.forked_from_turn_id,
+            "forked_from_seq": fork_seqs.get(row.forked_from_turn_id or ""),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "is_active": row.branch_id == active,
+            "turns": counts.get(row.branch_id, 0),
+        })
+    return out
+
+
+def clean_prompt(text: str) -> str:
+    """A stored prompt without the Draft-flow catalog section (queue-time
+    baggage that neither belongs in a context seed nor in an export)."""
+    cut = text.find("\n\n<flow-draft")
+    return text[:cut] if cut >= 0 else text
+
+
+def _excerpt(text: str, cap: int) -> str:
+    text = text or ""
+    if len(text) <= cap:
+        return text
+    return text[:cap] + "… [truncated]"
+
+
+def context_text(path: list[Turn]) -> str:
+    """The transcript text a fresh engine session is seeded with: prompts and
+    answers along the path — from the latest checkpoint onwards when the
+    path has one (its summary stands in for everything before it)."""
+    start = 0
+    for i, turn in enumerate(path):
+        if turn.checkpoint and turn.status == "succeeded" and (turn.result_text or "").strip():
+            start = i
+    blocks: list[str] = []
+    for turn in path[start:]:
+        head = f"--- turn #{turn.seq} ---"
+        if turn.checkpoint:
+            head += " (checkpoint summary)"
+        block = (f"{head}\nuser: {_excerpt(clean_prompt(turn.prompt or ''), _PROMPT_CAP)}"
+                 f"\nagent: {_excerpt(turn.result_text or '', _RESULT_CAP)}")
+        blocks.append(block)
+    # Bound the whole seed: drop the oldest blocks (never the checkpoint head).
+    total = sum(len(b) for b in blocks)
+    while total > _TOTAL_CAP and len(blocks) > 1:
+        total -= len(blocks.pop(1 if start and blocks and path[start].checkpoint else 0))
+    return "\n".join(blocks)
+
+
+def with_context_prefix(prompt: str, path: list[Turn]) -> str:
+    """`prompt` preceded by the branch-ancestors context, when there is any."""
+    if not path:
+        return prompt
+    ctx = context_text(path)
+    if not ctx.strip():
+        return prompt
+    return f"<branch-context>\n{ctx}\n</branch-context>\n\n{prompt}"
