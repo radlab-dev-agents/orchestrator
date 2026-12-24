@@ -128,7 +128,7 @@ class QwenEngine:
                     text = block.get("thinking") or block.get("text") or ""
                     if text:
                         events.append(NormalizedEvent(
-                            "thinking.delta",
+                            "reasoning",
                             {"text": truncate(text), "source": "qwen-thinking"},
                             raw_type="assistant/thinking"))
                 elif btype == "tool_use":

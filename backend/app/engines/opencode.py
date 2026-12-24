@@ -123,7 +123,7 @@ class OpenCodeEngine:
             text = part.get("text") or ""
             if not text:
                 return []
-            return [NormalizedEvent("thinking.delta",
+            return [NormalizedEvent("reasoning",
                                     {"text": truncate(text),
                                      "source": "opencode-reasoning"},
                                     raw_type="reasoning")]

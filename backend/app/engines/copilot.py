@@ -167,7 +167,7 @@ class CopilotEngine:
             if not text:
                 return []
             state._cop_reasoning_seen = True         # dynamic attr (no __slots__)
-            return [NormalizedEvent("thinking.delta", {
+            return [NormalizedEvent("reasoning", {
                 "text": truncate(text), "source": "copilot-reasoning",
             }, raw_type=kind)]
 
@@ -176,7 +176,7 @@ class CopilotEngine:
             text = data.get("content") or ""
             if not text or getattr(state, "_cop_reasoning_seen", False):
                 return []
-            return [NormalizedEvent("thinking.delta", {
+            return [NormalizedEvent("reasoning", {
                 "text": truncate(text), "source": "copilot-reasoning",
             }, raw_type=kind)]
 
