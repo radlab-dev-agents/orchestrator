@@ -15,12 +15,15 @@ from app.db import Base
 from app.models import (
     Agent,
     AgentEnvSet,
+    AppSetting,
+    ChatPrompt,
     CommandDef,
     EnvSet,
     EnvVar,
     Flow,
     FlowChain,
     GroupTemplate,
+    ModelProvider,
     Project,
     Runner,
     Trigger,
@@ -484,3 +487,76 @@ def test_taken_slug_gets_a_fresh_one(tmp_path):
     report, slugs = _run(scenario)
     assert report["sections"]["agents"]["created"] == 1
     assert sorted(slugs) == ["builder", "builder-1"]         # no clobbering, no crash
+
+
+def test_providers_prompts_and_settings_round_trip(tmp_path):
+    """The three newer sections: a provider (key only with secrets on), two
+    same-named prompts in different scopes, and the Settings key/values —
+    exported, imported into a fresh instance, and re-imported secret-less
+    (the local API key survives, settings take the file's values)."""
+    async def scenario():
+        src_engine, src = await _make_db(tmp_path / "src-providers.sqlite3")
+        async with src() as db:
+            db.add(Project(id="p-9", name="P9", root_path="/tmp"))
+            await db.flush()   # the project prompt below points at it
+            db.add(ModelProvider(id="mp-1", name="Ollama", kind="ollama",
+                                 base_url="http://h:11434", api_key="secret-key",
+                                 default_model="qwen2.5:7b", timeout_s=45.0))
+            db.add(ChatPrompt(id="cp-1", name="Recipe", description="g",
+                              body="global body", position=1, project_id=None))
+            db.add(ChatPrompt(id="cp-2", name="Recipe", description="p",
+                              body="project body", position=2, project_id="p-9"))
+            db.add(AppSetting(key="concurrency", value={"max_agents": 7}))
+            db.add(AppSetting(key="model_providers", value={"timeout_s": 90.0}))
+            await db.commit()
+            with_secrets = await transfer.build_export(db)
+            without = await transfer.build_export(db, include_secrets=False)
+            counts = await transfer.section_counts(db)
+        dst_engine, dst = await _make_db(tmp_path / "dst-providers.sqlite3")
+        async with dst() as db:
+            report = await transfer.apply_import(db, with_secrets)
+            await db.commit()
+            provider = await db.get(ModelProvider, "mp-1")
+            prompts = (await db.execute(
+                sa.select(ChatPrompt).order_by(ChatPrompt.position))).scalars().all()
+            snapshot = {
+                "provider": (provider.name, provider.kind, provider.base_url,
+                             provider.api_key, provider.default_model,
+                             provider.timeout_s),
+                "prompts": [(p.body, p.project_id) for p in prompts],
+                "settings": {row.key: row.value for row in (await db.execute(
+                    sa.select(AppSetting))).scalars().all()},
+            }
+            provider.api_key = "local-key"
+            await db.execute(sa.update(AppSetting)
+                             .where(AppSetting.key == "concurrency")
+                             .values(value={"max_agents": 3}))
+            await db.commit()
+
+            report2 = await transfer.apply_import(db, without)
+            await db.commit()
+            snapshot["key_after_secretless"] = (await db.get(
+                ModelProvider, "mp-1")).api_key
+            snapshot["concurrency_after"] = (await db.get(
+                AppSetting, "concurrency")).value
+        await src_engine.dispose()
+        await dst_engine.dispose()
+        return with_secrets, without, counts, report, report2, snapshot
+
+    with_secrets, without, counts, report, report2, snap = _run(scenario)
+    assert with_secrets["sections"]["model_providers"][0]["api_key"] == "secret-key"
+    assert without["sections"]["model_providers"][0]["api_key"] == ""
+    assert (counts["model_providers"], counts["chat_prompts"],
+            counts["settings"]) == (1, 2, 2)
+    assert report["sections"]["model_providers"] == {
+        "created": 1, "updated": 0, "skipped": 0, "failed": 0, "errors": []}
+    assert report["sections"]["chat_prompts"]["created"] == 2
+    assert report["sections"]["settings"]["created"] == 2
+    assert snap["provider"] == ("Ollama", "ollama", "http://h:11434",
+                                "secret-key", "qwen2.5:7b", 45.0)
+    assert snap["prompts"] == [("global body", None), ("project body", "p-9")]
+    assert snap["settings"] == {"concurrency": {"max_agents": 7},
+                                "model_providers": {"timeout_s": 90.0}}
+    assert report2["sections"]["model_providers"]["updated"] == 1
+    assert snap["key_after_secretless"] == "local-key"     # never wiped by a key-less file
+    assert snap["concurrency_after"] == {"max_agents": 7}  # settings take the file's values

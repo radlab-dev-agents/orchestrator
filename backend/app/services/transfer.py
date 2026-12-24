@@ -11,7 +11,12 @@ What travels in the file — the **definitions**, not the history:
   * `node_groups` — the group library: reusable pieces of a flow graph,
   * `triggers`  — cron / webhook / flow_run triggers (secret hash included),
   * `flow_chains` — the lines of flows drawn in **Planned**: the flows in order, each
-    with the trigger that starts it (both references remapped, like everything else).
+    with the trigger that starts it (both references remapped, like everything else),
+  * `model_providers` — the LLM endpoints provider chats talk to (the API key
+    travels only with secret values on, and a key-less import never wipes one),
+  * `chat_prompts` — the Draft-flow prompt library (matched by name + scope),
+  * `settings` — the Settings-page key/value rows (concurrency limits, the
+    provider request timeout, …).
 
 The files attached to agents, flow steps and groups travel along too, base64 in a
 top-level `files` list (not a section, so older versions still read the file).
@@ -42,12 +47,15 @@ from ..engines.registry import engine_names
 from ..models import (
     Agent,
     AgentEnvSet,
+    AppSetting,
+    ChatPrompt,
     CommandDef,
     EnvSet,
     EnvVar,
     Flow,
     FlowChain,
     GroupTemplate,
+    ModelProvider,
     Project,
     Runner,
     Trigger,
@@ -64,7 +72,8 @@ APP_VERSION = "0.1.0"          # keep in step with GET /api/system
 
 # Import order = dependency order: references resolve against earlier sections.
 SECTIONS = ("projects", "runners", "env_sets", "agents", "commands", "flows",
-            "node_groups", "triggers", "flow_chains")
+            "node_groups", "triggers", "flow_chains",
+            "model_providers", "chat_prompts", "settings")
 
 # The Agent columns that are part of a definition (not id / slug / timestamps /
 # workspace — those stay local: a slug is a stable identifier, workspaces are
@@ -99,6 +108,9 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
         "node_groups": _export_node_groups,
         "triggers": _export_triggers,
         "flow_chains": _export_flow_chains,
+        "model_providers": lambda d: _export_model_providers(d, include_secrets),
+        "chat_prompts": _export_chat_prompts,
+        "settings": _export_settings,
     }
     sections: dict[str, list] = {}
     for name in SECTIONS:
@@ -211,6 +223,35 @@ async def _export_flow_chains(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
     return [_rows(item, "id", "name", "description", "steps", "enabled",
                   "project_id") for item in rows]
+
+
+async def _export_model_providers(db: AsyncSession, include_secrets: bool) -> list[dict]:
+    rows = (await db.execute(
+        sa.select(ModelProvider).order_by(ModelProvider.created_at))).scalars().all()
+    out = []
+    for item in rows:
+        entry = _rows(item, "id", "name", "kind", "base_url", "api_key",
+                      "default_model", "timeout_s")
+        if not include_secrets:
+            entry["api_key"] = ""      # the key travels only with secret values on
+        out.append(entry)
+    return out
+
+
+async def _export_chat_prompts(db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(
+        sa.select(ChatPrompt).order_by(ChatPrompt.position,
+                                       ChatPrompt.created_at))).scalars().all()
+    return [_rows(item, "id", "name", "description", "body", "position",
+                  "project_id") for item in rows]
+
+
+async def _export_settings(db: AsyncSession) -> list[dict]:
+    # one item per stored key (concurrency limits, the provider timeout, …);
+    # values are JSON already, so the file carries them verbatim
+    rows = (await db.execute(
+        sa.select(AppSetting).order_by(AppSetting.key))).scalars().all()
+    return [{"key": row.key, "value": copy.deepcopy(row.value)} for row in rows]
 
 
 def _rows(obj, *fields: str) -> dict:
@@ -706,6 +747,83 @@ async def _import_flow_chains(db, item, on_match, id_map):
     return "created", chain.id
 
 
+async def _import_model_providers(db, item, on_match, id_map):
+    kind = _text(item, "kind", "ollama")
+    if kind not in ("ollama", "openai"):
+        raise TransferError(f"unknown provider kind: {kind}")
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a provider needs a name")
+    try:
+        timeout_s = float(item.get("timeout_s") or 0)
+    except (TypeError, ValueError):
+        timeout_s = 0.0
+    data = {"name": name, "kind": kind, "base_url": _text(item, "base_url"),
+            "default_model": _text(item, "default_model"),
+            "timeout_s": max(0.0, timeout_s)}
+    api_key = _text(item, "api_key")
+    row = await _find(db, ModelProvider, item)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        if api_key:       # a secret-less export keeps the key stored locally
+            row.api_key = api_key
+        return "updated", row.id
+    provider = ModelProvider(id=item.get("id") or new_id(), api_key=api_key, **data)
+    db.add(provider)
+    await db.flush()
+    return "created", provider.id
+
+
+async def _import_chat_prompts(db, item, on_match, id_map):
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a prompt needs a name")
+    project_id = await _ref(db, id_map, "projects", Project, item.get("project_id"))
+    data = {"name": name, "description": _text(item, "description"),
+            "body": _text(item, "body"),
+            "position": _number(item, "position", 0),
+            "project_id": project_id}
+    # prompts are scoped: the same name can live globally and per project,
+    # so the natural key is name + scope, not the name alone
+    row = None
+    old_id = str(item.get("id") or "")
+    if old_id:
+        row = await db.get(ChatPrompt, old_id)
+    if row is None:
+        stmt = sa.select(ChatPrompt).where(ChatPrompt.name == name)
+        stmt = stmt.where(ChatPrompt.project_id == project_id) if project_id \
+            else stmt.where(ChatPrompt.project_id.is_(None))
+        row = (await db.execute(stmt)).scalars().first()
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        for key, value in data.items():
+            setattr(row, key, value)
+        return "updated", row.id
+    prompt = ChatPrompt(id=item.get("id") or new_id(), **data)
+    db.add(prompt)
+    await db.flush()
+    return "created", prompt.id
+
+
+async def _import_settings(db, item, on_match, id_map):
+    key = _text(item, "key").strip()
+    if not key:
+        raise TransferError("a setting needs a key")
+    row = await db.get(AppSetting, key)
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", key
+        row.value = copy.deepcopy(item.get("value"))
+        return "updated", key
+    db.add(AppSetting(key=key, value=copy.deepcopy(item.get("value"))))
+    await db.flush()
+    return "created", key
+
+
 _IMPORTERS = {
     "projects": _import_projects,
     "runners": _import_runners,
@@ -716,6 +834,9 @@ _IMPORTERS = {
     "node_groups": _import_node_groups,
     "triggers": _import_triggers,
     "flow_chains": _import_flow_chains,
+    "model_providers": _import_model_providers,
+    "chat_prompts": _import_chat_prompts,
+    "settings": _import_settings,
 }
 
 
@@ -725,7 +846,8 @@ _IMPORTERS = {
 async def section_counts(db: AsyncSession) -> dict[str, int]:
     models = {"projects": Project, "runners": Runner, "env_sets": EnvSet,
               "agents": Agent, "commands": CommandDef, "flows": Flow, "triggers": Trigger,
-              "flow_chains": FlowChain}
+              "flow_chains": FlowChain, "model_providers": ModelProvider,
+              "chat_prompts": ChatPrompt, "settings": AppSetting}
     out: dict[str, int] = {}
     for name, model in models.items():
         out[name] = (await db.execute(

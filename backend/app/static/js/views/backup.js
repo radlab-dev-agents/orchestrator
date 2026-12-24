@@ -15,6 +15,9 @@ const SECTIONS = [
   ['flows', 'Flows', 'definitions with the whole graph'],
   ['node_groups', 'Node groups', 'the group library — reusable pieces of a flow'],
   ['triggers', 'Triggers', 'cron / webhook rules of the flows'],
+  ['model_providers', 'Model providers', 'LLM endpoints for provider chats — API keys travel when Secret values is on'],
+  ['chat_prompts', 'Prompts', 'the Draft-flow prompt library'],
+  ['settings', 'Settings', 'limits and the provider timeout from the Settings page'],
 ];
 const LABELS = Object.fromEntries(SECTIONS);
 
@@ -30,7 +33,7 @@ function sectionRow([key, label, hint], count, forImport) {
 
 export async function backupView(_args, ctx) {
   ctx.setChrome('Backup', '',
-    infoButton(`Export downloads one JSON file with the selected definitions — agents, machines, commands, projects, environments, flows and triggers. History (chats, runs, events) is not exported and stays in the database. Import reads such a file back, section by section. With <b>Secret values</b> on, environment secrets travel in plain text — treat the file like a password.`));
+    infoButton(`Export downloads one JSON file with the selected definitions — agents, machines, commands, projects, environments, flows, triggers, model providers, prompts and settings. History (chats, runs, events) is not exported and stays in the database. Import reads such a file back, section by section. With <b>Secret values</b> on, environment secrets travel in plain text — treat the file like a password.`));
   const counts = await api.get('/api/transfer/sections');
   if (ctx.stale) return;
 
