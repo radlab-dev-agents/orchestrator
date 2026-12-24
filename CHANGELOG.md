@@ -18,7 +18,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   API key. No provider is created by default — the list starts empty.
   **Test connection** (on the card and inside the add/edit form, before saving)
   fetches the model list from the host; **Models** shows it, and each card
-  probes its host and paints an online/offline pill. Inside **Sessions**, a new
+  probes its host and paints an online/offline pill. The view toggles between
+  tiles and a list like Agents — name filter, checkboxes, bulk delete — and
+  the Models list also picks the provider's **default model**, preselected
+  when a new chat is created with that provider. Inside **Sessions**, a new
   **Chats** tab lists conversations with a bare model of a provider — global or
   in the current project, exactly like agent sessions — including the
   multi-select bulk delete. Creating one fetches the
