@@ -357,12 +357,39 @@ async def activate_provider_variant(chat_id: str, message_id: str,
                 "active_variant_id": body.variant_id}
 
 
+def _drop_variant(slot: dict, target: ProviderMessage,
+                  kept: list[ProviderMessage]) -> None:
+    """Re-root a slot after its root row goes away: the earliest surviving
+    variant becomes the root (the others re-point at it) and stays/shows
+    active when it (or another survivor) was the active one."""
+    if target.fork_of_id or not kept:
+        return
+    new_root = kept[0]
+    new_root.fork_of_id = None
+    for variant in kept[1:]:
+        variant.fork_of_id = new_root.id
+    new_root.active_variant_id = (
+        slot["active_id"] if slot["active_id"] in {v.id for v in kept}
+        else new_root.id)
+
+
 @router.delete("/provider-chats/{chat_id}/messages/{message_id}")
 async def delete_provider_message(chat_id: str, message_id: str,
                                   cascade: bool = False):
-    """Delete a message like a session turn: this message only (a user
-    message takes its reply with it; a reply takes its whole variant
-    family), or `cascade=true` for this and everything after it."""
+    """Delete a message like a session turn, but variant-aware:
+
+    - a user message takes its reply (and family) with it;
+    - an assistant message removes only that one variant — its siblings
+      stay switchable (the earliest survivor becomes the new root);
+    - `cascade=true` ("this and later") removes the selected message plus
+      every following SLOT (whole families), leaving the selected slot's
+      other variants untouched.
+
+    Slots — not row timestamps — define "later": a variant regenerated
+    minutes ago still belongs to its question's slot, so rewinding from an
+    early answer no longer catches variants regenerated later elsewhere,
+    and rewinding from a late-regenerated variant still drops the
+    messages that followed its question."""
     async with session_scope() as db:
         chat, _provider, rows = await _load(db, chat_id)
         if chat is None:
@@ -376,7 +403,8 @@ async def delete_provider_message(chat_id: str, message_id: str,
         target = next(v for v in slot["variants"] if v.id == message_id)
         victims: set[str] = set()
         if cascade:
-            for s in slots[idx:]:
+            victims = {target.id}
+            for s in slots[idx + 1:]:
                 victims |= {v.id for v in s["variants"]}
         elif target.fork_of_id:
             victims = {target.id}
@@ -385,7 +413,10 @@ async def delete_provider_message(chat_id: str, message_id: str,
             if idx + 1 < len(slots) and slots[idx + 1]["root"].role == "assistant":
                 victims |= {v.id for v in slots[idx + 1]["variants"]}
         else:
-            victims = {v.id for v in slot["variants"]}
+            victims = {target.id}
+        if slot["root"].role == "assistant":
+            kept = [v for v in slot["variants"] if v.id not in victims]
+            _drop_variant(slot, target, kept)
         if victims:
             await db.execute(sa.delete(ProviderMessage)
                              .where(ProviderMessage.id.in_(victims)))

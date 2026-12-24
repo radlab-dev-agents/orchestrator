@@ -688,3 +688,71 @@ def test_regenerate_variants_and_message_deletion(app_env, monkeypatch):
         return None
 
     run_app(monkeypatch, scenario)
+
+
+def test_cascade_delete_is_slot_based_and_variant_aware(app_env, monkeypatch):
+    """'This and later' rewinds by SLOT: the chosen variant plus every
+    later message — sibling variants of the chosen slot survive, and a
+    variant regenerated late (stamped after later messages) still drops
+    the messages that followed its question, not whatever was stamped
+    after it. Deleting the root variant promotes the earliest survivor."""
+    replies = iter(["a1", "a2", "a3", "a1v2", "a2v2", "a1v3"])
+
+    async def fake_stream(provider, model, messages, effort=""):
+        yield {"type": "text", "text": next(replies)}
+
+    monkeypatch.setattr(pc_routes, "stream_chat_events", fake_stream)
+
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        chat = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama"))
+        cid = chat["id"]
+        for q in ("q1", "q2", "q3"):
+            await _collect_sse(await pc_routes.send_provider_message(
+                cid, ProviderMessageIn(content=q)))
+        detail = await pc_routes.get_provider_chat(cid)
+        root1 = next(m for m in detail["messages"]
+                     if m["role"] == "assistant" and m["content"] == "a1")
+        root2 = next(m for m in detail["messages"]
+                     if m["role"] == "assistant" and m["content"] == "a2")
+
+        # regenerate both early answers AFTER q3 exists: their variant rows
+        # carry the newest timestamps but belong to slots 2 and 4
+        await _collect_sse(await pc_routes.regenerate_provider_message(
+            cid, root1["id"]))
+        events = await _collect_sse(await pc_routes.regenerate_provider_message(
+            cid, root2["id"]))
+        variant2 = events[-1]["message"]
+        assert variant2["content"] == "a2v2"
+
+        detail = await pc_routes.get_provider_chat(cid)
+        v1 = next(m for m in detail["messages"] if m["content"] == "a1v2")
+
+        # cascade-delete the ACTIVE a1 variant: it and its children go
+        # (U2, A2 whole family, U3, A3 = 5 rows), the a1 root survives
+        assert await pc_routes.delete_provider_message(
+            cid, v1["id"], cascade=True) == {"deleted": 6}
+        detail = await pc_routes.get_provider_chat(cid)
+        assert [m["content"] for m in detail["messages"]] == ["q1", "a1"]
+        root = detail["messages"][1]
+        assert root["active_variant_id"] == root["id"]
+
+        # regenerate once more, switch back to the root, delete the root
+        # only: the variant is promoted to root and becomes the answer
+        await _collect_sse(await pc_routes.regenerate_provider_message(
+            cid, root["id"]))
+        await pc_routes.activate_provider_variant(
+            cid, root["id"], ActivateVariantIn(variant_id=root["id"]))
+        assert await pc_routes.delete_provider_message(
+            cid, root["id"]) == {"deleted": 1}
+        detail = await pc_routes.get_provider_chat(cid)
+        assert [m["content"] for m in detail["messages"]] == ["q1", "a1v3"]
+        promoted = detail["messages"][1]
+        assert promoted["fork_of_id"] is None
+        assert promoted["active_variant_id"] == promoted["id"]
+        assert not any(m["fork_of_id"] for m in detail["messages"])
+        return None
+
+    run_app(monkeypatch, scenario)
