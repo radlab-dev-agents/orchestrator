@@ -257,6 +257,35 @@ class ThinkingSettingsIn(BaseModel):
     max_chars: int | None = Field(default=None, ge=0, le=10_000_000)
 
 
+class CopilotSettingsIn(BaseModel):
+    provider_id: str | None = None
+    model: str = Field(default="", max_length=300)
+    system_prompt: str = Field(default="", max_length=4000)
+    effort: str = ""
+    auto_titles: bool | None = None
+    explain_errors: bool | None = None
+    suggest_next: bool | None = None
+
+
+class CopilotCompleteIn(BaseModel):
+    # One copilot call: a kind plus whichever inputs that kind needs
+    # (the service validates per kind and 400s on the missing ones).
+    kind: str
+    text: str | None = None
+    prompt: str | None = None
+    answer: str | None = None
+    error: str | None = None
+    status: str | None = None
+    intent: str | None = None
+    agent: str | None = None
+    label: str | None = None
+    upstream: list[str] | None = None
+    downstream: list[str] | None = None
+    goal: str | None = None
+    scope: str = "global"
+    project_id: str | None = None
+
+
 class ProviderMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
 
