@@ -1,6 +1,6 @@
 """Adapter Muse CLI (`copilot -p`, JSONL output).
 
-Flag/event state: captured from a real copilot 1.0.129 run and cross-checked
+Flag/event state: captured from real copilot 1.0.129 runs and cross-checked
 against an independent adapter's findings (vincent issue #857, CLI 1.0.61/
 1.0.105). The facts this code relies on:
   * `copilot -p "<prompt>" --output-format json [--model M] [--continue |
@@ -11,14 +11,19 @@ against an independent adapter's findings (vincent issue #857, CLI 1.0.61/
   * Real format: one JSON envelope per line, {type, data, id, timestamp,
     parentId, ephemeral?}. The answer streams as
     assistant.message_start / assistant.message_delta{deltaContent} /
-    assistant.message{content, outputTokens?, model}; reasoning as
-    assistant.reasoning_delta{deltaContent} / assistant.reasoning{content};
-    tools as tool.execution_start{toolCallId, toolName, arguments} and
+    assistant.message{content, outputTokens?, model}; tools as
+    tool.execution_start{toolCallId, toolName, arguments} and
     tool.execution_complete{toolCallId, success, result|error}. The session
     id arrives on session.start{sessionId, selectedModel} and again on the
     terminal {"type":"result", "sessionId", "exitCode", "usage"} line,
     which has NO data field. Exit codes 0 / 1 / 2 (permission denied) /
     124 (timeout).
+  * Reasoning streams as assistant.reasoning_delta{deltaContent} — one
+    event per TOKEN. The session view renders one block per `reasoning`
+    event (like Claude Code's whole thinking blocks), so the adapter
+    coalesces consecutive deltas and emits a single `reasoning` event when
+    the reasoning phase ends (just before the next message/tool/result).
+    The full assistant.reasoning recap is used only when no deltas came.
   * Headless runs are DENIED by default: without allow flags, any tool call
     needing approval is refused. `--allow-all-tools` (+ `--allow-all-urls`
     for network, + `--allow-all-paths` for out-of-workspace paths) is the
@@ -109,6 +114,19 @@ class CopilotEngine:
         return compose_env(req, {"NO_COLOR": "1"})
 
     # ---------------------------------------------------------------- parser
+    def _flush_reasoning(self, state: ParserState) -> list[NormalizedEvent]:
+        """Emit the buffered reasoning deltas as one block (see docstring)."""
+        parts = getattr(state, "_cop_reasoning_parts", None)
+        if not parts:
+            return []
+        state._cop_reasoning_parts = []              # dynamic attr (no __slots__)
+        text = "".join(parts)
+        if not text.strip():
+            return []
+        return [NormalizedEvent("reasoning", {
+            "text": truncate(text, 1500), "source": "copilot-reasoning",
+        }, raw_type="assistant.reasoning")]
+
     def parse_line(self, line: str, state: ParserState) -> list[NormalizedEvent]:
         obj = as_obj(line)
         if obj is None:
@@ -123,71 +141,78 @@ class CopilotEngine:
 
         if kind in ("session.start", "session_start"):
             state.session_id = data.get("sessionId") or obj.get("sessionId") \
-                or obj.get("sessionId") or state.session_id
-            return [NormalizedEvent("session.init", {
+                or state.session_id
+            events = self._flush_reasoning(state)
+            events.append(NormalizedEvent("session.init", {
                 "session_id": state.session_id,
                 "model": data.get("selectedModel") or obj.get("model"),
+            }, raw_type=kind))
+            return events
+
+        if kind == "assistant.reasoning_delta":
+            text = data.get("deltaContent") or ""
+            if text:
+                parts = getattr(state, "_cop_reasoning_parts", None)
+                if parts is None:
+                    parts = state._cop_reasoning_parts = []
+                parts.append(text)
+            return []                     # flushed when the phase ends
+
+        if kind == "assistant.reasoning":
+            # Full recap after the deltas: the coalesced block replaces it.
+            # Only when no deltas arrived does the recap carry the text.
+            text = data.get("content") or ""
+            if getattr(state, "_cop_reasoning_parts", None):
+                return self._flush_reasoning(state)
+            if not text:
+                return []
+            return [NormalizedEvent("reasoning", {
+                "text": truncate(text, 1500), "source": "copilot-reasoning",
             }, raw_type=kind)]
 
         if kind == "assistant.message_delta":
+            events = self._flush_reasoning(state)
             text = data.get("deltaContent") or ""
-            if not text:
-                return []
-            state.text_parts.append(text)
-            return [NormalizedEvent("message.delta", {"text": text},
-                                    raw_type=kind)]
+            if text:
+                state.text_parts.append(text)
+                events.append(NormalizedEvent("message.delta", {"text": text},
+                                              raw_type=kind))
+            return events
 
         if kind == "assistant.message":
+            events = self._flush_reasoning(state)
             tokens = data.get("outputTokens")
             if isinstance(tokens, (int, float)) and tokens > 0:
                 state.tokens_out += int(tokens)
             content = data.get("content") or ""
-            if not content:
-                return []
             # Deltas normally already streamed this exact text; adopt the
             # full message only when it adds something new (no deltas, or a
             # later message in the same turn).
-            if content in "".join(state.text_parts):
-                return []
-            state.text_parts.append(content)
-            return [NormalizedEvent("message", {"role": "assistant",
-                                                "text": content},
-                                    raw_type=kind)]
+            if content and content not in "".join(state.text_parts):
+                state.text_parts.append(content)
+                events.append(NormalizedEvent("message", {
+                    "role": "assistant", "text": content}, raw_type=kind))
+            return events
 
         if kind == "agent_message_chunk":            # older documented schema
+            events = self._flush_reasoning(state)
             text = obj.get("text") or data.get("text") or ""
-            if not text:
-                return []
-            state.text_parts.append(text)
-            return [NormalizedEvent("message.delta", {"text": text},
-                                    raw_type=kind)]
-
-        if kind in ("assistant.reasoning_delta", "assistant_reasoning_delta"):
-            text = data.get("deltaContent") or obj.get("text") or ""
-            if not text:
-                return []
-            state._cop_reasoning_seen = True         # dynamic attr (no __slots__)
-            return [NormalizedEvent("reasoning", {
-                "text": truncate(text), "source": "copilot-reasoning",
-            }, raw_type=kind)]
-
-        if kind == "assistant.reasoning":
-            # Full reasoning recap: show it only when no deltas preceded it.
-            text = data.get("content") or ""
-            if not text or getattr(state, "_cop_reasoning_seen", False):
-                return []
-            return [NormalizedEvent("reasoning", {
-                "text": truncate(text), "source": "copilot-reasoning",
-            }, raw_type=kind)]
+            if text:
+                state.text_parts.append(text)
+                events.append(NormalizedEvent("message.delta", {"text": text},
+                                              raw_type=kind))
+            return events
 
         if kind in ("tool.execution_start", "tool_call"):
-            return [NormalizedEvent("tool.call", {
+            events = self._flush_reasoning(state)
+            events.append(NormalizedEvent("tool.call", {
                 "call_id": data.get("toolCallId") or obj.get("toolCallId")
                            or obj.get("id"),
                 "tool": data.get("toolName") or obj.get("tool") or "tool",
                 "input": truncate(data.get("arguments")
                                   or obj.get("args") or obj.get("input")),
-            }, raw_type=kind)]
+            }, raw_type=kind))
+            return events
 
         if kind in ("tool.execution_complete", "tool_result"):
             exit_code = data.get("exitCode", obj.get("exitCode"))
@@ -196,16 +221,19 @@ class CopilotEngine:
             payload = data.get("result")
             if payload is None:
                 payload = data.get("error", obj.get("output"))
-            return [NormalizedEvent("tool.result", {
+            events = self._flush_reasoning(state)
+            events.append(NormalizedEvent("tool.result", {
                 "call_id": data.get("toolCallId") or obj.get("toolCallId")
                            or obj.get("id"),
                 "tool": data.get("toolName") or obj.get("tool"),
                 "is_error": bool(is_error),
                 "exit_code": exit_code,
                 "text": truncate(_tool_text(payload)),
-            }, raw_type=kind)]
+            }, raw_type=kind))
+            return events
 
         if kind in ("result", "session_complete"):
+            events = self._flush_reasoning(state)
             state.saw_result = True
             if obj.get("sessionId"):
                 state.session_id = obj["sessionId"]
@@ -224,14 +252,16 @@ class CopilotEngine:
                 state.error = detail if exit_code is None \
                     else f"copilot stopped: {detail}"
             usage = obj.get("usage") or data.get("usage")
-            return [NormalizedEvent("turn.completed", {
+            events.append(NormalizedEvent("turn.completed", {
                 "status": "error" if failed else "success",
                 "usage": usage,
                 "cost_usd": None,
                 "session_id": state.session_id,
-            }, raw_type=kind)]
+            }, raw_type=kind))
+            return events
 
         # user.message (the prompt echo), session.*, model.*, instruction.*,
         # assistant.turn_start/end, assistant.idle, usage checkpoints: the
-        # timeline does not need them.
+        # timeline does not need them (and must not flush reasoning early —
+        # model.call boundaries sit inside one reasoning phase).
         return []

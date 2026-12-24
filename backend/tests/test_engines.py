@@ -513,7 +513,10 @@ def test_copilot_session_text_and_tokens():
     types = [e.type for e in events]
     assert state.session_id == "f1d81688-e01d"
     assert types.count("message.delta") == 3
-    assert types.count("reasoning") == 2
+    # Token-wise reasoning deltas coalesce into ONE block event.
+    assert types.count("reasoning") == 1
+    think = next(e for e in events if e.type == "reasoning")
+    assert think.payload["text"] == "Answer it."
     assert "tool.call" in types and "tool.result" in types
     assert state.text == "I'm Copilot CLI 1.0.129."   # deltas, not the recap
     assert state.tokens_out == 131
