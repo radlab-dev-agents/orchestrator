@@ -1724,3 +1724,19 @@ button.chip:hover { border-color: var(--border-strong); color: var(--text); }
   .stat-chart-summary strong { overflow-wrap: anywhere; min-width: 0; }
   .stat-flow-totals { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Chat branches: the toolbar above the transcript, toggles, code-copy buttons. */
+.chat-tools {
+  gap: 6px; align-items: center; flex-wrap: wrap;
+  padding: 8px 14px; border-bottom: 1px solid var(--border-soft);
+}
+.chat-tools .turn-search { flex: 1 1 160px; max-width: 340px; }
+.btn.on { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+.codeblock { position: relative; }
+.code-copy {
+  position: absolute; top: 6px; right: 6px; z-index: 2; opacity: 0;
+  transition: opacity .15s; background: var(--bg, #fff); color: var(--text);
+  border: 1px solid var(--border-soft); border-radius: 6px;
+  font-size: 11px; line-height: 1.4; padding: 2px 8px; cursor: pointer;
+}
+.codeblock:hover .code-copy { opacity: 1; }
