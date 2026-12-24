@@ -111,6 +111,13 @@ function openProviderModal(ctx, p) {
       },
     ],
     onMount: (overlay) => {
+      if (!editing) {
+        // a fresh provider starts from the Settings-wide request timeout
+        api.get('/api/system').then((info) => {
+          const inp = overlay.querySelector('#p-timeout');
+          if (inp && inp.value === '0') inp.value = info.provider_timeout_s ?? 30;
+        }).catch(() => {});
+      }
       const btn = overlay.querySelector('#p-test');
       const fetchBtn = overlay.querySelector('#p-fetch');
       const result = overlay.querySelector('#p-test-result');
@@ -164,7 +171,7 @@ function openProviderModal(ctx, p) {
         btn.disabled = false;
         fetchBtn.disabled = false;
       };
-      btn.onclick = () => runTest(false);
+      btn.onclick = () => runTest(true);   // the probe returns the models — land them in the picker
       fetchBtn.onclick = () => runTest(true);
       modelSel.onchange = () => { modelSel.title = modelSel.value; };
     },

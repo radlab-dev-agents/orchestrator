@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 
 // The "Prompts" view — a library of predefined instructions for the chat's
@@ -21,6 +21,7 @@ function bodyPreview(body) {
 function promptCard(prompt, projects) {
   return `<div class="card" data-prompt="${prompt.id}" data-filter-name="${esc(prompt.name)}">
     <div class="row">
+      <input type="checkbox" class="bulk-check" data-bulk-id="${prompt.id}" title="Select prompt">
       <div class="agent-avatar">${icon('prompt', 18)}</div>
       <div class="flex1">
         <b>${esc(prompt.name)}</b>
@@ -58,9 +59,10 @@ export async function promptsView(_args, ctx) {
   if (ctx.stale) return;
 
   // The same prompts as one row each — both data-act buttons live in the row,
-  // so the bindings below work in either layout. The body column carries no
-  // bulk checkbox (the compact form of the card's preview).
+  // so the bindings below work in either layout. The first column is the bulk
+  // checkbox, matching the cards.
   const listRows = prompts.map((p) => `<tr data-prompt="${p.id}" data-filter-name="${esc(p.name)}">
+    <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select prompt"></td>
     <td><b>${esc(p.name)}</b>
       <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(p.description || 'no description')}</div></td>
     <td class="tiny faint" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
@@ -74,11 +76,11 @@ export async function promptsView(_args, ctx) {
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    ${prompts.length ? filterBox('prompts') : ''}
+    ${prompts.length ? filterBox('prompts') + bulkBarHtml({ movable: false }) : ''}
     ${prompts.length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th>Prompt</th><th>Body</th><th>Scope</th><th></th></tr></thead>
+            <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Prompt</th><th>Body</th><th>Scope</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${prompts.map((p) => promptCard(p, projects)).join('')}</div>`)
       : emptyState('No prompts yet',
@@ -89,6 +91,22 @@ export async function promptsView(_args, ctx) {
 
   document.getElementById('new-prompt').onclick = () => openPromptForm(null, ctx, projects);
   wireFilter(ctx.view, 'prompts');
+  wireBulkBar(ctx.view, {
+    selected: new Set(),
+    onDelete: async (ids) => {
+      if (!await confirmAction(
+        `Delete ${ids.length} prompt(s) permanently? This cannot be undone.`,
+        'Delete')) return;
+      try {
+        const r = await api.post('/api/chat-prompts/bulk-delete', { ids });
+        toast(`Deleted ${r.deleted} prompt(s)`, 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not delete the prompts', 'err');
+        return;
+      }
+      promptsView([], ctx);
+    },
+  });
 
   ctx.view.querySelectorAll('[data-prompt]').forEach((card) => {
     const prompt = prompts.find((p) => p.id === card.dataset.prompt);

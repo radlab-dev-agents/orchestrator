@@ -1770,6 +1770,7 @@ button.chip:hover { border-color: var(--border-strong); color: var(--text); }
    would grow the bubble downward and shove the actions row away. */
 .pchat-body .bubble { flex: 0 0 auto; }
 .pchat-pager { display: inline-flex; gap: 4px; align-items: center; }
+.pchat-time { white-space: nowrap; }
 .pchat-composer-bar .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .pchat-composer textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical;
   min-height: 52px; padding: 9px 12px; background: var(--bg-card);

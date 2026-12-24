@@ -2640,6 +2640,7 @@ function pchatSlotHtml(slot) {
       <div class="who">${icon('user', 14)}</div>
       <div class="pchat-body">${bubble}
         <div class="turn-actions row wrap">
+          <span class="tiny faint pchat-time" style="margin-right:auto">${fmtTime(root.created_at)}</span>
           <button class="btn small ghost" data-pact="copy" data-msg="${root.id}">Copy</button>
           <button class="btn small ghost" data-pact="delete" data-msg="${root.id}">Delete</button>
         </div>
@@ -2654,6 +2655,7 @@ function pchatSlotHtml(slot) {
     <div class="who">${icon('brain', 14)}</div>
     <div class="pchat-body">${bubble}
       <div class="turn-actions row wrap">
+        <span class="tiny faint pchat-time" style="margin-right:auto">${fmtTime(active.created_at)}</span>
         ${pager}
         <button class="btn small ghost" data-pact="regenerate" data-root="${root.id}">Regenerate</button>
         <button class="btn small ghost" data-pact="copy" data-msg="${active.id}">Copy</button>
