@@ -671,6 +671,9 @@ class ModelProvider(Base, TimestampMixin):
     kind: Mapped[str] = mapped_column(sa.String(24), default="ollama")  # ollama | openai
     base_url: Mapped[str] = mapped_column(sa.String(500), default="")
     api_key: Mapped[str] = mapped_column(sa.String(500), default="")
+    # Preselected when a new provider chat is created with this provider
+    # (chosen from the Models list in the Providers view).
+    default_model: Mapped[str] = mapped_column(sa.String(200), default="")
 
 
 class ProviderChat(Base, TimestampMixin):

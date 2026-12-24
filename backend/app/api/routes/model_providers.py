@@ -13,7 +13,7 @@ from ...db import session_scope
 from ...models import ModelProvider, ProviderChat, ProviderMessage
 from ...services import model_providers as providers
 from .common import _log, _rows
-from .schemas import ModelProviderIn, ModelProviderPatchIn, ProviderTestIn
+from .schemas import BulkDeleteIn, ModelProviderIn, ModelProviderPatchIn, ProviderTestIn
 
 router = APIRouter()
 log = logging.getLogger("orchestrator.model_providers")
@@ -47,7 +47,8 @@ async def create_model_provider(body: ModelProviderIn):
         provider = ModelProvider(
             name=body.name.strip(), kind=_validate_kind(body.kind),
             base_url=providers.normalize_host(body.base_url),
-            api_key=body.api_key.strip())
+            api_key=body.api_key.strip(),
+            default_model=body.default_model.strip())
         db.add(provider)
         _log(db, "model_provider.created", "model_provider", provider.id,
              {"name": provider.name, "kind": provider.kind})
@@ -79,6 +80,8 @@ async def update_model_provider(provider_id: str, body: ModelProviderPatchIn):
             provider.base_url = providers.normalize_host(body.base_url)
         if "api_key" in fields and body.api_key is not None:
             provider.api_key = body.api_key.strip()
+        if "default_model" in fields and body.default_model is not None:
+            provider.default_model = body.default_model.strip()
         _log(db, "model_provider.updated", "model_provider", provider.id,
              {"fields": sorted(fields)})
         await db.flush()
@@ -103,6 +106,35 @@ async def delete_model_provider(provider_id: str):
         _log(db, "model_provider.deleted", "model_provider", provider_id,
              {"chats": len(chat_ids)})
     return {"deleted": provider_id, "chats": len(chat_ids)}
+
+
+@router.post("/model-providers/bulk-delete")
+async def bulk_delete_model_providers(body: BulkDeleteIn):
+    """Delete many providers at once (the Providers view's select bar),
+    taking their chats and messages along. Unknown ids are skipped."""
+    ids = list(dict.fromkeys(body.ids))
+    async with session_scope() as db:
+        existing = []
+        if ids:
+            existing = (await db.execute(
+                sa.select(ModelProvider.id)
+                .where(ModelProvider.id.in_(ids)))).scalars().all()
+        chats = 0
+        if existing:
+            chat_ids = (await db.execute(
+                sa.select(ProviderChat.id)
+                .where(ProviderChat.provider_id.in_(existing)))).scalars().all()
+            chats = len(chat_ids)
+            if chat_ids:
+                await db.execute(sa.delete(ProviderMessage)
+                                 .where(ProviderMessage.chat_id.in_(chat_ids)))
+                await db.execute(sa.delete(ProviderChat)
+                                 .where(ProviderChat.id.in_(chat_ids)))
+            await db.execute(sa.delete(ModelProvider)
+                             .where(ModelProvider.id.in_(existing)))
+            _log(db, "model_provider.bulk_deleted", "model_provider", "",
+                 {"count": len(existing), "chats": chats})
+    return {"ok": True, "deleted": len(existing), "chats": chats}
 
 
 @router.get("/model-providers/{provider_id}/models")

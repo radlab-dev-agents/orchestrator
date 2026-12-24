@@ -30,7 +30,7 @@ from app.api.routes.schemas import (
     ProviderMessageIn,
     ProviderTestIn,
 )
-from app.models import ProviderChat, ProviderMessage
+from app.models import ModelProvider, ProviderChat, ProviderMessage
 from app.services import model_providers as svc
 from app_harness import app_env_fixture, run_app  # noqa: F401
 
@@ -426,6 +426,62 @@ def test_bulk_delete_provider_chats(app_env, monkeypatch):
                 ProviderMessage))).scalar() == 0
         with pytest.raises(ValidationError):   # ids needs min_length=1
             BulkDeleteIn(ids=[])
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- the default model ------------------------------------------------------------------- #
+def test_default_model_round_trips(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        created = await mp_routes.create_model_provider(ModelProviderIn(
+            name="GW", kind="openai", base_url="https://gw.example",
+            default_model="gpt-x"))
+        assert created["default_model"] == "gpt-x"
+        pid = created["id"]
+        # patch sets it, and "" unsets it (the Models list picker)
+        updated = await mp_routes.update_model_provider(
+            pid, ModelProviderPatchIn(default_model="gpt-y"))
+        assert updated["default_model"] == "gpt-y"
+        cleared = await mp_routes.update_model_provider(
+            pid, ModelProviderPatchIn(default_model=""))
+        assert cleared["default_model"] == ""
+        # omitting the field leaves it alone
+        await mp_routes.update_model_provider(
+            pid, ModelProviderPatchIn(default_model="gpt-z"))
+        renamed = await mp_routes.update_model_provider(
+            pid, ModelProviderPatchIn(name="GW2"))
+        assert renamed["default_model"] == "gpt-z"
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- bulk delete providers (the Providers view select bar) -------------------------------- #
+def test_bulk_delete_providers_takes_chats_along(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        keep = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Keep", kind="ollama", base_url="http://h:11434"))
+        drop_a = await mp_routes.create_model_provider(ModelProviderIn(
+            name="DropA", kind="ollama", base_url="http://h:11435"))
+        drop_b = await mp_routes.create_model_provider(ModelProviderIn(
+            name="DropB", kind="openai", base_url="https://gw.example"))
+        doomed_chat = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=drop_a["id"], model="llama"))
+        kept_chat = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=keep["id"], model="llama"))
+        async with db_mod.session_scope() as db:
+            db.add(ProviderMessage(chat_id=doomed_chat["id"], role="user", content="hi"))
+
+        result = await mp_routes.bulk_delete_model_providers(BulkDeleteIn(
+            ids=[drop_a["id"], drop_b["id"], drop_a["id"], "missing"]))
+        assert result == {"ok": True, "deleted": 2, "chats": 1}
+        assert [r["id"] for r in await mp_routes.list_model_providers()] == [keep["id"]]
+        assert [c["id"] for c in await pc_routes.list_provider_chats()] == [kept_chat["id"]]
+        async with db_mod.session_scope() as db:
+            assert await db.get(ModelProvider, drop_a["id"]) is None
+            assert (await db.execute(sa.select(sa.func.count()).select_from(
+                ProviderMessage))).scalar() == 0
         return None
 
     run_app(monkeypatch, scenario)

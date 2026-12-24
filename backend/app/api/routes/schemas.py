@@ -214,6 +214,7 @@ class ModelProviderIn(BaseModel):
     kind: str = "ollama"                  # ollama | openai
     base_url: str = Field(min_length=1, max_length=500)
     api_key: str = ""
+    default_model: str = ""
 
 
 class ModelProviderPatchIn(BaseModel):
@@ -221,6 +222,7 @@ class ModelProviderPatchIn(BaseModel):
     kind: str | None = None
     base_url: str | None = None
     api_key: str | None = None            # present = set ("" clears the key)
+    default_model: str | None = None      # present = set ("" unsets it)
 
 
 class ProviderChatIn(BaseModel):
