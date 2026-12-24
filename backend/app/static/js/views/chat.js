@@ -2639,7 +2639,7 @@ function pchatSlotHtml(slot) {
     return `<div class="msg user pchat-msg" data-msg="${root.id}">
       <div class="who">${icon('user', 14)}</div>
       <div class="pchat-body">${bubble}
-        <div class="turn-actions">
+        <div class="turn-actions row wrap">
           <button class="btn small ghost" data-pact="copy" data-msg="${root.id}">Copy</button>
           <button class="btn small ghost" data-pact="delete" data-msg="${root.id}">Delete</button>
         </div>
@@ -2653,7 +2653,7 @@ function pchatSlotHtml(slot) {
   return `<div class="msg pchat-msg" data-root="${root.id}">
     <div class="who">${icon('brain', 14)}</div>
     <div class="pchat-body">${bubble}
-      <div class="turn-actions">
+      <div class="turn-actions row wrap">
         ${pager}
         <button class="btn small ghost" data-pact="regenerate" data-root="${root.id}">Regenerate</button>
         <button class="btn small ghost" data-pact="copy" data-msg="${active.id}">Copy</button>
@@ -2777,7 +2777,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     <div class="pchat-head">
       <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
       <button class="btn small" id="pchat-edit" title="Title and system prompt">Edit</button>
-      <button class="btn small danger right" id="pchat-delete">Delete</button>
+      <button class="btn small danger" id="pchat-delete">Delete</button>
     </div>
     <div class="transcript pchat-transcript" id="pchat-transcript">${pchatTranscriptHtml(data.messages)}</div>
     <div class="pchat-composer">
@@ -3081,7 +3081,8 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       modal({
         title: 'Delete this message?',
         body: `<p class="tiny faint">This changes the transcript only. Deleting a user message
-          also deletes the reply under it; deleting a reply deletes all its variants.</p>`,
+          also deletes the reply under it. Deleting a reply removes only that answer — its
+          other variants stay switchable. "This and later" also removes every following message.</p>`,
         actions: [
           { label: 'Cancel', kind: 'ghost' },
           { label: 'This message only', kind: 'ghost',

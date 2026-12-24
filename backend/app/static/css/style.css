@@ -1766,6 +1766,9 @@ button.chip:hover { border-color: var(--border-strong); color: var(--text); }
 #pchat-model { flex: 1 1 200px; min-width: 130px; max-width: 360px; }
 #pchat-effort { flex: 0 1 130px; min-width: 104px; }
 .pchat-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* .msg .bubble's flex:1 is horizontal in a row; inside the column body it
+   would grow the bubble downward and shove the actions row away. */
+.pchat-body .bubble { flex: 0 0 auto; }
 .pchat-pager { display: inline-flex; gap: 4px; align-items: center; }
 .pchat-composer-bar .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .pchat-composer textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical;
