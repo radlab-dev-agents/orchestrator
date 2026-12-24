@@ -64,6 +64,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Canvas menu icon fixed; Settings cards collapse.** The copilot entry in
+  the flow canvas right-click menu passed the icon *name* where pre-rendered
+  SVG is expected, so the literal text "sparkles" leaked into the row and
+  overlapped the label — it renders `icon('sparkles', 14)` now. Settings
+  cards are collapsible by clicking their title row (chevron rotates,
+  keyboard accessible), with the choice remembered per card: by default
+  only **CLI engines**, **Appearance** and **Environment** start open, and
+  Copilot, Parallel work, Model providers, Thinking display and the Event
+  log start collapsed.
+
 - **New projects open on a planning board.** The New project dialog gains
   **Create & specify flows**: it creates the project and lands you straight
   in its first session — titled "Planning: <project>" — with a one-time
