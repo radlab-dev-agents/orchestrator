@@ -1,0 +1,163 @@
+import { api } from '../api.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, infoButton } from '../ui.js';
+
+// The "Providers" view — model endpoints chats talk to directly (no agent, no
+// CLI runner): a local Ollama server, or any OpenAI-compatible API. Providers
+// are global; the conversations live under Sessions -> Chats.
+
+const KIND_LABELS = { ollama: 'Ollama', openai: 'OpenAI-compatible' };
+
+function card(p) {
+  return `<div class="card provider" data-provider="${p.id}" data-filter-name="${esc(p.name)}">
+    <div class="row">
+      <div class="agent-avatar">${icon('brain', 18)}</div>
+      <div class="flex1">
+        <b>${esc(p.name)}</b>
+        <div class="tiny faint mono">${esc(p.base_url || 'no host')}</div>
+      </div>
+      <span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span>
+    </div>
+    <div class="row wrap card-tags" style="margin:10px 0">
+      <span class="chip ${p.api_key ? 'ok' : 'dim'}">${p.api_key ? 'API key set' : 'no API key'}</span>
+      <span class="chip">${p.chats || 0} chat(s)</span>
+    </div>
+    <div class="row card-foot">
+      <button class="btn small ghost" data-test="${p.id}">Test connection</button>
+      <button class="btn small ghost" data-models="${p.id}">Models</button>
+      <button class="btn small ghost" data-edit="${p.id}">Edit</button>
+      <button class="btn small danger right" data-del="${p.id}">Delete</button>
+    </div>
+  </div>`;
+}
+
+function providerForm(p) {
+  const editing = Boolean(p);
+  return `
+  <label class="field"><span class="lbl">Name</span>
+    <input type="text" id="p-name" value="${esc(p?.name || '')}" placeholder="e.g. Ollama (GPU server)" autofocus></label>
+  <label class="field"><span class="lbl">Type</span>
+    <select id="p-kind">
+      <option value="ollama" ${!p || p.kind === 'ollama' ? 'selected' : ''}>Ollama</option>
+      <option value="openai" ${p?.kind === 'openai' ? 'selected' : ''}>OpenAI-compatible</option>
+    </select></label>
+  <label class="field"><span class="lbl">Host</span>
+    <input type="text" id="p-url" class="mono" value="${esc(p?.base_url || '')}"
+      placeholder="http://localhost:11434">
+    <span class="hint">Ollama: http://host:11434. OpenAI-compatible: https://api.openai.com
+      (the /v1 is added for you) or your gateway's address. A bare host:port works too.</span></label>
+  <label class="field"><span class="lbl">API key / token
+    ${editing ? '<span class="tiny faint">(blank = keep the current one)</span>' : '<span class="tiny faint">(optional)</span>'}</span>
+    <input type="password" id="p-key" class="mono" value="" autocomplete="off"
+      placeholder="${editing && p.api_key ? '••••••••' : ''}"></label>
+  ${editing && p.api_key ? `<label class="field" style="display:flex;gap:9px;align-items:center">
+      <input type="checkbox" id="p-key-clear" style="width:auto"> <span>Clear the stored key</span></label>` : ''}`;
+}
+
+function openProviderModal(ctx, p) {
+  const editing = Boolean(p);
+  modal({
+    title: editing ? `Edit provider — ${p.name}` : 'New model provider',
+    body: providerForm(p),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: editing ? 'Save' : 'Create', kind: 'primary',
+        onClick: async (overlay) => {
+          const name = overlay.querySelector('#p-name').value.trim();
+          const kind = overlay.querySelector('#p-kind').value;
+          const base_url = overlay.querySelector('#p-url').value.trim();
+          const key = overlay.querySelector('#p-key').value.trim();
+          const clear = overlay.querySelector('#p-key-clear')?.checked;
+          if (!name) { toast('Give the provider a name', 'err'); return false; }
+          if (!base_url) { toast('Give the host address', 'err'); return false; }
+          if (editing) {
+            const body = { name, kind, base_url };
+            if (clear) body.api_key = '';
+            else if (key) body.api_key = key;
+            await api.patch(`/api/model-providers/${p.id}`, body);
+            toast('Saved', 'ok');
+          } else {
+            await api.post('/api/model-providers', { name, kind, base_url, api_key: key });
+            toast('Provider created', 'ok');
+          }
+          providersView([], ctx);
+        },
+      },
+    ],
+  });
+}
+
+async function showModels(p) {
+  let models = [];
+  try {
+    models = (await api.get(`/api/model-providers/${p.id}/models`)).models || [];
+  } catch (err) {
+    toast(err.message || 'Could not fetch the models', 'err');
+    return;
+  }
+  modal({
+    title: `Models — ${p.name} (${models.length})`,
+    body: models.length
+      ? `<div class="mono" style="white-space:pre-line">${models.map((m) => esc(m.label)).join('\n')}</div>`
+      : '<div class="empty tiny">the provider returned no models</div>',
+    actions: [{ label: 'Close', kind: 'primary' }],
+  });
+}
+
+// The delegated click handler attaches once per view element (a re-render
+// after create/edit/delete must not stack copies with stale closures).
+let liveProviders = {};
+let liveCtx = null;
+
+export async function providersView(_args, ctx) {
+  ctx.setChrome('Providers', '<button class="btn primary" id="new-provider">+ New provider</button>',
+    infoButton(`A <b>provider</b> is an LLM endpoint chats talk to directly — no agent, no CLI runner.
+      <b>Ollama</b> points at a local (or LAN) Ollama server; <b>OpenAI-compatible</b> at any API
+      speaking the OpenAI chat format (OpenAI itself, a gateway, a local server). Providers are
+      global; a conversation with one of their models lives under <b>Sessions → Chats</b>, global or
+      inside a project. <b>Test connection</b> fetches the model list from the host; <b>Models</b>
+      shows it. Deleting a provider also deletes its chats.`));
+  const providers = await api.get('/api/model-providers');
+  if (ctx.stale) return;
+  ctx.view.innerHTML = providers.length
+    ? `<div class="cards">${providers.map(card).join('')}</div>`
+    : emptyState('No model providers',
+        'Create one — the two defaults (Ollama, OpenAI-compatible) normally appear on startup; '
+        + 'if you deleted them, add them back here.');
+  liveProviders = Object.fromEntries(providers.map((p) => [p.id, p]));
+  liveCtx = ctx;
+  document.getElementById('new-provider').onclick = () => openProviderModal(ctx, null);
+  if (ctx.view.dataset.providersWired) return;
+  ctx.view.dataset.providersWired = '1';
+  ctx.view.addEventListener('click', async (event) => {
+    const testBtn = event.target.closest('[data-test]');
+    const modelsBtn = event.target.closest('[data-models]');
+    const editBtn = event.target.closest('[data-edit]');
+    const delBtn = event.target.closest('[data-del]');
+    const byId = liveProviders;
+    if (testBtn) {
+      const p = byId[testBtn.dataset.test];
+      testBtn.disabled = true;
+      try {
+        const r = await api.post(`/api/model-providers/${p.id}/test`, {});
+        if (r.ok) toast(`Connected — ${r.models.length} model(s) available`, 'ok');
+        else toast(r.error || 'Connection failed', 'err');
+      } catch (err) {
+        toast(err.message || 'Connection failed', 'err');
+      }
+      testBtn.disabled = false;
+    } else if (modelsBtn) {
+      showModels(byId[modelsBtn.dataset.models]);
+    } else if (editBtn) {
+      openProviderModal(liveCtx, byId[editBtn.dataset.edit]);
+    } else if (delBtn) {
+      const p = byId[delBtn.dataset.del];
+      if (!await confirmAction(
+        `Delete provider “${p.name}”? Its ${p.chats || 0} chat(s) are deleted with it.`,
+        'Delete')) return;
+      await api.del(`/api/model-providers/${p.id}`);
+      toast(`Deleted ${p.name}`, 'ok');
+      providersView([], liveCtx);
+    }
+  });
+}

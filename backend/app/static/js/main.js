@@ -11,6 +11,7 @@ import { settingsView } from './views/settings.js';
 import { statsView } from './views/stats.js';
 import { envsView } from './views/envs.js';
 import { machinesView } from './views/machines.js';
+import { providersView } from './views/providers.js';
 import { commandsView } from './views/commands.js';
 import { promptsView } from './views/prompts.js';
 import { backupView } from './views/backup.js';
@@ -56,6 +57,7 @@ const routes = {
   runs: runsView,
   groups: groupsView,
   machines: machinesView,
+  providers: providersView,
   commands: commandsView,
   prompts: promptsView,
   envs: envsView,

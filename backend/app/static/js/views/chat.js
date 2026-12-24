@@ -1,4 +1,4 @@
-import { api, openSocket as connectSocket, upload } from '../api.js';
+import { api, openSocket as connectSocket, upload, streamChat } from '../api.js';
 import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
          emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu } from '../ui.js';
 import { md } from '../md.js';
@@ -234,9 +234,17 @@ function structuredArtifactsHtml(turn) {
 }
 
 export async function chatView(args, ctx) {
-  const sessionId = args[0] || null;
-  ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">+ New session</button>`,
-    infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion. <b>Draft flow</b> in the composer makes the agent propose a whole flow from this conversation — for this project or for the global library — which you save from the draft card in the transcript.`));
+  // The Chats tab (provider conversations) lives under this same route:
+  // #/sessions/chats[/<chat-id>] — the leading "chats" segment is the mode,
+  // never a session id.
+  const chatsRoute = args[0] === 'chats';
+  const providerChatId = chatsRoute ? (args[1] || null) : null;
+  const sessionId = chatsRoute ? null : (args[0] || null);
+  let originEarly = localStorage.getItem('orch_chat_origin') || 'chat';
+  if (originEarly === 'all') originEarly = 'chat';
+  const pcMode = chatsRoute || originEarly === 'chats';
+  ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">${pcMode ? '+ New chat' : '+ New session'}</button>`,
+    infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion. <b>Draft flow</b> in the composer makes the agent propose a whole flow from this conversation — for this project or for the global library — which you save from the draft card in the transcript. The <b>Chats</b> tab lists conversations with a bare model of a <b>provider</b> (Ollama or OpenAI-compatible, managed under Providers) — no agent involved.`));
   ctx.flush(true);
 
   // Two kinds of sessions: plain chats (Sessions) and the ones a flow run
@@ -244,11 +252,14 @@ export async function chatView(args, ctx) {
   // the plain tab now.
   let origin = localStorage.getItem('orch_chat_origin') || 'chat';
   if (origin === 'all') origin = 'chat';
+  if (chatsRoute) origin = 'chats';
   const projectId = currentProjectId();
-  const [agents, sessions, projects] = await Promise.all([
+  const [agents, sessions, projects, providerChats, modelProviders] = await Promise.all([
     api.get('/api/agents'),
-    api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`),
+    pcMode ? Promise.resolve([]) : api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`),
     api.get('/api/projects'),
+    pcMode ? api.get(`/api/provider-chats?${ctxQuery()}&limit=150`) : Promise.resolve([]),
+    api.get('/api/model-providers'),
   ]);
   if (ctx.stale) return;
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
@@ -263,31 +274,37 @@ export async function chatView(args, ctx) {
   const paneEl = ctx.view.querySelector('#chat-pane');
 
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
-  listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}</div>
+  listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}${tab('chats', 'Chats')}</div>
     <div style="padding:8px 10px 2px">
-      <span class="tiny faint">${projectId ? 'sessions of this project' : 'chats without a project'}</span></div>
-    <div style="padding:6px 10px 8px">
+      <span class="tiny faint">${pcMode ? (projectId ? 'model chats of this project' : 'model chats without a project') : (projectId ? 'sessions of this project' : 'chats without a project')}</span></div>
+    ${pcMode ? '' : `<div style="padding:6px 10px 8px">
       <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>
-    ${sessions.length ? filterBox('sessions') : ''}
-    <div class="pick-bar" id="pick-bar" ${sessions.length ? '' : 'hidden'}>
+    ${sessions.length ? filterBox('sessions') : ''}`}
+    ${pcMode ? '' : `<div class="pick-bar" id="pick-bar" ${sessions.length ? '' : 'hidden'}>
       <button class="btn small ghost" id="pick-toggle" title="Pick several sessions to delete">Select</button>
       <span class="right" id="pick-actions" hidden>
         <button class="btn small ghost" id="pick-all" title="Every session listed (the filter applies)">All</button>
         <button class="btn small danger" id="pick-delete" disabled>Delete (0)</button>
       </span>
     </div>
-    <div id="chat-search-hits"></div>
+    <div id="chat-search-hits"></div>`}
     <div id="session-items">` +
-    (sessions.length ? sessions.map((s) => {
-    const agent = agentsById[s.agent_id] || {};
-    return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}"
-        data-filter-name="${esc(s.title || 'Chat')}">
-      <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
-      <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
-      <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
-    </div>`;
-  }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`) + `</div>`;
+    (pcMode
+      ? (providerChats.length ? providerChats.map((c) => `<div class="item ${c.id === providerChatId ? 'active' : ''}" data-pchat="${c.id}"
+        data-filter-name="${esc(c.title || 'Chat')}">
+      <b><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
+      <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
+    </div>`).join('') : `<div class="empty tiny" style="padding:20px">no model chats here</div>`)
+      : (sessions.length ? sessions.map((s) => {
+        const agent = agentsById[s.agent_id] || {};
+        return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}"
+            data-filter-name="${esc(s.title || 'Chat')}">
+          <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
+          <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
+          <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
+        </div>`;
+      }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`)) + `</div>`;
 
   // Full-text search over the transcripts (prompt + answer of every turn).
   // Typing narrows the list below to matching turns; clearing it brings the
@@ -333,10 +350,18 @@ export async function chatView(args, ctx) {
   listEl.querySelectorAll('[data-origin]').forEach((btn) => {
     btn.onclick = () => {
       localStorage.setItem('orch_chat_origin', btn.dataset.origin);
-      chatView(args, ctx);
+      // The Chats tab rides the chats route segment; the other tabs keep the
+      // open session (unless we arrived from a provider chat).
+      if (btn.dataset.origin === 'chats') chatView(['chats'], ctx);
+      else chatView(chatsRoute ? [] : args, ctx);
     };
   });
-  const refilter = wireFilter(listEl, 'sessions');
+  const refilter = pcMode ? null : wireFilter(listEl, 'sessions');
+
+  if (pcMode) {
+    await providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx });
+    return;
+  }
 
   // Multi-select: in "Select" mode a click picks a row instead of opening it,
   // Shift+click picks the whole range from the previous pick.
@@ -2484,6 +2509,262 @@ function prettyInput(input) {
   if (!input) return '';
   if (typeof input === 'string') return input;
   return JSON.stringify(input, null, 2);
+}
+
+// --- Provider chats (the Chats tab) -----------------------------------------
+// Conversations with a bare model of a ModelProvider: no agent, no runner.
+// The reply streams as SSE deltas; both sides persist server-side.
+
+async function fetchProviderModels(providerId) {
+  try {
+    return (await api.get(`/api/model-providers/${providerId}/models`)).models || [];
+  } catch (err) {
+    toast(err.message || 'Could not fetch the provider models', 'err');
+    return [];
+  }
+}
+
+function fillModelSelect(select, models, current) {
+  const seen = new Set();
+  const opts = [];
+  for (const m of models) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    opts.push(`<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.label || m.id)}</option>`);
+  }
+  if (current && !seen.has(current)) {
+    opts.unshift(`<option value="${esc(current)}" selected>${esc(current)}</option>`);
+  }
+  select.innerHTML = opts.join('') || '<option value="">no models</option>';
+}
+
+function providerChatNewModal(modelProviders, ctx) {
+  if (!modelProviders.length) {
+    toast('No model providers — create one under Providers (Runtime menu) first.', 'err');
+    return;
+  }
+  modal({
+    title: 'New model chat',
+    body: `
+    <label class="field"><span class="lbl">Provider</span>
+      <select id="pc-provider">${modelProviders.map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.base_url)}</option>`).join('')}</select>
+    </label>
+    <label class="field"><span class="lbl">Model</span>
+      <select id="pc-model"><option value="">fetching…</option></select>
+      <span class="hint">Fetched from the provider's host. Switch the provider to load its list.</span>
+    </label>
+    <label class="field"><span class="lbl">Title <span class="tiny faint">(optional — taken from your first message)</span></span>
+      <input type="text" id="pc-title">
+    </label>
+    <label class="field"><span class="lbl">System prompt <span class="tiny faint">(optional)</span></span>
+      <textarea id="pc-system" rows="3" placeholder="You are a helpful assistant…"></textarea>
+    </label>`,
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Create chat', kind: 'primary',
+        onClick: async (overlay) => {
+          const model = overlay.querySelector('#pc-model').value;
+          if (!model) { toast('Pick a model first (could its list not be loaded?)', 'err'); return false; }
+          const chat = await api.post('/api/provider-chats', {
+            provider_id: overlay.querySelector('#pc-provider').value,
+            model,
+            title: overlay.querySelector('#pc-title').value.trim(),
+            system_prompt: overlay.querySelector('#pc-system').value,
+            // '' is the Global context in the UI; the API stores NULL there.
+            project_id: currentProjectId() || null,
+          });
+          ctx.navigate(`#/sessions/chats/${chat.id}`);
+        },
+      },
+    ],
+    onMount: (overlay) => {
+      const prov = overlay.querySelector('#pc-provider');
+      const modelSel = overlay.querySelector('#pc-model');
+      const load = async () => {
+        modelSel.innerHTML = '<option value="">fetching…</option>';
+        fillModelSelect(modelSel, await fetchProviderModels(prov.value), '');
+      };
+      prov.onchange = load;
+      load();
+    },
+  });
+}
+
+function pchatBubble(m) {
+  const user = m.role === 'user';
+  return `<div class="msg ${user ? 'user' : ''}">
+    <div class="who">${user ? icon('user', 14) : icon('brain', 14)}</div>
+    <div class="bubble md-view">${md(m.content || '')}</div>
+  </div>`;
+}
+
+async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx }) {
+  listEl.querySelectorAll('[data-pchat]').forEach((item) => {
+    item.onclick = () => ctx.navigate(`#/sessions/chats/${item.dataset.pchat}`);
+  });
+  document.getElementById('new-session').onclick = () => providerChatNewModal(modelProviders, ctx);
+
+  if (!providerChatId) {
+    paneEl.innerHTML = emptyState('Pick a model chat',
+      modelProviders.length
+        ? 'Conversations with a bare model of a provider — pick one on the left, or start a new chat.'
+        : 'No providers yet — add an Ollama or OpenAI-compatible endpoint under the Providers menu first.');
+    return;
+  }
+  let data;
+  try {
+    data = await api.get(`/api/provider-chats/${providerChatId}`);
+  } catch (err) {
+    paneEl.innerHTML = emptyState('Chat not found', esc(err.message || ''));
+    return;
+  }
+  if (ctx.stale) return;
+  const chat = data.chat;
+  paneEl.innerHTML = `<div class="pchat-pane">
+    <div class="pchat-head">
+      <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
+      <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+      <select id="pchat-model" title="Model"><option value="">…</option></select>
+      <button class="btn small ghost" id="pchat-edit" title="Title and system prompt">Edit</button>
+      <button class="btn small danger right" id="pchat-delete">Delete</button>
+    </div>
+    <div class="transcript pchat-transcript" id="pchat-transcript">${data.messages.map(pchatBubble).join('') || '<div class="empty tiny" style="padding:20px">No messages yet — say hello.</div>'}</div>
+    <div class="pchat-composer composer-dock">
+      <textarea id="pchat-input" rows="3" placeholder="Message ${esc(chat.model || 'the model')}…  (Enter sends, Shift+Enter — newline)"></textarea>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button class="btn danger" id="pchat-stop" hidden>Stop</button>
+        <button class="btn primary" id="pchat-send">Send</button>
+      </div>
+    </div>
+  </div>`;
+  const transcriptEl = paneEl.querySelector('#pchat-transcript');
+  const input = paneEl.querySelector('#pchat-input');
+  const sendBtn = paneEl.querySelector('#pchat-send');
+  const stopBtn = paneEl.querySelector('#pchat-stop');
+  const modelSel = paneEl.querySelector('#pchat-model');
+  const provSel = paneEl.querySelector('#pchat-provider');
+  const scrollDown = () => { transcriptEl.scrollTop = transcriptEl.scrollHeight; };
+  scrollDown();
+  input.focus();
+
+  let models = [];
+  try {
+    models = (await api.get(`/api/model-providers/${chat.provider_id}/models`)).models || [];
+  } catch { models = []; }
+  if (ctx.stale) return;
+  fillModelSelect(modelSel, models, chat.model);
+
+  const patchChat = async (parts) => {
+    try {
+      await api.patch(`/api/provider-chats/${chat.id}`, parts);
+      Object.assign(chat, parts);
+    } catch (err) {
+      toast(err.message || 'Could not save', 'err');
+    }
+  };
+  provSel.onchange = async () => {
+    const fetched = await fetchProviderModels(provSel.value);
+    fillModelSelect(modelSel, fetched, modelSel.value);
+    if (fetched.length) modelSel.value = fetched[0].id;
+    await patchChat({ provider_id: provSel.value, model: modelSel.value || chat.model });
+  };
+  modelSel.onchange = () => patchChat({ provider_id: provSel.value, model: modelSel.value });
+
+  paneEl.querySelector('#pchat-edit').onclick = () => {
+    modal({
+      title: 'Chat settings',
+      body: `<label class="field"><span class="lbl">Title</span>
+          <input type="text" id="pchat-set-title" value="${esc(chat.title || '')}"></label>
+        <label class="field"><span class="lbl">System prompt</span>
+          <textarea id="pchat-set-system" rows="4">${esc(chat.system_prompt || '')}</textarea></label>`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost' },
+        {
+          label: 'Save', kind: 'primary',
+          onClick: async (overlay) => {
+            const title = overlay.querySelector('#pchat-set-title').value.trim();
+            const system_prompt = overlay.querySelector('#pchat-set-system').value;
+            await api.patch(`/api/provider-chats/${chat.id}`, { title, system_prompt });
+            chat.title = title;
+            chat.system_prompt = system_prompt;
+            paneEl.querySelector('#pchat-title').textContent = title || 'Chat';
+            const row = listEl.querySelector(`[data-pchat="${chat.id}"] .chat-item-title`);
+            if (row) row.textContent = title || 'Chat';
+            toast('Saved', 'ok');
+          },
+        },
+      ],
+    });
+  };
+  paneEl.querySelector('#pchat-delete').onclick = async () => {
+    if (!await confirmAction('Delete this model chat with its whole transcript?', 'Delete')) return;
+    await api.del(`/api/provider-chats/${chat.id}`);
+    toast('Deleted', 'ok');
+    ctx.navigate('#/sessions/chats');
+  };
+
+  let streaming = false;
+  let aborter = null;
+  const send = async () => {
+    const text = input.value.trim();
+    if (!text || streaming) return;
+    streaming = true;
+    sendBtn.disabled = true;
+    stopBtn.hidden = false;
+    input.value = '';
+    transcriptEl.querySelector('.empty')?.remove();
+    transcriptEl.insertAdjacentHTML('beforeend', pchatBubble({ role: 'user', content: text }));
+    const wrap = document.createElement('div');
+    wrap.innerHTML = pchatBubble({ role: 'assistant', content: '' });
+    const bubble = wrap.firstElementChild;
+    const bubbleBody = bubble.querySelector('.bubble');
+    bubbleBody.innerHTML = '<span class="tiny faint">thinking…</span>';
+    transcriptEl.appendChild(bubble);
+    scrollDown();
+    let acc = '';
+    aborter = new AbortController();
+    try {
+      const done = await streamChat(`/api/provider-chats/${chat.id}/messages`, { content: text }, {
+        signal: aborter.signal,
+        onDelta: (delta) => {
+          acc += delta;
+          bubbleBody.innerHTML = md(acc);
+          scrollDown();
+        },
+      });
+      if (done && done.message) bubbleBody.innerHTML = md(done.message.content || acc);
+      if (!acc) bubbleBody.innerHTML = '<span class="tiny faint">(empty reply)</span>';
+      if (done && done.title) {
+        chat.title = done.title;
+        paneEl.querySelector('#pchat-title').textContent = done.title;
+        const row = listEl.querySelector(`[data-pchat="${chat.id}"] .chat-item-title`);
+        if (row) row.textContent = done.title;
+      }
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        bubbleBody.innerHTML = acc
+          ? md(acc)
+          : '<span class="tiny faint">(stopped)</span>';
+      } else {
+        bubbleBody.innerHTML = md(acc)
+          + `<div class="tiny" style="color:var(--err-text,#c0392b);margin-top:6px">${esc(err.message || 'the provider failed')}</div>`;
+        toast(err.message || 'The provider failed', 'err');
+      }
+    } finally {
+      streaming = false;
+      sendBtn.disabled = false;
+      stopBtn.hidden = true;
+      aborter = null;
+      input.focus();
+      scrollDown();
+    }
+  };
+  sendBtn.onclick = send;
+  stopBtn.onclick = () => aborter?.abort();
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  });
 }
 
 function newSessionModal(agents, ctx) {
