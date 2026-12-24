@@ -87,7 +87,15 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
         elif project_id:
             stmt = stmt.where(ChatSession.project_id == project_id)
         rows = (await db.execute(stmt)).scalars().all()
-        return [_rows(s) for s in rows]
+        # Which of these chats is mid-turn right now (queued, running or
+        # waiting on an approval) — the list breathes on those rows.
+        generating = set()
+        if rows:
+            generating = set((await db.execute(
+                sa.select(Turn.session_id).where(
+                    Turn.session_id.in_([s.id for s in rows]),
+                    Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all())
+        return [{**_rows(s), "generating": s.id in generating} for s in rows]
 
 
 @router.post("/sessions")

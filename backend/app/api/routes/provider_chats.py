@@ -41,6 +41,7 @@ def _chat_row(chat: ProviderChat, provider_name: str | None = None,
     item = _rows(chat)
     item["provider_name"] = provider_name
     item["provider_kind"] = provider_kind
+    item["generating"] = chat.id in _ACTIVE
     return item
 
 

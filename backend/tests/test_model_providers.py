@@ -856,3 +856,41 @@ def test_provider_chat_effort_levels(app_env, monkeypatch):
         assert exc.value.status_code == 422
 
     run_app(monkeypatch, scenario)
+
+def test_provider_chat_list_flags_the_generating_chat(app_env, monkeypatch):
+    release = asyncio.Event()
+
+    async def gated(provider, model, messages, effort=""):
+        yield {"type": "delta", "text": "partial "}
+        await release.wait()
+        yield {"type": "delta", "text": "rest"}
+
+    monkeypatch.setattr(pc_routes, "stream_chat_events", gated)
+
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        chat = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama"))
+        idle = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama"))
+        await pc_routes.send_provider_message(
+            chat["id"], ProviderMessageIn(content="hello"))
+        rows = {}
+        for _ in range(100):
+            rows = {r["id"]: r for r in await pc_routes.list_provider_chats()}
+            if rows[chat["id"]]["generating"]:
+                break
+            await asyncio.sleep(0.05)
+        assert rows[chat["id"]]["generating"] is True
+        assert rows[idle["id"]]["generating"] is False
+        release.set()
+        for _ in range(100):
+            state = await pc_routes.provider_chat_stream_state(chat["id"])
+            if not state["generating"]:
+                break
+            await asyncio.sleep(0.05)
+        rows = {r["id"]: r for r in await pc_routes.list_provider_chats()}
+        assert rows[chat["id"]]["generating"] is False
+
+    run_app(monkeypatch, scenario)
