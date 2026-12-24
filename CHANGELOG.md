@@ -64,6 +64,21 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Copilot work is visible while it runs.** Composer transforms
+  (rewrite/expand/translate in agent sessions and provider chats) show a
+  spinner row with a per-action label ("Rewriting your instruction…")
+  above the box and keep the typed text until the first token lands,
+  instead of clearing it into silence; the three buttons disable during
+  the call. Streaming copilot modals (Explain, Summarize, task lists,
+  prompt review, model flow drafts) gain an indeterminate progress bar
+  and spinner, and text replies can be toggled between **Formatted** and
+  **Raw MD** views. Background reactions announce themselves too:
+  next-step chips sit behind a spinner row with the sparkles icon, and
+  the error card shows a spinner while the cause is being worked out.
+  The turn **Collapse** button carries its label like Expand does, and
+  the flow editor grows a **description** writer next to the name one
+  (`description` copilot kind, fed by the flow name + step chain).
+
 - **Copilot model picker shows every fetched model.** The Settings → Copilot
   model field was a text input with a `datalist`; a datalist filters its
   suggestions by the field's current value, so once fetching had put the
