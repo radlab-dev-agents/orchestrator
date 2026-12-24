@@ -54,7 +54,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   cards and rows carry a new-chat icon that opens a conversation on the
   provider's default model in the current context. Backups now also carry
   model providers (API keys only with secret values on), the prompt
-  library and the Settings-page values (limits, provider timeout).
+  library and the Settings-page values (limits, provider timeout). Archived
+  agents can be unarchived from their chip under the Archived heading.
+  Provider-chat model lists are fetched fresh when a chat opens and when the
+  provider changes, with a refresh icon beside the model select for changes
+  while the chat sits open; a message's time and buttons now hug its own
+  bubble, with a wider gap before the next message.
 
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
