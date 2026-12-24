@@ -652,7 +652,7 @@ export async function chatView(args, ctx) {
         <div class="composer-dock">
           <div class="row" id="attach-chips" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;${state.attachments.length || state.uploading ? '' : 'display:none'}">${attachChipsHtml(state)}</div>
           <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
-          <div class="row">
+          <div class="row composer-foot">
             <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
             <div class="right row">
               ${caps.ingest ? `<button class="btn small ghost" id="btn-attach"
@@ -952,41 +952,75 @@ ${turn.result_text || ''}`.toLowerCase();
     const active = activeBranchId();
     const byId = {};
     (state.branches || []).forEach((b) => { byId[b.id] = b; });
+    const labels = branchLabels();
+    const activeRow = byId[active];
     // The branch this turn itself lives on is a target too when we arrived
     // here via a fork — otherwise there would be no way back at the message.
     const own = turn.branch_id || 'main';
     const targets = [];
-    if (own !== active && byId[own]) targets.push({ branch: byId[own], own: true });
+    if (own !== active && byId[own] && activeRow && activeRow.forked_from_turn_id === turn.id) {
+      targets.push({ branch: byId[own], own: true });
+    }
     forked.forEach((b) => { if (b.id !== active) targets.push({ branch: b, own: false }); });
     const mine = forked.find((b) => b.id === active);
     if (!targets.length && !mine) return '';
     const buttons = targets.map(({ branch, own: isOwn }) =>
       `<button class="btn small ghost" data-act="switch-branch" data-branch="${esc(branch.id)}" data-turn="${turn.id}"
-        title="${isOwn ? 'Switch to the branch this turn belongs to' : 'Switch to the branch forked from this turn'}">${icon('branch', 11)} ${esc(branch.name)}${branch.turns ? ` · ${branch.turns}` : ''}</button>`).join('');
+        title="${isOwn ? 'Switch to the branch this turn belongs to' : 'Switch to the branch forked from this turn'}">${icon('branch', 11)} ${esc(labels[branch.id] || branch.name)}${branch.turns ? ` · ${branch.turns}` : ''}</button>`).join('');
     const mineChip = mine
-      ? `<span class="chip" title="You are reading the branch forked from this turn">${icon('branch', 11)} on ${esc(mine.name)}</span>` : '';
+      ? `<span class="chip" title="You are reading the branch forked from this turn">${icon('branch', 11)} on ${esc(labels[mine.id] || mine.name)}</span>` : '';
     return `<div class="branchpoints row wrap">${mineChip}${buttons}</div>`;
   }
 
   function regenerateVariants(turn) {
-    // Variants of one prompt: the original answer plus every regeneration of
-    // it. Works from any variant — the origin is fork_of_id when present.
-    const originId = turn.fork_of_id || turn.id;
-    const sibs = (state.branches || []).filter((b) => b.first_fork_of_id === originId);
-    if (!sibs.length) return null;
+    // One prompt, many answers: a regeneration of a regeneration belongs to
+    // the same family — walk fork_of_id back to the original turn and gather
+    // every branch whose first answer resolves to it.
+    const branches = state.branches || [];
+    const byFirst = {};
+    branches.forEach((b) => { if (b.first_turn_id) byFirst[b.first_turn_id] = b; });
+    const rootOf = (tid) => {
+      const seen = new Set();
+      let cur = tid;
+      while (cur && byFirst[cur] && byFirst[cur].first_fork_of_id && !seen.has(cur)) {
+        seen.add(cur);
+        cur = byFirst[cur].first_fork_of_id;
+      }
+      return cur;
+    };
+    const root = rootOf(turn.fork_of_id || turn.id);
+    const fam = branches.filter((b) => b.first_fork_of_id && rootOf(b.first_fork_of_id) === root);
+    if (!fam.length) return null;
     const ids = [];
-    const originBranch = sibs[0].forked_from_branch_id;
-    if (originBranch) ids.push(originBranch);
-    sibs.forEach((b) => { if (!ids.includes(b.id)) ids.push(b.id); });
+    const rootFirst = byFirst[root];
+    const rootBranchId = rootFirst ? rootFirst.id
+      : (fam.find((b) => b.first_fork_of_id === root) || {}).forked_from_branch_id;
+    if (rootBranchId) ids.push(rootBranchId);
+    fam.forEach((b) => { if (!ids.includes(b.id)) ids.push(b.id); });
     const current = turn.branch_id || 'main';
     if (!ids.includes(current)) ids.unshift(current);
-    return { ids, index: ids.indexOf(current), total: ids.length };
+    if (ids.length < 2) return null;
+    return { ids, index: ids.indexOf(current), total: ids.length, root };
+  }
+
+  // Display labels with legacy duplicates disambiguated ("from #2 (2)").
+  function branchLabels() {
+    const seen = new Map();
+    const labels = {};
+    (state.branches || []).forEach((b) => {
+      const name = b.name || b.id;
+      const n = (seen.get(name) || 0) + 1;
+      seen.set(name, n);
+      labels[b.id] = n > 1 ? `${name} (${n})` : name;
+    });
+    return labels;
   }
 
   function branchOptionsHtml() {
     const list = state.branches && state.branches.length ? state.branches
       : [{ id: 'main', name: 'main', turns: state.turns.length, is_active: true }];
-    return list.map((b) => `<option value="${esc(b.id)}"${b.is_active ? ' selected' : ''}>${esc(b.name)} (${b.turns})</option>`).join('');
+    const labels = branchLabels();
+    return list.map((b) => `<option value="${esc(b.id)}"${b.is_active ? ' selected' : ''}>${esc(labels[b.id] || b.name)} (${b.turns})</option>`).join('');
   }
 
   async function deleteTurnById(turnId, cascade) {
@@ -1001,17 +1035,21 @@ ${turn.result_text || ''}`.toLowerCase();
   }
 
   function openCompareModal(turn) {
-    const branches = (state.branches || []).filter((b) => b.id !== (turn.branch_id || 'main'));
+    const fam = regenerateVariants(turn);
+    const labels = branchLabels();
+    const branches = fam
+      ? (state.branches || []).filter((b) => fam.ids.includes(b.id) && b.id !== (turn.branch_id || 'main'))
+      : [];
     if (!branches.length) {
-      toast('No other branch yet — regenerate this turn to create an alternative answer');
+      toast('No alternative answer yet — regenerate this turn to create one');
       return;
     }
     modal({
       title: `Compare turn #${turn.seq} with another branch`,
       wide: true,
-      body: `<p class="tiny faint">Pick the branch holding an alternative answer to the same prompt.</p>
+      body: `<p class="tiny faint">These branches hold another answer to the same prompt — pick one to read side by side.</p>
         <div class="row wrap" style="gap:6px;margin-top:8px">${branches.map((b) =>
-          `<button type="button" class="btn small ghost" data-cmp-branch="${esc(b.id)}">${esc(b.name)} · ${b.turns} turn(s)</button>`).join('')}</div>
+          `<button type="button" class="btn small ghost" data-cmp-branch="${esc(b.id)}">${esc(labels[b.id] || b.name)}</button>`).join('')}</div>
         <div id="cmp-out" style="margin-top:12px"></div>`,
       actions: [{ label: 'Close', kind: 'ghost' }],
       onMount: (overlay) => {
@@ -1021,8 +1059,10 @@ ${turn.result_text || ''}`.toLowerCase();
             out.innerHTML = '<p class="tiny faint">Loading…</p>';
             try {
               const path = await api.get(`/api/sessions/${sessionId}/turns?branch_id=${encodeURIComponent(btn.dataset.cmpBranch)}`);
-              const alt = path.find((t) => t.fork_of_id === turn.id)
-                || path.find((t) => t.seq === turn.seq);
+              const branchRow = (state.branches || []).find((b) => b.id === btn.dataset.cmpBranch);
+              const alt = (branchRow && path.find((t) => t.id === branchRow.first_turn_id))
+                || path.find((t) => t.branch_id === btn.dataset.cmpBranch)
+                || path.find((t) => t.fork_of_id === turn.id);
               if (!alt) {
                 out.innerHTML = '<p class="tiny faint">That branch has no alternative answer to this prompt.</p>';
                 return;
@@ -1573,7 +1613,7 @@ ${turn.result_text || ''}`.toLowerCase();
       if (item.kind === 'think') {
         // The last block keeps pulsing while the turn runs — proof that the agent is thinking.
         const live = isActive && index === lastThink;
-        const open = index === lastThink;   // the last block is always visible
+        const open = live;   // collapsed by default; only the running turn's current block shows
         return `<details class="think ${live ? 'live' : ''}" ${open ? 'open' : ''}>
           <summary>${icon('brain', 14)} ${live ? 'thinking' : 'reasoning'}
             <span class="meta">${item.text.length} ch.${item.step ? ` · step ${item.step + 1}` : ''}</span>
@@ -1599,7 +1639,14 @@ ${turn.result_text || ''}`.toLowerCase();
       ? '<div class="thinking">the agent is thinking…</div>' : '';
 
     if (isCollapsed) {
-      const preview = (turn.result_text || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+      const lastText = [...flow].reverse().find((i) => i.kind === 'text');
+      const lastThinkItem = [...flow].reverse().find((i) => i.kind === 'think');
+      const firstTool = flow.find((i) => i.kind === 'tool');
+      const preview = (
+        (lastText && lastText.text) || (turn.result_text || '')
+        || (lastThinkItem && lastThinkItem.text)
+        || (firstTool ? `${firstTool.card.tool}: ${JSON.stringify(firstTool.card.input || '').slice(0, 140)}` : '')
+      ).replace(/\s+/g, ' ').trim().slice(0, 180);
       return `
       <div class="msg user">
         <div class="who">${icon('user', 14)}</div>
@@ -1664,32 +1711,32 @@ ${turn.result_text || ''}`.toLowerCase();
             ${turn.tokens_in || turn.tokens_out ? `<span class="chip">${turn.tokens_in}→${turn.tokens_out} tok.</span>` : ''}
             ${turn.started_at ? `<span class="chip">${fmtDuration(turn.started_at, turn.finished_at)}</span>` : ''}
             ${turn.engine_version ? `<span class="chip mono">${esc(turn.engine_version)}</span>` : ''}
-            <div class="right row" style="gap:6px">
-              ${turn.diff_stat ? `<button class="btn small ghost" data-act="diff" data-turn="${turn.id}">Diff</button>` : ''}
-              <button class="btn small ghost" data-act="log" data-turn="${turn.id}">Log</button>
-              ${!isActive && turn.worktree_branch && turn.worktree_branch !== '(detached)'
-                ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">Merge into repo</button>` : ''}
-              ${!isActive && (turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'timeout')
-                ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">Retry</button>` : ''}
-              ${!isActive && turn.status === 'succeeded'
-                ? `<button class="btn small ghost" data-act="regenerate" data-turn="${turn.id}"
-                    title="Run this prompt again on a NEW branch — this answer stays untouched, and later messages continue on the new branch">Regenerate</button>` : ''}
-              ${!isActive ? `<button class="btn small ghost" data-act="branch-from" data-turn="${turn.id}"
-                    title="Start a new branch right after this turn and continue the conversation from here">${icon('branch', 12)} Branch</button>` : ''}
-              ${variants ? `<span class="row" style="gap:2px;align-items:center" title="Alternative answers to this prompt, each on its own branch">
-                <button class="btn small ghost" data-act="variant-prev" data-turn="${turn.id}" title="Previous answer">‹</button>
-                <span class="tiny faint">${variants.index + 1}/${variants.total}</span>
-                <button class="btn small ghost" data-act="variant-next" data-turn="${turn.id}" title="Next answer">›</button>
-              </span>` : ''}
-              ${!isActive ? `<button class="btn small ghost" data-act="copy-reply" data-turn="${turn.id}" title="Copy this reply">${icon('copy', 12)}</button>` : ''}
-              ${!isActive ? `<button class="btn small ghost${turn.pinned ? ' on' : ''}" data-act="pin" data-turn="${turn.id}" title="${turn.pinned ? 'Unpin this turn' : 'Pin this turn'}">${icon('pin', 12)}</button>` : ''}
-              ${!isActive && turn.status === 'succeeded'
-                ? `<button class="btn small ghost" data-act="compare" data-turn="${turn.id}" title="Compare with another branch's answer to the same prompt">Compare</button>` : ''}
-              ${!isActive ? `<button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Collapse this turn to a one-line preview">${icon('chevronDown', 12)}</button>` : ''}
-              ${!isActive ? `<button class="btn small ghost" data-act="fork-session" data-turn="${turn.id}" title="Continue from this turn in a brand-new chat (context carried over)">${icon('branch', 12)} New chat</button>` : ''}
-              ${!isActive ? `<button class="btn small danger" data-act="delete-turn" data-turn="${turn.id}" title="Delete this turn from the transcript (files already changed stay changed)">Delete</button>` : ''}
-              ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
-            </div>
+          </div>
+          <div class="turn-actions row wrap">
+            ${variants ? `<span class="row" style="gap:2px;align-items:center;margin-right:auto" title="All answers to this prompt — including regenerations of regenerations">
+              <button class="btn small ghost" data-act="variant-prev" data-turn="${turn.id}" title="Previous answer">‹</button>
+              <span class="tiny faint">${variants.index + 1}/${variants.total}</span>
+              <button class="btn small ghost" data-act="variant-next" data-turn="${turn.id}" title="Next answer">›</button>
+            </span>` : ''}
+            ${turn.diff_stat ? `<button class="btn small ghost" data-act="diff" data-turn="${turn.id}">Diff</button>` : ''}
+            <button class="btn small ghost" data-act="log" data-turn="${turn.id}">Log</button>
+            ${!isActive && turn.worktree_branch && turn.worktree_branch !== '(detached)'
+              ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">Merge into repo</button>` : ''}
+            ${!isActive && (turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'timeout')
+              ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">Retry</button>` : ''}
+            ${!isActive && turn.status === 'succeeded'
+              ? `<button class="btn small ghost" data-act="regenerate" data-turn="${turn.id}"
+                  title="Run this prompt again on a NEW branch — this answer stays untouched, and later messages continue on the new branch">Regenerate</button>` : ''}
+            ${!isActive ? `<button class="btn small ghost" data-act="branch-from" data-turn="${turn.id}"
+                  title="Start a new branch right after this turn and continue the conversation from here">${icon('branch', 12)} Branch</button>` : ''}
+            ${!isActive ? `<button class="btn small ghost" data-act="copy-reply" data-turn="${turn.id}" title="Copy this reply">${icon('copy', 12)}</button>` : ''}
+            ${!isActive ? `<button class="btn small ghost${turn.pinned ? ' on' : ''}" data-act="pin" data-turn="${turn.id}" title="${turn.pinned ? 'Unpin this turn' : 'Pin this turn'}">${icon('pin', 12)}</button>` : ''}
+            ${!isActive && turn.status === 'succeeded'
+              ? `<button class="btn small ghost" data-act="compare" data-turn="${turn.id}" title="Compare with another branch's answer to the same prompt">Compare</button>` : ''}
+            ${!isActive ? `<button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Collapse this turn to a one-line preview">${icon('chevronDown', 12)}</button>` : ''}
+            ${!isActive ? `<button class="btn small ghost" data-act="fork-session" data-turn="${turn.id}" title="Continue from this turn in a brand-new chat (context carried over)">${icon('branch', 12)} New chat</button>` : ''}
+            ${!isActive ? `<button class="btn small danger" data-act="delete-turn" data-turn="${turn.id}" title="Delete this turn from the transcript (files already changed stay changed)">Delete</button>` : ''}
+            ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
           </div>
           ${turn.error ? `<div class="notice err" style="margin-top:8px">${esc(turn.error)}</div>` : ''}
         </div>

@@ -482,8 +482,10 @@ textarea { font-family: var(--mono); font-size: 12px; line-height: 1.6; resize: 
   font-family: inherit; font-size: 13.5px; line-height: 1.5;
 }
 .composer-dock textarea:focus { box-shadow: none; }
-.composer-dock .row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft); flex-wrap: wrap; gap: 8px; align-items: center; }
+.composer-dock .row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
 .composer-dock #composer-hint { flex: 1 1 140px; min-width: 0; }
+.composer-foot { flex-wrap: wrap; gap: 8px; align-items: center; }
+.composer-foot .right.row { flex-wrap: wrap; justify-content: flex-end; flex: 0 1 auto; }
 
 .msg { display: flex; gap: 10px; align-items: flex-start; }
 .msg .who {
@@ -1742,3 +1744,4 @@ button.chip:hover { border-color: var(--border-strong); color: var(--text); }
 .codeblock:hover .code-copy { opacity: 1; }
 .branchpoints { gap: 6px; margin-top: 6px; align-items: center; }
 .branchpoints .btn { border-style: dashed; }
+.turn-actions { justify-content: flex-end; gap: 6px; border-top: 1px solid var(--border-soft); margin-top: 8px; padding-top: 8px; }
