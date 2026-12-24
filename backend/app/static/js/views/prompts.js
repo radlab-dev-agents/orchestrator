@@ -33,7 +33,7 @@ function promptCard(prompt, projects) {
       ${scopeChip(prompt.project_id, { projects })}
       <span class="chip">${prompt.body.length} chars</span>
     </div>
-    <div class="row card-foot">
+    <div class="row wrap card-foot">
       <button class="btn small" data-act="edit">Edit</button>
       <button class="btn small danger right" data-act="delete">Delete</button>
     </div>

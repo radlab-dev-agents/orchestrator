@@ -1,4 +1,6 @@
-import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
+import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction, modal } from '../ui.js';
+import { copilotOn, copilotFeature, copilotStream, copilotComplete } from '../copilot.js';
+import { api } from '../api.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
@@ -2516,6 +2518,127 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }));
   }
 
+  // Copilot: describe a step in words (canvas right-click); the model picks
+  // an agent/command from the catalog — or proposes a new definition — and
+  // the node lands where the canvas was right-clicked.
+  function copilotAddStep(point) {
+    const wrap = document.createElement('div');
+    const prog = document.createElement('div');
+    prog.className = 'copilot-progress';
+    prog.hidden = true;
+    prog.innerHTML = '<span></span>';
+    const busy = document.createElement('div');
+    busy.className = 'row';
+    busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+    busy.hidden = true;
+    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is picking a step…</span>';
+    const area = document.createElement('textarea');
+    area.id = 'fc-addstep-text';
+    area.rows = 3;
+    area.style.cssText = 'width:100%';
+    area.placeholder = 'What should this step do? e.g. "scan the target ports and fail if any is open"';
+    const pre = document.createElement('pre');
+    pre.className = 'copilot-stream';
+    pre.hidden = true;
+    wrap.append(prog, busy, area, pre);
+    const parseStep = (text) => {
+      try {
+        const cleaned = text.replace(/```(?:json)?/g, '').trim();
+        return JSON.parse(cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1));
+      } catch { return null; }
+    };
+    const insertStep = async (step) => {
+      if (step.kind === 'agent') {
+        let agentId = (agents || []).find((a) => a.name === step.agent_key)?.id || null;
+        if (!agentId && step.definition?.type === 'agent') {
+          const created = await api.post('/api/agents', {
+            name: step.definition.name || step.label || 'Agent',
+            engine: step.definition.engine || 'demo',
+            system_prompt: step.definition.system_prompt || step.definition.prompt || '',
+            description: step.definition.description || '',
+            project_id: projectId || null,
+          });
+          if (Array.isArray(agents)) agents.push(created);
+          agentsById[created.id] = created;
+          agentId = created.id;
+        }
+        const node = addNodeAt('agent', point, agentId);
+        if (step.label) node.label = step.label;
+        if (step.prompt) node.prompt = step.prompt;
+        chainChange?.();
+        render();
+        renderInspector();
+        return node;
+      }
+      if (step.kind === 'script') {
+        let commandId = (commands || []).find((c) => c.name === step.command_key)?.id || null;
+        if (!commandId && step.definition?.type === 'command') {
+          const created = await api.post('/api/commands', {
+            name: step.definition.name || step.label || 'Command',
+            command: step.definition.command || 'true',
+            timeout_s: step.definition.timeout_s || 900,
+            description: step.definition.description || '',
+            project_id: projectId || null,
+          });
+          if (Array.isArray(commands)) commands.push(created);
+          commandsById[created.id] = created;
+          commandId = created.id;
+        }
+        const node = addNodeAt('script', point, null, commandId);
+        if (step.label) node.label = step.label;
+        chainChange?.();
+        render();
+        renderInspector();
+        return node;
+      }
+      return null;
+    };
+    modal({
+      title: 'Add step by description (copilot)', body: wrap,
+      actions: [
+        { label: 'Add step', kind: 'primary', onClick: async () => {
+            const text = area.value.trim();
+            if (!text) { toast('Describe what the step should do first', 'err'); return false; }
+            prog.hidden = false;
+            busy.hidden = false;
+            pre.hidden = false;
+            pre.textContent = '';
+            let acc = '';
+            try {
+              await copilotStream('add_step', {
+                text,
+                scope: projectId ? 'project' : 'global',
+                project_id: projectId || undefined,
+                nodes: (graph.nodes || []).map((n) => ({ key: n.key, kind: n.kind, label: n.label || n.key })),
+              }, (d) => { acc += d; pre.textContent = acc; pre.scrollTop = pre.scrollHeight; });
+            } catch (err) {
+              prog.hidden = true;
+              busy.hidden = true;
+              toast(err.message || 'Copilot failed', 'err');
+              return false;
+            }
+            prog.hidden = true;
+            busy.hidden = true;
+            const step = parseStep(acc);
+            if (!step || !step.kind) {
+              toast('The model did not return a readable step — see the raw reply', 'err');
+              return false;
+            }
+            try {
+              const node = await insertStep(step);
+              if (!node) { toast('Could not place that step', 'err'); return false; }
+              toast(`Step added: ${node.label}`, 'ok');
+            } catch (err) {
+              toast(err.message || 'Could not add the step', 'err');
+              return false;
+            }
+          } },
+        { label: 'Cancel' },
+      ],
+      onMount: () => area.focus(),
+    });
+  }
+
   function openCanvasMenu(event) {
     const point = toCanvas(event.clientX, event.clientY);
     const count = selNodes.size;
@@ -2523,6 +2646,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const groups = templateEntries(point);
     openMenu(event.clientX, event.clientY, [
       { header: 'Canvas' },
+      ...(copilotFeature('add_step') ? [{ label: 'Add step by description…', icon: icon('sparkles', 14), hint: 'copilot', onClick: () => copilotAddStep(point) }] : []),
       { label: 'Add agent', icon: KINDS.agent.icon, submenu: agentEntries(point) },
       { label: 'Add approval', icon: KINDS.approval.icon, onClick: () => addNodeAt('approval', point) },
       { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
@@ -4808,6 +4932,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
             `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
+        ${(copilotFeature('node_prompt') || copilotFeature('node_review')) ? `<div class="row" style="margin:2px 0 8px">
+          ${copilotFeature('node_prompt') ? `<button type="button" class="btn small ghost" id="fc-prompt-ai">${icon('sparkles', 12)} Write with copilot</button>` : ''}
+          ${copilotFeature('node_review') ? `<button type="button" class="btn small ghost" id="fc-prompt-review">Review prompt</button>` : ''}
+        </div>` : ''}
         <div id="fc-cap-keys">${keyFields(shownKeys)}</div>
         ${field('Reasoning effort', effortSelect('fc-effort', nodeEffortValue(node), node.agent_id),
           nodeEffortHint(node, agentsById[node.agent_id]))}
@@ -4918,7 +5046,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     `;
 
     inspector.innerHTML = `<h4>Node</h4>
-      ${field('Label', `<input type="text" id="fc-label" value="${esc(node.label || '')}">`)}
+      ${field('Label', `<span class="row" style="gap:6px"><input type="text" id="fc-label" style="flex:1" value="${esc(node.label || '')}">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="fc-label-ai" title="Copilot: suggest a label from the prompt">${icon('sparkles', 12)}</button>` : ''}</span>`)}
       ${field('Key (used in templates)', `<input type="text" id="fc-key" class="mono" value="${esc(node.key)}">`,
         'Renaming the key rewires the references in the edges.')}
       ${kindFields}
@@ -4957,6 +5085,113 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       (v) => Math.max(1, Math.min(10, Number(v) || 1)));
     bind('#fc-max-iter', 'max_iterations',
       (v) => (v === '' ? undefined : Math.max(1, Math.min(100, Number(v) || 10))));
+
+    // Copilot helpers on the prompt + label (rendered only when a copilot
+    // provider/model is configured). Node context travels with each call.
+    const copilotPromptEl = inspector.querySelector('#fc-prompt');
+    const nodesByKey = Object.fromEntries((graph.nodes || []).map((n) => [n.key, n]));
+    const copilotCtx = () => ({
+      agent: agentsById[node.agent_id]?.name || '',
+      label: node.label || '',
+      upstream: (graph.edges || []).filter((e) => e.to === node.key)
+        .map((e) => nodesByKey[e.from]?.label || e.from),
+      downstream: (graph.edges || []).filter((e) => e.from === node.key)
+        .map((e) => nodesByKey[e.to]?.label || e.to),
+    });
+    // While a copilot call runs, its button spins (label swapped, original
+    // restored after) so the wait reads as work, not as a dead click.
+    const setCopilotBtnBusy = (btn, on, label) => {
+      if (!btn) return;
+      if (on) {
+        btn.dataset.copilotOrig = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> ${label}`;
+      } else {
+        btn.disabled = false;
+        if (btn.dataset.copilotOrig) btn.innerHTML = btn.dataset.copilotOrig;
+      }
+    };
+    const writeBtn = inspector.querySelector('#fc-prompt-ai');
+    if (writeBtn && copilotPromptEl) writeBtn.onclick = async () => {
+      const intent = copilotPromptEl.value.trim();
+      if (!intent) { toast('Type a few words of intent first', 'err'); return; }
+      const before = copilotPromptEl.value;
+      copilotPromptEl.focus();
+      setCopilotBtnBusy(writeBtn, true, 'Writing…');
+      let acc = '';
+      try {
+        await copilotStream('node_prompt', { intent, ...copilotCtx() },
+          (d) => { acc += d; copilotPromptEl.value = acc; });
+      } catch (err) {
+        copilotPromptEl.value = before;
+        setCopilotBtnBusy(writeBtn, false);
+        toast(err.message || 'Copilot failed', 'err');
+        return;
+      }
+      setCopilotBtnBusy(writeBtn, false);
+      if (!acc.trim()) copilotPromptEl.value = before;
+      copilotPromptEl.dispatchEvent(new Event('input', { bubbles: true }));
+      copilotPromptEl.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const reviewBtn = inspector.querySelector('#fc-prompt-review');
+    if (reviewBtn && copilotPromptEl) reviewBtn.onclick = async () => {
+      if (!copilotPromptEl.value.trim()) { toast('Nothing to review yet', 'err'); return; }
+      const wrap = document.createElement('div');
+      const prog = document.createElement('div');
+      prog.className = 'copilot-progress';
+      prog.innerHTML = '<span></span>';
+      const busy = document.createElement('div');
+      busy.className = 'row';
+      busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+      busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is reviewing…</span>';
+      const pre = document.createElement('pre');
+      pre.className = 'copilot-stream';
+      pre.textContent = '…';
+      wrap.append(prog, busy, pre);
+      let acc = '';
+      modal({
+        title: 'Prompt review (copilot)', wide: true, body: wrap,
+        actions: [
+          { label: 'Use improved prompt', kind: 'primary', onClick: () => {
+              const m = acc.match(/<<IMPROVED>>([\s\S]*?)<<END>>/);
+              if (!m) { toast('No improved prompt in the reply yet', 'err'); return false; }
+              copilotPromptEl.value = m[1].trim();
+              node.prompt = m[1].trim();
+              copilotPromptEl.dispatchEvent(new Event('input', { bubbles: true }));
+              copilotPromptEl.dispatchEvent(new Event('change', { bubbles: true }));
+              chainChange?.();
+              toast('Improved prompt applied', 'ok');
+            } },
+          { label: 'Close' },
+        ],
+        onMount: async () => {
+          try {
+            await copilotStream('node_review',
+              { prompt: copilotPromptEl.value, agent: copilotCtx().agent, label: copilotCtx().label },
+              (d) => { acc += d; pre.textContent = acc; pre.scrollTop = pre.scrollHeight; });
+          } catch (err) {
+            pre.textContent = `(${err.message || 'copilot failed'})`;
+          }
+          prog.hidden = true;
+          busy.hidden = true;
+        },
+      });
+    };
+    const labelBtn = inspector.querySelector('#fc-label-ai');
+    if (labelBtn) labelBtn.onclick = async () => {
+      const text = [copilotPromptEl?.value || node.prompt || '', copilotCtx().agent]
+        .filter(Boolean).join('\n');
+      setCopilotBtnBusy(labelBtn, true, 'Naming…');
+      try {
+        const res = await copilotComplete('name', { text });
+        const labelEl = inspector.querySelector('#fc-label');
+        if (res.name && labelEl) {
+          labelEl.value = res.name;
+          labelEl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+      setCopilotBtnBusy(labelBtn, false);
+    };
 
     if (node.kind === 'decision') {
       if (!Array.isArray(node.cases)) node.cases = [];

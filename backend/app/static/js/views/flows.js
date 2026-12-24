@@ -8,6 +8,7 @@ import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
+import { loadCopilot, copilotOn, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 
@@ -37,6 +38,7 @@ export async function flowsView(args, ctx) {
     api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
     // everything still waiting on a human — grouped per flow for the chip
     api.get(`/api/approvals/pending${qs}`),
+    loadCopilot(),
   ]);
   if (ctx.stale) return;
   const lastRun = {};
@@ -512,6 +514,7 @@ async function triggersModal(flowId, ctx) {
 
 async function editor(flowId, ctx) {
   const flow = await api.get(`/api/flows/${flowId}`);
+  await loadCopilot();   // the name sparkle + inspector buttons read it
   // The palette shows this project's library plus the global one — agents and
   // commands bound to another project never appear here (same rule as groups).
   // A global flow offers the global library (and keeps what its nodes already use).
@@ -580,14 +583,14 @@ async function editor(flowId, ctx) {
         ${icon('chevronDown', 14, 'fc-details-chevron')}</summary>
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
-        <input type="text" id="f-name" value="${esc(flow.name)}"></label>
+        <span class="row" style="gap:6px"><input type="text" id="f-name" style="flex:1" value="${esc(flow.name)}">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Copilot: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <label class="field"><span class="lbl">Project</span>
         <select id="f-project">
           <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
-        <textarea id="f-desc" rows="2" placeholder="What this flow does">${esc(flow.description || '')}</textarea></label>
+        <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Copilot: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
@@ -654,6 +657,58 @@ async function editor(flowId, ctx) {
   });
   wireFlowFiles();
   ctx.view.querySelectorAll('#f-name, #f-desc, #f-project').forEach((el) => el.addEventListener('input', markDirty));
+  // Both meta buttons spin while their copilot call runs.
+  const setMetaBtnBusy = (btn, on) => {
+    if (!btn) return;
+    if (on) {
+      btn.dataset.copilotOrig = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>';
+    } else {
+      btn.disabled = false;
+      if (btn.dataset.copilotOrig) btn.innerHTML = btn.dataset.copilotOrig;
+    }
+  };
+  const nameAiBtn = ctx.view.querySelector('#f-name-ai');
+  if (nameAiBtn) nameAiBtn.onclick = async () => {
+    const text = [
+      ctx.view.querySelector('#f-desc')?.value || '',
+      (graph.nodes || []).map((n) => n.label || n.key).join(' → '),
+    ].filter(Boolean).join('\n');
+    setMetaBtnBusy(nameAiBtn, true);
+    try {
+      const res = await copilotComplete('name', { text });
+      const nameEl = ctx.view.querySelector('#f-name');
+      if (res.name) {
+        nameEl.value = res.name;
+        nameEl.dispatchEvent(new Event('input', { bubbles: true }));
+        toast('Copilot named the flow', 'ok');
+      }
+    } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+    setMetaBtnBusy(nameAiBtn, false);
+  };
+  const descAiBtn = ctx.view.querySelector('#f-desc-ai');
+  if (descAiBtn) descAiBtn.onclick = async () => {
+    const text = [
+      ctx.view.querySelector('#f-name')?.value || '',
+      (graph.nodes || []).map((n) => n.label || n.key).join(' → '),
+    ].filter(Boolean).join('\n');
+    if (!text.trim()) { toast('Name the flow or add steps first', 'err'); return; }
+    setMetaBtnBusy(descAiBtn, true);
+    try {
+      const res = await copilotComplete('description', { text });
+      const descEl = ctx.view.querySelector('#f-desc');
+      const description = (res.description || res.text || '').trim();
+      if (description && descEl) {
+        descEl.value = description;
+        descEl.dispatchEvent(new Event('input', { bubbles: true }));
+        toast('Copilot described the flow', 'ok');
+      } else {
+        toast('Copilot returned nothing', 'err');
+      }
+    } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+    setMetaBtnBusy(descAiBtn, false);
+  };
 
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),

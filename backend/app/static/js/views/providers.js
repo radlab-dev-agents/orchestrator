@@ -28,7 +28,7 @@ function card(p) {
       ${p.timeout_s ? `<span class="chip">timeout ${Math.round(p.timeout_s)}s</span>` : ''}
       <span class="chip">${p.chats || 0} chat(s)</span>
     </div>
-    <div class="row card-foot">
+    <div class="row wrap card-foot">
       <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
       <button class="btn small ghost" data-test="${p.id}">Test connection</button>
       <button class="btn small ghost" data-models="${p.id}">Models</button>

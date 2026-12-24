@@ -509,6 +509,37 @@ async function projectDetail(projectId, ctx) {
 function projectFormModal(project, ctx, onDone = null) {
   const editing = !!project;
   const repos = (project?.repos || [])[0] || {};
+  // One save path for every action of this dialog; `silentToast` defers the
+  // toast/navigation to callers that continue somewhere else (the
+  // "Create & specify flows" path lands in a planning session instead).
+  const saveProject = async (overlay, { silent = false } = {}) => {
+    const name = overlay.querySelector('#p-name').value.trim();
+    const rootPath = overlay.querySelector('#p-path').value.trim();
+    if (!name || !rootPath) throw new Error('Name and path are required');
+    const url = overlay.querySelector('#p-url').value.trim();
+    const branch = overlay.querySelector('#p-branch').value.trim();
+    const payload = {
+      name,
+      description: overlay.querySelector('#p-desc').value.trim(),
+      root_path: rootPath,
+      default_cwd: overlay.querySelector('#p-cwd').value.trim(),
+      extra_paths: overlay.querySelector('#p-extra').value
+        .split('\n').map((s) => s.trim()).filter(Boolean),
+      repos: url ? [{ url, path: rootPath, branch }] : (project?.repos || []),
+    };
+    const saved = editing
+      ? await api.patch(`/api/projects/${project.id}`, payload)
+      : await api.post('/api/projects', payload);
+    window.dispatchEvent(new Event('orch:projects'));
+    if (!silent) {
+      toast(editing ? 'Project saved' : 'Project created', 'ok');
+      if (!editing) {
+        setProjectId(saved.id);
+        ctx.navigate(`#/projects/${saved.id}`);
+      }
+    }
+    return saved;
+  };
   modal({
     title: editing ? 'Edit project' : 'New project',
     body: `
@@ -536,32 +567,34 @@ function projectFormModal(project, ctx, onDone = null) {
                   placeholder="/var/data/fixtures">${esc((project?.extra_paths || []).join('\n'))}</textarea></label>`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
+      ...(editing ? [] : [{
+        label: 'Create & open', kind: '',
+        onClick: async (overlay) => { await saveProject(overlay); },
+      }]),
       {
-        label: editing ? 'Save' : 'Create & open', kind: 'primary',
+        label: editing ? 'Save' : 'Create & specify flows', kind: 'primary',
         onClick: async (overlay) => {
-          const name = overlay.querySelector('#p-name').value.trim();
-          const rootPath = overlay.querySelector('#p-path').value.trim();
-          if (!name || !rootPath) throw new Error('Name and path are required');
-          const url = overlay.querySelector('#p-url').value.trim();
-          const branch = overlay.querySelector('#p-branch').value.trim();
-          const payload = {
-            name,
-            description: overlay.querySelector('#p-desc').value.trim(),
-            root_path: rootPath,
-            default_cwd: overlay.querySelector('#p-cwd').value.trim(),
-            extra_paths: overlay.querySelector('#p-extra').value
-              .split('\n').map((s) => s.trim()).filter(Boolean),
-            repos: url ? [{ url, path: rootPath, branch }] : (project?.repos || []),
-          };
-          const saved = editing
-            ? await api.patch(`/api/projects/${project.id}`, payload)
-            : await api.post('/api/projects', payload);
-          toast(editing ? 'Project saved' : 'Project created', 'ok');
-          window.dispatchEvent(new Event('orch:projects'));
-          if (!editing) {
-            setProjectId(saved.id);
+          const saved = await saveProject(overlay, { silent: !editing });
+          if (editing) { if (onDone) onDone(); return; }
+          // Straight into this project's planning session, where a
+          // tutorial board (EN/PL) explains how to specify its flows.
+          setProjectId(saved.id);
+          const agents = await api.get('/api/agents').catch(() => []);
+          const agent = (agents || []).find((a) => !a.is_archived
+            && (!a.project_id || a.project_id === saved.id));
+          if (!agent) {
+            toast('Project created — add an agent first, then start a session here to plan its flows', 'ok');
             ctx.navigate(`#/projects/${saved.id}`);
-          } else if (onDone) onDone();
+            return;
+          }
+          const session = await api.post('/api/sessions', {
+            agent_id: agent.id, project_id: saved.id,
+            title: `Planning: ${saved.name}`.slice(0, 200),
+          });
+          try { sessionStorage.setItem(`orch_tutorial_${session.id}`, '1'); }
+          catch { /* private mode: the board simply does not appear */ }
+          toast('Project created — your planning session is ready', 'ok');
+          ctx.navigate(`#/sessions/${session.id}`);
         },
       },
     ],

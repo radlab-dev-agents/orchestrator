@@ -108,7 +108,7 @@ export async function runsView(args, ctx) {
         ${run.error ? '<span class="badge err">error</span>' : ''}
       </div>
       <p class="tiny faint" style="margin:0 0 10px;min-height:30px">${esc((run.inputs?.task || '').slice(0, 140))}</p>
-      <div class="row card-foot">
+      <div class="row wrap card-foot">
         <span class="tiny faint">click to open the run</span>
         <button class="btn small ghost right" data-del="${run.id}" title="Delete this run">Delete</button>
       </div>

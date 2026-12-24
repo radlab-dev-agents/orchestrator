@@ -1,6 +1,7 @@
 import { api, setToken, token } from '../api.js';
 import { esc, icon, toast, fmtTime, infoButton } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
+import { copilotInvalidate } from '../copilot.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
 const LIMITS = [
@@ -14,7 +15,7 @@ const LIMITS = [
 ];
 
 function limitsCard(limits) {
-  return `<div class="card" id="limits-card">
+  return `<div class="card" id="limits-card" data-settings-card="limits">
     <b>Parallel work</b>
     <p class="tiny faint" style="margin:4px 0 12px">Work over a limit waits in the queue —
       it does not fail. A change applies at once; nothing already running is stopped.</p>
@@ -47,7 +48,7 @@ async function saveLimits(card) {
 }
 
 function providerCard(timeoutS) {
-  return `<div class="card" id="provider-card">
+  return `<div class="card" id="provider-card" data-settings-card="providers">
     <b>Model providers</b>
     <p class="tiny faint" style="margin:4px 0 12px">How long a provider chat waits for an answer
       (or for the next streamed chunk) before giving up — slow local reasoning models need
@@ -76,7 +77,7 @@ async function saveProviderSettings(card) {
 
 function thinkingCard(maxChars) {
   const value = (maxChars === null || maxChars === undefined) ? '' : maxChars;
-  return `<div class="card" id="thinking-card">
+  return `<div class="card" id="thinking-card" data-settings-card="thinking">
     <b>Thinking display</b>
     <p class="tiny faint" style="margin:4px 0 12px">How much of an agent's or model's
       reasoning the chats show. Leave empty for unlimited; <b>0</b> hides thinking
@@ -109,6 +110,173 @@ async function saveThinkingSettings(card) {
   }
 }
 
+function copilotCard(copilot, providers) {
+  const efforts = [['', 'Effort: provider default'], ['low', 'Effort: low'],
+    ['medium', 'Effort: medium'], ['high', 'Effort: high'],
+    ['xhigh', 'Effort: xhigh'], ['max', 'Effort: max']];
+  const feat = (key, label) => `<label class="row" style="gap:6px">
+    <input type="checkbox" data-copilot-feature="${key}" ${copilot[key] !== false ? 'checked' : ''}> ${label}</label>`;
+  const featGroup = (title) => `<div class="tiny faint" style="margin:12px 0 4px"><b>${title}</b></div>`;
+  return `<div class="card" id="copilot-card" data-settings-card="copilot">
+    <b>Copilot (model-side help)</b>
+    <p class="tiny faint" style="margin:4px 0 12px">A bare model — not an agent — that helps
+      while you work: rewriting and expanding instructions, translations, explaining turns,
+      summaries, next-step ideas, flow-node prompts and flow drafts. Pick a provider and a
+      model; with neither picked, no copilot buttons appear anywhere. The toggles only gate
+      the automatic bits — everything is also available on demand.</p>
+    <label class="field"><span class="lbl">Provider</span>
+      <select id="copilot-provider">
+        <option value="">— none (copilot off) —</option>
+        ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
+      </select></label>
+    <label class="field"><span class="lbl">Model</span>
+      <span class="row" style="gap:6px">
+        <select id="copilot-model" style="flex:1">
+          ${copilot.model
+            ? `<option value="${esc(copilot.model)}" selected>${esc(copilot.model)}</option>`
+            : '<option value="">— fetch models first —</option>'}
+        </select>
+        <button type="button" class="btn small ghost" id="copilot-fetch-models">Fetch models</button>
+      </span>
+      <span class="hint">Pick from the provider's models (Fetch models), like a provider's default model.</span>
+      </label>
+    <label class="field"><span class="lbl">Reasoning effort</span>
+      <select id="copilot-effort">
+        ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+    <label class="field"><span class="lbl">Extra system prompt (optional)</span>
+      <textarea id="copilot-system" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea></label>
+    <p class="tiny faint" style="margin:14px 0 0">Every feature has its own switch — turning one
+      off hides only that button/automation, the rest keep working.</p>
+    ${featGroup('Composer')}
+    ${feat('rewrite', 'Rewrite my instruction')}
+    ${feat('expand', 'Expand into a task brief')}
+    ${feat('translate', 'Translate PL ↔ EN')}
+    ${featGroup('While chatting')}
+    ${feat('explain', 'Explain a turn')}
+    ${feat('tasks', 'Extract next steps from a reply')}
+    ${feat('summarize', 'Summarize the session')}
+    ${featGroup('Automations')}
+    ${feat('suggest_next', 'Suggest next steps after a reply')}
+    ${feat('explain_errors', 'Explain failed turns and propose a fixed prompt')}
+    ${feat('auto_titles', 'Auto-title new sessions after the first reply')}
+    ${featGroup('Flows')}
+    ${feat('draft_flow', 'Draft a whole flow with the model')}
+    ${feat('add_step', 'Add a step by description (canvas right-click)')}
+    ${feat('node_prompt', 'Write a node prompt from intent')}
+    ${feat('node_review', 'Review a node prompt')}
+    ${feat('names', 'Generate names (flow name, node label)')}
+    ${feat('description', 'Generate flow descriptions')}
+    <div style="margin-top:10px">
+      <button class="btn primary" id="save-copilot-settings">Save copilot settings</button>
+    </div>
+  </div>`;
+}
+
+async function fillCopilotModels(card, loud) {
+  const pid = card.querySelector('#copilot-provider').value;
+  if (!pid) {
+    if (loud) toast('Pick a provider first', 'err');
+    return;
+  }
+  try {
+    const res = await api.get(`/api/model-providers/${pid}/models`);
+    const models = res.models || [];
+    // A real <select>, not an input+datalist: a datalist filters its
+    // suggestions by the field's current value, so with the first model
+    // already in the box the dropdown looked like it had only that one.
+    const select = card.querySelector('#copilot-model');
+    const current = select.value;
+    const ids = models.map((m) => m.id).filter(Boolean);
+    const all = current && !ids.includes(current) ? [current, ...ids] : ids;
+    select.innerHTML = all.length
+      ? all.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('')
+      : '<option value="">— no models returned —</option>';
+    if (current && all.includes(current)) select.value = current;
+    else if (ids.length) select.value = ids[0];
+    if (loud) toast(`Fetched ${models.length} models`, 'ok');
+  } catch (err) {
+    if (loud) toast(err.message || 'Could not fetch the models', 'err');
+  }
+}
+
+async function saveCopilotSettings(card) {
+  const providerId = card.querySelector('#copilot-provider').value || null;
+  const model = card.querySelector('#copilot-model').value.trim();
+  if (providerId && !model) {
+    toast('Pick a model too — or clear the provider to turn the copilot off', 'err');
+    return;
+  }
+  try {
+    const payload = {
+      provider_id: providerId,
+      model,
+      effort: card.querySelector('#copilot-effort').value,
+      system_prompt: card.querySelector('#copilot-system').value.trim(),
+    };
+    card.querySelectorAll('[data-copilot-feature]').forEach((cb) => {
+      payload[cb.dataset.copilotFeature] = cb.checked;
+    });
+    await api.patch('/api/copilot/settings', payload);
+    copilotInvalidate();
+    toast('Copilot settings saved', 'ok');
+    window.dispatchEvent(new Event('orch:system-changed'));
+  } catch (err) {
+    toast(err.message || 'Could not save the copilot settings', 'err');
+  }
+}
+
+// Settings cards collapse by clicking their title row. The per-card choice
+// is remembered in localStorage; until the user touches a card, only CLI
+// engines starts open and every other card starts collapsed.
+const SETTINGS_OPEN_DEFAULT = new Set(['engines']);
+const SETTINGS_COLLAPSED_KEY = 'orch_settings_collapsed';
+
+function settingsCollapsedMap() {
+  try { return JSON.parse(localStorage.getItem(SETTINGS_COLLAPSED_KEY) || '{}'); }
+  catch { return {}; }
+}
+
+function wireSettingsCards(root) {
+  root.querySelectorAll('[data-settings-card]').forEach((card) => {
+    const key = card.dataset.settingsCard;
+    const title = card.querySelector(':scope > b');
+    if (!title) return;
+    const head = document.createElement('div');
+    head.className = 'card-head-row';
+    head.dataset.cardToggle = key;
+    head.title = 'Collapse / expand';
+    head.setAttribute('role', 'button');
+    head.tabIndex = 0;
+    const chev = document.createElement('span');
+    chev.className = 'card-chev';
+    chev.innerHTML = icon('chevronDown', 14);
+    head.append(title, chev);
+    const body = document.createElement('div');
+    body.className = 'card-body';
+    while (card.firstChild) body.appendChild(card.firstChild);
+    card.append(head, body);
+    const apply = () => {
+      const map = settingsCollapsedMap();
+      const collapsed = key in map ? !!map[key] : !SETTINGS_OPEN_DEFAULT.has(key);
+      card.classList.toggle('is-collapsed', collapsed);
+      body.hidden = collapsed;
+    };
+    apply();
+    const toggle = () => {
+      const map = settingsCollapsedMap();
+      map[key] = !card.classList.contains('is-collapsed');
+      try { localStorage.setItem(SETTINGS_COLLAPSED_KEY, JSON.stringify(map)); }
+      catch { /* private mode: the choice just does not stick */ }
+      apply();
+    };
+    head.onclick = toggle;
+    head.onkeydown = (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
+    };
+  });
+}
+
 const APPEARANCE = [
   ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
   ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
@@ -126,6 +294,8 @@ export async function settingsView(_args, ctx) {
     fetched = await Promise.all([
       api.get('/api/system'), api.get('/api/system/engines'),
       api.get('/api/system/audit?limit=40'),
+      api.get('/api/copilot/settings').catch(() => null),
+      api.get('/api/model-providers').catch(() => []),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -135,13 +305,13 @@ export async function settingsView(_args, ctx) {
     if (err && err.status === 401) { tokenGate(ctx); return; }
     throw err;
   }
-  const [info, engines, audit] = fetched;
+  const [info, engines, audit, copilotInfo, providers] = fetched;
   const mode = themeMode();
 
   ctx.view.innerHTML = `
     <div class="settings-grid">
       <div class="settings-col">
-        <div class="card">
+        <div class="card" data-settings-card="engines">
           <b>CLI engines</b>
           <p class="tiny faint" style="margin:4px 0 12px">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
           ${engines.engines.map((engine) => `
@@ -163,26 +333,7 @@ export async function settingsView(_args, ctx) {
             </div>`).join('')}
         </div>
 
-        <div class="card">
-          <b>Event log</b>
-          <div style="max-height:360px;overflow:auto;margin-top:10px">
-            ${audit.length ? `<table class="table"><tbody>
-              ${audit.map((row) => `<tr>
-                <td class="tiny faint" style="width:80px;white-space:nowrap">${fmtTime(row.ts)}</td>
-                <td class="tiny">${esc(row.action)}</td>
-                <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
-              </tr>`).join('')}
-            </tbody></table>` : '<div class="tiny faint">no entries</div>'}
-          </div>
-        </div>
-      </div>
-
-      <div class="settings-col">
-        ${limitsCard(info.limits)}
-        ${providerCard(info.provider_timeout_s ?? 30)}
-        ${thinkingCard(info.thinking_max_chars)}
-
-        <div class="card">
+        <div class="card" data-settings-card="appearance">
           <b>Appearance</b>
           <p class="tiny faint" style="margin:4px 0 10px">
             The choice is stored in this browser. "Auto" follows the system setting and
@@ -197,7 +348,7 @@ export async function settingsView(_args, ctx) {
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" data-settings-card="environment">
           <b>Environment</b>
           <dl class="kv" style="margin-top:10px">
             <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
@@ -220,17 +371,44 @@ export async function settingsView(_args, ctx) {
           ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:8px">The server requires a token (APP_TOKEN is set).</div>' : ''}
         </div>
 
+        <div class="card" data-settings-card="eventlog">
+          <b>Event log</b>
+          <div style="max-height:360px;overflow:auto;margin-top:10px">
+            ${audit.length ? `<table class="table"><tbody>
+              ${audit.map((row) => `<tr>
+                <td class="tiny faint" style="width:80px;white-space:nowrap">${fmtTime(row.ts)}</td>
+                <td class="tiny">${esc(row.action)}</td>
+                <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
+              </tr>`).join('')}
+            </tbody></table>` : '<div class="tiny faint">no entries</div>'}
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-col">
+        ${copilotCard(copilotInfo || {}, providers)}
+        ${limitsCard(info.limits)}
+        ${providerCard(info.provider_timeout_s ?? 30)}
+        ${thinkingCard(info.thinking_max_chars)}
+
         </div>
       </div>
     </div>`;
 
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
+  wireSettingsCards(ctx.view);
   document.getElementById('save-limits').onclick = () =>
     saveLimits(document.getElementById('limits-card'));
   document.getElementById('save-provider-settings').onclick = () =>
     saveProviderSettings(document.getElementById('provider-card'));
   document.getElementById('save-thinking-settings').onclick = () =>
     saveThinkingSettings(document.getElementById('thinking-card'));
+  document.getElementById('save-copilot-settings').onclick = () =>
+    saveCopilotSettings(document.getElementById('copilot-card'));
+  document.getElementById('copilot-fetch-models').onclick = () =>
+    fillCopilotModels(document.getElementById('copilot-card'), true);
+  document.getElementById('copilot-provider').onchange = () =>
+    fillCopilotModels(document.getElementById('copilot-card'), false);
   ctx.view.querySelectorAll('[data-theme-mode]').forEach((opt) => {
     const pick = () => {
       setThemeMode(opt.dataset.themeMode);

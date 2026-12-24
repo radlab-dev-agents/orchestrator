@@ -62,7 +62,7 @@ function groupCard(template, projectName = null) {
       <span class="chip">${esc(kinds)}</span>
       <span class="chip" title="Created">${esc(when(template.created_at))}</span>
     </div>
-    <div class="row card-foot">
+    <div class="row wrap card-foot">
       <button class="btn small" data-act="rename">Rename</button>
       <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
       <button class="btn small danger right" data-act="delete">Delete</button>

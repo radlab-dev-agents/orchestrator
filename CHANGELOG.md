@@ -64,6 +64,103 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Tile footers wrap instead of overflowing the card border.** On narrow
+  tiles (~310-340px columns) the provider card's action row — chat icon,
+  Test connection, Models, Edit, Delete — was wider than the card, and the
+  right-aligned Delete button ended up flush with (even past) the card's
+  right border, so the frame looked missing at that corner. Card footers
+  now wrap like the agent/flow tiles already did (`row wrap card-foot`),
+  applied to providers, commands, groups, machines, prompts and runs
+  tiles; Delete drops to its own line, still right-aligned, inside the
+  padding.
+
+- **Canvas menu icon fixed; Settings cards collapse.** The copilot entry in
+  the flow canvas right-click menu passed the icon *name* where pre-rendered
+  SVG is expected, so the literal text "sparkles" leaked into the row and
+  overlapped the label — it renders `icon('sparkles', 14)` now. Settings
+  cards are collapsible by clicking their title row (chevron rotates,
+  keyboard accessible), with the choice remembered per card: by default
+  only **CLI engines** starts open, and Copilot, Parallel work, Model
+  providers, Thinking display, Appearance, Environment and the Event log
+  start collapsed.
+
+- **New projects open on a planning board.** The New project dialog gains
+  **Create & specify flows**: it creates the project and lands you straight
+  in its first session — titled "Planning: <project>" — with a one-time
+  tutorial board explaining, in a longer read, how to specify every flow
+  the project will need from inside a session: plain-words turns and
+  approvals, Draft-flow mode with its scope picker and draft cards, saving
+  flows plus their missing definitions, iterating in chat, the copilot's
+  Draft-with-model alternative, composer helpers, and the road from a
+  saved draft to a running flow in the editor. The board is bilingual with
+  an **English/Polski** toggle (remembered), and shows only on that first
+  arrival. If the workspace has no usable agent yet, the project is still
+  created and you land on its page with a hint to add an agent first.
+
+- **Copilot: a step by description, per-feature toggles, tidier Settings.**
+  Right-clicking empty flow canvas now offers **Add step by description…**
+  (when the feature is on): describe what the step should do and the copilot
+  picks an agent or command from the flow's catalog — or proposes a new
+  definition, which is created on the spot — and drops the node where you
+  right-clicked, label and prompt filled in. Every copilot feature now has
+  its own switch in **Settings → Copilot**, grouped (Composer / While
+  chatting / Automations / Flows): rewrite, expand, translate, explain,
+  extract-tasks, summarize, the three automations, model flow drafts,
+  add-step, node-prompt writing/review, name and description generation —
+  turning one off hides only that button or automation. The Settings page
+  itself is rebalanced: the two columns now hold comparable weight (CLI
+  engines, Appearance, Environment and the event log on the left; Copilot
+  leading the tunable cards on the right) instead of one endless column
+  next to a void.
+
+- **Copilot work is visible while it runs.** Composer transforms
+  (rewrite/expand/translate in agent sessions and provider chats) show a
+  spinner row with a per-action label ("Rewriting your instruction…")
+  above the box and keep the typed text until the first token lands,
+  instead of clearing it into silence; the three buttons disable during
+  the call. Streaming copilot modals (Explain, Summarize, task lists,
+  prompt review, model flow drafts) gain an indeterminate progress bar
+  and spinner, and text replies can be toggled between **Formatted** and
+  **Raw MD** views. Background reactions announce themselves too:
+  next-step chips sit behind a spinner row with the sparkles icon, and
+  the error card shows a spinner while the cause is being worked out.
+  The turn **Collapse** button carries its label like Expand does, and
+  the flow editor grows a **description** writer next to the name one
+  (`description` copilot kind, fed by the flow name + step chain).
+
+- **Copilot model picker shows every fetched model.** The Settings → Copilot
+  model field was a text input with a `datalist`; a datalist filters its
+  suggestions by the field's current value, so once fetching had put the
+  first model in the box, the dropdown appeared to contain only that one.
+  It is a real `<select>` now (like a provider's default model), listing
+  every fetched model; a saved value that the host no longer returns is
+  kept as an extra option.
+
+- **Copilot — a small model helping while you work.** **Settings → Copilot**
+  picks any configured provider + model (plus an optional system prompt and a
+  reasoning effort); with nothing picked, no copilot button appears anywhere
+  and the app behaves exactly as before. When configured, the composers of
+  agent sessions and provider chats gain three one-click transforms that
+  stream straight into the message box (with an Undo row that survives pane
+  redraws): **rewrite** the typed text into a clear agent instruction,
+  **expand** a short note into a task brief, and **translate** PL↔EN. After a
+  reply, **next-step chips** offer clickable follow-ups above the composer;
+  a failed turn gets an **error card** proposing the likely cause and a fixed
+  prompt; each turn gains **Explain** (a plain-language modal) and
+  **Extract tasks** (a checkbox list that builds the next message). The chat
+  toolbar's **Summarize** condenses the conversation into a brief you can
+  carry into a fresh chat, and fresh sessions/chats are **auto-titled** after
+  the first exchange. In Draft-flow mode, **Draft with model** drafts the
+  whole flow directly with the copilot (validated through the same catalog +
+  apply path as agent drafts). The flow inspector writes agent-node prompts
+  from a short intent (**Write with copilot**), **reviews** a prompt
+  (stop criterion, invented files, verifiability) with an improved version,
+  and the flow editor can **name** a flow from its description. All of it runs
+  server-side through `POST /api/copilot/stream|complete`
+  (`services/copilot.py`); the three automations (auto-titles, error cards,
+  next-step chips) can each be switched off in the same Settings card, and
+  backup export carries the settings like the other `AppSetting` keys.
+
 - **Thinking, followed and capped.** Live reasoning blocks in agent sessions
   and provider chats now scroll with their own stream (pinned to the newest
   lines instead of sitting at the top of the block). A new Settings card,
