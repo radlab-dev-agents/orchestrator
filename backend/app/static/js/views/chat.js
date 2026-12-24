@@ -319,9 +319,11 @@ export async function chatView(args, ctx) {
       }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`)) + `</div>`;
 
   // Live "generating" dots: the list payloads flag the rows that are
-  // mid-reply; while any are, re-check quietly every few seconds — class
-  // toggles only, no re-render, so scroll and selection survive — and stop
-  // as soon as nothing is generating any more.
+  // mid-reply; while this list is open, re-check quietly every few seconds
+  // — class toggles only, no re-render, so scroll and selection survive.
+  // (Polling unconditionally, not only while something generated at first
+  // render: a reply that starts in another tab after the list painted
+  // must still light its dot.)
   const paintGenerating = (rows) => {
     const live = new Set(rows.filter((r) => r.generating).map((r) => r.id));
     listEl.querySelectorAll(pcMode ? '[data-pchat]' : '[data-session]').forEach((el) => {
@@ -330,18 +332,16 @@ export async function chatView(args, ctx) {
     });
     return live.size > 0;
   };
-  let genTimer = null;
-  if (paintGenerating(pcMode ? providerChats : sessions)) {
-    genTimer = setInterval(async () => {
-      if (ctx.stale) { clearInterval(genTimer); return; }
-      try {
-        const rows = pcMode
-          ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150`)
-          : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`);
-        if (ctx.stale || !paintGenerating(rows)) clearInterval(genTimer);
-      } catch { /* the next tick retries */ }
-    }, 3000);
-  }
+  paintGenerating(pcMode ? providerChats : sessions);
+  const genTimer = setInterval(async () => {
+    if (ctx.stale) { clearInterval(genTimer); return; }
+    try {
+      const rows = pcMode
+        ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150`)
+        : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`);
+      paintGenerating(rows);
+    } catch { /* the next tick retries */ }
+  }, 3000);
 
   // Full-text search over the transcripts (prompt + answer of every turn).
   // Typing narrows the list below to matching turns; clearing it brings the
@@ -728,14 +728,18 @@ export async function chatView(args, ctx) {
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
                 title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
-              <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
-                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)" aria-label="Draft target">
-                <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
-                ${(projects || []).map((p) => `<option value="project:${p.id}" ${state.draftScope === 'project' && state.draftProjectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-              </select>
+              <span class="draft-scope-wrap"
+                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)">
+                <span class="draft-scope-ico" id="draft-scope-ico">${icon(state.draftScope === 'project' ? 'folder' : 'globe', 12)}</span>
+                <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
+                  aria-label="Draft target">
+                  <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
+                  ${(projects || []).map((p) => `<option value="project:${p.id}" ${state.draftScope === 'project' && state.draftProjectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                </select>
+              </span>
               ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
                 title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
-              <button class="btn small ghost" id="btn-queue-test">Sample task</button>
+              <button class="btn small ghost" id="btn-queue-test" ${state.turns.length ? 'style="display:none"' : ''}>Sample task</button>
               <button class="btn primary small" id="btn-send">Send ↵</button>
             </div>
           </div>
@@ -1969,6 +1973,8 @@ ${turn.result_text || ''}`.toLowerCase();
     const scopeSel = paneEl.querySelector('#draft-scope');
     if (scopeSel) scopeSel.onchange = async () => {
       const value = scopeSel.value;
+      const scopeIco = paneEl.querySelector('#draft-scope-ico');
+      if (scopeIco) scopeIco.innerHTML = icon(value === 'global' ? 'globe' : 'folder', 12);
       if (value === 'global') {
         state.draftScope = 'global';
         state.draftProjectId = null;
@@ -2004,8 +2010,18 @@ ${turn.result_text || ''}`.toLowerCase();
     if (send) send.onclick = sendTurn;
     const test = paneEl.querySelector('#btn-queue-test');
     if (test) {
+      // A first-message helper only: it lives while the box is empty and the
+      // chat has no turns yet — typing, picking the sample, or sending the
+      // first turn (bind() re-runs after a send) all make it go away.
+      const syncSampleTask = () => {
+        const empty = !input || !input.value.trim();
+        test.style.display = (empty && !state.turns.length) ? '' : 'none';
+      };
+      if (input) input.oninput = syncSampleTask;
+      syncSampleTask();
       test.onclick = () => {
         input.value = 'Look through the working directory and describe in one paragraph what is in it.';
+        syncSampleTask();
         input.focus();
       };
     }
