@@ -17,6 +17,25 @@ function storeSide(open) {
 }
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
+
+// How much reasoning text the chats display (Settings → Thinking display):
+// null = unlimited (the default), 0 = hidden entirely, N = only the newest
+// N characters. Display only — full reasoning is always stored server-side.
+// Refreshed at every chat mount from GET /api/system.
+let thinkingCapChars = null;
+async function refreshThinkingCap() {
+  try {
+    const info = await api.get('/api/system');
+    thinkingCapChars = info.thinking_max_chars ?? null;
+  } catch { /* keep the previous value; unlimited until known */ }
+  return thinkingCapChars;
+}
+const thinkHidden = () => thinkingCapChars === 0;
+const capThink = (text) => {
+  if (thinkingCapChars === null || thinkingCapChars === undefined) return text;
+  if (thinkingCapChars === 0) return '';
+  return text.length > thinkingCapChars ? `…${text.slice(-thinkingCapChars)}` : text;
+};
 const MAX_FILES = 500;                       // per turn — the server's limit too
 // Never worth sending along with a directory (and `.git` is refused by the server).
 const SKIPPED_DIRS = /(^|\/)(\.git|node_modules|__pycache__|\.venv)\//;
@@ -265,6 +284,7 @@ export async function chatView(args, ctx) {
     api.get('/api/projects'),
     pcMode ? api.get(`/api/provider-chats?${ctxQuery()}&limit=150`) : Promise.resolve([]),
     api.get('/api/model-providers'),
+    refreshThinkingCap(),
   ]);
   if (ctx.stale) return;
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
@@ -600,6 +620,12 @@ export async function chatView(args, ctx) {
     openMenu(rect.left, rect.bottom + 4, entries);
   }
 
+  function draftScopeLabel() {
+    return state.draftScope === 'project'
+      ? ((projects || []).find((p) => p.id === state.draftProjectId)?.name || 'Project')
+      : 'Global';
+  }
+
   async function loadDraftCatalog(force = false) {
     const catalogKey = `${state.draftScope || 'global'}:${state.draftProjectId || ''}`;
     if (!force && state.draftCatalog && state.draftCatalogKey === catalogKey) return;
@@ -728,15 +754,14 @@ export async function chatView(args, ctx) {
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
                 title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
-              <span class="draft-scope-wrap"
-                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)">
+              <button class="btn small ghost draft-scope-btn" id="draft-scope-btn"
+                ${state.draftMode ? '' : 'disabled'}
+                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)"
+                aria-label="Draft target">
                 <span class="draft-scope-ico" id="draft-scope-ico">${icon(state.draftScope === 'project' ? 'folder' : 'globe', 12)}</span>
-                <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
-                  aria-label="Draft target">
-                  <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
-                  ${(projects || []).map((p) => `<option value="project:${p.id}" ${state.draftScope === 'project' && state.draftProjectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-                </select>
-              </span>
+                <span class="draft-scope-lbl" id="draft-scope-lbl">${esc(draftScopeLabel())}</span>
+                ${icon('chevronDown', 12)}
+              </button>
               ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
                 title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
               <button class="btn small ghost" id="btn-queue-test" ${state.turns.length ? 'style="display:none"' : ''}>Sample task</button>
@@ -1216,6 +1241,10 @@ ${turn.result_text || ''}`.toLowerCase();
     const transcript = paneEl.querySelector('#transcript');
     const stick = isNearBottom();
     el.innerHTML = turnHtml(turn, events);
+    // The live reasoning block follows its own stream: pinned to the newest
+    // lines instead of sitting at the top of the block.
+    const liveThink = el.querySelector('.think.live .think-body');
+    if (liveThink) liveThink.scrollTop = liveThink.scrollHeight;
     bindTurnActions(el);
     renderSide();
     // files are looked for once the turn is over: until then they may not be there yet
@@ -1658,7 +1687,7 @@ ${turn.result_text || ''}`.toLowerCase();
       && draftParse(item.text, turn).length);
     const shownPrompt = md(userTextOf(turn.prompt));
     const lastEvent = events[events.length - 1];
-    const thinkingNow = isActive && !!lastEvent && lastEvent.type === 'reasoning';
+    const thinkingNow = !thinkHidden() && isActive && !!lastEvent && lastEvent.type === 'reasoning';
     const lastIdx = flow.length - 1;
 
     const flowHtml = flow.map((item, index) => {
@@ -1678,6 +1707,7 @@ ${turn.result_text || ''}`.toLowerCase();
         return `<div class="body-text">${md(item.text)}</div>`;
       }
       if (item.kind === 'think') {
+        if (thinkHidden()) return '';
         // The last block keeps pulsing while the turn runs — proof that the agent is thinking.
         const live = isActive && index === lastThink;
         const open = live;   // collapsed by default; only the running turn's current block shows
@@ -1686,7 +1716,7 @@ ${turn.result_text || ''}`.toLowerCase();
             <span class="meta">${item.text.length} ch.${item.step ? ` · step ${item.step + 1}` : ''}</span>
             ${live ? '<span class="dots"><span>.</span><span>.</span><span>.</span></span>' : ''}
           </summary>
-          <div class="think-body">${esc(item.text)}</div>
+          <div class="think-body">${esc(capThink(item.text))}</div>
         </details>`;
       }
       if (item.kind === 'tool') {
@@ -1970,22 +2000,38 @@ ${turn.result_text || ''}`.toLowerCase();
       if (state.draftMode) { await loadDraftCatalog(); loadDraftPrompts(); }
       renderPane({ keepScroll: true });
     };
-    const scopeSel = paneEl.querySelector('#draft-scope');
-    if (scopeSel) scopeSel.onchange = async () => {
-      const value = scopeSel.value;
-      const scopeIco = paneEl.querySelector('#draft-scope-ico');
-      if (scopeIco) scopeIco.innerHTML = icon(value === 'global' ? 'globe' : 'folder', 12);
-      if (value === 'global') {
-        state.draftScope = 'global';
-        state.draftProjectId = null;
-      } else {
-        state.draftScope = 'project';
-        state.draftProjectId = value.slice('project:'.length);
+    const scopeBtn = paneEl.querySelector('#draft-scope-btn');
+    if (scopeBtn) scopeBtn.onclick = () => {
+      // The shared ctx-menu popup (the Prompts picker's look), not a native
+      // select — a native select's opened list cannot be styled.
+      const picked = async (scope, projectId) => {
+        state.draftScope = scope;
+        state.draftProjectId = projectId;
+        persistDraftMode();
+        const ico = paneEl.querySelector('#draft-scope-ico');
+        if (ico) ico.innerHTML = icon(scope === 'project' ? 'folder' : 'globe', 12);
+        const lbl = paneEl.querySelector('#draft-scope-lbl');
+        if (lbl) lbl.textContent = draftScopeLabel();
+        await loadDraftCatalog(true);
+        const hintEl = paneEl.querySelector('#composer-hint');
+        if (hintEl) hintEl.textContent = draftHintText();
+      };
+      const atProject = state.draftScope === 'project';
+      const entries = [
+        { header: 'Draft target' },
+        { icon: icon('globe', 13), label: 'Global', hint: atProject ? '' : '✓',
+          onClick: () => picked('global', null) },
+      ];
+      if ((projects || []).length) {
+        entries.push({ header: 'Projects' });
+        (projects || []).forEach((p) => entries.push({
+          icon: icon('folder', 13), label: p.name,
+          hint: atProject && state.draftProjectId === p.id ? '✓' : '',
+          onClick: () => picked('project', p.id),
+        }));
       }
-      persistDraftMode();
-      await loadDraftCatalog(true);
-      const hintEl = paneEl.querySelector('#composer-hint');
-      if (hintEl) hintEl.textContent = draftHintText();
+      const rect = scopeBtn.getBoundingClientRect();
+      openMenu(rect.left, rect.bottom + 4, entries);
     };
     for (const [button, picker] of [['#btn-attach', '#attach-input'], ['#btn-attach-dir', '#attach-dir']]) {
       const opener = paneEl.querySelector(button);
@@ -2017,8 +2063,20 @@ ${turn.result_text || ''}`.toLowerCase();
         const empty = !input || !input.value.trim();
         test.style.display = (empty && !state.turns.length) ? '' : 'none';
       };
-      if (input) input.oninput = syncSampleTask;
+      // While the box has text, this session's list row breathes too — the
+      // same dot as a generating reply, so the row being typed in is
+      // visible from the list.
+      const syncComposing = () => {
+        document.querySelectorAll('.item.is-composing')
+          .forEach((el) => el.classList.remove('is-composing'));
+        if (input && input.value.trim()) {
+          document.querySelector(`[data-session="${sessionId}"]`)
+            ?.classList.add('is-composing');
+        }
+      };
+      if (input) input.oninput = () => { syncSampleTask(); syncComposing(); };
       syncSampleTask();
+      syncComposing();
       test.onclick = () => {
         input.value = 'Look through the working directory and describe in one paragraph what is in it.';
         syncSampleTask();
@@ -2673,11 +2731,11 @@ function providerChatNewModal(modelProviders, ctx) {
 function pchatThinkHtml(m) {
   // Reasoning rides above the reply in a collapsed block, like a session
   // turn's think block; the live stream opens it while reasoning arrives.
-  return m.role === 'assistant' && m.thinking
+  return m.role === 'assistant' && m.thinking && !thinkHidden()
     ? `<details class="think">
         <summary>${icon('brain', 14)} <span class="think-label">reasoning</span>
           <span class="meta">${m.thinking.length} ch.</span></summary>
-        <div class="think-body">${esc(m.thinking)}</div>
+        <div class="think-body">${esc(capThink(m.thinking))}</div>
       </details>`
     : '';
 }
@@ -2835,6 +2893,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
         : 'No providers yet — add an Ollama or OpenAI-compatible endpoint under the Providers menu first.');
     return;
   }
+  await refreshThinkingCap();
   let data;
   try {
     data = await api.get(`/api/provider-chats/${providerChatId}`);
@@ -3020,13 +3079,16 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       signal: aborter.signal,
       onThinking: (delta) => {
         accThink += delta;
+        if (thinkHidden()) return;    // the full text still lands server-side
         ensureThink();
+        if (!thinkEl) return;
         thinkEl.open = true;
         thinkEl.classList.add('live');
         thinkLabel.textContent = 'thinking';
         thinkMeta.textContent = `${accThink.length} ch.`;
         thinkDots.style.display = '';
-        thinkBody.textContent = accThink;
+        thinkBody.textContent = capThink(accThink);
+        thinkBody.scrollTop = thinkBody.scrollHeight;   // follow the stream
         if (!acc) bodyEl.innerHTML = '';
         scrollDown();
       },
@@ -3046,6 +3108,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     if (!text || streaming) return;
     setStreaming(true);
     input.value = '';
+    syncPchatComposing();
     transcriptEl.querySelector('.empty')?.remove();
     transcriptEl.insertAdjacentHTML('beforeend',
       `<div class="msg user pchat-msg"><div class="who">${icon('user', 14)}</div>`
@@ -3207,14 +3270,16 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
           transcriptEl.appendChild(skeleton.firstElementChild);
         }
       }
-      const think = st.thinking
+      const think = st.thinking && !thinkHidden()
         ? `<details class="think"${st.text ? '' : ' open'}>`
           + `<summary>${icon('brain', 14)} <span class="think-label">${st.text ? 'reasoning' : 'thinking'}</span>`
           + `<span class="meta">${st.thinking.length} ch.</span></summary>`
-          + `<div class="think-body">${esc(st.thinking)}</div></details>`
+          + `<div class="think-body">${esc(capThink(st.thinking))}</div></details>`
         : '';
       bubbleEl.innerHTML = think
         + `<div class="md-view">${st.text ? md(st.text) : '<span class="tiny faint">thinking…'}</div>`;
+      const liveThink = bubbleEl.querySelector('.think-body');
+      if (liveThink) liveThink.scrollTop = liveThink.scrollHeight;
       scrollDown();
     };
     const tick = async () => {
@@ -3233,6 +3298,18 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     pollTimer = setInterval(tick, 800);
     tick();
   };
+
+  // Typing breathes on this chat's list row, like a generating reply.
+  const syncPchatComposing = () => {
+    document.querySelectorAll('.item.is-composing')
+      .forEach((el) => el.classList.remove('is-composing'));
+    if (input.value.trim()) {
+      document.querySelector(`[data-pchat="${chat.id}"]`)
+        ?.classList.add('is-composing');
+    }
+  };
+  input.oninput = syncPchatComposing;
+  syncPchatComposing();
 
   sendBtn.onclick = send;
   stopBtn.onclick = async () => {
