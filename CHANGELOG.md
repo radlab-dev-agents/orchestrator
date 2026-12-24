@@ -33,7 +33,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   column as agent sessions, with the provider/model pickers in the composer
   bar next to Send; a reasoning model's thinking streams live into a
   collapsible block above the reply and stays embedded in the persisted
-  message, like a session turn's reasoning.
+  message, like a session turn's reasoning. Providers carry their own request
+  timeout on top of the Settings-wide default (30s — slow reasoning models no
+  longer trip a 10s wall), and chats a reasoning-effort picker next to the
+  model. Replies regenerate into switchable variants (the ‹ n/m › pager, like
+  session branches) and every message can be copied or deleted — this message
+  only, or this and later, like session turns. The add/edit provider form also
+  fetches the host's models to pick the default right there.
 
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
