@@ -64,6 +64,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Autolayout.** A fourth arrangement joins the flow canvas, named for the
+  hand-arranged drawings it imitates: nodes are taken in flow order (a
+  depth-first walk, so parallel branches stay neighbours and a repair loop's
+  back edge simply joins the walk), seeded into a serpentine grid matched to
+  the pane, then relaxed like a physical model — springs along the edges,
+  repulsion between nodes, overlaps resolved, everything kept inside the
+  pane — until edges cross as little as the forces can manage. It is the
+  dropdown's resting choice and the first item of the canvas's Auto layout
+  submenu; the layered flow-order and wrapped layouts remain for when a
+  strict left-to-right (or top-to-bottom) reading matters more.
 - **Flow layouts redrawn properly.** Applying a layout now also re-aims every
   edge's ports at the new geometry — edges leave and enter through the sides
   the two nodes face each other with (left/right across a left-to-right flow,
