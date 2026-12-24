@@ -327,6 +327,172 @@ export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
   return positions;
 }
 
+/**
+ * The organic layout — "Autolayout": nodes are taken in flow order (a
+ * depth-first walk, so branches stay neighbours and a repair loop's back
+ * edge simply joins the walk), seeded into a serpentine grid that fills
+ * the pane, then relaxed like a physical model: connected nodes attract,
+ * all nodes repel and may never overlap, everything stays in the pane.
+ * The result hugs the whole page with edges crossing as little as the
+ * forces can manage — the hand-arranged look, without arranging by hand.
+ * Returns {key: {x, y}} top-left corners inside a paneW×paneH area.
+ */
+export function autolayoutGraph(nodes, edges, { paneW = 1200, paneH = 800,
+                                                spanOf = null } = {}) {
+  const positions = {};
+  if (!nodes?.length) return positions;
+  const byKey = Object.fromEntries(nodes.map((n) => [n.key, n]));
+  const MARGIN = 40;
+  const spanDefault = (key) => {
+    const lines = String(byKey[key]?.label || key || '').split('\n').length;
+    return { w: NODE_W, h: Math.max(NODE_H, 40 + lines * 16) };
+  };
+  const sizeOf = (key) => spanOf?.(key) || spanDefault(key);
+  const flowEdges = (edges || []).filter((e) => byKey[e.from] && byKey[e.to]
+    && e.from !== e.to && byKey[e.from].kind !== 'note' && byKey[e.to].kind !== 'note');
+
+  // Flow order: depth-first from the starts — a back edge (the repair loop)
+  // is just an edge the walk has already finished with, never a dead end.
+  const succsOf = new Map(nodes.map((n) => [n.key, []]));
+  flowEdges.forEach((e) => succsOf.get(e.from).push(e.to));
+  const state = new Map();
+  const order = [];
+  const visit = (key) => {
+    state.set(key, 1);
+    for (const to of succsOf.get(key)) if (!state.has(to)) visit(to);
+    state.set(key, 2);
+    order.push(key);
+  };
+  const hasPred = new Set(flowEdges.map((e) => e.to));
+  [...nodes.filter((n) => !hasPred.has(n.key)), ...nodes]
+    .forEach((n) => { if (!state.has(n.key)) visit(n.key); });
+  order.reverse();
+
+  // Seed: the order snakes through a grid matched to the pane's shape.
+  const n = nodes.length;
+  const cols = Math.max(1, Math.round(Math.sqrt(n * paneW / Math.max(1, paneH))));
+  const rows = Math.ceil(n / cols);
+  const items = nodes.map((node) => ({ key: node.key, ...sizeOf(node.key), x: 0, y: 0 }));
+  const itemOf = Object.fromEntries(items.map((it) => [it.key, it]));
+  order.forEach((key, i) => {
+    const r = Math.floor(i / cols);
+    let c = i % cols;
+    if (r % 2) c = cols - 1 - c;
+    const it = itemOf[key];
+    it.x = ((c + 0.5) * paneW) / cols;
+    it.y = ((r + 0.5) * paneH) / rows;
+  });
+  const edgesIdx = flowEdges.map((e) => [itemOf[e.from], itemOf[e.to]]);
+
+  const resolveOverlaps = (gap = 12) => {
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i], b = items[j];
+        const ox = (a.w + b.w) / 2 + gap - Math.abs(a.x - b.x);
+        const oy = (a.h + b.h) / 2 + gap - Math.abs(a.y - b.y);
+        if (ox <= 0 || oy <= 0) continue;
+        if (ox < oy) {
+          const push = ox / 2 + 0.5, s = a.x <= b.x ? -1 : 1;
+          a.x += s * push; b.x -= s * push;
+        } else {
+          const push = oy / 2 + 0.5, s = a.y <= b.y ? -1 : 1;
+          a.y += s * push; b.y -= s * push;
+        }
+      }
+    }
+  };
+  const clampToPane = () => {
+    for (const it of items) {
+      it.x = Math.min(Math.max(it.x, MARGIN + it.w / 2),
+        Math.max(MARGIN + it.w / 2, paneW - MARGIN - it.w / 2));
+      it.y = Math.min(Math.max(it.y, MARGIN + it.h / 2),
+        Math.max(MARGIN + it.h / 2, paneH - MARGIN - it.h / 2));
+    }
+  };
+
+  // Relax: springs along the edges, repulsion between every pair, the
+  // temperature easing off so the drawing settles instead of boiling.
+  const pitch = Math.sqrt((paneW * paneH) / n);
+  const k = pitch * 0.9;
+  const iterations = n <= 30 ? 280 : n <= 80 ? 200 : 140;
+  const disp = new Map(items.map((it) => [it, { x: 0, y: 0 }]));
+  for (let iter = 0; iter < iterations; iter++) {
+    const temp = pitch * (0.55 * (1 - iter / iterations) + 0.03);
+    for (const d of disp.values()) { d.x = 0; d.y = 0; }
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i], b = items[j];
+        let dx = a.x - b.x, dy = a.y - b.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < 0.01) { dx = 0.01 * (i - j + 1); dy = 0.01; dist = Math.hypot(dx, dy); }
+        const f = (k * k) / dist;
+        const fx = (dx / dist) * f, fy = (dy / dist) * f;
+        const da = disp.get(a), db = disp.get(b);
+        da.x += fx; da.y += fy; db.x -= fx; db.y -= fy;
+      }
+    }
+    for (const [a, b] of edgesIdx) {
+      const dx = a.x - b.x, dy = a.y - b.y;
+      const dist = Math.max(0.01, Math.hypot(dx, dy));
+      const f = (dist * dist) / k;
+      const fx = (dx / dist) * f, fy = (dy / dist) * f;
+      const da = disp.get(a), db = disp.get(b);
+      da.x -= fx; da.y -= fy; db.x += fx; db.y += fy;
+    }
+    for (const it of items) {
+      const d = disp.get(it);
+      const len = Math.hypot(d.x, d.y);
+      if (!len) continue;
+      const step = Math.min(len, temp);
+      it.x += (d.x / len) * step;
+      it.y += (d.y / len) * step;
+    }
+    resolveOverlaps();
+    clampToPane();
+  }
+  for (let pass = 0; pass < 40; pass++) { resolveOverlaps(10); clampToPane(); }
+
+  // Normalize: fit the bounding box into the pane with margins, centred.
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const it of items) {
+    minX = Math.min(minX, it.x - it.w / 2); maxX = Math.max(maxX, it.x + it.w / 2);
+    minY = Math.min(minY, it.y - it.h / 2); maxY = Math.max(maxY, it.y + it.h / 2);
+  }
+  const bw = Math.max(1, maxX - minX), bh = Math.max(1, maxY - minY);
+  const scale = Math.min(2.5, (paneW - 2 * MARGIN) / bw, (paneH - 2 * MARGIN) / bh);
+  const offX = (paneW - bw * scale) / 2, offY = (paneH - bh * scale) / 2;
+  for (const it of items) {
+    positions[it.key] = {
+      x: offX + (it.x - it.w / 2 - minX) * scale,
+      y: offY + (it.y - it.h / 2 - minY) * scale,
+    };
+  }
+  // A last separation pass in pane space (scaling never shrinks the gaps,
+  // but the clamp above may have nudged a pair together).
+  for (let pass = 0; pass < 30; pass++) {
+    let moved = false;
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i], b = items[j];
+        const pa = positions[a.key], pb = positions[b.key];
+        const ox = Math.min(pa.x + a.w, pb.x + b.w) - Math.max(pa.x, pb.x) + 8;
+        const oy = Math.min(pa.y + a.h, pb.y + b.h) - Math.max(pa.y, pb.y) + 8;
+        if (ox <= 0 || oy <= 0) continue;
+        moved = true;
+        if (ox < oy) {
+          const push = ox / 2 + 0.5, s = pa.x <= pb.x ? -1 : 1;
+          pa.x += s * push; pb.x -= s * push;
+        } else {
+          const push = oy / 2 + 0.5, s = pa.y <= pb.y ? -1 : 1;
+          pa.y += s * push; pb.y -= s * push;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return positions;
+}
+
 // Simple layered layout — used when the graph carries no coordinates.
 function layeredLayout(nodes, edges, direction) {
   const depth = depthOf(nodes, edges);

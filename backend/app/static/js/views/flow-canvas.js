@@ -2,7 +2,7 @@ import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
-import { layoutFlowGraph } from './flow-diagram.js';
+import { autolayoutGraph, layoutFlowGraph } from './flow-diagram.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
@@ -2493,6 +2493,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
       '-',
       { label: 'Auto layout', icon: icon('flow', 13), submenu: [
+        { label: 'Autolayout', hint: 'organic snake through the pane — edges crossing as little as possible',
+          onClick: () => applyLayout('autolayout') },
         { label: 'Flow order (left → right)', hint: 'start → end, branches in order, no wrap',
           onClick: () => applyLayout('flow-right') },
         { label: 'Flow order (top → bottom)', hint: 'start → end, branches in order, no wrap',
@@ -4011,20 +4013,27 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
    * ×2.2) so a wrapped drawing covers the pane instead of huddling in a
    * corner of it.
    */
-  function layoutGraph(target = graph, { direction: dir = direction, bands = 'auto', fill = false } = {}) {
+  function layoutGraph(target = graph, { direction: dir = direction, bands = 'auto', fill = false, auto = false } = {}) {
     const byKey = Object.fromEntries(target.nodes.map((n) => [n.key, n]));
-    const placed = layoutFlowGraph(target.nodes, target.edges || [], {
-      direction: dir, bands,
-      paneAspect: (stage.clientWidth || 900) / Math.max(1, stage.clientHeight || 600),
-      spanOf: (key) => {
-        const node = byKey[key];
-        const sz = nodeSize(node);
-        const lines = String(node?.label || key || '').split('\n').length;
-        const h = Math.max(sz.h || NODE_H, Math.max(NODE_H, 40 + lines * 16));
-        const w = sz.w || NODE_W;
-        return dir === 'lr' ? { main: w, cross: h } : { main: h, cross: w };
-      },
-    });
+    const measure = (key) => {
+      const node = byKey[key];
+      const sz = nodeSize(node);
+      const lines = String(node?.label || key || '').split('\n').length;
+      return { w: sz.w || NODE_W,
+               h: Math.max(sz.h || NODE_H, Math.max(NODE_H, 40 + lines * 16)) };
+    };
+    const placed = auto
+      ? autolayoutGraph(target.nodes, target.edges || [], {
+          paneW: stage.clientWidth || 1200, paneH: stage.clientHeight || 800,
+          spanOf: measure })
+      : layoutFlowGraph(target.nodes, target.edges || [], {
+          direction: dir, bands,
+          paneAspect: (stage.clientWidth || 900) / Math.max(1, stage.clientHeight || 600),
+          spanOf: (key) => {
+            const { w, h } = measure(key);
+            return dir === 'lr' ? { main: w, cross: h } : { main: h, cross: w };
+          },
+        });
     target.nodes.forEach((n) => {
       const p = placed[n.key];
       if (p) { n.x = snap(p.x); n.y = snap(p.y); }
@@ -4055,15 +4064,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       e.from_port = sides.from_port;
       e.to_port = sides.to_port;
     }
-    if (target === graph) direction = dir;
+    if (!auto && target === graph) direction = dir;
     return target;
   }
 
-  // The arrangements on offer. The two flow-order layouts never wrap: one
-  // strip from the first step to the last, branches in their order. Wrapped
-  // columns folds the strip into serpentine bands matched to the pane and
-  // stretched across it (the original auto layout, grown up).
+  // The arrangements on offer. Autolayout is the organic one: flow order
+  // seeded as a serpentine through the pane and relaxed like a physical
+  // model, so edges cross as little as the forces manage. The two
+  // flow-order layouts never wrap: one strip from the first step to the
+  // last, branches in their order. Wrapped columns folds the strip into
+  // serpentine bands matched to the pane and stretched across it (the
+  // original auto layout, grown up).
   const LAYOUT_MODES = {
+    'autolayout': { label: 'Autolayout', auto: true },
     'flow-right': { label: 'Flow order (left → right)', dir: 'lr', bands: 0 },
     'flow-down': { label: 'Flow order (top → bottom)', dir: 'tb', bands: 0 },
     'wrapped': { label: 'Wrapped columns', dir: null, bands: 'auto', fill: true },
@@ -4074,7 +4087,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (!await confirmAction(
       `Arrange the nodes with the "${spec.label}" layout? Their current positions will be replaced.`,
       'Apply layout')) return false;
-    layoutGraph(graph, { direction: spec.dir || direction, bands: spec.bands, fill: spec.fill });
+    layoutGraph(graph, { auto: spec.auto, direction: spec.dir || direction, bands: spec.bands, fill: spec.fill });
     chainChange?.();
     render();
     zoomed = false;      // after re-layouting, show the whole graph
