@@ -2646,7 +2646,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const groups = templateEntries(point);
     openMenu(event.clientX, event.clientY, [
       { header: 'Canvas' },
-      ...(copilotFeature('add_step') ? [{ label: 'Add step by description…', icon: 'sparkles', hint: 'copilot', onClick: () => copilotAddStep(point) }] : []),
+      ...(copilotFeature('add_step') ? [{ label: 'Add step by description…', icon: icon('sparkles', 14), hint: 'copilot', onClick: () => copilotAddStep(point) }] : []),
       { label: 'Add agent', icon: KINDS.agent.icon, submenu: agentEntries(point) },
       { label: 'Add approval', icon: KINDS.approval.icon, onClick: () => addNodeAt('approval', point) },
       { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
