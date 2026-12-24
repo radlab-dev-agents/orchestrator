@@ -689,6 +689,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Reasoning from the new engines (Copilot/OpenCode/Qwen) never rendered.**
+  Those adapters emitted the thinking stream as `thinking.delta`, but the
+  session view folds events on the canonical `reasoning` type (what Claude
+  Code and Codex emit), so the blocks were dropped on the floor. The
+  adapters now emit `reasoning`, and the session fold merges consecutive
+  reasoning deltas into one block — Copilot streams its thinking token by
+  token, which would otherwise become hundreds of tiny collapsibles.
+
 - **Copilot CLI sessions showed no content.** The first adapter parsed the
   flat event names from the documentation (`agent_message_chunk` and
   friends), but the shipping CLI (verified on 1.0.129) emits a
