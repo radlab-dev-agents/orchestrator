@@ -100,8 +100,11 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
         "commands": [{
             "id": c.id, "name": c.name, "description": _short(c.description, _MAX_DESCRIPTION),
             "command": _short(c.command, _MAX_COMMAND), "project_id": c.project_id,
+            "timeout_s": c.timeout_s, "runner_id": c.runner_id,
         } for c in commands],
-        "flows": [{"id": f.id, "name": f.name, "project_id": f.project_id} for f in flows],
+        "flows": [{"id": f.id, "name": f.name, "project_id": f.project_id,
+                   "description": _short(f.description, _MAX_DESCRIPTION)}
+                  for f in flows],
         "engines": sorted(engine_names()),
         "runners": [{
             "id": r.id, "name": r.name,

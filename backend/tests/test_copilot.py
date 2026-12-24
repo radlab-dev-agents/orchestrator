@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import db as db_mod
 from app.api.routes import copilot as copilot_routes
-from app.api.routes.schemas import CopilotCompleteIn, CopilotSettingsIn
-from app.models import Agent, ModelProvider
+from app.api.routes.schemas import CopilotApplyStepIn, CopilotCompleteIn, CopilotSettingsIn
+from app.models import Agent, AgentEnvSet, EnvSet, Flow, ModelProvider, SharedMap
 from app.services import copilot as copilot_svc
 from app_harness import app_env_fixture, run_app  # noqa: F401
 
@@ -208,6 +208,219 @@ def test_copilot_add_step_returns_the_parsed_step(app_env, monkeypatch):
         assert "Probe" in user
         system = captured[-1]["messages"][0]["content"]
         assert "add ONE step" in system
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_normalize_step_aliases_and_decision_hygiene():
+    script = copilot_svc.normalize_step_proposal(
+        {"kind": "command", "label": "Scan ports",
+         "definition": {"type": "command", "name": "Scan ports",
+                        "command": "nmap target"}})
+    assert script["kind"] == "script"
+    assert script["mode"] == "new_definition"
+    assert script["definition"]["command"] == "nmap target"
+
+    decision = copilot_svc.normalize_step_proposal(
+        {"kind": "warunek", "cases": [
+            {"label": "default", "when": "nodes.scan.output.critical > 0"},
+            {"label": "default", "when": "nodes.ghost.output.x == 1"}]},
+        nodes=[{"key": "scan", "kind": "agent", "label": "Scan"}])
+    assert decision["kind"] == "decision"
+    assert [c["label"] for c in decision["cases"]] == ["default_case",
+                                                       "default_case_2"]
+    assert any("unknown node 'ghost'" in w for w in decision["warnings"])
+
+    note = copilot_svc.normalize_step_proposal(
+        {"kind": "notatka", "note": "tymczasowe, bo #123"})
+    assert note["kind"] == "note" and note["note"] == "tymczasowe, bo #123"
+
+
+def test_normalize_step_resolves_names_to_ids_with_scope_precedence():
+    catalog = {"agents": [
+        {"id": "global-1", "name": "Tester", "project_id": None},
+        {"id": "proj-1", "name": "Tester", "project_id": "p1"}]}
+    step = copilot_svc.normalize_step_proposal(
+        {"kind": "agent", "agent_key": "tester", "prompt": "run tests"},
+        catalog=catalog, project_id="p1")
+    assert step["agent_id"] == "proj-1"          # project member wins
+    assert step["mode"] == "existing"
+
+    missing = copilot_svc.normalize_step_proposal(
+        {"kind": "agent", "agent_key": "Nope", "prompt": "x"},
+        catalog=catalog)
+    assert missing["agent_id"] is None           # never silently agents[0]
+    assert missing["warnings"]
+
+
+def test_copilot_add_step_prompt_carries_catalog_ids_and_context(
+        app_env, monkeypatch):
+    captured = []
+    monkeypatch.setattr(copilot_svc, "stream_chat_events",
+                        _fake_stream(captured, ['{"kind": "note"}']))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+            agent = Agent(name="SecAgent", slug="sec1", engine="demo")
+            db.add(agent)
+            db.add(Flow(name="Deploy", description="ship it",
+                        graph={"nodes": [], "edges": []}))
+            await db.flush()
+            agent_id = agent.id
+        await copilot_routes.save_copilot_settings(
+            CopilotSettingsIn(provider_id=pid, model="m"))
+        async with db_mod.session_scope() as db:
+            await copilot_svc.complete_text(db, "add_step", {
+                "text": "warunek po skanie", "scope": "global",
+                "kind_hint": "decision", "preference": "existing",
+                "current_flow_id": "flow-1",
+                "flow": {"name": "Audit", "description": "d",
+                         "inputs": ["target"]},
+                "nodes": [{"key": "scan", "kind": "agent", "label": "Scan",
+                           "agent_id": agent_id, "prompt": "scan it"}],
+                "edges": [{"from": "scan", "to": "report",
+                           "condition": "on_success"}],
+                "insertion": {"type": "on_edge", "from": "scan",
+                              "to": "report"}})
+        user = captured[-1]["messages"][1]["content"]
+        system = captured[-1]["messages"][0]["content"]
+        assert '"kind_hint": "decision"' in user
+        assert '"type": "on_edge"' in user and '"from": "scan"' in user
+        assert "Deploy" in user and agent_id in user   # flows + agent IDs
+        assert "target" in user                        # flow inputs context
+        assert "decision" in system and "approval" in system
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_copilot_complete_add_step_resolves_agent_name_to_id(
+        app_env, monkeypatch):
+    captured = []
+    monkeypatch.setattr(copilot_svc, "stream_chat_events", _fake_stream(
+        captured, ['{"kind": "agent", "agent_key": "SecAgent", '
+                   '"prompt": "audit deeply"}']))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+            agent = Agent(name="SecAgent", slug="sec1", engine="demo")
+            db.add(agent)
+            await db.flush()
+            agent_id = agent.id
+        await copilot_routes.save_copilot_settings(
+            CopilotSettingsIn(provider_id=pid, model="m"))
+        result = await copilot_routes.copilot_complete(CopilotCompleteIn(
+            kind="add_step", text="audyt bezpieczeństwa", scope="global"))
+        assert result["step"]["kind"] == "agent"
+        assert result["step"]["agent_id"] == agent_id
+        assert result["step"]["prompt"] == "audit deeply"
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_copilot_apply_creates_then_reuses_a_specialized_agent(
+        app_env, monkeypatch):
+    step = {
+        "kind": "agent", "label": "Audyt bezpieczeństwa",
+        "mode": "new_definition",
+        "definition": {"type": "agent", "name": "Security Auditor",
+                       "description": "Audits repos for leaked secrets",
+                       "engine": "claude",
+                       "system_prompt": "You are a security auditor. "
+                                        "Report findings with evidence."},
+        "prompt": "Audit {{ inputs.repo_path }} for leaked secrets. "
+                  "Done when every finding cites a file.",
+    }
+
+    async def scenario(queue, supervisor):
+        first = await copilot_routes.copilot_apply_step(
+            CopilotApplyStepIn(step=dict(step), scope="global"))
+        assert first["created"] is True and first["reused"] is False
+        assert first["agent"]["name"] == "Security Auditor"
+        assert first["agent"]["engine"] == "claude"
+        assert first["step"]["agent_id"] == first["agent"]["id"]
+
+        second = await copilot_routes.copilot_apply_step(
+            CopilotApplyStepIn(step=dict(step), scope="global"))
+        assert second["created"] is False and second["reused"] is True
+        assert second["step"]["agent_id"] == first["agent"]["id"]
+
+        async with db_mod.session_scope() as db:
+            import sqlalchemy as sa
+            rows = (await db.execute(sa.select(Agent).where(
+                Agent.name == "Security Auditor"))).scalars().all()
+            assert len(rows) == 1
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_copilot_apply_command_reuse_and_missing_subflow_rejected(
+        app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        cmd_step = {"kind": "script", "label": "Ports", "mode": "new_definition",
+                    "definition": {"type": "command", "name": "Port scan",
+                                   "command": "nmap target", "timeout_s": 60}}
+        first = await copilot_routes.copilot_apply_step(
+            CopilotApplyStepIn(step=dict(cmd_step), scope="global"))
+        assert first["created"] is True
+        assert first["command"]["command"] == "nmap target"
+        second = await copilot_routes.copilot_apply_step(
+            CopilotApplyStepIn(step=dict(cmd_step), scope="global"))
+        assert second["reused"] is True
+        assert second["step"]["command_id"] == first["command"]["id"]
+
+        with pytest.raises(HTTPException) as err:
+            await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+                step={"kind": "subflow", "label": "Nope",
+                      "flow_id": "no-such-flow"}, scope="global"))
+        assert err.value.status_code == 400
+
+        decided = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+            step={"kind": "decision", "label": "Gate", "cases": [
+                {"label": "on_success", "when": "nodes.a.output.x > 0"}]},
+            scope="global"))
+        assert decided["step"]["cases"][0]["label"] == "on_success_case"
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_copilot_apply_agent_with_existing_map_and_env_set(
+        app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            env = EnvSet(name="CI tokens", description="")
+            db.add(env)
+            db.add(SharedMap(
+                key="files", path="maps/files.md",
+                entries={"STATUS": "status.md"},
+                file_ref={"batch": "att-test", "path": "maps/files.md"}))
+            await db.flush()
+            env_id = env.id
+        result = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+            step={"kind": "agent", "label": "Mapper", "mode": "new_definition",
+                  "definition": {"type": "agent", "name": "Map Keeper",
+                                 "engine": "claude",
+                                 "system_prompt": "Keep file names consistent.",
+                                 "map_keys": ["files"],
+                                 "env_set_ids": [env_id]},
+                  "prompt": "Write the status file."},
+            scope="global"))
+        assert result["created"] is True
+        agent = result["agent"]
+        assert 'Shared map "files"' in agent["skill_prompt"]
+        assert agent["files"] and agent["files"][0]["path"] == "maps/files.md"
+        assert agent["capabilities"].get("ingest") == {"folder": ""}
+        async with db_mod.session_scope() as db:
+            import sqlalchemy as sa
+            links = (await db.execute(sa.select(AgentEnvSet).where(
+                AgentEnvSet.agent_id == agent["id"]))).scalars().all()
+            assert [link.env_set_id for link in links] == [env_id]
         return None
 
     run_app(monkeypatch, scenario)
