@@ -86,230 +86,244 @@ function depthOf(nodes, edges) {
 
 
 /**
- * Layered layout of a flow graph — the pure core behind the canvas's
- * Auto layout and the Draft-flow save. Layers follow the longest path
- * from the starts; inside a layer, barycentre sweeps against the
- * neighbouring layers untwist crossings while keeping branches together,
- * and columns settle centred on their neighbours. With `wrap`, the
- * columns fold into bands no wider (across) than `usableCross` — the
- * compact pane-fitted arrangement. Without it the diagram is one strip
- * from the first step to the last. Returns {key: {x, y}} top-left corners;
- * `spanOf(key)` supplies each node's {cross, depth} size along/across the
- * flow axis (a label-based estimate by default).
+ * Layered layout of a flow graph — the pure core behind the canvas layouts
+ * and the Draft-flow save. Layers follow the longest path from the starts;
+ * an edge that skips layers keeps a thin dummy lane in each skipped layer,
+ * and barycentre/median sweeps over the real and dummy lanes together
+ * untwist crossings while keeping branches in their drawn order. `direction`
+ * is the flow axis: 'lr' lays the layers left-to-right, 'tb' top-to-bottom.
+ * `bands` folds the layers into serpentine bands (0 = one strip from the
+ * first step to the last); 'auto' picks the count whose drawing best matches
+ * `paneAspect` (pane width/height), so the wrapped layout fills its pane.
+ * `spanOf(key)` supplies each node's {main, cross} size along/across the
+ * flow axis (a label-based estimate by default). Returns {key: {x, y}}
+ * top-left corners.
  */
-export function layoutFlowGraph(nodes, edges, { direction = 'lr', wrap = false,
-                                               usableCross = Infinity,
+export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
+                                               paneAspect = 1.6,
                                                spanOf = null } = {}) {
   const positions = {};
   if (!nodes?.length) return positions;
   const byKey = Object.fromEntries(nodes.map((n) => [n.key, n]));
-  const gaps = direction === 'tb' ? { col: 70, row: 56 } : { col: 90, row: 46 };
+  const mainIsX = direction !== 'tb';
   const MARGIN = 40;
+  const GAP_MAIN = 78;       // between layer columns, along the flow
+  const GAP_CROSS = 26;      // between neighbours stacked across it
+  const DUMMY_CROSS = 20;    // the lane a long edge keeps inside a layer it crosses
+  const BAND_GAP = 96;       // between wrapped bands
+
   const spanDefault = (key) => {
     const lines = String(byKey[key]?.label || key || '').split('\n').length;
-    const depthSize = Math.max(NODE_H, 40 + lines * 16);
-    return direction === 'tb'
-      ? { cross: NODE_W, depth: depthSize }
-      : { cross: depthSize, depth: NODE_W };
+    const h = Math.max(NODE_H, 40 + lines * 16);
+    return mainIsX ? { main: NODE_W, cross: h } : { main: h, cross: NODE_W };
   };
-  const spanInfo = (key) => spanOf?.(key) || spanDefault(key);
-  const spanT = {};
-  nodes.forEach((n) => { spanT[n.key] = spanInfo(n.key); });
-  const span = (key) => spanT[key]?.cross ?? NODE_W;
-  const predsOf = (key) => edges.filter((e) => e.to === key).map((e) => e.from).filter((p) => byKey[p]);
-  const succsOf = (key) => edges.filter((e) => e.from === key).map((e) => e.to).filter((s) => byKey[s]);
+  const spanCache = {};
+  const spanOfKey = (key) => spanCache[key] ??= (spanOf?.(key) || spanDefault(key));
 
-  // 1. Depth of every node (cycles break wherever depthOf gives up). A node
-  //    with no reachable predecessor joins its deepest predecessor's layer.
-  const levelOf = { ...depthOf(nodes, edges) };
-  const lastLevel = Math.max(0, ...Object.values(levelOf));
-  nodes.forEach((node) => {
-    if (levelOf[node.key] !== undefined) return;
-    const preds = predsOf(node.key).map((p) => levelOf[p]).filter((l) => l !== undefined);
-    levelOf[node.key] = preds.length ? Math.max(...preds) : lastLevel;
-  });
-  const levelNums = [...new Set(nodes.map((n) => levelOf[n.key] ?? 0))].sort((a, b) => a - b);
+  // Flow edges only: a link to a note carries no execution and must not stretch
+  // the layering, and a self-loop has no layers to span.
+  const flowEdges = (edges || []).filter((e) => byKey[e.from] && byKey[e.to]
+    && e.from !== e.to && byKey[e.from].kind !== 'note' && byKey[e.to].kind !== 'note');
 
-  // 2. Order inside each level — barycentre (median) sweeps of the
-  //    neighbours in the adjacent levels, down and up. Branches keep their
-  //    drawing order; crossings between layers get untwisted.
-  const order = {};
-  levelNums.forEach((level) => { order[level] = []; });
-  nodes.forEach((node) => order[levelOf[node.key] ?? 0].push(node.key));
-  const liveLevels = levelNums.filter((level) => order[level].length);
-  const medianOf = (keys) => {
-    const xs = keys.map((k) => levelOf[k])
-      .filter((x) => x !== undefined).sort((a, b) => a - b);
-    if (!xs.length) return null;
-    const mid = Math.floor(xs.length / 2);
-    return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
+  const levelOf = depthOf(nodes, flowEdges);
+  const layerCount = Math.max(1, ...Object.values(levelOf).map((v) => (v || 0) + 1));
+
+  // Items are the real nodes plus a dummy per layer an edge skips over. The
+  // dummy keeps a lane in the skipped layer, so ordering and spacing leave
+  // the long edge a corridor instead of running it through the nodes there.
+  const items = [];
+  const itemOf = {};
+  const newItem = (key) => {
+    const span = key ? spanOfKey(key) : { main: 0, cross: DUMMY_CROSS };
+    const item = { key, id: key ?? `dummy-${items.length}`, main: span.main,
+                   cross: span.cross, preds: [], succs: [] };
+    items.push(item);
+    return item;
   };
-  const sweep = (keys, refsOf) => keys.map((key, index) => ({ key, index, m: medianOf(refsOf(key)) }))
-    .sort((a, b) => (a.m ?? a.index) - (b.m ?? b.index) || a.index - b.index)
-    .map((x) => x.key);
-  for (let pass = 0; pass < 4; pass += 1) {
-    liveLevels.forEach((level) => {
-      order[level] = sweep(order[level],
-        (k) => predsOf(k).filter((p) => levelOf[p] === level - 1));
-    });
-    for (let i = liveLevels.length - 2; i >= 0; i -= 1) {
-      order[liveLevels[i]] = sweep(order[liveLevels[i]],
-        (k) => succsOf(k).filter((s) => levelOf[s] === liveLevels[i] + 1));
+  const layers = Array.from({ length: layerCount }, () => []);
+  for (const n of nodes) {
+    const item = newItem(n.key);
+    itemOf[n.key] = item;
+    layers[levelOf[n.key] || 0].push(item);
+  }
+  const link = (a, b) => { a.succs.push(b); b.preds.push(a); };
+  for (const e of flowEdges) {
+    let prev = itemOf[e.from];
+    for (let l = (levelOf[e.from] || 0) + 1; l <= (levelOf[e.to] || 0); l++) {
+      const dummy = newItem(null);
+      layers[l].push(dummy);
+      link(prev, dummy);
+      prev = dummy;
     }
+    link(prev, itemOf[e.to]);
   }
 
-  // 3. Cross position of every node: as close to the average of its
-  //    neighbours as the spacing of its column allows (slots of the column,
-  //    each node centred in its slot so heights cannot overlap).
-  const start = {};
-  liveLevels.forEach((level) => {
-    let cursor = MARGIN;
-    order[level].forEach((key) => {
-      start[key] = cursor;
-      cursor += span(key) + gaps.col;
-    });
-  });
-  const cross = { ...start };
-  for (let pass = 0; pass < 6; pass += 1) {
-    const down = pass % 2 === 0;
-    const passLevels = down ? liveLevels : [...liveLevels].reverse();
-    passLevels.forEach((level) => {
-      const refsOf = down ? predsOf : succsOf;
-      const keys = order[level];
-      const slot = keys.length ? Math.max(...keys.map(span)) : 0;
-      keys.forEach((key) => {
-        const refs = refsOf(key).filter((r) => levelOf[r] === level + (down ? -1 : 1));
-        if (!refs.length) return;
-        const avg = refs.reduce((sum, r) => sum + cross[r] + span(r) / 2, 0) / refs.length;
-        cross[key] = avg - slot / 2 + (slot - span(key)) / 2;
-      });
-      for (let i = 1; i < keys.length; i += 1) {
-        const min = cross[keys[i - 1]] + slot + gaps.col;
-        if (cross[keys[i]] < min) cross[keys[i]] = min;
+  const indexOf = new Map();
+  const reindex = () => layers.forEach((layer) => layer.forEach((it, i) => indexOf.set(it, i)));
+  const median = (vals) => {
+    const sorted = [...vals].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  };
+  const crossings = () => {
+    let total = 0;
+    for (let l = 1; l < layers.length; l++) {
+      const seq = [];
+      for (const it of layers[l]) for (const p of it.preds) seq.push(indexOf.get(p));
+      for (let i = 0; i < seq.length; i++) {
+        for (let j = i + 1; j < seq.length; j++) if (seq[i] > seq[j]) total++;
       }
-      for (let i = keys.length - 2; i >= 0; i -= 1) {
-        const max = cross[keys[i + 1]] - slot - gaps.col;
-        if (cross[keys[i]] > max) cross[keys[i]] = max;
+    }
+    return total;
+  };
+  const snapshot = () => layers.map((layer) => layer.map((it) => it.id));
+  const byId = Object.fromEntries(items.map((it) => [it.id, it]));
+  const restore = (saved) => saved.forEach((ids, l) => { layers[l] = ids.map((id) => byId[id]); });
+
+  // Barycentre/median sweeps, both ways round: a layer settles by where its
+  // neighbours stand, which keeps branches together and edges untwisted.
+  function sweep(down, useMedian) {
+    reindex();
+    const order = layers.map((_, i) => i);
+    if (!down) order.reverse();
+    for (const li of order) {
+      if (down && li === 0) continue;
+      if (!down && li === layers.length - 1) continue;
+      const keyOf = (it) => {
+        const ns = down ? it.preds : it.succs;
+        if (!ns.length) return indexOf.get(it);
+        const vals = ns.map((n2) => indexOf.get(n2));
+        return useMedian ? median(vals)
+          : vals.reduce((a, b) => a + b, 0) / vals.length;
+      };
+      layers[li].sort((a, b) => keyOf(a) - keyOf(b));
+      reindex();
+    }
+  }
+  reindex();
+  let bestCrossings = crossings();
+  let bestOrder = snapshot();
+  for (let round = 0; round < 4 && bestCrossings; round++) {
+    sweep(true, false); sweep(false, false); sweep(true, true); sweep(false, true);
+    reindex();
+    const c = crossings();
+    if (c < bestCrossings) { bestCrossings = c; bestOrder = snapshot(); }
+  }
+  restore(bestOrder);
+  reindex();
+
+  const layerMain = (layer) => layer.reduce((m, it) => Math.max(m, it.main), 0);
+  const layerCrossStack = (layer) => layer.length
+    ? layer.reduce((s, it) => s + it.cross, 0) + GAP_CROSS * (layer.length - 1) : 0;
+
+  // Coordinates for one band: columns along the flow, lanes stacked across
+  // it, then every lane pulled toward its neighbours' middle (re-stacked so
+  // lanes never overlap) — long edges run down their reserved corridor.
+  function bandCoords(bandLayers) {
+    const place = new Map();
+    const layerMainStart = [];
+    const layerMainSize = [];
+    let mainCursor = 0;
+    for (const layer of bandLayers) {
+      const size = layerMain(layer);
+      layerMainStart.push(mainCursor);
+      layerMainSize.push(size);
+      mainCursor += size + GAP_MAIN;
+    }
+    const totalMain = bandLayers.length ? mainCursor - GAP_MAIN : 0;
+
+    const center = new Map();
+    const layerCrossSize = bandLayers.map((layer) => {
+      let y = 0;
+      for (const it of layer) { center.set(it, y + it.cross / 2); y += it.cross + GAP_CROSS; }
+      return layer.length ? y - GAP_CROSS : 0;
+    });
+    const widest = Math.max(0, ...layerCrossSize);
+    bandLayers.forEach((layer, li) => {
+      const shift = (widest - layerCrossSize[li]) / 2;
+      if (shift) for (const it of layer) center.set(it, center.get(it) + shift);
+    });
+    for (let pass = 0; pass < 3; pass++) {
+      const order = bandLayers.map((_, i) => i);
+      if (pass % 2) order.reverse();
+      for (const li of order) {
+        const layer = bandLayers[li];
+        const desired = layer.map((it) => {
+          const ns = [...it.preds, ...it.succs].filter((n2) => center.has(n2));
+          return ns.length ? median(ns.map((n2) => center.get(n2))) : center.get(it);
+        });
+        let bottom = null;
+        layer.forEach((it, i) => {
+          let c = desired[i];
+          if (bottom !== null) c = Math.max(c, bottom + GAP_CROSS + it.cross / 2);
+          center.set(it, c);
+          bottom = c + it.cross / 2;
+        });
       }
-      keys.forEach((key) => { cross[key] = Math.max(MARGIN, cross[key]); });
-    });
-  }
-
-  // 4. Wrap the columns into bands so the stage is used across, not just
-  //    along (skipped entirely for the one-strip flow-order layouts).
-  const limit = wrap ? usableCross : Infinity;
-  const columns = liveLevels.map((level) => ({
-    level,
-    keys: order[level],
-    cross: Math.max(...order[level].map((key) => span(key))),
-    depth: Math.max(...order[level].map((key) => spanT[key].depth)),
-  }));
-  const bands = [];
-  let band = [];
-  let bandCross = 0;
-  columns.forEach((column) => {
-    if (band.length && bandCross + gaps.col + column.cross > limit) {
-      bands.push({ columns: band, cross: bandCross });
-      band = [];
-      bandCross = 0;
     }
-    band.push(column);
-    bandCross += (band.length > 1 ? gaps.col : 0) + column.cross;
-  });
-  if (band.length) bands.push({ columns: band, cross: bandCross });
-  if (bands.length === 1 && bands[0].columns.length > 1 && bands[0].cross > limit * 1.6) {
-    const all = bands[0].columns;
-    const split = Math.ceil(all.length / 2);
-    bands.length = 0;
-    [all.slice(0, split), all.slice(split)].forEach((group) => {
-      bands.push({
-        columns: group,
-        cross: group.reduce((sum, c, i) => sum + c.cross + (i ? gaps.col : 0), 0),
-      });
-    });
-  }
-
-  // 5. Place: within a band every column is centred on its neighbours.
-  const bandBase = wrap ? usableCross : 0;
-  let origin = MARGIN;
-  let bandIndex = 0;
-  bands.forEach((b) => {
-    const offset = bandIndex > 0 ? bandBase * bandIndex + MARGIN : 0;
-    const centres = [];
-    b.columns.forEach((column, index) => {
-      if (!index) { centres.push(MARGIN); return; }
-      const prev = b.columns[index - 1];
-      centres.push(centres[index - 1] + prev.cross / 2 - column.cross / 2);
-    });
-    for (let pass = 0; pass < 4; pass += 1) {
-      b.columns.forEach((column, index) => {
-        const neighbours = [b.columns[index - 1], b.columns[index + 1]].filter(Boolean);
-        if (!neighbours.length) return;
-        const avg = neighbours.reduce((sum, n) => {
-          const ni = b.columns.indexOf(n);
-          return sum + centres[ni] + n.cross / 2;
-        }, 0) / neighbours.length;
-        centres[index] = avg - column.cross / 2;
-      });
-      for (let i = 1; i < b.columns.length; i += 1) {
-        const min = centres[i - 1] + b.columns[i - 1].cross + gaps.col;
-        if (centres[i] < min) centres[i] = min;
+    let minEdge = Infinity;
+    let maxEdge = -Infinity;
+    for (const it of bandLayers.flat()) {
+      minEdge = Math.min(minEdge, center.get(it) - it.cross / 2);
+      maxEdge = Math.max(maxEdge, center.get(it) + it.cross / 2);
+    }
+    const shift = minEdge === Infinity ? 0 : -minEdge;
+    const totalCross = maxEdge === -Infinity ? 0 : maxEdge + shift;
+    bandLayers.forEach((layer, li) => {
+      for (const it of layer) {
+        place.set(it, {
+          main: layerMainStart[li] + (layerMainSize[li] - it.main) / 2,
+          cross: center.get(it) + shift - it.cross / 2,
+        });
       }
-      b.columns.forEach((column, index) => {
-        centres[index] = Math.max(MARGIN, centres[index]);
-      });
-    }
-    const bandDepth = Math.max(...b.columns.map((c) => c.depth));
-    let cursor = origin;
-    b.columns.forEach((column, index) => {
-      const centre = centres[index];
-      let along = cursor + bandDepth / 2 - column.depth / 2;
-      column.keys.forEach((key) => {
-        const s = spanT[key];
-        const midAlong = along + s.depth / 2;
-        const main = midAlong - s.depth / 2 + offset;
-        const side = centre + (s.cross - s.depth) / 2;
-        positions[key] = direction === 'tb' ? { x: side, y: main } : { x: main, y: side };
-        along += s.depth + gaps.row;
-      });
     });
-    origin += bandDepth + gaps.row;
-    bandIndex += 1;
-  });
-
-  // 6. Safety net: a node still overlapping another (an irregular column —
-  //    several predecessors on different levels) steps down until free.
-  const boxes = () => nodes.map((n) => {
-    const s = spanT[n.key];
-    const p = positions[n.key] || { x: 0, y: 0 };
-    return {
-      key: n.key, x: p.x, y: p.y,
-      w: direction === 'tb' ? s.cross : s.depth,
-      h: direction === 'tb' ? s.depth : s.cross,
-    };
-  });
-  const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w
-    && a.y < b.y + b.h && b.y < a.y + a.h;
-  for (let round = 0; round < 12; round += 1) {
-    const list = boxes();
-    const hit = list.find((a, i) => list.slice(i + 1).some((b) => overlaps(a, b)));
-    if (!hit) break;
-    const step = direction === 'tb' ? gaps.row : gaps.col;
-    const others = list.filter((b) => b.key !== hit.key);
-    const move = (v) => others.every((b) => !overlaps(
-      direction === 'tb' ? { ...hit, y: v } : { ...hit, x: v }, b));
-    let next = (direction === 'tb' ? hit.y + hit.h : hit.x + hit.w) + step;
-    if (direction === 'tb') {
-      while (!move(next)) next += step;
-      positions[hit.key].y = next;
-    } else {
-      while (!move(next)) next += step;
-      const shift = next - hit.x;
-      order[levelOf[hit.key]]?.forEach((key) => {
-        if (positions[key]) positions[key].x += shift;
-      });
-    }
+    return { place, mainSize: totalMain, crossSize: totalCross };
   }
+
+  // Fold the layers into bands: consecutive layers side by side, the next
+  // band under them (serpentine — flipped, so the flow drops straight from
+  // one band's end into the next band's start). 'auto' tries every count
+  // and keeps the drawing closest to the pane's shape.
+  function partition(count) {
+    const per = Math.max(1, Math.ceil(layers.length / count));
+    const groups = [];
+    for (let i = 0; i < layers.length; i += per) groups.push(layers.slice(i, i + per));
+    return groups;
+  }
+  function chooseBands() {
+    if (!bands) return [layers];
+    if (typeof bands === 'number') return partition(Math.min(Math.max(1, bands), layers.length));
+    let bestB = 1;
+    let bestScore = Infinity;
+    for (let count = 1; count <= Math.min(layers.length, 12); count++) {
+      const groups = partition(count);
+      const totalMain = Math.max(0, ...groups.map((g) => g.reduce((s, l) => s + layerMain(l), 0)
+        + GAP_MAIN * Math.max(0, g.length - 1)));
+      const totalCross = groups.reduce((s, g) => s + Math.max(0, ...g.map(layerCrossStack)), 0)
+        + BAND_GAP * (groups.length - 1);
+      const aspect = mainIsX ? totalMain / Math.max(1, totalCross)
+                             : totalCross / Math.max(1, totalMain);
+      const score = Math.abs(Math.log(aspect / Math.max(0.05, paneAspect || 1.6)))
+        + (groups.length - 1) * 0.02;
+      if (score < bestScore) { bestScore = score; bestB = count; }
+    }
+    return partition(bestB);
+  }
+
+  let crossCursor = 0;
+  chooseBands().forEach((bandLayers, bi) => {
+    const { place, mainSize, crossSize } = bandCoords(bandLayers);
+    const flip = bi % 2 === 1;
+    for (const [it, p] of place) {
+      if (!it.key) continue;
+      const main = flip ? mainSize - p.main - it.main : p.main;
+      const cross = crossCursor + p.cross;
+      positions[it.key] = mainIsX
+        ? { x: MARGIN + main, y: MARGIN + cross }
+        : { x: MARGIN + cross, y: MARGIN + main };
+    }
+    crossCursor += crossSize + BAND_GAP;
+  });
   return positions;
 }
 

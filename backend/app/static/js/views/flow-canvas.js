@@ -429,7 +429,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function pathBetween(a, sideA, b, sideB) {
     const [ax, ay] = SIDE_VEC[sideA] || SIDE_VEC.right;
     const [bx, by] = SIDE_VEC[sideB] || SIDE_VEC.left;
-    const k = Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) * 0.4);
+    // Handles long enough for a gentle S, short enough that a long edge
+    // never loops far out of its corridor.
+    const k = Math.min(90, Math.max(36, Math.hypot(b.x - a.x, b.y - a.y) * 0.35));
     return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
   }
 
@@ -483,8 +485,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const from = byKey[edge.from];
       const to = byKey[edge.to];
       if (!from || !to) return '';
-      let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : defaultSide(true);
-      let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : defaultSide(false);
+      // Stored ports win (they are the drawing); an edge without them — saved
+      // before ports existed, or written programmatically — leaves through the
+      // sides the two nodes face each other with, whatever the direction.
+      let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : null;
+      let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : null;
+      if (!sideA || !sideB) {
+        const sides = chainSides(from, to);
+        sideA = sideA || sides.from_port;
+        sideB = sideB || sides.to_port;
+      }
       let a = portPoint(from, sideA);
       let b = portPoint(to, sideB);
       // An arrow of a line (Planned) passes through the sides the two flows face each
@@ -3429,11 +3439,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   });
 
   host.querySelector('[data-dir]').onclick = (event) => {
-    // The toggle relayouts in the new direction — `layoutGraph` would restore it,
-    // so it is passed explicitly.
+    // The toggle flips the flow axis and re-lays the graph wrapped into the pane.
     const next = direction === 'tb' ? 'lr' : 'tb';
     event.currentTarget.textContent = next === 'tb' ? '↕' : '↔';
-    layoutGraph(graph, next);
+    layoutGraph(graph, { direction: next, bands: 'auto', fill: true });
     chainChange?.();
     render();
     fitZoom();
@@ -3987,55 +3996,77 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   const deleteSelected = deleteSelection;   // the name the inspector buttons use
 
   // ------------------------------------------------------------------ layout
-  // A layered (Sugiyama-style) layout: nodes stand in columns by their depth, each
-  // column is ordered to keep the edges short (barycentre sweeps), the columns are
-  // centred on their neighbours, and — when the graph fits — the columns are wrapped
-  // into several bands, so the stage is filled instead of one long row of nodes.
+  // A layered (Sugiyama-style) layout: nodes stand in columns by their depth,
+  // each column ordered to keep the edges short and untwisted; the columns
+  // can fold into serpentine bands matched to the pane.
   const LAYOUT_MARGIN = 40;
 
-  /** The box of a node in the current direction: `cross` runs across the columns. */
-  function nodeSpan(key, byKey) {
-    const node = byKey[key];
-    const lines = String(node?.label || key || '').split('\n').length;
-    const cross = direction === 'tb' ? NODE_W : Math.max(NODE_H, 40 + lines * 16);
-    const depth = direction === 'tb' ? Math.max(NODE_H, 40 + lines * 16) : NODE_W;
-    return { cross, depth };
-  }
-
-  function layoutGraph(target = graph, dir = direction, wrap = true) {
+  /**
+   * Lay a graph out: positions from `layoutFlowGraph`, then every edge's
+   * ports re-aimed at the new geometry — an edge leaves through the side its
+   * start faces the target with and enters through the side the target
+   * faces back, so curves run the short way round (left/right in a
+   * left-to-right flow, top/bottom in a top-to-bottom one, and whatever a
+   * wrapped band's drop needs). `fill` stretches the spacing (never past
+   * ×2.2) so a wrapped drawing covers the pane instead of huddling in a
+   * corner of it.
+   */
+  function layoutGraph(target = graph, { direction: dir = direction, bands = 'auto', fill = false } = {}) {
     const byKey = Object.fromEntries(target.nodes.map((n) => [n.key, n]));
-    const spans = {};
-    const previous = graph;
-    const previousDirection = direction;
-    direction = dir;
-    graph = target;
-    try {
-      target.nodes.forEach((n) => { spans[n.key] = nodeSpan(n.key, byKey); });
-    } finally {
-      graph = previous;
-      direction = previousDirection;
-    }
-    const limit = dir === 'tb'
-      ? Math.max(640, (stage.clientWidth || 900) - 2 * LAYOUT_MARGIN)
-      : Math.max(470, (stage.clientHeight || 600) - 2 * LAYOUT_MARGIN);
     const placed = layoutFlowGraph(target.nodes, target.edges || [], {
-      direction: dir, wrap, usableCross: limit, spanOf: (key) => spans[key],
+      direction: dir, bands,
+      paneAspect: (stage.clientWidth || 900) / Math.max(1, stage.clientHeight || 600),
+      spanOf: (key) => {
+        const node = byKey[key];
+        const sz = nodeSize(node);
+        const lines = String(node?.label || key || '').split('\n').length;
+        const h = Math.max(sz.h || NODE_H, Math.max(NODE_H, 40 + lines * 16));
+        const w = sz.w || NODE_W;
+        return dir === 'lr' ? { main: w, cross: h } : { main: h, cross: w };
+      },
     });
     target.nodes.forEach((n) => {
-      const pos = placed[n.key];
-      if (pos) { n.x = snap(pos.x); n.y = snap(pos.y); }
+      const p = placed[n.key];
+      if (p) { n.x = snap(p.x); n.y = snap(p.y); }
     });
+    if (fill && target.nodes.length) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const n of target.nodes) {
+        const p = readPosition(n);
+        const s = nodeSize(n);
+        minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x + s.w); maxY = Math.max(maxY, p.y + s.h);
+      }
+      const stretch = (pane, span) => Math.min(2.2,
+        Math.max(1, (pane - 2 * LAYOUT_MARGIN) / Math.max(1, span)));
+      const sx = stretch(stage.clientWidth || 900, maxX - minX);
+      const sy = stretch(stage.clientHeight || 600, maxY - minY);
+      if (sx > 1.01 || sy > 1.01) target.nodes.forEach((n) => {
+        const p = readPosition(n);
+        n.x = snap(minX + (p.x - minX) * sx);
+        n.y = snap(minY + (p.y - minY) * sy);
+      });
+    }
+    for (const e of target.edges || []) {
+      const from = byKey[e.from];
+      const to = byKey[e.to];
+      if (!from || !to || from === to) continue;
+      const sides = chainSides(from, to);
+      e.from_port = sides.from_port;
+      e.to_port = sides.to_port;
+    }
+    if (target === graph) direction = dir;
     return target;
   }
 
-  // The arrangements on offer. 'wrapped' is the original auto layout —
-  // columns folded into bands that fit the pane (the toggle's direction
-  // rules); the two flow-order layouts never wrap: one strip from the
-  // first step to the last, branches drawn in their order.
+  // The arrangements on offer. The two flow-order layouts never wrap: one
+  // strip from the first step to the last, branches in their order. Wrapped
+  // columns folds the strip into serpentine bands matched to the pane and
+  // stretched across it (the original auto layout, grown up).
   const LAYOUT_MODES = {
-    'flow-right': { label: 'Flow order (left → right)', dir: 'tb', wrap: false },
-    'flow-down': { label: 'Flow order (top → bottom)', dir: 'lr', wrap: false },
-    'wrapped': { label: 'Wrapped columns', dir: null, wrap: true },
+    'flow-right': { label: 'Flow order (left → right)', dir: 'lr', bands: 0 },
+    'flow-down': { label: 'Flow order (top → bottom)', dir: 'tb', bands: 0 },
+    'wrapped': { label: 'Wrapped columns', dir: null, bands: 'auto', fill: true },
   };
 
   async function applyLayout(mode) {
@@ -4043,9 +4074,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (!await confirmAction(
       `Arrange the nodes with the "${spec.label}" layout? Their current positions will be replaced.`,
       'Apply layout')) return false;
-    const dir = spec.dir || direction;
-    if (spec.dir) direction = dir;
-    layoutGraph(graph, dir, spec.wrap);
+    layoutGraph(graph, { direction: spec.dir || direction, bands: spec.bands, fill: spec.fill });
     chainChange?.();
     render();
     zoomed = false;      // after re-layouting, show the whole graph
@@ -4053,10 +4082,6 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     zoomed = true;
     toast('Graph laid out', 'ok');
     return true;
-  }
-
-  function autoLayout() {
-    return applyLayout('wrapped');
   }
 
   // ------------------------------------------------------------------ inspector
@@ -5165,7 +5190,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return p.x !== 0 || p.y !== 0;
     });
     if (placed) target.nodes.forEach(readPosition);
-    else layoutGraph(target);
+    else layoutGraph(target, { bands: 'auto', fill: true });
   };
   ensurePositions();
   renderTemplateList();

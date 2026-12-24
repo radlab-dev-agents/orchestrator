@@ -2345,7 +2345,7 @@ ${turn.result_text || ''}`.toLowerCase();
               .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
               .map((e) => ({ from: String(e.from), to: String(e.to),
                              ...(e.condition ? { condition: e.condition } : {}) }));
-            const placed = layoutFlowGraph(nodes, edges, { direction: 'tb' });
+            const placed = layoutFlowGraph(nodes, edges, { direction: 'lr' });
             nodes.forEach((n) => { n.position = placed[n.key] || { x: 60, y: 40 }; });
             const card = btn.closest('.draft-card');
             const defs = draft.definitions || {};

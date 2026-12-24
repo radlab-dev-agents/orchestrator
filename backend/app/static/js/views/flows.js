@@ -546,14 +546,13 @@ async function editor(flowId, ctx) {
 
   ctx.setChrome(`Flow: ${flow.name}`, `
     <button class="btn small ghost" id="btn-example">Insert example</button>
-    <label class="tiny faint">Layout
-      <select id="autolayout-mode" title="How the nodes should be arranged" style="max-width:210px">
+    <label class="tiny faint layout-pick">Layout
+      <select id="autolayout-mode" title="Arrange the nodes now — choosing a layout applies it (after a confirmation)">
         <option value="flow-right" selected>Flow order (left → right)</option>
         <option value="flow-down">Flow order (top → bottom)</option>
         <option value="wrapped">Wrapped columns</option>
       </select>
     </label>
-    <button class="btn small" id="btn-autolayout">Auto layout</button>
     <button class="btn small" id="btn-validate">Validate</button>
     <button class="btn small" id="btn-triggers">Triggers</button>
     <button class="btn small" id="btn-versions">Versions</button>
@@ -770,8 +769,14 @@ async function editor(flowId, ctx) {
     renderRuns();
   };
 
-  document.getElementById('btn-autolayout').onclick = () => {
-    canvas.layout(document.getElementById('autolayout-mode')?.value || 'wrapped');
+  // Picking a layout applies it right away (the canvas confirms first); when
+  // the confirmation is declined the select goes back to the arrangement in effect.
+  const layoutSelect = document.getElementById('autolayout-mode');
+  let layoutInEffect = layoutSelect?.value || 'flow-right';
+  if (layoutSelect) layoutSelect.onchange = async () => {
+    const ok = await canvas.layout(layoutSelect.value);
+    if (ok) layoutInEffect = layoutSelect.value;
+    else layoutSelect.value = layoutInEffect;
   };
   document.getElementById('btn-save').onclick = () => save();
 
