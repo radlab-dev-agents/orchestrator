@@ -242,6 +242,14 @@ class ProviderMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
 
 
+class ProviderTestIn(BaseModel):
+    """A connection test against form values that may not be saved yet."""
+    kind: str = "ollama"
+    base_url: str = Field(min_length=1, max_length=500)
+    api_key: str | None = None       # null = fall back to the stored key
+    provider_id: str | None = None   # whose stored key to fall back to
+
+
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = ""

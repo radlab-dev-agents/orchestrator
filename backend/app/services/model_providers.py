@@ -10,28 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import threading
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-import sqlalchemy as sa
-
-from ..models import ModelProvider
-
-log = logging.getLogger(__name__)
-
 KINDS = ("ollama", "openai")
 CONNECT_TIMEOUT = 10.0
-
-DEFAULT_PROVIDERS = [
-    {"name": "Ollama", "kind": "ollama", "base_url": "http://localhost:11434",
-     "api_key": ""},
-    {"name": "OpenAI-compatible", "kind": "openai",
-     "base_url": "https://api.openai.com", "api_key": ""},
-]
-
 
 class ProviderError(Exception):
     """A provider call failed in a way the user should see verbatim."""
@@ -69,13 +54,13 @@ def _unreachable(url: str, exc: BaseException) -> ProviderError:
 
 
 def _http_json(method: str, url: str, headers: dict,
-               payload: dict | None) -> tuple[int, bytes]:
+               payload: dict | None, timeout: float = CONNECT_TIMEOUT) -> tuple[int, bytes]:
     """One blocking JSON call; returns (status, body) even for HTTP errors."""
     data = json.dumps(payload).encode() if payload is not None else None
     hdrs = {**headers, "Content-Type": "application/json"} if data else headers
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=CONNECT_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         try:
@@ -122,18 +107,25 @@ def _json_or_error(status: int, body: bytes, provider) -> dict:
     return data
 
 
-async def fetch_models(provider, *, http=None) -> list[dict]:
-    """The provider's model list as [{id, label}] (each host serves its own)."""
-    call = http or _http_json
+async def fetch_models(provider, *, http=None, timeout: float = CONNECT_TIMEOUT) -> list[dict]:
+    """The provider's model list as [{id, label}] (each host serves its own).
+    `timeout` bounds the whole call — the Providers view probes each card
+    with a short one to paint online/offline without hanging on dead hosts."""
     headers = _headers(provider)
+
+    async def get(url: str) -> tuple[int, bytes]:
+        if http is not None:      # tests fake the seam with a 4-arg callable
+            return await asyncio.to_thread(http, "GET", url, headers, None)
+        return await asyncio.to_thread(_http_json, "GET", url, headers, None, timeout)
+
     if provider.kind == "ollama":
         url = f"{api_base(provider)}/api/tags"
-        status, body = await asyncio.to_thread(call, "GET", url, headers, None)
+        status, body = await get(url)
         data = _json_or_error(status, body, provider)
         return [{"id": str(m.get("name")), "label": str(m.get("name"))}
                 for m in data.get("models") or [] if isinstance(m, dict) and m.get("name")]
     url = f"{api_base(provider)}/models"
-    status, body = await asyncio.to_thread(call, "GET", url, headers, None)
+    status, body = await get(url)
     data = _json_or_error(status, body, provider)
     return [{"id": str(m.get("id")), "label": str(m.get("id"))}
             for m in data.get("data") or [] if isinstance(m, dict) and m.get("id")]
@@ -213,15 +205,3 @@ async def stream_chat(provider, model: str, messages: list[dict], *, opener=None
             yield delta
 
 
-async def seed_model_providers(db) -> int:
-    """Insert the two default providers while the table is empty (afterwards
-    the list belongs to the user, like the prompt library)."""
-    existing = (await db.execute(
-        sa.select(sa.func.count()).select_from(ModelProvider))).scalar() or 0
-    if existing:
-        return 0
-    for item in DEFAULT_PROVIDERS:
-        db.add(ModelProvider(**item))
-    await db.flush()
-    log.info("seeded %d default model provider(s)", len(DEFAULT_PROVIDERS))
-    return len(DEFAULT_PROVIDERS)

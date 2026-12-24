@@ -17,7 +17,7 @@ from ...db import session_scope
 from ...models import ModelProvider, Project, ProviderChat, ProviderMessage
 from ...services.model_providers import ProviderError, stream_chat
 from .common import _log, _rows
-from .schemas import ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
+from .schemas import BulkDeleteIn, ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
 
 router = APIRouter()
 log = logging.getLogger("orchestrator.provider_chats")
@@ -122,6 +122,27 @@ async def delete_provider_chat(chat_id: str):
         await db.delete(chat)
         _log(db, "provider_chat.deleted", "provider_chat", chat_id, {})
     return {"deleted": chat_id}
+
+
+@router.post("/provider-chats/bulk-delete")
+async def bulk_delete_provider_chats(body: BulkDeleteIn):
+    """Delete many model chats at once (the Chats list's multi-select).
+    Ids that are already gone are skipped, not an error."""
+    ids = list(dict.fromkeys(body.ids))
+    async with session_scope() as db:
+        existing = []
+        if ids:
+            existing = (await db.execute(
+                sa.select(ProviderChat.id)
+                .where(ProviderChat.id.in_(ids)))).scalars().all()
+        if existing:
+            await db.execute(sa.delete(ProviderMessage)
+                             .where(ProviderMessage.chat_id.in_(existing)))
+            await db.execute(sa.delete(ProviderChat)
+                             .where(ProviderChat.id.in_(existing)))
+            _log(db, "provider_chat.bulk_deleted", "provider_chat", "",
+                 {"count": len(existing)})
+    return {"ok": True, "deleted": len(existing)}
 
 
 async def _save_assistant(chat_id: str, text: str, first_user_text: str) -> dict:

@@ -172,13 +172,6 @@ async def lifespan(app: FastAPI):
             await seed_chat_prompts(_db)
     except Exception as exc:  # noqa: BLE001 — the starter prompts are a convenience, not a boot requirement
         log.warning("seeding chat prompts failed: %s", exc)
-    try:
-        from .db import session_scope as _scope_providers
-        from .services.model_providers import seed_model_providers
-        async with _scope_providers() as _db:
-            await seed_model_providers(_db)
-    except Exception as exc:  # noqa: BLE001 — default providers are a convenience, not a boot requirement
-        log.warning("seeding model providers failed: %s", exc)
     await runner.start()
     await supervisor.start()
     await plan_supervisor.start()      # plans that were mid-flight when we stopped

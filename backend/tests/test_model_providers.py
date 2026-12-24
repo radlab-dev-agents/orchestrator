@@ -1,6 +1,7 @@
-"""Model providers + provider chats: the two seeded defaults, CRUD with the
-api_key patch semantics, host-side model fetching (faked HTTP), streamed
-replies persisted as SSE, and the Global/project scope of provider chats."""
+"""Model providers + provider chats: CRUD with the api_key patch semantics,
+host-side model fetching (faked HTTP), the connection test for unsaved form
+values, streamed replies persisted as SSE, bulk delete, and the
+Global/project scope of provider chats."""
 from __future__ import annotations
 
 import json
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -19,14 +21,16 @@ from app.api.routes import model_providers as mp_routes
 from app.api.routes import projects as projects_routes
 from app.api.routes import provider_chats as pc_routes
 from app.api.routes.schemas import (
+    BulkDeleteIn,
     ModelProviderIn,
     ModelProviderPatchIn,
     ProjectIn,
     ProviderChatIn,
     ProviderChatPatchIn,
     ProviderMessageIn,
+    ProviderTestIn,
 )
-from app.models import ModelProvider, ProviderChat, ProviderMessage
+from app.models import ProviderChat, ProviderMessage
 from app.services import model_providers as svc
 from app_harness import app_env_fixture, run_app  # noqa: F401
 
@@ -49,18 +53,10 @@ def test_api_base_and_normalize_host():
         == "https://gw.example/v1"                      # never doubled
 
 
-# --- the seed ---------------------------------------------------------------------- #
-def test_seed_inserts_the_two_defaults_once(app_env, monkeypatch):
+# --- a fresh install starts with no providers --------------------------------------- #
+def test_fresh_install_has_no_providers(app_env, monkeypatch):
     async def scenario(queue, supervisor):
-        async with db_mod.session_scope() as db:
-            assert await svc.seed_model_providers(db) == 2
-            assert await svc.seed_model_providers(db) == 0
-            rows = (await db.execute(
-                sa.select(ModelProvider).order_by(ModelProvider.created_at))).scalars().all()
-        assert [(r.name, r.kind) for r in rows] == [
-            ("Ollama", "ollama"), ("OpenAI-compatible", "openai")]
-        assert rows[0].base_url == "http://localhost:11434"
-        assert rows[1].base_url == "https://api.openai.com"
+        assert await mp_routes.list_model_providers() == []
         return None
 
     run_app(monkeypatch, scenario)
@@ -320,6 +316,116 @@ def test_provider_chat_errors_and_partial_saves(app_env, monkeypatch):
             assert await db.get(ProviderChat, chat["id"]) is None
             assert (await db.execute(sa.select(sa.func.count()).select_from(
                 ProviderMessage))).scalar() == 0
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- the form's connection test (unsaved values) ---------------------------------------- #
+def test_test_connection_uses_form_values_and_stored_key_fallback(app_env, monkeypatch):
+    seen = []
+
+    async def fake_fetch(provider, *, timeout=svc.CONNECT_TIMEOUT):
+        seen.append(provider)
+        return [{"id": "m1", "label": "m1"}]
+
+    monkeypatch.setattr(svc, "fetch_models", fake_fetch)
+
+    async def scenario(queue, supervisor):
+        saved = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Saved", kind="openai", base_url="https://gw.example", api_key="stored-key"))
+
+        # unsaved values with an explicit key
+        r = await mp_routes.test_provider_connection(ProviderTestIn(
+            kind="openai", base_url="https://other.example", api_key="typed"))
+        assert r["ok"] and r["models"] == [{"id": "m1", "label": "m1"}]
+        assert seen[-1].api_key == "typed"
+        assert seen[-1].base_url == "https://other.example"
+        assert seen[-1].kind == "openai"
+
+        # edit-form semantics: blank key = the stored one
+        r = await mp_routes.test_provider_connection(ProviderTestIn(
+            kind="openai", base_url="https://gw.example",
+            api_key=None, provider_id=saved["id"]))
+        assert r["ok"] and seen[-1].api_key == "stored-key"
+
+        # an explicit empty string means no key
+        r = await mp_routes.test_provider_connection(ProviderTestIn(
+            kind="ollama", base_url="http://h:11434", api_key=""))
+        assert r["ok"] and seen[-1].api_key == ""
+
+        with pytest.raises(HTTPException) as exc:
+            await mp_routes.test_provider_connection(ProviderTestIn(
+                kind="ollama", base_url="http://h", provider_id="missing"))
+        assert exc.value.status_code == 404
+        with pytest.raises(HTTPException) as exc:
+            await mp_routes.test_provider_connection(ProviderTestIn(
+                kind="anthropic", base_url="http://h"))
+        assert exc.value.status_code == 422
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_test_connection_reports_provider_errors(app_env, monkeypatch):
+    async def fake_fetch(provider, *, timeout=svc.CONNECT_TIMEOUT):
+        raise svc.ProviderError("cannot reach gw.example (refused)")
+
+    monkeypatch.setattr(svc, "fetch_models", fake_fetch)
+
+    async def scenario(queue, supervisor):
+        r = await mp_routes.test_provider_connection(ProviderTestIn(
+            kind="openai", base_url="https://gw.example"))
+        assert r == {"ok": False,
+                     "error": "cannot reach gw.example (refused)", "models": []}
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_saved_test_forwards_and_clamps_the_probe_timeout(app_env, monkeypatch):
+    seen = []
+
+    async def fake_fetch(provider, *, timeout=svc.CONNECT_TIMEOUT):
+        seen.append(timeout)
+        return []
+
+    monkeypatch.setattr(svc, "fetch_models", fake_fetch)
+
+    async def scenario(queue, supervisor):
+        saved = await mp_routes.create_model_provider(ModelProviderIn(
+            name="P", kind="ollama", base_url="http://h:11434"))
+        await mp_routes.test_model_provider(saved["id"], timeout=4.0)
+        assert seen[-1] == 4.0
+        await mp_routes.test_model_provider(saved["id"], timeout=999.0)
+        assert seen[-1] == 30.0          # clamped to the sane range
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- bulk delete (the Chats list multi-select) ------------------------------------------ #
+def test_bulk_delete_provider_chats(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        chats = []
+        for _i in range(3):
+            chats.append(await pc_routes.create_provider_chat(ProviderChatIn(
+                provider_id=provider["id"], model="llama")))
+        async with db_mod.session_scope() as db:
+            db.add(ProviderMessage(chat_id=chats[0]["id"], role="user", content="hi"))
+
+        result = await pc_routes.bulk_delete_provider_chats(BulkDeleteIn(
+            ids=[chats[0]["id"], chats[2]["id"], chats[0]["id"], "missing"]))
+        assert result == {"ok": True, "deleted": 2}
+        remaining = await pc_routes.list_provider_chats()
+        assert [c["id"] for c in remaining] == [chats[1]["id"]]
+        async with db_mod.session_scope() as db:
+            assert (await db.execute(sa.select(sa.func.count()).select_from(
+                ProviderMessage))).scalar() == 0
+        with pytest.raises(ValidationError):   # ids needs min_length=1
+            BulkDeleteIn(ids=[])
         return None
 
     run_app(monkeypatch, scenario)

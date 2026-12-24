@@ -4,6 +4,7 @@ scope. Deleting a provider deletes its chats with it (the UI says so)."""
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
@@ -12,7 +13,7 @@ from ...db import session_scope
 from ...models import ModelProvider, ProviderChat, ProviderMessage
 from ...services import model_providers as providers
 from .common import _log, _rows
-from .schemas import ModelProviderIn, ModelProviderPatchIn
+from .schemas import ModelProviderIn, ModelProviderPatchIn, ProviderTestIn
 
 router = APIRouter()
 log = logging.getLogger("orchestrator.model_providers")
@@ -118,14 +119,39 @@ async def list_provider_models(provider_id: str):
 
 
 @router.post("/model-providers/{provider_id}/test")
-async def test_model_provider(provider_id: str):
-    """Reachability probe = the model list itself: ok + models, or the reason."""
+async def test_model_provider(provider_id: str, timeout: float = 10.0):
+    """Reachability probe = the model list itself: ok + models, or the reason.
+    The Providers view calls this with a short `timeout` to paint each card's
+    online/offline pill without waiting on dead hosts."""
+    timeout = min(max(timeout, 0.5), 30.0)
     async with session_scope() as db:
         provider = await db.get(ModelProvider, provider_id)
         if not provider:
             raise HTTPException(404, "provider does not exist")
         try:
-            models = await providers.fetch_models(provider)
+            models = await providers.fetch_models(provider, timeout=timeout)
         except providers.ProviderError as exc:
             return {"ok": False, "error": str(exc), "models": []}
         return {"ok": True, "error": None, "models": models}
+
+
+@router.post("/model-providers/test-connection")
+async def test_provider_connection(body: ProviderTestIn):
+    """Test the values currently in the add/edit form, saved or not. A null
+    api_key falls back to the stored key of `provider_id` (the edit form's
+    "blank = keep it"), an empty string means no key."""
+    api_key = body.api_key
+    async with session_scope() as db:
+        if api_key is None and body.provider_id:
+            provider = await db.get(ModelProvider, body.provider_id)
+            if not provider:
+                raise HTTPException(404, "provider does not exist")
+            api_key = provider.api_key
+        view = SimpleNamespace(
+            name="provider", kind=_validate_kind(body.kind),
+            base_url=providers.normalize_host(body.base_url), api_key=api_key or "")
+    try:
+        models = await providers.fetch_models(view)
+    except providers.ProviderError as exc:
+        return {"ok": False, "error": str(exc), "models": []}
+    return {"ok": True, "error": None, "models": models}
