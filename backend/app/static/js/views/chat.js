@@ -277,11 +277,17 @@ export async function chatView(args, ctx) {
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}${tab('chats', 'Chats')}</div>
     <div style="padding:8px 10px 2px">
       <span class="tiny faint">${pcMode ? (projectId ? 'model chats of this project' : 'model chats without a project') : (projectId ? 'sessions of this project' : 'chats without a project')}</span></div>
-    ${pcMode ? '' : `<div style="padding:6px 10px 8px">
+    ${pcMode ? (providerChats.length ? filterBox('provider-chats') : '') : `<div style="padding:6px 10px 8px">
       <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>
     ${sessions.length ? filterBox('sessions') : ''}`}
-    ${pcMode ? '' : `<div class="pick-bar" id="pick-bar" ${sessions.length ? '' : 'hidden'}>
+    ${pcMode ? `<div class="pick-bar" id="pick-bar" ${providerChats.length ? '' : 'hidden'}>
+      <button class="btn small ghost" id="pick-toggle" title="Pick several model chats to delete">Select</button>
+      <span class="right" id="pick-actions" hidden>
+        <button class="btn small ghost" id="pick-all" title="Every chat listed (the filter applies)">All</button>
+        <button class="btn small danger" id="pick-delete" disabled>Delete (0)</button>
+      </span>
+    </div>` : `<div class="pick-bar" id="pick-bar" ${sessions.length ? '' : 'hidden'}>
       <button class="btn small ghost" id="pick-toggle" title="Pick several sessions to delete">Select</button>
       <span class="right" id="pick-actions" hidden>
         <button class="btn small ghost" id="pick-all" title="Every session listed (the filter applies)">All</button>
@@ -293,6 +299,7 @@ export async function chatView(args, ctx) {
     (pcMode
       ? (providerChats.length ? providerChats.map((c) => `<div class="item ${c.id === providerChatId ? 'active' : ''}" data-pchat="${c.id}"
         data-filter-name="${esc(c.title || 'Chat')}">
+      <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this model chat">
       <b><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
       <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
     </div>`).join('') : `<div class="empty tiny" style="padding:20px">no model chats here</div>`)
@@ -2600,9 +2607,89 @@ function pchatBubble(m) {
 }
 
 async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx }) {
-  listEl.querySelectorAll('[data-pchat]').forEach((item) => {
-    item.onclick = () => ctx.navigate(`#/sessions/chats/${item.dataset.pchat}`);
+  const refilter = wireFilter(listEl, 'provider-chats');
+  const pickBar = listEl.querySelector('#pick-bar');
+  const picked = new Set();
+  let picking = false;
+  let anchor = null;
+  const rows = () => [...listEl.querySelectorAll('[data-pchat]')];
+  const syncPicks = () => {
+    rows().forEach((row) => {
+      const on = picked.has(row.dataset.pchat);
+      row.classList.toggle('picked', on);
+      const box = row.querySelector('.pick');
+      if (box) box.checked = on;
+    });
+    const button = listEl.querySelector('#pick-delete');
+    if (button) {
+      button.textContent = `Delete (${picked.size})`;
+      button.disabled = !picked.size;
+    }
+  };
+  const setPicking = (on) => {
+    picking = on;
+    anchor = null;
+    if (!on) picked.clear();
+    listEl.classList.toggle('picking', on);
+    const toggle = listEl.querySelector('#pick-toggle');
+    if (toggle) toggle.textContent = on ? 'Cancel' : 'Select';
+    const actions = listEl.querySelector('#pick-actions');
+    if (actions) actions.hidden = !on;
+    syncPicks();
+  };
+  listEl.querySelector('#pick-toggle').onclick = () => setPicking(!picking);
+  listEl.querySelector('#pick-all').onclick = () => {
+    rows().filter((row) => !row.hidden).forEach((row) => picked.add(row.dataset.pchat));
+    syncPicks();
+  };
+  rows().forEach((item) => {
+    item.onclick = (event) => {
+      const id = item.dataset.pchat;
+      if (!picking) {
+        ctx.navigate(`#/sessions/chats/${id}`);
+        return;
+      }
+      const listed = rows().filter((row) => !row.hidden);
+      const from = listed.findIndex((row) => row.dataset.pchat === anchor);
+      if (event.shiftKey && from >= 0) {
+        const to = listed.indexOf(item);
+        listed.slice(Math.min(from, to), Math.max(from, to) + 1)
+          .forEach((row) => picked.add(row.dataset.pchat));
+      } else if (picked.has(id)) {
+        picked.delete(id);
+      } else {
+        picked.add(id);
+      }
+      anchor = id;
+      syncPicks();
+    };
   });
+  listEl.querySelector('#pick-delete').onclick = async () => {
+    const ids = [...picked];
+    const unseen = rows().filter((row) => row.hidden && picked.has(row.dataset.pchat)).length;
+    if (!await confirmAction(`Delete ${ids.length} model chat(s) together with their transcripts? `
+      + (unseen ? `${unseen} of them are hidden by the filter. ` : ''), 'Delete')) return;
+    let result;
+    try {
+      result = await api.post('/api/provider-chats/bulk-delete', { ids });
+    } catch (err) {
+      toast(err.message || 'Could not delete the chats', 'err');
+      return;
+    }
+    toast(`Deleted ${result.deleted} chat(s)`, 'ok');
+    if (providerChatId && ids.includes(providerChatId)) {
+      ctx.navigate('#/sessions/chats');
+      return;
+    }
+    rows().filter((row) => picked.has(row.dataset.pchat)).forEach((row) => row.remove());
+    setPicking(false);
+    refilter?.();
+    if (!rows().length) {
+      const itemsEl = listEl.querySelector('#session-items');
+      if (itemsEl) itemsEl.innerHTML = '<div class="empty tiny" style="padding:20px">no model chats here</div>';
+      if (pickBar) pickBar.hidden = true;
+    }
+  };
   document.getElementById('new-session').onclick = () => providerChatNewModal(modelProviders, ctx);
 
   if (!providerChatId) {
@@ -2630,8 +2717,8 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       <button class="btn small danger right" id="pchat-delete">Delete</button>
     </div>
     <div class="transcript pchat-transcript" id="pchat-transcript">${data.messages.map(pchatBubble).join('') || '<div class="empty tiny" style="padding:20px">No messages yet — say hello.</div>'}</div>
-    <div class="pchat-composer composer-dock">
-      <textarea id="pchat-input" rows="3" placeholder="Message ${esc(chat.model || 'the model')}…  (Enter sends, Shift+Enter — newline)"></textarea>
+    <div class="pchat-composer">
+      <textarea id="pchat-input" rows="3" placeholder="Message the model… (Enter sends, Shift+Enter — newline)"></textarea>
       <div class="row" style="justify-content:flex-end;gap:8px">
         <button class="btn danger" id="pchat-stop" hidden>Stop</button>
         <button class="btn primary" id="pchat-send">Send</button>

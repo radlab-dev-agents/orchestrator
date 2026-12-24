@@ -16,6 +16,7 @@ function card(p) {
         <div class="tiny faint mono">${esc(p.base_url || 'no host')}</div>
       </div>
       <span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span>
+      <span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span>
     </div>
     <div class="row wrap card-tags" style="margin:10px 0">
       <span class="chip ${p.api_key ? 'ok' : 'dim'}">${p.api_key ? 'API key set' : 'no API key'}</span>
@@ -50,7 +51,14 @@ function providerForm(p) {
     <input type="password" id="p-key" class="mono" value="" autocomplete="off"
       placeholder="${editing && p.api_key ? '••••••••' : ''}"></label>
   ${editing && p.api_key ? `<label class="field" style="display:flex;gap:9px;align-items:center">
-      <input type="checkbox" id="p-key-clear" style="width:auto"> <span>Clear the stored key</span></label>` : ''}`;
+      <input type="checkbox" id="p-key-clear" style="width:auto"> <span>Clear the stored key</span></label>` : ''}
+  <div class="field">
+    <span class="lbl">Connection</span>
+    <div class="row" style="gap:8px;align-items:center">
+      <button type="button" class="btn small ghost" id="p-test">Test connection</button>
+      <span class="tiny faint" id="p-test-result"></span>
+    </div>
+  </div>`;
 }
 
 function openProviderModal(ctx, p) {
@@ -84,6 +92,39 @@ function openProviderModal(ctx, p) {
         },
       },
     ],
+    onMount: (overlay) => {
+      const btn = overlay.querySelector('#p-test');
+      const result = overlay.querySelector('#p-test-result');
+      btn.onclick = async () => {
+        const base_url = overlay.querySelector('#p-url').value.trim();
+        const key = overlay.querySelector('#p-key').value.trim();
+        const cleared = overlay.querySelector('#p-key-clear')?.checked;
+        if (!base_url) { result.textContent = 'enter the host first'; return; }
+        btn.disabled = true;
+        result.style.color = '';
+        result.textContent = 'testing…';
+        try {
+          const r = await api.post('/api/model-providers/test-connection', {
+            provider_id: editing ? p.id : null,
+            kind: overlay.querySelector('#p-kind').value,
+            base_url,
+            // blank in the edit form = keep the stored key (null); "clear" = ''
+            api_key: editing && !key && !cleared ? null : (cleared ? '' : key),
+          });
+          if (r.ok) {
+            result.style.color = 'var(--ok-text, #1a7f37)';
+            result.textContent = `connected — ${r.models.length} model(s)`;
+          } else {
+            result.style.color = 'var(--err-text, #c0392b)';
+            result.textContent = r.error || 'connection failed';
+          }
+        } catch (err) {
+          result.style.color = 'var(--err-text, #c0392b)';
+          result.textContent = err.message || 'connection failed';
+        }
+        btn.disabled = false;
+      };
+    },
   });
 }
 
@@ -104,6 +145,26 @@ async function showModels(p) {
   });
 }
 
+function setStatusPill(pill, state, title) {
+  if (!pill) return;
+  pill.innerHTML = state === 'online'
+    ? '<span class="badge ok dot">online</span>'
+    : state === 'offline'
+      ? `<span class="badge err dot" title="${esc(title || '')}">offline</span>`
+      : '<span class="badge warn dot">checking…</span>';
+}
+
+async function probeProvider(p) {
+  const pill = document.querySelector(`[data-status-for="${p.id}"]`);
+  if (!pill) return;
+  try {
+    const r = await api.post(`/api/model-providers/${p.id}/test?timeout=4`, {});
+    if (pill.isConnected) setStatusPill(pill, r.ok ? 'online' : 'offline', r.error || '');
+  } catch (err) {
+    if (pill.isConnected) setStatusPill(pill, 'offline', err.message || '');
+  }
+}
+
 // The delegated click handler attaches once per view element (a re-render
 // after create/edit/delete must not stack copies with stale closures).
 let liveProviders = {};
@@ -121,11 +182,11 @@ export async function providersView(_args, ctx) {
   if (ctx.stale) return;
   ctx.view.innerHTML = providers.length
     ? `<div class="cards">${providers.map(card).join('')}</div>`
-    : emptyState('No model providers',
-        'Create one — the two defaults (Ollama, OpenAI-compatible) normally appear on startup; '
-        + 'if you deleted them, add them back here.');
+    : emptyState('No model providers yet',
+        'Add an Ollama or OpenAI-compatible endpoint — nothing is created by default.');
   liveProviders = Object.fromEntries(providers.map((p) => [p.id, p]));
   liveCtx = ctx;
+  providers.forEach(probeProvider);
   document.getElementById('new-provider').onclick = () => openProviderModal(ctx, null);
   if (ctx.view.dataset.providersWired) return;
   ctx.view.dataset.providersWired = '1';
@@ -138,12 +199,14 @@ export async function providersView(_args, ctx) {
     if (testBtn) {
       const p = byId[testBtn.dataset.test];
       testBtn.disabled = true;
+      const pill = document.querySelector(`[data-status-for="${p.id}"]`);
       try {
         const r = await api.post(`/api/model-providers/${p.id}/test`, {});
-        if (r.ok) toast(`Connected — ${r.models.length} model(s) available`, 'ok');
-        else toast(r.error || 'Connection failed', 'err');
+        if (r.ok) { toast(`Connected — ${r.models.length} model(s) available`, 'ok'); setStatusPill(pill, 'online'); }
+        else { toast(r.error || 'Connection failed', 'err'); setStatusPill(pill, 'offline', r.error || ''); }
       } catch (err) {
         toast(err.message || 'Connection failed', 'err');
+        setStatusPill(pill, 'offline', err.message || '');
       }
       testBtn.disabled = false;
     } else if (modelsBtn) {
