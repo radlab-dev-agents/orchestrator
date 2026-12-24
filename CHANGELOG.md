@@ -688,6 +688,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   was waiting for, and the plan simply keeps waiting for it.
 
 ### Fixed
+
+- **Copilot CLI sessions showed no content.** The first adapter parsed the
+  flat event names from the documentation (`agent_message_chunk` and
+  friends), but the shipping CLI (verified on 1.0.129) emits a
+  `{type, data}` envelope — `assistant.message_delta{deltaContent}` for the
+  streamed answer, `session.start{sessionId}`, `tool.execution_start/
+  complete`, and a terminal `result{exitCode}` line with no `data`. The
+  parser now reads the real envelope (thinking deltas, per-message output
+  tokens, tool calls/results included) and still accepts the older flat
+  names. Turns also launch with `--no-auto-update`.
 - **Turn costs are now saved on the turn row.** The runner handed the cost to
   the finalizer as `cost` while the column is `cost_usd`, so the saved value
   was silently dropped (session totals were unaffected). Claude turns keep
