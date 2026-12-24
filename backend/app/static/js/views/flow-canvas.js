@@ -2530,71 +2530,98 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function copilotAddStep(point, insertion = { type: 'canvas' }) {
     const wrap = document.createElement('div');
     wrap.className = 'fc-addstep';
+    const statusBar = document.createElement('div');
+    statusBar.className = 'fc-addstep-status';
+    statusBar.hidden = true;
     const prog = document.createElement('div');
     prog.className = 'copilot-progress';
-    prog.hidden = true;
     prog.innerHTML = '<span></span>';
     const busy = document.createElement('div');
-    busy.className = 'row';
-    busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
-    busy.hidden = true;
-    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is picking a step…</span>';
+    busy.className = 'row fc-addstep-busy';
+    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is suggesting a step…</span>';
+    statusBar.append(prog, busy);
+
     const formSection = document.createElement('div');
     formSection.className = 'fc-addstep-form';
+
+    const where = document.createElement('div');
+    where.className = 'fc-addstep-where';
+    const insertionText = () => {
+      if (insertion.type === 'on_edge') return `Insert between “${labelOf(insertion.from)}” and “${labelOf(insertion.to)}”`;
+      if (insertion.type === 'after_node') return `Insert after “${labelOf(insertion.node_key)}”`;
+      if (insertion.type === 'before_node') return `Insert before “${labelOf(insertion.node_key)}”`;
+      return 'New step at the clicked position';
+    };
+    where.innerHTML = `${icon('pin', 13)}<span class="tiny faint">Placement</span><span class="tiny">${esc(insertionText())}</span>`;
+
     const controls = document.createElement('div');
-    controls.className = 'fc-addstep-controls';
+    controls.className = 'two fc-addstep-controls';
     const kindLabel = document.createElement('label');
-    kindLabel.className = 'tiny faint';
-    kindLabel.textContent = 'Kind ';
+    kindLabel.className = 'field';
+    const kindTitle = document.createElement('span');
+    kindTitle.className = 'lbl';
+    kindTitle.textContent = 'Step kind';
     const kindSelect = document.createElement('select');
     kindSelect.id = 'fc-addstep-kind';
-    kindSelect.innerHTML = '<option value="auto">Auto — infer from the description</option>'
+    kindSelect.innerHTML = '<option value="auto">Auto — infer from description</option>'
       + Object.entries(KINDS).map(([k, m]) => `<option value="${k}">${esc(m.label)}</option>`).join('');
-    kindLabel.appendChild(kindSelect);
+    kindLabel.append(kindTitle, kindSelect);
+
     const prefLabel = document.createElement('label');
-    prefLabel.className = 'tiny faint';
-    prefLabel.textContent = 'Catalog ';
+    prefLabel.className = 'field';
+    const prefTitle = document.createElement('span');
+    prefTitle.className = 'lbl';
+    prefTitle.textContent = 'Catalog preference';
     const prefSelect = document.createElement('select');
     prefSelect.id = 'fc-addstep-pref';
     prefSelect.innerHTML = '<option value="auto">Prefer existing, create if needed</option>'
       + '<option value="existing">Only existing catalog entries</option>'
       + '<option value="new">Allow a new specialized definition</option>';
-    prefLabel.appendChild(prefSelect);
-    const where = document.createElement('div');
-    where.className = 'tiny faint';
-    const insertionText = () => {
-      if (insertion.type === 'on_edge') return `Insert between “${labelOf(insertion.from)}” and “${labelOf(insertion.to)}”`;
-      if (insertion.type === 'after_node') return `After “${labelOf(insertion.node_key)}”`;
-      if (insertion.type === 'before_node') return `Before “${labelOf(insertion.node_key)}”`;
-      return 'New step where you right-clicked';
-    };
-    where.textContent = insertionText();
+    prefLabel.append(prefTitle, prefSelect);
     controls.append(kindLabel, prefLabel);
+
+    const areaField = document.createElement('label');
+    areaField.className = 'field fc-addstep-desc-field';
+    const areaTitle = document.createElement('span');
+    areaTitle.className = 'lbl';
+    areaTitle.textContent = 'Step description';
     const area = document.createElement('textarea');
     area.id = 'fc-addstep-text';
-    area.rows = 3;
-    area.style.cssText = 'width:100%';
-    area.placeholder = 'What should this step do? e.g. "stwórz wyspecjalizowanego agenta do audytu bezpieczeństwa", '
-      + '"warunek: jeśli krytyczne > 0, do poprawki", "komenda: pytest -q", "notatka: …"';
+    area.rows = 4;
+    area.placeholder = 'e.g. "Create a specialized agent for security audits", '
+      + '"If critical issues > 0, route to fix", "Run pytest -q", or "Note: temporary until #123"';
+    const areaHint = document.createElement('span');
+    areaHint.className = 'hint';
+    areaHint.textContent = 'You can write in English or Polish — Copilot picks the step kind, references existing nodes, and shows an editable preview before adding anything.';
+    areaField.append(areaTitle, area, areaHint);
+
+    const examplesWrap = document.createElement('div');
+    examplesWrap.className = 'fc-addstep-examples';
+    const examplesLbl = document.createElement('span');
+    examplesLbl.className = 'fc-addstep-examples-lbl';
+    examplesLbl.textContent = 'Examples';
     const chips = document.createElement('div');
-    chips.className = 'copilot-chips';
-    [['Specjalistyczny agent', 'stwórz wyspecjalizowanego agenta do audytu bezpieczeństwa w repo', 'agent'],
-     ['Komenda', 'komenda: pytest -q', 'script'],
-     ['Warunek / decyzja', 'warunek: jeśli poprzedni krok ma krytyczne błędy, do poprawki, inaczej dalej', 'decision'],
-     ['Approval', 'niech człowiek zatwierdzi wynik przed publikacją', 'approval'],
-     ['Notatka', 'notatka: ten krok jest tymczasowy do czasu naprawy #123', 'note'],
+    chips.className = 'copilot-chips fc-addstep-chips';
+    [['Specialized agent', 'Create a specialized agent to perform a security audit of the repository', 'agent'],
+     ['Command', 'Run command: pytest -q', 'script'],
+     ['Decision', 'If the previous step found critical issues, route to fix; otherwise continue', 'decision'],
+     ['Approval', 'Require human approval before publishing the result', 'approval'],
+     ['Note', 'Note: this step is temporary until issue #123 is fixed', 'note'],
     ].forEach(([label, text, kind]) => {
       const chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = 'btn small ghost';
-      chip.textContent = label;
+      chip.className = 'fc-addstep-chip';
+      chip.innerHTML = `<span class="fc-addstep-chip-ico" style="color:${KINDS[kind].color}">${KINDS[kind].icon}</span><span>${esc(label)}</span>`;
       chip.onclick = () => { area.value = text; kindSelect.value = kind; area.focus(); };
       chips.appendChild(chip);
     });
+    examplesWrap.append(examplesLbl, chips);
+
     const questionBox = document.createElement('div');
-    questionBox.className = 'copilot-card';
+    questionBox.className = 'copilot-card fc-addstep-question';
     questionBox.hidden = true;
-    formSection.append(controls, where, area, chips, questionBox);
+    formSection.append(where, controls, areaField, examplesWrap, questionBox);
+
     const preview = document.createElement('div');
     preview.className = 'fc-addstep-preview';
     preview.hidden = true;
@@ -2607,7 +2634,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const pre = document.createElement('pre');
     pre.className = 'copilot-stream';
     rawDetails.append(rawSummary, pre);
-    wrap.append(prog, busy, formSection, preview, rawDetails);
+    wrap.append(statusBar, formSection, preview, rawDetails);
 
     let previewStep = null;
     let pendingQuestion = '';
@@ -2828,7 +2855,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       output_schema: n.output_schema || null,
       cases: (n.cases || []).map((c) => ({ label: c.label || '' })),
     }));
-    const primaryBtn = () => wrap.closest('.modal')?.querySelector('[data-action="0"]');
+    const primaryBtn = () => wrap.closest('.modal')?.querySelector('footer .btn.primary');
     const setPrimary = (text) => { const b = primaryBtn(); if (b) b.textContent = text; };
 
     // ------------------------------------------------------------ preview UI
@@ -2839,15 +2866,29 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return node;
     };
     const field = (labelText, control, hint) => {
-      const box = el('div', 'fc-addstep-field');
-      const lab = el('label', null, labelText);
-      lab.appendChild(control);
-      box.appendChild(lab);
-      if (hint) box.appendChild(el('div', 'tiny faint', hint));
+      const box = el('label', 'field fc-addstep-field');
+      box.appendChild(el('span', 'lbl', labelText));
+      box.appendChild(control);
+      if (hint) box.appendChild(el('span', 'hint', hint));
       return box;
     };
-    const textControl = (value, oninput, { mono = false, rows = 0, placeholder = '' } = {}) => {
+    const fieldGroup = (labelText, control, hint) => {
+      const box = el('div', 'field fc-addstep-field');
+      box.appendChild(el('span', 'lbl', labelText));
+      box.appendChild(control);
+      if (hint) box.appendChild(el('span', 'hint', hint));
+      return box;
+    };
+    const pair = (...nodes) => {
+      const grid = el('div', 'two');
+      nodes.forEach((n) => grid.appendChild(n));
+      return grid;
+    };
+    const textControl = (value, oninput, { mono = false, rows = 0, placeholder = '', type = 'text', min, max } = {}) => {
       const ctrl = document.createElement(rows ? 'textarea' : 'input');
+      if (!rows) ctrl.type = type;
+      if (min != null) ctrl.min = String(min);
+      if (max != null) ctrl.max = String(max);
       if (mono) ctrl.className = 'mono';
       if (rows) ctrl.rows = rows;
       ctrl.value = value ?? '';
@@ -2870,30 +2911,62 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     function renderPreview() {
       const step = previewStep;
       preview.replaceChildren();
-      const head = el('div', 'row');
-      head.style.cssText = 'gap:8px;align-items:center;flex-wrap:wrap';
-      const badge = el('span', 'badge', KINDS[step.kind].label);
-      head.appendChild(badge);
-      if (step.confidence > 0) head.appendChild(el('span', 'tiny faint', `${Math.round(step.confidence * 100)}% confidence`));
+
+      const head = el('div', 'fc-addstep-preview-head');
+      const badges = el('div', 'row wrap fc-addstep-badges');
+      const kindBadge = el('span', 'badge fc-addstep-kind-badge');
+      kindBadge.innerHTML = `<span style="color:${KINDS[step.kind].color};display:inline-flex">${KINDS[step.kind].icon}</span><span>${esc(KINDS[step.kind].label)}</span>`;
+      badges.appendChild(kindBadge);
       if (step.kind === 'agent' || step.kind === 'script') {
         const isNew = step.mode === 'new_definition';
         const modeBadge = el('span', `badge ${isNew ? 'run' : ''}`,
           isNew ? `New ${step.kind === 'agent' ? 'agent' : 'command'} definition`
             : step.mode === 'inline' ? 'Inline command' : 'Existing catalog entry');
-        head.appendChild(modeBadge);
+        badges.appendChild(modeBadge);
       }
-      head.appendChild(el('span', 'tiny faint', insertionText()));
+      if (step.confidence > 0) badges.appendChild(el('span', 'chip', `${Math.round(step.confidence * 100)}% confidence`));
+      badges.appendChild(el('span', 'tiny faint', insertionText()));
+
+      const backBtn = el('button', 'btn small ghost', '← Edit description');
+      backBtn.type = 'button';
+      backBtn.onclick = () => {
+        preview.hidden = true;
+        formSection.hidden = false;
+        setPrimary('Suggest step');
+        previewStep = null;
+        area.focus();
+      };
+      head.append(badges, backBtn);
       preview.appendChild(head);
-      if (step.rationale) preview.appendChild(el('p', 'tiny faint', step.rationale));
-      if (step.create_reason) preview.appendChild(el('p', 'tiny', `New definition because: ${step.create_reason}`));
+
+      if (step.rationale || step.create_reason) {
+        const meta = el('div', 'fc-addstep-meta');
+        if (step.rationale) meta.appendChild(el('p', 'tiny muted', step.rationale));
+        if (step.create_reason) {
+          const reason = el('p', 'tiny faint');
+          const strong = el('b', null, 'Why a new definition: ');
+          reason.append(strong, document.createTextNode(step.create_reason));
+          meta.appendChild(reason);
+        }
+        preview.appendChild(meta);
+      }
+
       const warns = [...new Set(step.warnings || [])].filter(Boolean);
       if (warns.length) {
-        const ul = el('ul', 'fc-addstep-warnings tiny');
-        warns.forEach((w) => ul.appendChild(el('li', null, w)));
-        preview.appendChild(ul);
+        const warnBox = el('div', 'notice warn tiny fc-addstep-warnings');
+        if (warns.length === 1) {
+          warnBox.textContent = warns[0];
+        } else {
+          const ul = el('ul', null);
+          warns.forEach((w) => ul.appendChild(el('li', null, w)));
+          warnBox.appendChild(ul);
+        }
+        preview.appendChild(warnBox);
       }
-      preview.appendChild(field('Step label',
-        textControl(step.label, (v) => { step.label = v; })));
+
+      const fields = el('div', 'fc-addstep-fields');
+      const labelField = field('Step label',
+        textControl(step.label, (v) => { step.label = v; }));
 
       if (step.kind === 'agent') {
         const modeSel = document.createElement('select');
@@ -2911,22 +2984,23 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             if (v === 'existing' && !step.agent_id) step.agent_id = (agents || [])[0]?.id || null;
             renderPreview();
           });
-        preview.appendChild(field('Agent source', modeSel));
+        fields.appendChild(pair(labelField, field('Agent source', modeSel)));
         if (step.mode === 'new_definition') {
           const defn = step.definition;
-          preview.appendChild(field('New agent name',
-            textControl(defn.name, (v) => { defn.name = v; })));
           const engineSel = document.createElement('select');
           selectOptions(engineSel, ENGINES.map((e) => [e, e]), defn.engine, (v) => { defn.engine = v; });
-          preview.appendChild(field('Engine', engineSel));
-          preview.appendChild(field('Description — when to use this agent',
+          fields.appendChild(pair(
+            field('New agent name', textControl(defn.name, (v) => { defn.name = v; })),
+            field('Engine', engineSel),
+          ));
+          fields.appendChild(field('Description — when to use this agent',
             textControl(defn.description, (v) => { defn.description = v; })));
-          preview.appendChild(field('Agent system prompt (the reusable role — no one-off inputs here)',
-            textControl(defn.system_prompt, (v) => { defn.system_prompt = v; }, { rows: 4 })));
-          preview.appendChild(field('Extra context (skill prompt, optional)',
+          fields.appendChild(field('Agent system prompt (reusable role — no one-off inputs here)',
+            textControl(defn.system_prompt, (v) => { defn.system_prompt = v; }, { rows: 3 })));
+          fields.appendChild(field('Extra context (skill prompt, optional)',
             textControl(defn.skill_prompt, (v) => { defn.skill_prompt = v; }, { rows: 2 })));
           if ((defn.map_keys || []).length || (defn.env_set_ids || []).length) {
-            preview.appendChild(el('p', 'tiny faint',
+            fields.appendChild(el('p', 'tiny faint fc-addstep-note',
               `Attached on create: ${defn.map_keys?.length ? `shared map(s) ${defn.map_keys.join(', ')}` : ''}`
               + `${defn.map_keys?.length && defn.env_set_ids?.length ? ' · ' : ''}`
               + `${defn.env_set_ids?.length ? `${defn.env_set_ids.length} existing env set(s)` : ''}`));
@@ -2936,11 +3010,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           selectOptions(agentSel,
             [['', '— select an agent —'], ...(agents || []).map((a) => [a.id, `${a.emoji || ''} ${a.name}`.trim()])],
             step.agent_id, (v) => { step.agent_id = v || null; });
-          preview.appendChild(field('Agent', agentSel,
+          fields.appendChild(field('Agent', agentSel,
             'Picking another agent here overrides the model’s choice.'));
         }
-        preview.appendChild(field('Step prompt',
-          textControl(step.prompt, (v) => { step.prompt = v; }, { rows: 5 }),
+        fields.appendChild(field('Step prompt',
+          textControl(step.prompt, (v) => { step.prompt = v; }, { rows: 4 }),
           'Variables: {{ inputs.task }}, {{ nodes.<key>.output }} — unknown node references are caught on save/validate.'));
       } else if (step.kind === 'script') {
         const modeSel = document.createElement('select');
@@ -2955,94 +3029,114 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             if (v === 'existing' && !step.command_id) step.command_id = (commands || [])[0]?.id || null;
             renderPreview();
           });
-        preview.appendChild(field('Command source', modeSel));
+        fields.appendChild(pair(labelField, field('Command source', modeSel)));
         if (step.mode === 'existing') {
           const cmdSel = document.createElement('select');
           selectOptions(cmdSel,
             [['', '— select a command —'], ...(commands || []).map((c) => [c.id, c.name])],
             step.command_id, (v) => { step.command_id = v || null; });
-          preview.appendChild(field('Predefined command', cmdSel));
+          fields.appendChild(field('Predefined command', cmdSel));
         } else if (step.mode === 'inline') {
-          preview.appendChild(field('Command (runs in the flow run’s working tree)',
+          fields.appendChild(field('Command (runs in the flow run’s working tree)',
             textControl(step.inline_command, (v) => { step.inline_command = v; }, { mono: true, rows: 2 })));
         } else {
           const defn = step.definition;
-          preview.appendChild(field('New command name',
-            textControl(defn.name, (v) => { defn.name = v; })));
-          preview.appendChild(field('Command',
+          fields.appendChild(pair(
+            field('New command name', textControl(defn.name, (v) => { defn.name = v; })),
+            field('Timeout (seconds)', textControl(String(defn.timeout_s ?? 900),
+              (v) => { defn.timeout_s = Number(v) || 900; }, { type: 'number', min: 1, max: 86400 })),
+          ));
+          fields.appendChild(field('Command',
             textControl(defn.command, (v) => { defn.command = v; }, { mono: true, rows: 3 })));
-          preview.appendChild(field('Timeout (seconds)',
-            textControl(String(defn.timeout_s ?? 900), (v) => { defn.timeout_s = Number(v) || 900; })));
-          preview.appendChild(field('Description',
+          fields.appendChild(field('Description',
             textControl(defn.description, (v) => { defn.description = v; })));
         }
       } else if (step.kind === 'decision') {
+        fields.appendChild(labelField);
+        const casesWrap = el('div', 'fc-addstep-cases-wrap');
         const casesBox = el('div', 'fc-cases');
         (step.cases || []).forEach((c, i) => {
           const row = el('div', 'fc-case');
           const labelIn = document.createElement('input');
+          labelIn.type = 'text';
           labelIn.className = 'mono fc-case-label';
           labelIn.value = c.label || '';
           labelIn.placeholder = 'label';
           labelIn.addEventListener('input', () => { c.label = labelIn.value; });
           const whenIn = document.createElement('input');
+          whenIn.type = 'text';
           whenIn.className = 'mono fc-case-when';
           whenIn.value = c.when || '';
           whenIn.placeholder = 'nodes.<key>.output.… == …';
           whenIn.addEventListener('input', () => { c.when = whenIn.value; });
-          const del = el('button', 'btn small ghost', '✕');
+          const del = el('button', 'btn ghost sm ico-only');
           del.type = 'button';
           del.title = 'Remove this case';
+          del.innerHTML = icon('x', 13);
           del.onclick = () => { step.cases.splice(i, 1); renderPreview(); };
           row.append(labelIn, whenIn, del);
           casesBox.appendChild(row);
         });
-        const add = el('button', 'btn small ghost', '+ Add case');
+        const add = el('button', 'btn small', '+ Add case');
         add.type = 'button';
         add.onclick = () => {
           step.cases.push({ label: `case${step.cases.length + 1}`, when: 'true' });
           renderPreview();
         };
-        preview.appendChild(field('Cases — first match wins; outgoing edges carry the label (or default)',
-          casesBox, 'No agent runs — this is pure routing over an earlier step’s output.'));
-        preview.appendChild(add);
+        casesWrap.append(casesBox, add);
+        fields.appendChild(fieldGroup('Cases — first match wins; outgoing edges carry the label (or default)',
+          casesWrap, 'No agent runs — this is pure routing over an earlier step’s output.'));
       } else if (step.kind === 'approval') {
-        preview.appendChild(field('Message — the flow stops here until a human clicks “Approve”',
+        fields.appendChild(labelField);
+        fields.appendChild(field('Approval message — the flow pauses until a human clicks “Approve”',
           textControl(step.message, (v) => { step.message = v; }, { rows: 3 })));
       } else if (step.kind === 'note') {
-        preview.appendChild(field('Note text — never executed, carries no flow',
+        fields.appendChild(labelField);
+        fields.appendChild(field('Note text — never executed, carries no flow',
           textControl(step.note, (v) => { step.note = v; }, { rows: 3 })));
       } else if (step.kind === 'subflow' || step.kind === 'foreach') {
         const flowSel = document.createElement('select');
         selectOptions(flowSel,
           [['', '— select a flow —'], ...(flowsList || []).map((f) => [f.id, f.name])],
           step.flow_id, (v) => { step.flow_id = v || null; });
-        preview.appendChild(field(step.kind === 'foreach' ? 'Flow per item' : 'Flow to run', flowSel));
+        fields.appendChild(pair(
+          labelField,
+          field(step.kind === 'foreach' ? 'Flow per item' : 'Flow to run', flowSel),
+        ));
         if (step.kind === 'foreach') {
-          preview.appendChild(field('Items — a list or an expression producing one',
-            textControl(Array.isArray(step.items) ? JSON.stringify(step.items) : step.items,
-              (v) => { step.items = v; }, { mono: true, placeholder: '{{ inputs.orders }}' })));
-          preview.appendChild(field('Max parallel runs (1–10)',
-            textControl(String(step.max_parallel || 1),
-              (v) => { step.max_parallel = Math.max(1, Math.min(10, Number(v) || 1)); })));
+          fields.appendChild(pair(
+            field('Items — a list or an expression producing one',
+              textControl(Array.isArray(step.items) ? JSON.stringify(step.items) : step.items,
+                (v) => { step.items = v; }, { mono: true, placeholder: '{{ inputs.orders }}' })),
+            field('Max parallel runs (1–10)',
+              textControl(String(step.max_parallel || 1),
+                (v) => { step.max_parallel = Math.max(1, Math.min(10, Number(v) || 1)); },
+                { type: 'number', min: 1, max: 10 })),
+          ));
         }
       }
+      preview.appendChild(fields);
+
       if (step.connect && ((step.connect.from || []).length || (step.connect.to || []).length)) {
         const names = (arr) => arr.map((k) => `“${labelOf(k)}”`).join(', ');
-        preview.appendChild(el('p', 'tiny faint',
-          `Proposed wiring: ${step.connect.from?.length ? `${names(step.connect.from)} → this step` : ''}`
-          + `${step.connect.from?.length && step.connect.to?.length ? ' and ' : ''}`
+        const wire = el('div', 'fc-addstep-wire tiny faint');
+        wire.innerHTML = `${icon('link', 12)}<span>Proposed wiring: ${esc(
+          `${step.connect.from?.length ? `${names(step.connect.from)} → this step` : ''}`
+          + `${step.connect.from?.length && step.connect.to?.length ? ' · ' : ''}`
           + `${step.connect.to?.length ? `this step → ${names(step.connect.to)}` : ''}`
-          + ` (${step.connect.condition || 'on_success'})`));
+          + ` (${step.connect.condition || 'on_success'})`
+        )}</span>`;
+        preview.appendChild(wire);
       }
+
       if ((step.alternatives || []).length) {
-        const altBox = el('div', null);
-        altBox.appendChild(el('div', 'tiny faint', 'Alternatives the model considered:'));
-        const row = el('div', 'copilot-chips');
+        const altBox = el('div', 'fc-addstep-alts');
+        altBox.appendChild(el('span', 'fc-addstep-examples-lbl', 'Alternatives'));
+        const row = el('div', 'copilot-chips fc-addstep-chips');
         step.alternatives.forEach((alt) => {
-          const btn = el('button', 'btn small ghost',
-            `${KINDS[alt.kind].label}${alt.why ? ` — ${alt.why}` : ''}`);
+          const btn = el('button', 'fc-addstep-chip');
           btn.type = 'button';
+          btn.innerHTML = `<span class="fc-addstep-chip-ico" style="color:${KINDS[alt.kind].color}">${KINDS[alt.kind].icon}</span><span>${esc(KINDS[alt.kind].label)}${alt.why ? ` — ${esc(alt.why)}` : ''}</span>`;
           btn.onclick = () => {
             const merged = normalizeStep({
               ...step, kind: alt.kind,
@@ -3059,8 +3153,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         altBox.appendChild(row);
         preview.appendChild(altBox);
       }
-      const feedback = textControl('', () => {}, { placeholder: 'How should Copilot revise it? e.g. "use the cheaper agent", "one case only"' });
-      const regen = el('button', 'btn small ghost', 'Regenerate with this feedback');
+
+      const fbWrap = el('div', 'fc-addstep-feedback');
+      const fbLbl = el('span', 'lbl', 'Revise instead of adding');
+      const fbRow = el('div', 'row fc-addstep-feedback-row');
+      const feedback = textControl('', () => {}, { placeholder: 'e.g. "use the cheaper agent", "keep only one case"' });
+      const regen = el('button', 'btn', 'Regenerate');
       regen.type = 'button';
       regen.onclick = async () => {
         const note = feedback.value.trim();
@@ -3071,9 +3169,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         setPrimary('Suggest step');
         await generate();
       };
-      const fbRow = el('div', 'fc-addstep-feedback');
-      fbRow.append(field('Revise instead of adding', feedback), regen);
-      preview.appendChild(fbRow);
+      fbRow.append(feedback, regen);
+      fbWrap.append(fbLbl, fbRow);
+      preview.appendChild(fbWrap);
     }
 
     const addEdge = (from, to, condition) => {
@@ -3227,8 +3325,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     async function generate() {
       const text = area.value.trim();
       if (!text) { toast('Describe what the step should do first', 'err'); return false; }
-      prog.hidden = false;
-      busy.hidden = false;
+      statusBar.hidden = false;
       rawDetails.hidden = false;
       rawDetails.open = false;
       pre.textContent = '';
@@ -3251,13 +3348,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           insertion,
         }, (d) => { acc += d; pre.textContent = acc; });
       } catch (err) {
-        prog.hidden = true;
-        busy.hidden = true;
+        statusBar.hidden = true;
         toast(err.message || 'Copilot failed', 'err');
         return false;
       }
-      prog.hidden = true;
-      busy.hidden = true;
+      statusBar.hidden = true;
       const raw = parseStep(acc);
       const step = raw ? normalizeStep(raw) : null;
       if (!step) {
@@ -3267,10 +3362,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       }
       if (step.action === 'clarification_needed' || step.question) {
         pendingQuestion = step.question || 'Which kind of step did you mean?';
-        questionBox.textContent = '';
-        const q = el('div', null, pendingQuestion);
-        const hint = el('div', 'tiny faint', 'Answer in the box above (or pick a kind and resend) — nothing has been created.');
-        questionBox.append(q, hint);
+        questionBox.replaceChildren();
+        const qHead = el('div', 'row fc-addstep-question-head');
+        qHead.innerHTML = `${icon('sparkles', 13)}<b>Copilot needs a bit more detail</b>`;
+        const q = el('div', 'fc-addstep-question-body', pendingQuestion);
+        const hint = el('div', 'tiny faint', 'Answer in the description box above (or pick a step kind and resend) — nothing has been created.');
+        questionBox.append(qHead, q, hint);
         questionBox.hidden = false;
         formSection.hidden = false;
         preview.hidden = true;
@@ -3330,11 +3427,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     modal({
       title: 'Add step by description (copilot)', body: wrap, wide: true,
       actions: [
+        { label: 'Cancel', kind: 'ghost' },
         { label: 'Suggest step', kind: 'primary', onClick: async () => {
             if (!previewStep) return generate();
             return applyPreview();
           } },
-        { label: 'Cancel' },
       ],
       onMount: () => area.focus(),
     });
