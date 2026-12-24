@@ -483,6 +483,9 @@ textarea { font-family: var(--mono); font-size: 12px; line-height: 1.6; resize: 
 }
 .composer-dock textarea:focus { box-shadow: none; }
 .composer-dock .row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
+.composer-dock #composer-hint { flex: 1 1 140px; min-width: 0; }
+.composer-foot { flex-wrap: wrap; gap: 8px; align-items: center; }
+.composer-foot .right.row { flex-wrap: wrap; justify-content: flex-end; flex: 0 1 auto; }
 
 .msg { display: flex; gap: 10px; align-items: flex-start; }
 .msg .who {
@@ -640,7 +643,7 @@ details.tool .tools-body {
 
 /* quiet editorial notices */
 select.draft-scope-select {
-  height: 26px; max-width: 190px; border: 1px solid var(--border);
+  height: 26px; max-width: 190px; min-width: 122px; flex: 0 0 auto; border: 1px solid var(--border);
   border-radius: var(--radius); background: var(--bg-card); color: var(--text);
   font-size: 12px; padding: 0 6px;
 }
@@ -1724,3 +1727,21 @@ button.chip:hover { border-color: var(--border-strong); color: var(--text); }
   .stat-chart-summary strong { overflow-wrap: anywhere; min-width: 0; }
   .stat-flow-totals { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Chat branches: the toolbar above the transcript, toggles, code-copy buttons. */
+.chat-tools {
+  gap: 6px; align-items: center; flex-wrap: wrap;
+  padding: 8px 14px; border-bottom: 1px solid var(--border-soft);
+}
+.chat-tools .turn-search { flex: 1 1 160px; max-width: 340px; }
+.codeblock { position: relative; }
+.code-copy {
+  position: absolute; top: 6px; right: 6px; z-index: 2; opacity: 0;
+  transition: opacity .15s; background: var(--bg, #fff); color: var(--text);
+  border: 1px solid var(--border-soft); border-radius: 6px;
+  font-size: 11px; line-height: 1.4; padding: 2px 8px; cursor: pointer;
+}
+.codeblock:hover .code-copy { opacity: 1; }
+.branchpoints { gap: 6px; margin-top: 6px; align-items: center; }
+.branchpoints .btn { border-style: dashed; }
+.turn-actions { justify-content: flex-end; gap: 6px; border-top: 1px solid var(--border-soft); margin-top: 8px; padding-top: 8px; }

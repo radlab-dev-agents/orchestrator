@@ -186,6 +186,29 @@ class TurnPatchIn(BaseModel):
     prompt: str = Field(min_length=1)
 
 
+class RegenerateIn(BaseModel):
+    """Re-run a finished chat turn on a NEW branch (the old answer is kept)."""
+    prompt: str | None = None          # edited prompt; None = the original, as-is
+    flow_builder: bool = False         # re-append the Draft-flow catalog section
+    draft_scope: str = "global"
+    draft_project_id: str | None = None
+
+
+class BranchIn(BaseModel):
+    """Start an empty branch right after a turn (continue from there)."""
+    from_turn_id: str
+    name: str = ""
+
+
+class ForkSessionIn(BaseModel):
+    """Continue from a turn in a brand-new session seeded with its context."""
+    from_turn_id: str
+
+
+class PinIn(BaseModel):
+    pinned: bool
+
+
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = ""

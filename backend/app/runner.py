@@ -44,6 +44,7 @@ from .lines import iter_lines
 from .models import (
     Agent,
     AuditLog,
+    ChatBranch,
     ChatSession,
     FlowRun,
     Job,
@@ -672,6 +673,17 @@ class Runner:
                 opts["schema_path"] = str(schema_file)
             opts["last_message_path"] = str(settings.artifacts_dir / f"{turn_id}.last.json")
 
+        # Conversation branches: resume the CLI session of THIS turn's branch;
+        # for the main branch of a pre-branch chat, the session-level id.
+        async with session_scope() as _bs:
+            _bt = await _bs.get(Turn, turn_id)
+            turn_branch_id = (_bt.branch_id or "main") if _bt else "main"
+            _brow = await _bs.get(ChatBranch,
+                                  (session_snapshot["id"], turn_branch_id))
+            branch_session_ref = _brow.engine_session_id if _brow else None
+            if branch_session_ref is None and turn_branch_id == "main":
+                branch_session_ref = session_snapshot.get("engine_session_id")
+
         request = TurnRequest(
             turn_id=turn_id,
             prompt=compose_prompt(agent_snapshot["system_prompt"],
@@ -680,7 +692,7 @@ class Runner:
             cwd=cwd,
             model=agent_snapshot["model"] or None,
             permission_preset=agent_snapshot["permission_preset"],
-            session_ref=session_snapshot["engine_session_id"],
+            session_ref=branch_session_ref,
             new_session_id=None,
             max_turns=_max_turns(agent_snapshot.get("max_turns")),
             max_budget_usd=agent_snapshot["max_budget_usd"],
@@ -734,7 +746,8 @@ class Runner:
                 try:
                     exit_code, timed_out = await self._run_cli(
                         turn_id, session_snapshot["id"], engine, request, argv, env,
-                        timeout, sink, state, stderr_tail, log_file)
+                        timeout, sink, state, stderr_tail, log_file,
+                        branch=turn_branch_id)
                 except _SpawnError as exc:
                     message, reason = exc.args
                     await self._finalize(turn_id, "failed", message)
@@ -747,7 +760,9 @@ class Runner:
                         and turn_id not in self._cancel
                         and lost_session(request.session_ref, [state.error, *stderr_tail])):
                     break
-                await self._forget_engine_session(session_snapshot["id"], request.session_ref)
+                await self._forget_engine_session(session_snapshot["id"],
+                                                  request.session_ref,
+                                                  turn_branch_id)
                 await sink.add(NormalizedEvent(
                     "info", {"message": LOST_SESSION_NOTE, "level": "warning"}, "internal"))
                 request = replace(request, session_ref=None)
@@ -807,7 +822,7 @@ class Runner:
     async def _run_cli(self, turn_id: str, session_id: str, engine, request: TurnRequest,
                        argv: list[str], env: dict[str, str], timeout: float,
                        sink: EventSink, state: ParserState, stderr_tail: list[str],
-                       log_file) -> tuple[int | None, bool]:
+                       log_file, branch: str | None = None) -> tuple[int | None, bool]:
         """One run of the engine CLI: (exit code, timed out). Output goes to `sink`."""
         rollout_task: asyncio.Task | None = None
         rollout_stop = asyncio.Event()
@@ -866,7 +881,9 @@ class Runner:
                 events = engine.parse_line(text, state)
                 if state.session_id and not remembered:
                     remembered = True
-                    await self._remember_engine_session(session_id, state.session_id)
+                    await self._remember_engine_session(session_id,
+                                                        state.session_id,
+                                                        branch)
                 if tail is None:
                     for event in events:
                         await sink.add(event)
@@ -900,26 +917,51 @@ class Runner:
             await sink.flush()
         return exit_code, timed_out
 
-    async def _remember_engine_session(self, session_id: str, ref: str) -> None:
+    async def _remember_engine_session(self, session_id: str, ref: str,
+                                       branch: str | None = None) -> None:
         """Keep the CLI's conversation id as soon as it is known.
 
         Waiting for the end of the turn lost it whenever the turn did not get there
         (the app stopped, an error on the way), and the next message started a new
-        conversation instead of continuing this one.
+        conversation instead of continuing this one. With a branch, the id
+        belongs to that branch's own CLI session; the session-level field
+        mirrors the main branch.
         """
         try:
             async with session_scope() as s:
                 session = await s.get(ChatSession, session_id)
-                if session is not None and not session.engine_session_id:
+                if session is None:
+                    return
+                if branch and branch != "main":
+                    row = await s.get(ChatBranch, (session_id, branch))
+                    if row is not None and not row.engine_session_id:
+                        row.engine_session_id = str(ref)[:120]
+                    return
+                if not session.engine_session_id:
                     session.engine_session_id = str(ref)[:120]
+                row = await s.get(ChatBranch, (session_id, "main"))
+                if row is not None and not row.engine_session_id:
+                    row.engine_session_id = str(ref)[:120]
         except Exception:            # bookkeeping never costs a turn
             log.exception("could not store the engine session of chat %s", session_id)
 
-    async def _forget_engine_session(self, session_id: str, ref: str) -> None:
-        async with session_scope() as s:
-            session = await s.get(ChatSession, session_id)
-            if session is not None and session.engine_session_id == ref:
-                session.engine_session_id = None
+    async def _forget_engine_session(self, session_id: str, ref: str,
+                                     branch: str | None = None) -> None:
+        try:
+            async with session_scope() as s:
+                session = await s.get(ChatSession, session_id)
+                if branch and branch != "main":
+                    row = await s.get(ChatBranch, (session_id, branch))
+                    if row is not None and row.engine_session_id == ref:
+                        row.engine_session_id = None
+                    return
+                if session is not None and session.engine_session_id == ref:
+                    session.engine_session_id = None
+                row = await s.get(ChatBranch, (session_id, "main"))
+                if row is not None and row.engine_session_id == ref:
+                    row.engine_session_id = None
+        except Exception:            # bookkeeping never costs a turn
+            log.exception("could not forget the engine session of chat %s", session_id)
 
     async def _execute_remote(self, turn_id: str, agent: dict, session: dict,
                               user_prompt: str, seq: int, turn_schema: dict | None,
@@ -948,6 +990,13 @@ class Runner:
         isolate = _wants_isolation(session, agent)
 
         opts = dict(agent.get("engine_opts") or {})
+        async with session_scope() as s:
+            _bt = await s.get(Turn, turn_id)
+            turn_branch_id = (_bt.branch_id or "main") if _bt else "main"
+            _brow = await s.get(ChatBranch, (session["id"], turn_branch_id))
+            branch_session_ref = _brow.engine_session_id if _brow else None
+            if branch_session_ref is None and turn_branch_id == "main":
+                branch_session_ref = session.get("engine_session_id")
         payload = {
             "turn_id": turn_id,
             "engine": engine_name,
@@ -959,7 +1008,7 @@ class Runner:
             "isolate": isolate,
             "model": agent.get("model") or None,
             "permission_preset": agent.get("permission_preset"),
-            "session_ref": session.get("engine_session_id"),
+            "session_ref": branch_session_ref,
             "max_turns": _max_turns(agent.get("max_turns")),
             "max_budget_usd": agent.get("max_budget_usd"),
             "effort": agent.get("effort") or "",
@@ -993,7 +1042,9 @@ class Runner:
             # The worker sends the same normalized events as the local parser.
             content = event.get("payload") or {}
             if event.get("type") == "session.init" and content.get("session_id"):
-                await self._remember_engine_session(session["id"], content["session_id"])
+                await self._remember_engine_session(session["id"],
+                                                    content["session_id"],
+                                                    turn_branch_id)
             await sink.add(NormalizedEvent(type=event.get("type", "message"),
                                            payload=content,
                                            raw_type=event.get("raw_type")))
@@ -1018,7 +1069,8 @@ class Runner:
                     and turn_id not in self._cancel
                     and lost_session(ref, [result.get("error"),
                                            *(result.get("stderr_tail") or [])])):
-                await self._forget_engine_session(session["id"], ref)
+                await self._forget_engine_session(session["id"], ref,
+                                                  turn_branch_id)
                 await sink.add(NormalizedEvent(
                     "info", {"message": LOST_SESSION_NOTE, "level": "warning"}, "internal"))
                 payload["session_ref"] = None

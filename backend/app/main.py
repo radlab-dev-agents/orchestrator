@@ -108,6 +108,25 @@ async def _backfill_project_scope() -> None:
                  len(flowless), len(chainless), project.name)
 
 
+async def _backfill_main_branches() -> None:
+    """Every chat gets its 'main' branch row (adopting the session's recorded
+    engine session id, so CLI continuity survives the upgrade untouched)."""
+    import sqlalchemy as sa
+
+    from .db import session_scope
+    from .models import ChatBranch, ChatSession
+    async with session_scope() as db:
+        have = set((await db.execute(
+            sa.select(ChatBranch.session_id).where(
+                ChatBranch.branch_id == "main"))).scalars().all())
+        sessions = (await db.execute(sa.select(ChatSession))).scalars().all()
+        for session in sessions:
+            if session.id not in have:
+                db.add(ChatBranch(session_id=session.id, branch_id="main",
+                                  name="main",
+                                  engine_session_id=session.engine_session_id))
+
+
 async def _lift_step_files() -> None:
     """Files used to be attached to single steps; now they belong to the flow."""
     from .db import session_scope
@@ -142,6 +161,10 @@ async def lifespan(app: FastAPI):
         await _lift_step_files()
     except Exception as exc:  # noqa: BLE001
         log.warning("moving step files to their flows failed: %s", exc)
+    try:
+        await _backfill_main_branches()
+    except Exception as exc:  # noqa: BLE001 — branches backfill must never block startup
+        log.warning("main-branch backfill failed: %s", exc)
     try:
         from .db import session_scope as _scope
         from .services.chat_prompts import seed_chat_prompts

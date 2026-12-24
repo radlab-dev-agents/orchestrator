@@ -75,12 +75,12 @@ def test_pipes_without_a_delimiter_row_stay_text(md):
 def test_code_survives_next_to_headings_and_lists(md):
     html = md("# Title\n```sh\nls -la\n\n# not a heading\n```\n- item\n\n"
               "1. step:\n   ```\n   make <x>\n   ```\n2. next")
-    assert "<h3>Title</h3><pre><code>ls -la\n\n# not a heading</code></pre>" in html
-    assert "<li>step:<pre><code>make &lt;x&gt;</code></pre></li><li>next</li>" in html
+    assert '<h3>Title</h3><pre class="codeblock"><button type="button" class="code-copy" data-copy-code title="Copy code">copy</button><code>ls -la\n\n# not a heading</code></pre>' in html
+    assert '<li>step:<pre class="codeblock"><button type="button" class="code-copy" data-copy-code title="Copy code">copy</button><code>make &lt;x&gt;</code></pre></li><li>next</li>' in html
 
 
 def test_an_unclosed_fence_is_code_to_the_end(md):
-    assert md("text\n```\na **b**") == "<p>text</p><pre><code>a **b**</code></pre>"
+    assert md("text\n```\na **b**") == '<p>text</p><pre class="codeblock"><button type="button" class="code-copy" data-copy-code title="Copy code">copy</button><code>a **b**</code></pre>'
 
 
 def test_lists_nest_and_keep_their_numbers(md):

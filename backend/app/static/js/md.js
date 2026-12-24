@@ -81,7 +81,7 @@ function fenced(lines, start, open, out) {
   for (; i < lines.length && !closing.test(lines[i]); i += 1) {
     code.push(lines[i].slice(Math.min(indent.length, leading(lines[i]))));
   }
-  out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+  out.push(`<pre class="codeblock"><button type="button" class="code-copy" data-copy-code title="Copy code">copy</button><code>${esc(code.join('\n'))}</code></pre>`);
   return i + 1;
 }
 
