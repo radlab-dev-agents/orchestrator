@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import db as db_mod
 from app.api.routes import chat_prompts as prompts_routes
 from app.api.routes import projects as projects_routes
-from app.api.routes.schemas import ChatPromptIn, ProjectIn
+from app.api.routes.schemas import BulkDeleteIn, ChatPromptIn, ProjectIn
 from app.models import ChatPrompt
 from app.services.chat_prompts import seed_chat_prompts
 from app_harness import app_env_fixture, run_app  # noqa: F401
@@ -148,5 +148,25 @@ def test_prompt_crud_and_project_validation(app_env, monkeypatch):
         except HTTPException as exc:
             assert exc.status_code == 404
         return pid
+
+    run_app(monkeypatch, scenario)
+
+
+def test_bulk_delete_prompts(app_env, monkeypatch):
+    """The Prompts tab's bulk bar: several at once, duplicates and unknown
+    ids skipped, everything else left standing."""
+    async def scenario(queue, supervisor):
+        a = await prompts_routes.create_chat_prompt(
+            ChatPromptIn(name="A", description="", body="a"))
+        b = await prompts_routes.create_chat_prompt(
+            ChatPromptIn(name="B", description="", body="b"))
+        await prompts_routes.create_chat_prompt(
+            ChatPromptIn(name="C", description="", body="c"))
+        result = await prompts_routes.bulk_delete_chat_prompts(
+            BulkDeleteIn(ids=[a["id"], b["id"], a["id"], "missing"]))
+        assert result == {"ok": True, "deleted": 2}
+        names = {row["name"] for row in await prompts_routes.list_chat_prompts()}
+        assert "A" not in names and "B" not in names and "C" in names
+        return None
 
     run_app(monkeypatch, scenario)
