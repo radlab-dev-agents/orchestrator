@@ -810,6 +810,12 @@ export async function chatView(args, ctx) {
       sessionStorage.removeItem(`orch_prefill_${sessionId}`);
       paneEl.querySelector('#prompt').value = prefill;
     }
+    // One-time planning tutorial (the "Create & specify flows" path):
+    // consumed here so later redraws and visits never show it again.
+    if (sessionStorage.getItem(`orch_tutorial_${sessionId}`)) {
+      sessionStorage.removeItem(`orch_tutorial_${sessionId}`);
+      queueMicrotask(() => openPlanningTutorial());
+    }
 
     const transcript = paneEl.querySelector('#transcript');
     if (!state.turns.length) {
@@ -1435,6 +1441,102 @@ ${turn.result_text || ''}`.toLowerCase();
             `Context from a previous session (summary):\n${acc}\n\nContinue with:\n`);
           location.hash = `#/sessions/${created.id}`;
         } }],
+    });
+  }
+
+  // The planning-session tutorial ("plansza"): shown once, right after
+  // "Create & specify flows" made the project and its first session —
+  // renderPane consumes the sessionStorage flag. EN/PL toggle, remembered.
+  const TUTORIAL_EN = `Welcome to your **planning board**. You have just created a project, and this session belongs to it. Think of this chat as the table where the project takes shape: here you describe the work, draft the flows that will do it, and refine them together with the agent — before anything runs for real.
+
+## 1. Talk to the agent in plain words
+Type what you need, no syntax to learn. Every message you send is one turn: the agent works in the project's directory (in an isolated git worktree when that is enabled), streaming its thinking and its answer live. Anything that needs permission waits for your approval. You can keep typing while a turn runs — the next message waits in the queue and goes out right after. **Enter** sends, **Shift+Enter** adds a line.
+
+## 2. Turn a description into a flow (automatic drafting)
+This is the heart of the board:
+1. Turn on **Draft flow** in the composer. Next to it, the scope button picks where the flow is saved: the globe is the **global library** (usable in every project); the folder is **this project** — usually the right choice while planning here.
+2. Describe the flow in your own words, for example: *"Nightly audit: scan the target's open ports, run the test suite, and write a short report. Stop and ask me if anything fails."*
+3. Send it. The agent reads the catalog of your agents, commands and flows and replies with a **draft card**: the flow's steps, who runs each one, and any missing agent or command proposed as a new definition.
+4. Open the draft card and choose **Save flow**. The flow — and any new definitions it needs — is created in the chosen scope. From there you can open it in the flow editor and adjust steps, prompts and conditions.
+5. Iterate in plain language: *"add an approval step before the deploy"*, *"split the scan into one step per host"*. Each reply can produce a fresh draft, and the **Prompts** button in draft mode inserts reusable snippets for the asks you repeat often.
+
+## 3. Or draft directly with the copilot model
+If you picked a copilot provider in **Settings → Copilot**, the **Draft with model** button drafts the same flow directly with that bare model — no agent turn at all, usually faster and cheaper. The reply is validated against the same catalog, and you save it from the modal with one click.
+
+## 4. Small helpers in the composer
+- The sparkles buttons **rewrite** your typed text into a clear instruction, **expand** a terse note into a full task brief, or **translate** PL ↔ EN — always with Undo.
+- **Summarize** condenses this whole conversation into a brief you can carry into a fresh session, so context is never lost.
+- After a reply, **next-step chips** may offer clickable follow-ups above the composer.
+
+## 5. From a saved draft to a running flow
+Saved flows live in **Flows**, in this project. In the editor you can rearrange them — **Autolayout** untangles crossings for you — wire variables such as {{ inputs.target }}, add conditions and loops, and even **add a step by description** from the canvas right-click menu. Then run the flow and follow it in **Runs**.
+
+## Try it now
+Close this board and describe the first flow this project needs — with **Draft flow** on, entirely in your own words. Or simply ask a question first: nothing here executes until you say so.`;
+
+  const TUTORIAL_PL = `Witaj na swojej **planszy planowania**. Właśnie utworzyłeś projekt, a ta sesja do niego należy. Traktuj ten czat jak stół, przy którym projekt nabiera kształtu: tutaj opisujesz pracę, szkicujesz flowy, które ją wykonają, i dopracowujesz je razem z agentem — zanim cokolwiek zadziała naprawdę.
+
+## 1. Rozmawiaj z agentem zwykłymi słowami
+Pisz, czego potrzebujesz — żadnej składni do nauki. Każda wysłana wiadomość to jeden tur: agent pracuje w katalogu projektu (w odizolowanym worktree git, gdy jest włączone), a jego myślenie i odpowiedź streamują się na żywo. Wszystko, co wymaga zgody, czeka na Twoją akceptację. Możesz pisać dalej, gdy tur trwa — kolejna wiadomość czeka w kolejce i wychodzi zaraz po zakończeniu poprzedniej. **Enter** wysyła, **Shift+Enter** dodaje nową linię.
+
+## 2. Zamień opis w flow (automatyczne szkicowanie)
+To jest serce tej planszy:
+1. Włącz **Draft flow** w composerze. Obok znajduje się przycisk zakresu: globus oznacza **bibliotekę globalną** (użyteczną w każdym projekcie), a folder — **ten projekt**. Podczas planowania tutaj zwykle wybierasz folder.
+2. Opisz flow własnymi słowami, na przykład: *„Nocny audyt: przeskanuj otwarte porty celu, uruchom suite testów i napisz krótki raport. Zatrzymaj się i zapytaj mnie, jeśli coś się nie powiedzie.”*
+3. Wyślij. Agent czyta katalog Twoich agentów, komend i flowów i odpowiada **kartą szkicu**: krokami flow, tym, kto je wykonuje, oraz brakującymi agentami/komendami zaproponowanymi jako nowe definicje.
+4. Otwórz kartę szkicu i wybierz **Save flow**. Flow — wraz z potrzebnymi definicjami — powstaje we wybranym zakresie. Stamtąd możesz otworzyć go w edytorze flowów i dostroić kroki, prompty i warunki.
+5. Dopracowuj zwykłymi słowami: *„dodaj krok akceptacji przed wdrożeniem”*, *„podziel skanowanie na jeden krok na host”*. Każda odpowiedź może przynieść świeży szkic, a przycisk **Prompts** w trybie draftu wstawia gotowe fragmenty pod pytania, które powtarzasz często.
+
+## 3. Albo szkicuj bezpośrednio modelem copilota
+Jeśli w **Settings → Copilot** wybrałeś providera copilota, przycisk **Draft with model** szkicuje ten sam flow bezpośrednio tym modelem — bez tura agenta, zwykle szybciej i taniej. Odpowiedź jest walidowana względem tego samego katalogu, a Ty zapisujesz ją z modala jednym kliknięciem.
+
+## 4. Małe pomocniki w composerze
+- Przyciski z błyskawicami **przepisują** Twój tekst na jasną instrukcję, **rozbudowują** krótką notatkę do pełnego briefu zadania albo **tłumaczą** PL ↔ EN — zawsze z możliwością Undo.
+- **Summarize** streszcza całą rozmowę do briefu, który przeniesiesz do świeżej sesji, więc kontekst nigdy nie ginie.
+- Po odpowiedzi copilot może zaproponować **chipsy z kolejnymi krokami** nad composerem — klikalne podpowiedzi, co dalej.
+
+## 5. Od zapisanego szkicu do działającego flow
+Zapisane flowy mieszkają w **Flows**, w tym projekcie. W edytorze możesz je układać — **Autolayout** sam rozwiązuje przecięcia — podłączać zmienne, np. {{ inputs.target }}, dodawać warunki i pętle, a nawet **dodać krok po opisie** z menu pod prawym przyciskiem na canvasie. Potem uruchom flow i śledź go w **Runs**.
+
+## Wypróbuj od razu
+Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — przy włączonym **Draft flow**, całkowicie własnymi słowami. Albo po prostu najpierw zadaj pytanie: tutaj nic się nie wykona, dopóki na to nie pozwolisz.`;
+
+  function openPlanningTutorial() {
+    let lang = 'en';
+    try { lang = localStorage.getItem('orch_tutorial_lang') || 'en'; }
+    catch { /* private mode */ }
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <div class="row" style="gap:6px;margin-bottom:10px">
+        <button type="button" class="btn small ghost" data-tut-lang="en">English</button>
+        <button type="button" class="btn small ghost" data-tut-lang="pl">Polski</button>
+      </div>
+      <div class="planning-tutorial" style="max-height:58vh;overflow:auto"></div>`;
+    const content = body.querySelector('.planning-tutorial');
+    const paint = () => {
+      body.querySelectorAll('[data-tut-lang]').forEach((b) =>
+        b.classList.toggle('on', b.dataset.tutLang === lang));
+      content.innerHTML = md(lang === 'pl' ? TUTORIAL_PL : TUTORIAL_EN);
+      content.scrollTop = 0;
+    };
+    body.querySelectorAll('[data-tut-lang]').forEach((b) => {
+      b.onclick = () => {
+        lang = b.dataset.tutLang;
+        try { localStorage.setItem('orch_tutorial_lang', lang); }
+        catch { /* private mode */ }
+        paint();
+      };
+    });
+    paint();
+    modal({
+      title: 'Your planning board — what you can do in this session',
+      wide: true, body,
+      actions: [
+        { label: 'Close', kind: 'ghost' },
+        { label: 'Start planning', kind: 'primary', onClick: () => {
+            paneEl.querySelector('#prompt')?.focus();
+          } },
+      ],
     });
   }
 
@@ -2458,7 +2560,12 @@ ${turn.result_text || ''}`.toLowerCase();
       if (!acc.trim()) el.value = before;
       else {
         state.copilotUndo = before;
-        if (copilotUndoRow) copilotUndoRow.hidden = false;
+        // Re-query the row: a redraw mid-stream (a turn finishing) rebuilt
+        // the composer, and the bind-time element may be detached — the
+        // template keys visibility off state.copilotUndo, this unhide must
+        // land on the live node or the row stays hidden until the next one.
+        const row = paneEl.querySelector('#copilot-undo');
+        if (row) row.hidden = false;
         toast('Copilot rewrote the message — Undo is above the box', 'ok');
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
