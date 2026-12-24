@@ -4,7 +4,7 @@ the reply as SSE (`data:` JSON events: delta / done / error) and persists
 both sides, so the transcript survives a reload or a dropped stream."""
 from __future__ import annotations
 
-import contextlib
+import asyncio
 import json
 import logging
 from types import SimpleNamespace
@@ -22,6 +22,12 @@ from .schemas import ActivateVariantIn, BulkDeleteIn, ProviderChatIn, ProviderCh
 router = APIRouter()
 log = logging.getLogger("orchestrator.provider_chats")
 HISTORY_CAP = 100
+
+# Replies currently generating, by chat id. Each entry is a state dict with
+# the background task producing it, the queue the SSE response drains, and
+# the accumulated thinking/text snapshot the pane polls after leaving and
+# coming back mid-reply (see _produce / stream-state below).
+_ACTIVE: dict[str, dict] = {}
 
 
 def _validate_effort(effort: str) -> str:
@@ -92,6 +98,7 @@ async def get_provider_chat(chat_id: str):
                               provider.kind if provider else None),
             "provider": _rows(provider) if provider else None,
             "messages": [_rows(m) for m in messages],
+            "generating": chat_id in _ACTIVE,
         }
 
 
@@ -126,6 +133,7 @@ async def delete_provider_chat(chat_id: str):
         chat = await db.get(ProviderChat, chat_id)
         if not chat:
             raise HTTPException(404, "chat does not exist")
+        _cancel_generation(chat_id)
         await db.execute(sa.delete(ProviderMessage)
                          .where(ProviderMessage.chat_id == chat_id))
         await db.delete(chat)
@@ -145,6 +153,8 @@ async def bulk_delete_provider_chats(body: BulkDeleteIn):
                 sa.select(ProviderChat.id)
                 .where(ProviderChat.id.in_(ids)))).scalars().all()
         if existing:
+            for cid in existing:
+                _cancel_generation(cid)
             await db.execute(sa.delete(ProviderMessage)
                              .where(ProviderMessage.chat_id.in_(existing)))
             await db.execute(sa.delete(ProviderChat)
@@ -241,53 +251,117 @@ async def _save_reply(chat_id: str, text: str, thinking: str, first_user_text: s
         return {"message": row, "title": title}
 
 
-async def _stream_reply(chat_id: str, provider_view, model: str, effort: str,
-                        payload: list[dict], first_user_text: str,
-                        fork_of_id: str | None = None):
-    """The SSE generator shared by sending and regenerating: streams
-    thinking/delta events and persists whatever arrived — even on a provider
-    error or a dropped client — activating the new variant when regenerating."""
+async def _produce(state: dict, chat_id: str, provider_view, model: str,
+                 effort: str, payload: list[dict], first_user_text: str,
+                 fork_of_id: str | None = None) -> None:
+    """Run one generation to its end, whoever is (or is not) reading:
+    events land in the state's queue and snapshot, and whatever arrived is
+    persisted — complete, provider-errored, or stopped — activating the
+    new variant when regenerating. The reader going away changes nothing."""
     parts: list[str] = []
     think_parts: list[str] = []
-    saved = False
     try:
         async for event in stream_chat_events(provider_view, model, payload,
                                               effort=effort):
             if event["type"] == "thinking":
                 think_parts.append(event["text"])
-                yield "data: " + json.dumps(
-                    {"type": "thinking", "text": event["text"]}) + "\n\n"
+                state["thinking"] = "".join(think_parts)
+                await state["queue"].put(
+                    {"type": "thinking", "text": event["text"]})
             else:
                 parts.append(event["text"])
-                yield "data: " + json.dumps(
-                    {"type": "delta", "text": event["text"]}) + "\n\n"
-        result = await _save_reply(chat_id, "".join(parts), "".join(think_parts),
-                                   first_user_text, fork_of_id)
-        saved = True
-        done = {"type": "done", "message": result["message"],
-                "title": result["title"]}
+                state["text"] = "".join(parts)
+                await state["queue"].put(
+                    {"type": "delta", "text": event["text"]})
+    except ProviderError as exc:
+        state["error"] = str(exc)
+    except asyncio.CancelledError:
+        state["cancelled"] = True
+        current = asyncio.current_task()
+        if current is not None and hasattr(current, "uncancel"):
+            current.uncancel()   # the stop was honored; let the save below run
+    text, thinking = "".join(parts), "".join(think_parts)
+    result = None
+    if text or thinking or (not state["error"] and not state["cancelled"]):
+        try:
+            result = await _save_reply(chat_id, text, thinking,
+                                       first_user_text, fork_of_id)
+        except Exception:   # the chat was deleted under the reply, a db hiccup…
+            log.exception("provider reply for chat %s could not be saved", chat_id)
+    if state["error"]:
+        await state["queue"].put({"type": "error", "message": state["error"]})
+    elif not state["cancelled"]:
+        done = {"type": "done", "message": (result or {}).get("message"),
+                "title": (result or {}).get("title", "")}
         if fork_of_id:
             done["root_id"] = fork_of_id
-        yield "data: " + json.dumps(done) + "\n\n"
-    except ProviderError as exc:
-        if parts or think_parts:
-            with contextlib.suppress(Exception):
-                await _save_reply(chat_id, "".join(parts), "".join(think_parts),
-                                  first_user_text, fork_of_id)
-            saved = True
-        yield "data: " + json.dumps(
-            {"type": "error", "message": str(exc)}) + "\n\n"
-    finally:
-        if (parts or think_parts) and not saved:   # client went away mid-reply
-            with contextlib.suppress(Exception):
-                await _save_reply(chat_id, "".join(parts), "".join(think_parts),
-                                  first_user_text, fork_of_id)
+        await state["queue"].put(done)
+    state["done"] = True
+    _ACTIVE.pop(chat_id, None)
+    await state["queue"].put(None)   # wake the drainer (its end-of-stream)
 
+
+async def _drain(state: dict):
+    """The SSE response body: queue items as `data:` lines until the
+    producer's end-of-stream marker. A reader leaving early just stops
+    draining — the producer keeps going into the snapshot."""
+    while True:
+        item = await state["queue"].get()
+        if item is None:
+            return
+        yield "data: " + json.dumps(item) + "\n\n"
+
+
+def _start_generation(chat_id: str, provider_view, model: str, effort: str,
+                      payload: list[dict], first_user_text: str,
+                      fork_of_id: str | None = None) -> dict:
+    state = {"queue": asyncio.Queue(), "task": None, "thinking": "",
+             "text": "", "error": None, "done": False, "cancelled": False,
+             "fork_of_id": fork_of_id}
+    _ACTIVE[chat_id] = state
+    state["task"] = asyncio.create_task(_produce(
+        state, chat_id, provider_view, model, effort, payload,
+        first_user_text, fork_of_id))
+    return state
+
+
+def _cancel_generation(chat_id: str) -> None:
+    state = _ACTIVE.get(chat_id)
+    if state is not None and state["task"] is not None \
+            and not state["task"].done():
+        state["task"].cancel()
 
 def _sse(gen) -> StreamingResponse:
     return StreamingResponse(
         gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/provider-chats/{chat_id}/stream-state")
+async def provider_chat_stream_state(chat_id: str):
+    """Snapshot of the reply currently generating in this chat — the pane
+    polls this after leaving and coming back mid-reply. Not generating
+    (finished, stopped, or never started) answers all-empty."""
+    state = _ACTIVE.get(chat_id)
+    if state is None:
+        return {"generating": False, "thinking": "", "text": "",
+                "error": None, "fork_of_id": None}
+    return {"generating": not state["done"], "thinking": state["thinking"],
+            "text": state["text"], "error": state["error"],
+            "fork_of_id": state["fork_of_id"]}
+
+
+@router.post("/provider-chats/{chat_id}/stop")
+async def stop_provider_generation(chat_id: str):
+    """Stop the reply generating in this chat: the text/thinking arrived so
+    far is persisted (like a dropped stream used to), the rest is not
+    awaited. 404 when nothing is generating there."""
+    state = _ACTIVE.get(chat_id)
+    if state is None or state["task"] is None or state["task"].done():
+        raise HTTPException(404, "nothing is generating in this chat")
+    state["task"].cancel()
+    await asyncio.gather(state["task"], return_exceptions=True)
+    return {"ok": True, "stopped": True}
 
 
 @router.post("/provider-chats/{chat_id}/messages")
@@ -301,6 +375,8 @@ async def send_provider_message(chat_id: str, body: ProviderMessageIn):
             raise HTTPException(404, "chat does not exist")
         if provider is None:
             raise HTTPException(404, "provider does not exist")
+        if chat_id in _ACTIVE:
+            raise HTTPException(409, "this chat is already generating a reply")
         db.add(ProviderMessage(chat_id=chat_id, role="user", content=content))
         await db.flush()
         _chat, _provider, rows = await _load(db, chat_id)
@@ -308,7 +384,8 @@ async def send_provider_message(chat_id: str, body: ProviderMessageIn):
         # Snapshot what the stream needs: the ORM rows expire with the session.
         view = _provider_view(provider)
         model, effort = chat.model, chat.effort
-    return _sse(_stream_reply(chat_id, view, model, effort, payload, content))
+    return _sse(_drain(_start_generation(
+        chat_id, view, model, effort, payload, content)))
 
 
 @router.post("/provider-chats/{chat_id}/messages/{message_id}/regenerate")
@@ -329,12 +406,14 @@ async def regenerate_provider_message(chat_id: str, message_id: str):
             raise HTTPException(404, "message does not exist")
         if slots[idx]["root"].role != "assistant":
             raise HTTPException(422, "only assistant replies can be regenerated")
+        if chat_id in _ACTIVE:
+            raise HTTPException(409, "this chat is already generating a reply")
         payload = _history_payload(slots, chat.system_prompt, upto=idx)
         view = _provider_view(provider)
         model, effort = chat.model, chat.effort
         root_id = slots[idx]["root"].id
-    return _sse(_stream_reply(chat_id, view, model, effort, payload, "",
-                              fork_of_id=root_id))
+    return _sse(_drain(_start_generation(
+        chat_id, view, model, effort, payload, "", fork_of_id=root_id)))
 
 
 @router.post("/provider-chats/{chat_id}/messages/{message_id}/activate-variant")
@@ -394,6 +473,8 @@ async def delete_provider_message(chat_id: str, message_id: str,
         chat, _provider, rows = await _load(db, chat_id)
         if chat is None:
             raise HTTPException(404, "chat does not exist")
+        if chat_id in _ACTIVE:
+            raise HTTPException(409, "stop the generating reply before deleting messages")
         slots = _slots(rows)
         idx = next((i for i, s in enumerate(slots)
                     if any(v.id == message_id for v in s["variants"])), None)

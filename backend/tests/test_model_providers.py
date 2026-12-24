@@ -4,6 +4,7 @@ values, streamed replies persisted as SSE, bulk delete, and the
 Global/project scope of provider chats."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -753,6 +754,81 @@ def test_cascade_delete_is_slot_based_and_variant_aware(app_env, monkeypatch):
         assert promoted["fork_of_id"] is None
         assert promoted["active_variant_id"] == promoted["id"]
         assert not any(m["fork_of_id"] for m in detail["messages"])
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_generation_survives_leaving_and_stop_settles_partial(app_env, monkeypatch):
+    """A reply keeps generating in the background when its reader goes
+    away: the chat payload flags `generating`, /stream-state snapshots
+    the partial, a second send (and message deletion) is a 409, stop
+    persists the partial, and a later reply completes unread."""
+    release = asyncio.Event()
+
+    async def gated(provider, model, messages, effort=""):
+        yield {"type": "thinking", "text": "hmm "}
+        yield {"type": "delta", "text": "partial "}
+        await release.wait()
+        yield {"type": "delta", "text": "rest"}
+
+    monkeypatch.setattr(pc_routes, "stream_chat_events", gated)
+
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        chat = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama"))
+        cid = chat["id"]
+
+        resp = await pc_routes.send_provider_message(
+            cid, ProviderMessageIn(content="hello"))
+        state = {}
+        for _ in range(100):
+            state = await pc_routes.provider_chat_stream_state(cid)
+            if state["text"] == "partial ":
+                break
+            await asyncio.sleep(0.05)
+        assert state == {"generating": True, "thinking": "hmm ",
+                         "text": "partial ", "error": None, "fork_of_id": None}
+        detail = await pc_routes.get_provider_chat(cid)
+        assert detail["generating"] is True
+
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.send_provider_message(
+                cid, ProviderMessageIn(content="again"))
+        assert exc.value.status_code == 409
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.delete_provider_message(cid, detail["messages"][0]["id"])
+        assert exc.value.status_code == 409
+
+        assert await pc_routes.stop_provider_generation(cid) == {
+            "ok": True, "stopped": True}
+        assert (await pc_routes.provider_chat_stream_state(cid))["generating"] is False
+        detail = await pc_routes.get_provider_chat(cid)
+        assert detail["generating"] is False
+        assert [(m["role"], m["content"], m["thinking"])
+                for m in detail["messages"]] == [
+                    ("user", "hello", ""), ("assistant", "partial ", "hmm ")]
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.stop_provider_generation(cid)
+        assert exc.value.status_code == 404
+        await asyncio.wait_for(_collect_sse(resp), timeout=5)
+
+        # and a reply nobody reads still runs to completion and persists
+        resp = await pc_routes.send_provider_message(
+            cid, ProviderMessageIn(content="again"))
+        release.set()
+        for _ in range(100):
+            state = await pc_routes.provider_chat_stream_state(cid)
+            if not state["generating"]:
+                break
+            await asyncio.sleep(0.05)
+        assert state["generating"] is False
+        await asyncio.wait_for(_collect_sse(resp), timeout=5)
+        detail = await pc_routes.get_provider_chat(cid)
+        assert [m["content"] for m in detail["messages"]] == [
+            "hello", "partial ", "again", "partial rest"]
         return None
 
     run_app(monkeypatch, scenario)
