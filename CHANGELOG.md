@@ -64,6 +64,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Flow layout choices.** The flow canvas's Auto layout is now a choice of three
+  arrangements — **Flow order (left → right)**, **Flow order (top → bottom)** and
+  **Wrapped columns** (the original pane-fitted one) — each confirmed before it
+  replaces the node positions and fitted whole into the pane afterwards. The two
+  flow-order layouts never wrap: one strip from the first step to the last, layers
+  by longest path from the starts, barycentre-ordered so branches stay together
+  and edges untwist. The same flow-order layout is applied when a Draft-flow card
+  is saved into its project/global home, so a freshly drafted diagram opens readable.
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
   the old reply stays on its branch, the chat switches to the new one, and the

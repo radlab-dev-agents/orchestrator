@@ -2,6 +2,7 @@ import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
+import { layoutFlowGraph } from './flow-diagram.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
@@ -2481,7 +2482,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Paste here', hint: 'Ctrl+V', disabled: !CLIPBOARD, onClick: () => pasteClipboard(point) },
       { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
       '-',
-      { label: 'Auto layout', onClick: autoLayout },
+      { label: 'Auto layout', icon: icon('flow', 13), submenu: [
+        { label: 'Flow order (left → right)', hint: 'start → end, branches in order, no wrap',
+          onClick: () => applyLayout('flow-right') },
+        { label: 'Flow order (top → bottom)', hint: 'start → end, branches in order, no wrap',
+          onClick: () => applyLayout('flow-down') },
+        { label: 'Wrapped columns', hint: 'bands fitted to the pane (the original auto layout)',
+          onClick: () => applyLayout('wrapped') },
+      ] },
       { label: 'Fit to view', onClick: () => fitZoom() },
     ]);
   }
@@ -3984,7 +3992,6 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   // centred on their neighbours, and — when the graph fits — the columns are wrapped
   // into several bands, so the stage is filled instead of one long row of nodes.
   const LAYOUT_MARGIN = 40;
-  const LAYOUT_GAP = { tb: { col: 70, row: 56 }, lr: { col: 90, row: 46 } };
 
   /** The box of a node in the current direction: `cross` runs across the columns. */
   function nodeSpan(key, byKey) {
@@ -3995,226 +4002,61 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     return { cross, depth };
   }
 
-  function layoutGraph(target = graph, dir = direction) {
+  function layoutGraph(target = graph, dir = direction, wrap = true) {
+    const byKey = Object.fromEntries(target.nodes.map((n) => [n.key, n]));
+    const spans = {};
     const previous = graph;
     const previousDirection = direction;
     direction = dir;
     graph = target;
     try {
-      const groups = levels();
-      const levelNums = Object.keys(groups).map(Number).sort((a, b) => a - b);
-      const byKey = Object.fromEntries(graph.nodes.map((n) => [n.key, n]));
-      const spanOf = {};
-      graph.nodes.forEach((n) => { spanOf[n.key] = nodeSpan(n.key, byKey); });
-      const span = (key) => spanOf[key]?.cross ?? NODE_W;
-      const predsOf = (key) => graph.edges.filter((e) => e.to === key).map((e) => e.from);
-      const succsOf = (key) => graph.edges.filter((e) => e.from === key).map((e) => e.to);
-      const gaps = LAYOUT_GAP[direction] || LAYOUT_GAP.tb;
-
-      // 1. Depth of every node (cycles break wherever `levels` gives up). A node
-      //    with no edges joins the column of its deepest predecessor, or the last one.
-      const levelOf = {};
-      levelNums.forEach((level) => groups[level].forEach((n) => { levelOf[n.key] = level; }));
-      const lastLevel = levelNums[levelNums.length - 1] ?? 0;
-      graph.nodes.forEach((node) => {
-        if (levelOf[node.key] !== undefined) return;
-        const preds = predsOf(node.key).map((p) => levelOf[p]).filter((l) => l !== undefined);
-        levelOf[node.key] = preds.length ? Math.max(...preds) : lastLevel;
-      });
-
-      // 2. Order inside each level — barycentre sweeps of the neighbours, down and up.
-      const order = {};
-      levelNums.forEach((level) => { order[level] = []; });
-      graph.nodes.forEach((node) => order[levelOf[node.key]].push(node.key));
-      const medianOf = (keys) => {
-        const xs = keys.map((k) => levelOf[k])
-          .filter((x) => x !== undefined).sort((a, b) => a - b);
-        if (!xs.length) return null;
-        const mid = Math.floor(xs.length / 2);
-        return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
-      };
-      const sweep = (keys, refsOf) => keys.map((key, index) => ({ key, index, m: medianOf(refsOf(key)) }))
-        .sort((a, b) => (a.m ?? a.index) - (b.m ?? b.index) || a.index - b.index)
-        .map((x) => x.key);
-      for (let pass = 0; pass < 4; pass += 1) {
-        levelNums.forEach((level) => {
-          order[level] = sweep(order[level],
-            (k) => predsOf(k).filter((p) => levelOf[p] === level - 1));
-        });
-        for (let i = levelNums.length - 2; i >= 0; i -= 1) {
-          order[levelNums[i]] = sweep(order[levelNums[i]],
-            (k) => succsOf(k).filter((s) => levelOf[s] === levelNums[i] + 1));
-        }
-      }
-
-      // 3. Cross position of every node: as close to the average of its neighbours as
-      //    the spacing between the nodes of the column allows. Every column is laid
-      //    out as a whole (slots of its widest node, then each node centred in its
-      //    slot), so nodes of different heights cannot overlap.
-      const start = {};
-      levelNums.forEach((level) => {
-        let cursor = LAYOUT_MARGIN;
-        order[level].forEach((key) => {
-          start[key] = cursor;
-          cursor += span(key) + gaps.col;
-        });
-      });
-      const cross = { ...start };
-      for (let pass = 0; pass < 6; pass += 1) {
-        const down = pass % 2 === 0;
-        const passLevels = down ? levelNums : [...levelNums].reverse();
-        passLevels.forEach((level) => {
-          const refsOf = down ? predsOf : succsOf;
-          const keys = order[level];
-          const slot = Math.max(...keys.map(span));
-          keys.forEach((key) => {
-            const refs = refsOf(key).filter((r) => levelOf[r] === level + (down ? -1 : 1));
-            if (!refs.length) return;
-            const avg = refs.reduce((sum, r) => sum + cross[r] + span(r) / 2, 0) / refs.length;
-            cross[key] = avg - slot / 2 + (slot - span(key)) / 2;
-          });
-          for (let i = 1; i < keys.length; i += 1) {
-            const min = cross[keys[i - 1]] + slot + gaps.col;
-            if (cross[keys[i]] < min) cross[keys[i]] = min;
-          }
-          for (let i = keys.length - 2; i >= 0; i -= 1) {
-            const max = cross[keys[i + 1]] - slot - gaps.col;
-            if (cross[keys[i]] > max) cross[keys[i]] = max;
-          }
-          keys.forEach((key) => { cross[key] = Math.max(LAYOUT_MARGIN, cross[key]); });
-        });
-      }
-
-      // 4. Wrap the columns into bands so the stage is used across, not just along.
-      const columns = levelNums.map((level) => ({
-        keys: order[level],
-        cross: Math.max(...order[level].map((key) => span(key))),
-        depth: Math.max(...order[level].map((key) => spanOf[key].depth)),
-      }));
-      const usableW = Math.max(640, (stage.clientWidth || 900) - 2 * LAYOUT_MARGIN);
-      const usableH = Math.max(470, (stage.clientHeight || 600) - 2 * LAYOUT_MARGIN);
-      const limit = direction === 'tb' ? usableW : usableH;
-      const bands = [];
-      let band = [];
-      let bandCross = 0;
-      const addColumn = (column) => {
-        if (band.length && bandCross + gaps.col + column.cross > limit) {
-          bands.push({ columns: band, cross: bandCross });
-          band = [];
-          bandCross = 0;
-        }
-        band.push(column);
-        bandCross += (band.length > 1 ? gaps.col : 0) + column.cross;
-      };
-      columns.forEach(addColumn);
-      if (band.length) bands.push({ columns: band, cross: bandCross });
-      // One band that is far wider than the stage allows: split it in half.
-      if (bands.length === 1 && bands[0].columns.length > 1 && bands[0].cross > limit * 1.6) {
-        const all = bands[0].columns;
-        const split = Math.ceil(all.length / 2);
-        bands.length = 0;
-        [all.slice(0, split), all.slice(split)].forEach((group) => {
-          bands.push({
-            columns: group,
-            cross: group.reduce((sum, c, i) => sum + c.cross + (i ? gaps.col : 0), 0),
-          });
-        });
-      }
-
-      // 5. Place: within a band every column is centred on its neighbours. A wrapped
-      //    band starts at the width of the stage, the next one below the previous band.
-      const bandBase = direction === 'tb' ? limit : usableH;
-      let origin = LAYOUT_MARGIN;
-      let bandIndex = 0;
-      bands.forEach((b) => {
-        const offset = bandIndex > 0 ? bandBase * bandIndex + LAYOUT_MARGIN : 0;
-        const centres = [];
-        b.columns.forEach((column, index) => {
-          if (!index) { centres.push(LAYOUT_MARGIN); return; }
-          const prev = b.columns[index - 1];
-          centres.push(centres[index - 1] + prev.cross / 2 - column.cross / 2);
-        });
-        for (let pass = 0; pass < 4; pass += 1) {
-          b.columns.forEach((column, index) => {
-            const neighbours = [b.columns[index - 1], b.columns[index + 1]].filter(Boolean);
-            if (!neighbours.length) return;
-            const avg = neighbours.reduce((sum, n) => {
-              const ni = b.columns.indexOf(n);
-              return sum + centres[ni] + n.cross / 2;
-            }, 0) / neighbours.length;
-            centres[index] = avg - column.cross / 2;
-          });
-          for (let i = 1; i < b.columns.length; i += 1) {
-            const min = centres[i - 1] + b.columns[i - 1].cross + gaps.col;
-            if (centres[i] < min) centres[i] = min;
-          }
-          b.columns.forEach((column, index) => {
-            centres[index] = Math.max(LAYOUT_MARGIN, centres[index]);
-          });
-        }
-        const bandDepth = Math.max(...b.columns.map((c) => c.depth));
-        let cursor = origin;
-        b.columns.forEach((column, index) => {
-          const centre = centres[index];
-          let along = cursor + bandDepth / 2 - column.depth / 2;
-          column.keys.forEach((key) => {
-            const node = byKey[key];
-            if (!node) return;
-            const s = spanOf[key];
-            // The cross axis (centre) holds the column; the main axis (`along`) runs
-            // through the band — x/y depend only on the direction.
-            const midAlong = along + s.depth / 2;
-            const main = snap(midAlong - s.depth / 2) + offset;
-            const side = snap(centre + (s.cross - s.depth) / 2);
-            if (direction === 'tb') { node.x = side; node.y = main; }
-            else { node.x = main; node.y = side; }
-            along += s.depth + gaps.row;
-          });
-        });
-        origin += bandDepth + gaps.row;
-        bandIndex += 1;
-      });
-
-      // 6. Safety net: a node still overlapping another one (an irregular column —
-      //    several predecessors on different levels) steps down until it is free.
-      const boxes = () => graph.nodes.map((n) => {
-        const s = spanOf[n.key];
-        const w = direction === 'tb' ? s.cross : s.depth;
-        const h = direction === 'tb' ? s.depth : s.cross;
-        return { key: n.key, x: n.x, y: n.y, w, h };
-      });
-      const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w
-        && a.y < b.y + b.h && b.y < a.y + a.h;
-      for (let round = 0; round < 12; round += 1) {
-        const list = boxes();
-        const hit = list.find((a, i) => list.slice(i + 1).some((b) => overlaps(a, b)));
-        if (!hit) break;
-        const node = byKey[hit.key];
-        const step = direction === 'tb' ? LAYOUT_GAP.row : LAYOUT_GAP.col;
-        const others = list.filter((b) => b.key !== hit.key);
-        const move = (y) => others.every((b) => !overlaps({ ...hit, y }, b));
-        let next = hit.y + hit.h + step;
-        while (!move(next)) next += step;
-        // Move the node, or — when the main axis is the x axis — its whole column.
-        if (direction === 'tb') node.y = next;
-        else {
-          const shift = next - hit.y;
-          order[levelOf[hit.key]]?.forEach((key) => { if (byKey[key]) byKey[key].x += shift; });
-        }
-      }
+      target.nodes.forEach((n) => { spans[n.key] = nodeSpan(n.key, byKey); });
     } finally {
       graph = previous;
       direction = previousDirection;
     }
+    const limit = dir === 'tb'
+      ? Math.max(640, (stage.clientWidth || 900) - 2 * LAYOUT_MARGIN)
+      : Math.max(470, (stage.clientHeight || 600) - 2 * LAYOUT_MARGIN);
+    const placed = layoutFlowGraph(target.nodes, target.edges || [], {
+      direction: dir, wrap, usableCross: limit, spanOf: (key) => spans[key],
+    });
+    target.nodes.forEach((n) => {
+      const pos = placed[n.key];
+      if (pos) { n.x = snap(pos.x); n.y = snap(pos.y); }
+    });
     return target;
   }
-  function autoLayout() {
-    layoutGraph();
+
+  // The arrangements on offer. 'wrapped' is the original auto layout —
+  // columns folded into bands that fit the pane (the toggle's direction
+  // rules); the two flow-order layouts never wrap: one strip from the
+  // first step to the last, branches drawn in their order.
+  const LAYOUT_MODES = {
+    'flow-right': { label: 'Flow order (left → right)', dir: 'tb', wrap: false },
+    'flow-down': { label: 'Flow order (top → bottom)', dir: 'lr', wrap: false },
+    'wrapped': { label: 'Wrapped columns', dir: null, wrap: true },
+  };
+
+  async function applyLayout(mode) {
+    const spec = LAYOUT_MODES[mode] || LAYOUT_MODES.wrapped;
+    if (!await confirmAction(
+      `Arrange the nodes with the "${spec.label}" layout? Their current positions will be replaced.`,
+      'Apply layout')) return false;
+    const dir = spec.dir || direction;
+    if (spec.dir) direction = dir;
+    layoutGraph(graph, dir, spec.wrap);
     chainChange?.();
     render();
     zoomed = false;      // after re-layouting, show the whole graph
     fitZoom();
     zoomed = true;
+    toast('Graph laid out', 'ok');
+    return true;
+  }
+
+  function autoLayout() {
+    return applyLayout('wrapped');
   }
 
   // ------------------------------------------------------------------ inspector
@@ -5411,7 +5253,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const badge = host.querySelector('#fc-bar-dirty');
       if (badge) badge.textContent = '';
     },
-    layout: autoLayout,
+    layout: applyLayout,
     addNode,
     deleteSelected,
     deleteSelection,

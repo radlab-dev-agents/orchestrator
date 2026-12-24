@@ -5,6 +5,7 @@ import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
+import { layoutFlowGraph } from './flow-diagram.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -2331,25 +2332,21 @@ ${turn.result_text || ''}`.toLowerCase();
           if (!draft) return;
           btn.disabled = true;
           try {
-            // Positions: keep the agent's when usable, else lay out by
-            // topological level so the canvas opens readable.
+            // Positions: the flow-order layout (start → end, branches in
+            // order, edges untwisted) so the saved diagram opens readable
+            // in its project/global home.
             const scope = draft.scope === 'project' ? 'project' : 'global';
-            const { level } = draftLevels(draft);
-            const perLevel = {};
             const nodes = (draft.nodes || []).map((node, i) => {
-              const keyName = String(node.key || `step${i + 1}`);
-              const lv = level.get(keyName) || 0;
-              perLevel[lv] = (perLevel[lv] || 0) + 1;
-              const pos = node.position && Number.isFinite(node.position.x)
-                && Number.isFinite(node.position.y)
-                ? node.position : { x: 60 + lv * 300, y: 40 + (perLevel[lv] - 1) * 160 };
-              return { ...node, key: keyName, position: pos };
+              const { x: _x, y: _y, position: _position, ...rest } = node || {};
+              return { ...rest, key: String(node?.key || `step${i + 1}`) };
             });
             const keySet = new Set(nodes.map((n) => n.key));
             const edges = (draft.edges || [])
               .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
               .map((e) => ({ from: String(e.from), to: String(e.to),
                              ...(e.condition ? { condition: e.condition } : {}) }));
+            const placed = layoutFlowGraph(nodes, edges, { direction: 'tb' });
+            nodes.forEach((n) => { n.position = placed[n.key] || { x: 60, y: 40 }; });
             const card = btn.closest('.draft-card');
             const defs = draft.definitions || {};
             const picked = (kind, list) => (list || []).filter((d) => {
