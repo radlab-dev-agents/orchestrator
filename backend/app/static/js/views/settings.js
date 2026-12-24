@@ -130,12 +130,15 @@ function copilotCard(copilot, providers) {
       </select></label>
     <label class="field"><span class="lbl">Model</span>
       <span class="row" style="gap:6px">
-        <input type="text" id="copilot-model" list="copilot-models" style="flex:1"
-          value="${esc(copilot.model || '')}" placeholder="model name">
+        <select id="copilot-model" style="flex:1">
+          ${copilot.model
+            ? `<option value="${esc(copilot.model)}" selected>${esc(copilot.model)}</option>`
+            : '<option value="">— fetch models first —</option>'}
+        </select>
         <button type="button" class="btn small ghost" id="copilot-fetch-models">Fetch models</button>
       </span>
-      <span class="hint">Fetched model ids land in the list — or just type one.</span>
-      <datalist id="copilot-models"></datalist></label>
+      <span class="hint">Pick from the provider's models (Fetch models), like a provider's default model.</span>
+      </label>
     <label class="field"><span class="lbl">Reasoning effort</span>
       <select id="copilot-effort">
         ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
@@ -160,10 +163,18 @@ async function fillCopilotModels(card, loud) {
   try {
     const res = await api.get(`/api/model-providers/${pid}/models`);
     const models = res.models || [];
-    card.querySelector('#copilot-models').innerHTML =
-      models.map((m) => `<option value="${esc(m.id)}">`).join('');
-    const input = card.querySelector('#copilot-model');
-    if (!input.value.trim() && models.length) input.value = models[0].id;
+    // A real <select>, not an input+datalist: a datalist filters its
+    // suggestions by the field's current value, so with the first model
+    // already in the box the dropdown looked like it had only that one.
+    const select = card.querySelector('#copilot-model');
+    const current = select.value;
+    const ids = models.map((m) => m.id).filter(Boolean);
+    const all = current && !ids.includes(current) ? [current, ...ids] : ids;
+    select.innerHTML = all.length
+      ? all.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('')
+      : '<option value="">— no models returned —</option>';
+    if (current && all.includes(current)) select.value = current;
+    else if (ids.length) select.value = ids[0];
     if (loud) toast(`Fetched ${models.length} models`, 'ok');
   } catch (err) {
     if (loud) toast(err.message || 'Could not fetch the models', 'err');
