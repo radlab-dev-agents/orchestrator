@@ -29,7 +29,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   message persists, so the transcript survives a reload. The provider and model
   can be switched mid-chat from the pane header, which also edits the title and
   system prompt. Deleting a provider deletes its chats with it. HTTP is
-  stdlib-only, so no new dependency.
+  stdlib-only, so no new dependency. The chat uses the same centered 840px
+  column as agent sessions, with the provider/model pickers in the composer
+  bar next to Send; a reasoning model's thinking streams live into a
+  collapsible block above the reply and stays embedded in the persisted
+  message, like a session turn's reasoning.
 
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
