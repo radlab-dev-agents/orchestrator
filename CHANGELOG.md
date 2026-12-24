@@ -689,6 +689,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Copilot reasoning rendered as one block per token.** The CLI streams
+  `assistant.reasoning_delta` per token, and the adapter forwarded each
+  delta as its own `reasoning` event — hundreds of tiny "step N"
+  collapsibles in the session view. The adapter now coalesces consecutive
+  deltas and emits one block per reasoning phase (flushed before the next
+  message, tool call or result), matching how Claude Code blocks render.
+  (The previous patch also merged consecutive blocks in the session fold;
+  the adapter-side coalescing makes the result independent of the
+  browser-side script version.)
+
 - **Reasoning from the new engines (Copilot/OpenCode/Qwen) never rendered.**
   Those adapters emitted the thinking stream as `thinking.delta`, but the
   session view folds events on the canonical `reasoning` type (what Claude
