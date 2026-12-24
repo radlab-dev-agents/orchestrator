@@ -2788,6 +2788,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
         <div class="pchat-composer-bar">
           <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
           <select id="pchat-model" title="Model"><option value="">…</option></select>
+          <button type="button" class="btn small ico-only" id="pchat-refresh-models" title="Refresh the provider's model list">${icon('refresh', 14)}</button>
           <select id="pchat-effort" title="Reasoning effort">
             <option value="">Effort: default</option>
             <option value="low">Effort: low</option>
@@ -2814,10 +2815,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   scrollDown();
   input.focus();
 
-  let models = [];
-  try {
-    models = (await api.get(`/api/model-providers/${chat.provider_id}/models`)).models || [];
-  } catch { models = []; }
+  const models = await fetchProviderModels(chat.provider_id);
   if (ctx.stale) return;
   fillModelSelect(modelSel, models, chat.model);
   provSel.title = provSel.options[provSel.selectedIndex]?.text || provSel.title;
@@ -2839,6 +2837,13 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       : (fetched[0]?.id || modelSel.value);
     fillModelSelect(modelSel, fetched, wanted);
     await patchChat({ provider_id: provSel.value, model: modelSel.value || chat.model });
+  };
+  paneEl.querySelector('#pchat-refresh-models').onclick = async (event) => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    const fetched = await fetchProviderModels(provSel.value);
+    fillModelSelect(modelSel, fetched, modelSel.value || chat.model);
+    btn.disabled = false;
   };
   modelSel.onchange = () => {
     modelSel.title = modelSel.value;
