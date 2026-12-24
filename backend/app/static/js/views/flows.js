@@ -546,7 +546,14 @@ async function editor(flowId, ctx) {
 
   ctx.setChrome(`Flow: ${flow.name}`, `
     <button class="btn small ghost" id="btn-example">Insert example</button>
-    <button class="btn small" id="btn-autolayout">Auto layout</button>
+    <label class="tiny faint layout-pick">Layout
+      <select id="autolayout-mode" title="Arrange the nodes now — choosing a layout applies it (after a confirmation)">
+        <option value="autolayout" selected>Autolayout</option>
+        <option value="flow-right">Flow order (left → right)</option>
+        <option value="flow-down">Flow order (top → bottom)</option>
+        <option value="wrapped">Wrapped columns</option>
+      </select>
+    </label>
     <button class="btn small" id="btn-validate">Validate</button>
     <button class="btn small" id="btn-triggers">Triggers</button>
     <button class="btn small" id="btn-versions">Versions</button>
@@ -584,6 +591,8 @@ async function editor(flowId, ctx) {
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
+      <label class="field"><span class="lbl">Properties panel</span>
+        <span><input type="checkbox" id="f-hide-properties"> Hide the Properties panel while editing</span></label>
     </div>
     </details>
     <div class="fc-shell" id="fc-host"></div>
@@ -711,6 +720,22 @@ async function editor(flowId, ctx) {
     },
   });
   paintFilesHint();
+
+  // The Flow details choice: never show the Properties panel while editing
+  // (the selection still works — the panel just stays closed). Remembered
+  // across visits, like the details bar's own open state above.
+  const hideProperties = ctx.view.querySelector('#f-hide-properties');
+  if (hideProperties) {
+    let blocked = false;
+    try { blocked = localStorage.getItem('orch_flow_hide_properties') === 'true'; } catch { /* private mode */ }
+    hideProperties.checked = blocked;
+    canvas.setInspectorBlocked?.(blocked);
+    hideProperties.onchange = () => {
+      canvas.setInspectorBlocked?.(hideProperties.checked);
+      try { localStorage.setItem('orch_flow_hide_properties', String(hideProperties.checked)); }
+      catch { /* private mode */ }
+    };
+  }
   stored = asStored();
   const autosave = () => {
     if (dirty || flowBoxes.busy()) return save({ silent: true });
@@ -763,9 +788,14 @@ async function editor(flowId, ctx) {
     renderRuns();
   };
 
-  document.getElementById('btn-autolayout').onclick = () => {
-    canvas.layout();
-    toast('Graph laid out', 'ok');
+  // Picking a layout applies it right away (the canvas confirms first); when
+  // the confirmation is declined the select goes back to the arrangement in effect.
+  const layoutSelect = document.getElementById('autolayout-mode');
+  let layoutInEffect = layoutSelect?.value || 'flow-right';
+  if (layoutSelect) layoutSelect.onchange = async () => {
+    const ok = await canvas.layout(layoutSelect.value);
+    if (ok) layoutInEffect = layoutSelect.value;
+    else layoutSelect.value = layoutInEffect;
   };
   document.getElementById('btn-save').onclick = () => save();
 

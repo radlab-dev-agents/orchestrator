@@ -22,6 +22,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -29,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.api.routes import sessions as sessions_mod
 from app.api.routes.schemas import SessionIn, SessionPatchIn
 from app.db import Base
-from app.models import Agent, ChatSession
+from app.models import Agent, ChatSession, Turn
 from app.runner import _wants_isolation
 
 
@@ -131,3 +132,32 @@ def test_a_partial_patch_does_not_reset_the_isolation(temp_db):
         session["id"], SessionPatchIn(title="renamed")))
     assert updated["title"] == "renamed"
     assert updated["isolate_worktree"] is False      # untouched
+
+def test_session_list_flags_the_chat_still_generating(temp_db):
+    async def scenario():
+        async with temp_db() as db:
+            agent = Agent(name="G", slug="g1", engine="demo")
+            db.add(agent)
+            await db.flush()
+            busy = ChatSession(agent_id=agent.id, title="Busy")
+            idle = ChatSession(agent_id=agent.id, title="Idle")
+            db.add_all([busy, idle])
+            await db.flush()
+            db.add(Turn(session_id=busy.id, seq=1, prompt="hi", status="running"))
+            await db.commit()
+            busy_id, idle_id = busy.id, idle.id
+
+        rows = {r["id"]: r for r in await sessions_mod.list_sessions()}
+        assert rows[busy_id]["generating"] is True
+        assert rows[idle_id]["generating"] is False
+
+        async with temp_db() as db:
+            turn = (await db.execute(
+                sa.select(Turn).where(Turn.session_id == busy_id))).scalar_one()
+            turn.status = "succeeded"
+            await db.commit()
+
+        rows = {r["id"]: r for r in await sessions_mod.list_sessions()}
+        assert rows[busy_id]["generating"] is False
+
+    asyncio.run(scenario())

@@ -5,6 +5,7 @@ import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
+import { layoutFlowGraph } from './flow-diagram.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -242,6 +243,9 @@ export async function chatView(args, ctx) {
   const sessionId = chatsRoute ? null : (args[0] || null);
   let originEarly = localStorage.getItem('orch_chat_origin') || 'chat';
   if (originEarly === 'all') originEarly = 'chat';
+  // A deep link to a session (#/sessions/<id>) must open that session even
+  // when the last-visited tab was Chats — otherwise the id is swallowed.
+  if (sessionId && originEarly === 'chats') originEarly = 'chat';
   const pcMode = chatsRoute || originEarly === 'chats';
   ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">${pcMode ? '+ New chat' : '+ New session'}</button>`,
     infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion. <b>Draft flow</b> in the composer makes the agent propose a whole flow from this conversation — for this project or for the global library — which you save from the draft card in the transcript. The <b>Chats</b> tab lists conversations with a bare model of a <b>provider</b> (Ollama or OpenAI-compatible, managed under Providers) — no agent involved.`));
@@ -253,6 +257,7 @@ export async function chatView(args, ctx) {
   let origin = localStorage.getItem('orch_chat_origin') || 'chat';
   if (origin === 'all') origin = 'chat';
   if (chatsRoute) origin = 'chats';
+  if (sessionId && origin === 'chats') origin = 'chat';
   const projectId = currentProjectId();
   const [agents, sessions, projects, providerChats, modelProviders] = await Promise.all([
     api.get('/api/agents'),
@@ -297,21 +302,46 @@ export async function chatView(args, ctx) {
     <div id="chat-search-hits"></div>`}
     <div id="session-items">` +
     (pcMode
-      ? (providerChats.length ? providerChats.map((c) => `<div class="item ${c.id === providerChatId ? 'active' : ''}" data-pchat="${c.id}"
+      ? (providerChats.length ? providerChats.map((c) => `<div class="item${c.id === providerChatId ? ' active' : ''}${c.generating ? ' is-generating' : ''}" data-pchat="${c.id}"
         data-filter-name="${esc(c.title || 'Chat')}">
       <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this model chat">
-      <b><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
+      <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
       <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
     </div>`).join('') : `<div class="empty tiny" style="padding:20px">no model chats here</div>`)
       : (sessions.length ? sessions.map((s) => {
         const agent = agentsById[s.agent_id] || {};
-        return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}"
+        return `<div class="item${s.id === sessionId ? ' active' : ''}${s.generating ? ' is-generating' : ''}" data-session="${s.id}"
             data-filter-name="${esc(s.title || 'Chat')}">
           <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
-          <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
+          <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
           <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
         </div>`;
       }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`)) + `</div>`;
+
+  // Live "generating" dots: the list payloads flag the rows that are
+  // mid-reply; while this list is open, re-check quietly every few seconds
+  // — class toggles only, no re-render, so scroll and selection survive.
+  // (Polling unconditionally, not only while something generated at first
+  // render: a reply that starts in another tab after the list painted
+  // must still light its dot.)
+  const paintGenerating = (rows) => {
+    const live = new Set(rows.filter((r) => r.generating).map((r) => r.id));
+    listEl.querySelectorAll(pcMode ? '[data-pchat]' : '[data-session]').forEach((el) => {
+      el.classList.toggle('is-generating',
+        live.has(el.dataset.pchat || el.dataset.session));
+    });
+    return live.size > 0;
+  };
+  paintGenerating(pcMode ? providerChats : sessions);
+  const genTimer = setInterval(async () => {
+    if (ctx.stale) { clearInterval(genTimer); return; }
+    try {
+      const rows = pcMode
+        ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150`)
+        : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`);
+      paintGenerating(rows);
+    } catch { /* the next tick retries */ }
+  }, 3000);
 
   // Full-text search over the transcripts (prompt + answer of every turn).
   // Typing narrows the list below to matching turns; clearing it brings the
@@ -645,7 +675,8 @@ export async function chatView(args, ctx) {
       <div class="chat-head">
         <div class="chat-head-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
-          <b style="font-size:13px">${esc(session.title || 'Chat')}</b>
+          <b style="font-size:13px" id="sess-title">${esc(session.title || 'Chat')}</b>
+          <button class="btn small" id="sess-edit" title="Rename this session">Edit</button>
           <div class="tiny faint">
             ${esc(agent.name || '')} · ${esc(agent.engine || '')}${agent.model ? ` / ${esc(agent.model)}` : ''}
             · ${esc(agent.permission_preset || '')} · <button class="iso-switch" id="btn-isolate"
@@ -697,14 +728,18 @@ export async function chatView(args, ctx) {
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
                 title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
-              <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
-                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)" aria-label="Draft target">
-                <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
-                ${(projects || []).map((p) => `<option value="project:${p.id}" ${state.draftScope === 'project' && state.draftProjectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-              </select>
+              <span class="draft-scope-wrap"
+                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)">
+                <span class="draft-scope-ico" id="draft-scope-ico">${icon(state.draftScope === 'project' ? 'folder' : 'globe', 12)}</span>
+                <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
+                  aria-label="Draft target">
+                  <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
+                  ${(projects || []).map((p) => `<option value="project:${p.id}" ${state.draftScope === 'project' && state.draftProjectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                </select>
+              </span>
               ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
                 title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
-              <button class="btn small ghost" id="btn-queue-test">Sample task</button>
+              <button class="btn small ghost" id="btn-queue-test" ${state.turns.length ? 'style="display:none"' : ''}>Sample task</button>
               <button class="btn primary small" id="btn-send">Send ↵</button>
             </div>
           </div>
@@ -1938,6 +1973,8 @@ ${turn.result_text || ''}`.toLowerCase();
     const scopeSel = paneEl.querySelector('#draft-scope');
     if (scopeSel) scopeSel.onchange = async () => {
       const value = scopeSel.value;
+      const scopeIco = paneEl.querySelector('#draft-scope-ico');
+      if (scopeIco) scopeIco.innerHTML = icon(value === 'global' ? 'globe' : 'folder', 12);
       if (value === 'global') {
         state.draftScope = 'global';
         state.draftProjectId = null;
@@ -1973,11 +2010,48 @@ ${turn.result_text || ''}`.toLowerCase();
     if (send) send.onclick = sendTurn;
     const test = paneEl.querySelector('#btn-queue-test');
     if (test) {
+      // A first-message helper only: it lives while the box is empty and the
+      // chat has no turns yet — typing, picking the sample, or sending the
+      // first turn (bind() re-runs after a send) all make it go away.
+      const syncSampleTask = () => {
+        const empty = !input || !input.value.trim();
+        test.style.display = (empty && !state.turns.length) ? '' : 'none';
+      };
+      if (input) input.oninput = syncSampleTask;
+      syncSampleTask();
       test.onclick = () => {
         input.value = 'Look through the working directory and describe in one paragraph what is in it.';
+        syncSampleTask();
         input.focus();
       };
     }
+    // Rename — the same header affordance (and dialog) as a provider chat's.
+    paneEl.querySelector('#sess-edit').onclick = () => {
+      const sess = state.session;
+      if (!sess) return;
+      modal({
+        title: 'Session settings',
+        body: `<label class="field"><span class="lbl">Title</span>
+            <input type="text" id="sess-set-title" maxlength="200" value="${esc(sess.title || '')}"></label>`,
+        actions: [
+          { label: 'Cancel', kind: 'ghost' },
+          {
+            label: 'Save', kind: 'primary',
+            onClick: async (overlay) => {
+              const title = overlay.querySelector('#sess-set-title').value.trim().slice(0, 200);
+              if (!title) { toast('The title cannot be empty', 'err'); return false; }
+              await api.patch(`/api/sessions/${sess.id}`, { title });
+              sess.title = title;
+              paneEl.querySelector('#sess-title').textContent = title;
+              const row = document.querySelector(
+                `[data-session="${sess.id}"] .chat-item-title`);
+              if (row) row.textContent = title;
+              toast('Saved', 'ok');
+            },
+          },
+        ],
+      });
+    };
     paneEl.querySelector('#btn-isolate').onclick = async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -2331,25 +2405,21 @@ ${turn.result_text || ''}`.toLowerCase();
           if (!draft) return;
           btn.disabled = true;
           try {
-            // Positions: keep the agent's when usable, else lay out by
-            // topological level so the canvas opens readable.
+            // Positions: the flow-order layout (start → end, branches in
+            // order, edges untwisted) so the saved diagram opens readable
+            // in its project/global home.
             const scope = draft.scope === 'project' ? 'project' : 'global';
-            const { level } = draftLevels(draft);
-            const perLevel = {};
             const nodes = (draft.nodes || []).map((node, i) => {
-              const keyName = String(node.key || `step${i + 1}`);
-              const lv = level.get(keyName) || 0;
-              perLevel[lv] = (perLevel[lv] || 0) + 1;
-              const pos = node.position && Number.isFinite(node.position.x)
-                && Number.isFinite(node.position.y)
-                ? node.position : { x: 60 + lv * 300, y: 40 + (perLevel[lv] - 1) * 160 };
-              return { ...node, key: keyName, position: pos };
+              const { x: _x, y: _y, position: _position, ...rest } = node || {};
+              return { ...rest, key: String(node?.key || `step${i + 1}`) };
             });
             const keySet = new Set(nodes.map((n) => n.key));
             const edges = (draft.edges || [])
               .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
               .map((e) => ({ from: String(e.from), to: String(e.to),
                              ...(e.condition ? { condition: e.condition } : {}) }));
+            const placed = layoutFlowGraph(nodes, edges, { direction: 'lr' });
+            nodes.forEach((n) => { n.position = placed[n.key] || { x: 60, y: 40 }; });
             const card = btn.closest('.draft-card');
             const defs = draft.definitions || {};
             const picked = (kind, list) => (list || []).filter((d) => {
@@ -2794,6 +2864,8 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
             <option value="low">Effort: low</option>
             <option value="medium">Effort: medium</option>
             <option value="high">Effort: high</option>
+            <option value="xhigh">Effort: xhigh</option>
+            <option value="max">Effort: max</option>
           </select>
           <span class="right">
             <button class="btn danger" id="pchat-stop" hidden>Stop</button>

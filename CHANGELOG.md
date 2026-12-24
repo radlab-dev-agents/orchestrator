@@ -64,6 +64,69 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Composer polish (session pane).** The **Sample task** button is a
+  first-message helper only — it shows while the box is empty and the chat
+  has no turns, and hides on typing, on picking the sample, and once the
+  first turn is sent. The composer foot row no longer wraps: **Send** stays
+  on the button row and the hint truncates instead of pushing buttons down.
+  The Draft-flow target picker now matches the Prompts scope chip — a globe
+  (Global) or folder (project) icon leads the select and follows the choice.
+- **Generating sessions/chats breathe on the lists.** `GET /api/sessions`
+  and `GET /api/provider-chats` now flag rows that are mid-reply (a queued,
+  running or waiting-approval turn; a chat with live background generation)
+  with `generating`. The Sessions and Chats lists render a pulsing green
+  dot on those rows before the title, and while the list is open it quietly
+  re-checks every few seconds (class toggles only — scroll and selection
+  survive), so a reply that starts elsewhere lights its dot too.
+- **Sessions can be renamed.** The session pane header gains the same Edit
+  affordance provider chats have: a small dialog for the session's title,
+  saved through the existing session PATCH, updating the header and the
+  sessions list in place (an empty title is refused). While there: a deep
+  link to a session (`#/sessions/<id>`) now opens that session even when the
+  last-visited tab was Chats, instead of landing on the Chats list.
+- **Autolayout untangles harder, and two editor conveniences.** Edge crossings
+  are now the layout's dominant constraint, not a hope: several seeds
+  (serpentine grids in both directions and the layered layout) are relaxed
+  and scored, the drawing with the fewest crossings wins, and a final
+  untangle pass moves any node still crossing edges toward the middle of its
+  neighbours while that strictly improves the score. Edges sharing a node
+  side also fan out along the side instead of leaving from a single point,
+  so bundles read as fingers rather than knots. The flow's **Flow details**
+  bar gains a "Hide the Properties panel" checkbox (remembered across
+  visits) for a wider canvas while wiring. Provider chats gain the **xhigh**
+  and **max** reasoning-effort levels, matching agents and flow nodes.
+- **Autolayout.** A fourth arrangement joins the flow canvas, named for the
+  hand-arranged drawings it imitates: nodes are taken in flow order (a
+  depth-first walk, so parallel branches stay neighbours and a repair loop's
+  back edge simply joins the walk), seeded into a serpentine grid matched to
+  the pane, then relaxed like a physical model — springs along the edges,
+  repulsion between nodes, overlaps resolved, everything kept inside the
+  pane — until edges cross as little as the forces can manage. It is the
+  dropdown's resting choice and the first item of the canvas's Auto layout
+  submenu; the layered flow-order and wrapped layouts remain for when a
+  strict left-to-right (or top-to-bottom) reading matters more.
+- **Flow layouts redrawn properly.** Applying a layout now also re-aims every
+  edge's ports at the new geometry — edges leave and enter through the sides
+  the two nodes face each other with (left/right across a left-to-right flow,
+  top/bottom down a vertical one, whatever a wrapped band's drop needs) — so
+  the curves run the short, plastic way round instead of looping across the
+  canvas, and the Bézier handles are capped for the same reason. The layering
+  keeps a thin lane for edges that skip columns and untwists over those lanes
+  too, so long edges bend around the columns instead of through them.
+  **Wrapped columns** folds the layers into serpentine bands matched to the
+  pane's shape and stretches the spacing so the drawing fills the page. In
+  the flow header, choosing a layout in the dropdown applies it immediately
+  (after the confirmation; declining restores the previous choice) — the
+  separate Auto layout button is gone, and the header wraps cleanly instead
+  of pushing its buttons off-screen.
+- **Flow layout choices.** The flow canvas's Auto layout is now a choice of three
+  arrangements — **Flow order (left → right)**, **Flow order (top → bottom)** and
+  **Wrapped columns** (the original pane-fitted one) — each confirmed before it
+  replaces the node positions and fitted whole into the pane afterwards. The two
+  flow-order layouts never wrap: one strip from the first step to the last, layers
+  by longest path from the starts, barycentre-ordered so branches stay together
+  and edges untwist. The same flow-order layout is applied when a Draft-flow card
+  is saved into its project/global home, so a freshly drafted diagram opens readable.
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
   the old reply stays on its branch, the chat switches to the new one, and the

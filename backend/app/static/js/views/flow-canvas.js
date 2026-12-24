@@ -2,6 +2,7 @@ import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
+import { autolayoutGraph, layoutFlowGraph } from './flow-diagram.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
@@ -271,6 +272,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
   const inspectorPanel = host.querySelector('#fc-inspector-panel');
+  let inspectorBlocked = false;   // the host asked for no Properties panel at all
   const closeInspector = host.querySelector('#fc-inspector-close');
   if (closeInspector) closeInspector.onclick = () => {
     commitFocusedField();
@@ -385,14 +387,22 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     };
   }
 
-  function portPoint(node, side) {
+  function portCenter(node) {
+    const p = pos(node);
+    const { w, h } = nodeSize(node);
+    return { x: p.x + w / 2, y: p.y + h / 2 };
+  }
+
+  /** A point on a node's side; `off` spreads it along the side when several
+   * edges share one (see the fan-out in drawEdges). */
+  function portPoint(node, side, off = 0) {
     const p = pos(node);
     const { w, h } = nodeSize(node);
     switch (side) {
-      case 'top': return { x: p.x + w / 2, y: p.y };
-      case 'bottom': return { x: p.x + w / 2, y: p.y + h };
-      case 'left': return { x: p.x, y: p.y + h / 2 };
-      default: return { x: p.x + w, y: p.y + h / 2 };
+      case 'top': return { x: p.x + w / 2 + off, y: p.y };
+      case 'bottom': return { x: p.x + w / 2 + off, y: p.y + h };
+      case 'left': return { x: p.x, y: p.y + h / 2 + off };
+      default: return { x: p.x + w, y: p.y + h / 2 + off };
     }
   }
 
@@ -428,7 +438,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function pathBetween(a, sideA, b, sideB) {
     const [ax, ay] = SIDE_VEC[sideA] || SIDE_VEC.right;
     const [bx, by] = SIDE_VEC[sideB] || SIDE_VEC.left;
-    const k = Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) * 0.4);
+    // Handles long enough for a gentle S, short enough that a long edge
+    // never loops far out of its corridor.
+    const k = Math.min(90, Math.max(36, Math.hypot(b.x - a.x, b.y - a.y) * 0.35));
     return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
   }
 
@@ -478,14 +490,62 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function drawEdges() {
     const byKey = Object.fromEntries(graph.nodes.map((n) => [n.key, n]));
     edgeEnds = [];
+    // Ends sharing a side fan out along it — ordered by where the other end
+    // stands — so several edges leaving one side draw as fingers, not a knot.
+    const spread = new Map();   // `${index}:from|to` → offset along the side
+    if (!plannedMode) {
+      const groups = new Map();
+      graph.edges.forEach((edge, index) => {
+        const from = byKey[edge.from], to = byKey[edge.to];
+        if (!from || !to) return;
+        let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : null;
+        let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : null;
+        if (!sideA || !sideB) {
+          const s = chainSides(from, to);
+          sideA = sideA || s.from_port;
+          sideB = sideB || s.to_port;
+        }
+        const add = (node, side, other, tag) => {
+          const gk = `${node.key}|${side}`;
+          if (!groups.has(gk)) groups.set(gk, []);
+          groups.get(gk).push({ tag: `${index}:${tag}`, other });
+        };
+        add(from, sideA, to, 'from');
+        add(to, sideB, from, 'to');
+      });
+      for (const [gk, list] of groups) {
+        if (list.length < 2) continue;
+        const sep = gk.lastIndexOf('|');
+        const node = byKey[gk.slice(0, sep)];
+        const side = gk.slice(sep + 1);
+        const vertical = side === 'left' || side === 'right';
+        const limit = Math.max(0, (vertical ? nodeSize(node).h : nodeSize(node).w) / 2 - 14);
+        list.sort((a, b) => {
+          const ca = portCenter(a.other), cb = portCenter(b.other);
+          return vertical ? ca.y - cb.y : ca.x - cb.x;
+        });
+        list.forEach((entry, i) => {
+          const off = (i - (list.length - 1) / 2) * 16;
+          spread.set(entry.tag, Math.max(-limit, Math.min(limit, off)));
+        });
+      }
+    }
     edgeLayer.innerHTML = graph.edges.map((edge, index) => {
       const from = byKey[edge.from];
       const to = byKey[edge.to];
       if (!from || !to) return '';
-      let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : defaultSide(true);
-      let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : defaultSide(false);
-      let a = portPoint(from, sideA);
-      let b = portPoint(to, sideB);
+      // Stored ports win (they are the drawing); an edge without them — saved
+      // before ports existed, or written programmatically — leaves through the
+      // sides the two nodes face each other with, whatever the direction.
+      let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : null;
+      let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : null;
+      if (!sideA || !sideB) {
+        const sides = chainSides(from, to);
+        sideA = sideA || sides.from_port;
+        sideB = sideB || sides.to_port;
+      }
+      let a = portPoint(from, sideA, spread.get(`${index}:from`) || 0);
+      let b = portPoint(to, sideB, spread.get(`${index}:to`) || 0);
       // An arrow of a line (Planned) passes through the sides the two flows face each
       // other with — a plan redrawn after a drag looks right without being re-routed.
       const arrow = plannedMode ? chainArrow(index) : null;
@@ -2481,7 +2541,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Paste here', hint: 'Ctrl+V', disabled: !CLIPBOARD, onClick: () => pasteClipboard(point) },
       { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
       '-',
-      { label: 'Auto layout', onClick: autoLayout },
+      { label: 'Auto layout', icon: icon('flow', 13), submenu: [
+        { label: 'Autolayout', hint: 'organic snake through the pane — edges crossing as little as possible',
+          onClick: () => applyLayout('autolayout') },
+        { label: 'Flow order (left → right)', hint: 'start → end, branches in order, no wrap',
+          onClick: () => applyLayout('flow-right') },
+        { label: 'Flow order (top → bottom)', hint: 'start → end, branches in order, no wrap',
+          onClick: () => applyLayout('flow-down') },
+        { label: 'Wrapped columns', hint: 'bands fitted to the pane (the original auto layout)',
+          onClick: () => applyLayout('wrapped') },
+      ] },
       { label: 'Fit to view', onClick: () => fitZoom() },
     ]);
   }
@@ -3421,11 +3490,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   });
 
   host.querySelector('[data-dir]').onclick = (event) => {
-    // The toggle relayouts in the new direction — `layoutGraph` would restore it,
-    // so it is passed explicitly.
+    // The toggle flips the flow axis and re-lays the graph wrapped into the pane.
     const next = direction === 'tb' ? 'lr' : 'tb';
     event.currentTarget.textContent = next === 'tb' ? '↕' : '↔';
-    layoutGraph(graph, next);
+    layoutGraph(graph, { direction: next, bands: 'auto', fill: true });
     chainChange?.();
     render();
     fitZoom();
@@ -3979,242 +4047,103 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   const deleteSelected = deleteSelection;   // the name the inspector buttons use
 
   // ------------------------------------------------------------------ layout
-  // A layered (Sugiyama-style) layout: nodes stand in columns by their depth, each
-  // column is ordered to keep the edges short (barycentre sweeps), the columns are
-  // centred on their neighbours, and — when the graph fits — the columns are wrapped
-  // into several bands, so the stage is filled instead of one long row of nodes.
+  // A layered (Sugiyama-style) layout: nodes stand in columns by their depth,
+  // each column ordered to keep the edges short and untwisted; the columns
+  // can fold into serpentine bands matched to the pane.
   const LAYOUT_MARGIN = 40;
-  const LAYOUT_GAP = { tb: { col: 70, row: 56 }, lr: { col: 90, row: 46 } };
 
-  /** The box of a node in the current direction: `cross` runs across the columns. */
-  function nodeSpan(key, byKey) {
-    const node = byKey[key];
-    const lines = String(node?.label || key || '').split('\n').length;
-    const cross = direction === 'tb' ? NODE_W : Math.max(NODE_H, 40 + lines * 16);
-    const depth = direction === 'tb' ? Math.max(NODE_H, 40 + lines * 16) : NODE_W;
-    return { cross, depth };
-  }
-
-  function layoutGraph(target = graph, dir = direction) {
-    const previous = graph;
-    const previousDirection = direction;
-    direction = dir;
-    graph = target;
-    try {
-      const groups = levels();
-      const levelNums = Object.keys(groups).map(Number).sort((a, b) => a - b);
-      const byKey = Object.fromEntries(graph.nodes.map((n) => [n.key, n]));
-      const spanOf = {};
-      graph.nodes.forEach((n) => { spanOf[n.key] = nodeSpan(n.key, byKey); });
-      const span = (key) => spanOf[key]?.cross ?? NODE_W;
-      const predsOf = (key) => graph.edges.filter((e) => e.to === key).map((e) => e.from);
-      const succsOf = (key) => graph.edges.filter((e) => e.from === key).map((e) => e.to);
-      const gaps = LAYOUT_GAP[direction] || LAYOUT_GAP.tb;
-
-      // 1. Depth of every node (cycles break wherever `levels` gives up). A node
-      //    with no edges joins the column of its deepest predecessor, or the last one.
-      const levelOf = {};
-      levelNums.forEach((level) => groups[level].forEach((n) => { levelOf[n.key] = level; }));
-      const lastLevel = levelNums[levelNums.length - 1] ?? 0;
-      graph.nodes.forEach((node) => {
-        if (levelOf[node.key] !== undefined) return;
-        const preds = predsOf(node.key).map((p) => levelOf[p]).filter((l) => l !== undefined);
-        levelOf[node.key] = preds.length ? Math.max(...preds) : lastLevel;
-      });
-
-      // 2. Order inside each level — barycentre sweeps of the neighbours, down and up.
-      const order = {};
-      levelNums.forEach((level) => { order[level] = []; });
-      graph.nodes.forEach((node) => order[levelOf[node.key]].push(node.key));
-      const medianOf = (keys) => {
-        const xs = keys.map((k) => levelOf[k])
-          .filter((x) => x !== undefined).sort((a, b) => a - b);
-        if (!xs.length) return null;
-        const mid = Math.floor(xs.length / 2);
-        return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
-      };
-      const sweep = (keys, refsOf) => keys.map((key, index) => ({ key, index, m: medianOf(refsOf(key)) }))
-        .sort((a, b) => (a.m ?? a.index) - (b.m ?? b.index) || a.index - b.index)
-        .map((x) => x.key);
-      for (let pass = 0; pass < 4; pass += 1) {
-        levelNums.forEach((level) => {
-          order[level] = sweep(order[level],
-            (k) => predsOf(k).filter((p) => levelOf[p] === level - 1));
+  /**
+   * Lay a graph out: positions from `layoutFlowGraph`, then every edge's
+   * ports re-aimed at the new geometry — an edge leaves through the side its
+   * start faces the target with and enters through the side the target
+   * faces back, so curves run the short way round (left/right in a
+   * left-to-right flow, top/bottom in a top-to-bottom one, and whatever a
+   * wrapped band's drop needs). `fill` stretches the spacing (never past
+   * ×2.2) so a wrapped drawing covers the pane instead of huddling in a
+   * corner of it.
+   */
+  function layoutGraph(target = graph, { direction: dir = direction, bands = 'auto', fill = false, auto = false } = {}) {
+    const byKey = Object.fromEntries(target.nodes.map((n) => [n.key, n]));
+    const measure = (key) => {
+      const node = byKey[key];
+      const sz = nodeSize(node);
+      const lines = String(node?.label || key || '').split('\n').length;
+      return { w: sz.w || NODE_W,
+               h: Math.max(sz.h || NODE_H, Math.max(NODE_H, 40 + lines * 16)) };
+    };
+    const placed = auto
+      ? autolayoutGraph(target.nodes, target.edges || [], {
+          paneW: stage.clientWidth || 1200, paneH: stage.clientHeight || 800,
+          spanOf: measure })
+      : layoutFlowGraph(target.nodes, target.edges || [], {
+          direction: dir, bands,
+          paneAspect: (stage.clientWidth || 900) / Math.max(1, stage.clientHeight || 600),
+          spanOf: (key) => {
+            const { w, h } = measure(key);
+            return dir === 'lr' ? { main: w, cross: h } : { main: h, cross: w };
+          },
         });
-        for (let i = levelNums.length - 2; i >= 0; i -= 1) {
-          order[levelNums[i]] = sweep(order[levelNums[i]],
-            (k) => succsOf(k).filter((s) => levelOf[s] === levelNums[i] + 1));
-        }
+    target.nodes.forEach((n) => {
+      const p = placed[n.key];
+      if (p) { n.x = snap(p.x); n.y = snap(p.y); }
+    });
+    if (fill && target.nodes.length) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const n of target.nodes) {
+        const p = readPosition(n);
+        const s = nodeSize(n);
+        minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x + s.w); maxY = Math.max(maxY, p.y + s.h);
       }
-
-      // 3. Cross position of every node: as close to the average of its neighbours as
-      //    the spacing between the nodes of the column allows. Every column is laid
-      //    out as a whole (slots of its widest node, then each node centred in its
-      //    slot), so nodes of different heights cannot overlap.
-      const start = {};
-      levelNums.forEach((level) => {
-        let cursor = LAYOUT_MARGIN;
-        order[level].forEach((key) => {
-          start[key] = cursor;
-          cursor += span(key) + gaps.col;
-        });
+      const stretch = (pane, span) => Math.min(2.2,
+        Math.max(1, (pane - 2 * LAYOUT_MARGIN) / Math.max(1, span)));
+      const sx = stretch(stage.clientWidth || 900, maxX - minX);
+      const sy = stretch(stage.clientHeight || 600, maxY - minY);
+      if (sx > 1.01 || sy > 1.01) target.nodes.forEach((n) => {
+        const p = readPosition(n);
+        n.x = snap(minX + (p.x - minX) * sx);
+        n.y = snap(minY + (p.y - minY) * sy);
       });
-      const cross = { ...start };
-      for (let pass = 0; pass < 6; pass += 1) {
-        const down = pass % 2 === 0;
-        const passLevels = down ? levelNums : [...levelNums].reverse();
-        passLevels.forEach((level) => {
-          const refsOf = down ? predsOf : succsOf;
-          const keys = order[level];
-          const slot = Math.max(...keys.map(span));
-          keys.forEach((key) => {
-            const refs = refsOf(key).filter((r) => levelOf[r] === level + (down ? -1 : 1));
-            if (!refs.length) return;
-            const avg = refs.reduce((sum, r) => sum + cross[r] + span(r) / 2, 0) / refs.length;
-            cross[key] = avg - slot / 2 + (slot - span(key)) / 2;
-          });
-          for (let i = 1; i < keys.length; i += 1) {
-            const min = cross[keys[i - 1]] + slot + gaps.col;
-            if (cross[keys[i]] < min) cross[keys[i]] = min;
-          }
-          for (let i = keys.length - 2; i >= 0; i -= 1) {
-            const max = cross[keys[i + 1]] - slot - gaps.col;
-            if (cross[keys[i]] > max) cross[keys[i]] = max;
-          }
-          keys.forEach((key) => { cross[key] = Math.max(LAYOUT_MARGIN, cross[key]); });
-        });
-      }
-
-      // 4. Wrap the columns into bands so the stage is used across, not just along.
-      const columns = levelNums.map((level) => ({
-        keys: order[level],
-        cross: Math.max(...order[level].map((key) => span(key))),
-        depth: Math.max(...order[level].map((key) => spanOf[key].depth)),
-      }));
-      const usableW = Math.max(640, (stage.clientWidth || 900) - 2 * LAYOUT_MARGIN);
-      const usableH = Math.max(470, (stage.clientHeight || 600) - 2 * LAYOUT_MARGIN);
-      const limit = direction === 'tb' ? usableW : usableH;
-      const bands = [];
-      let band = [];
-      let bandCross = 0;
-      const addColumn = (column) => {
-        if (band.length && bandCross + gaps.col + column.cross > limit) {
-          bands.push({ columns: band, cross: bandCross });
-          band = [];
-          bandCross = 0;
-        }
-        band.push(column);
-        bandCross += (band.length > 1 ? gaps.col : 0) + column.cross;
-      };
-      columns.forEach(addColumn);
-      if (band.length) bands.push({ columns: band, cross: bandCross });
-      // One band that is far wider than the stage allows: split it in half.
-      if (bands.length === 1 && bands[0].columns.length > 1 && bands[0].cross > limit * 1.6) {
-        const all = bands[0].columns;
-        const split = Math.ceil(all.length / 2);
-        bands.length = 0;
-        [all.slice(0, split), all.slice(split)].forEach((group) => {
-          bands.push({
-            columns: group,
-            cross: group.reduce((sum, c, i) => sum + c.cross + (i ? gaps.col : 0), 0),
-          });
-        });
-      }
-
-      // 5. Place: within a band every column is centred on its neighbours. A wrapped
-      //    band starts at the width of the stage, the next one below the previous band.
-      const bandBase = direction === 'tb' ? limit : usableH;
-      let origin = LAYOUT_MARGIN;
-      let bandIndex = 0;
-      bands.forEach((b) => {
-        const offset = bandIndex > 0 ? bandBase * bandIndex + LAYOUT_MARGIN : 0;
-        const centres = [];
-        b.columns.forEach((column, index) => {
-          if (!index) { centres.push(LAYOUT_MARGIN); return; }
-          const prev = b.columns[index - 1];
-          centres.push(centres[index - 1] + prev.cross / 2 - column.cross / 2);
-        });
-        for (let pass = 0; pass < 4; pass += 1) {
-          b.columns.forEach((column, index) => {
-            const neighbours = [b.columns[index - 1], b.columns[index + 1]].filter(Boolean);
-            if (!neighbours.length) return;
-            const avg = neighbours.reduce((sum, n) => {
-              const ni = b.columns.indexOf(n);
-              return sum + centres[ni] + n.cross / 2;
-            }, 0) / neighbours.length;
-            centres[index] = avg - column.cross / 2;
-          });
-          for (let i = 1; i < b.columns.length; i += 1) {
-            const min = centres[i - 1] + b.columns[i - 1].cross + gaps.col;
-            if (centres[i] < min) centres[i] = min;
-          }
-          b.columns.forEach((column, index) => {
-            centres[index] = Math.max(LAYOUT_MARGIN, centres[index]);
-          });
-        }
-        const bandDepth = Math.max(...b.columns.map((c) => c.depth));
-        let cursor = origin;
-        b.columns.forEach((column, index) => {
-          const centre = centres[index];
-          let along = cursor + bandDepth / 2 - column.depth / 2;
-          column.keys.forEach((key) => {
-            const node = byKey[key];
-            if (!node) return;
-            const s = spanOf[key];
-            // The cross axis (centre) holds the column; the main axis (`along`) runs
-            // through the band — x/y depend only on the direction.
-            const midAlong = along + s.depth / 2;
-            const main = snap(midAlong - s.depth / 2) + offset;
-            const side = snap(centre + (s.cross - s.depth) / 2);
-            if (direction === 'tb') { node.x = side; node.y = main; }
-            else { node.x = main; node.y = side; }
-            along += s.depth + gaps.row;
-          });
-        });
-        origin += bandDepth + gaps.row;
-        bandIndex += 1;
-      });
-
-      // 6. Safety net: a node still overlapping another one (an irregular column —
-      //    several predecessors on different levels) steps down until it is free.
-      const boxes = () => graph.nodes.map((n) => {
-        const s = spanOf[n.key];
-        const w = direction === 'tb' ? s.cross : s.depth;
-        const h = direction === 'tb' ? s.depth : s.cross;
-        return { key: n.key, x: n.x, y: n.y, w, h };
-      });
-      const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w
-        && a.y < b.y + b.h && b.y < a.y + a.h;
-      for (let round = 0; round < 12; round += 1) {
-        const list = boxes();
-        const hit = list.find((a, i) => list.slice(i + 1).some((b) => overlaps(a, b)));
-        if (!hit) break;
-        const node = byKey[hit.key];
-        const step = direction === 'tb' ? LAYOUT_GAP.row : LAYOUT_GAP.col;
-        const others = list.filter((b) => b.key !== hit.key);
-        const move = (y) => others.every((b) => !overlaps({ ...hit, y }, b));
-        let next = hit.y + hit.h + step;
-        while (!move(next)) next += step;
-        // Move the node, or — when the main axis is the x axis — its whole column.
-        if (direction === 'tb') node.y = next;
-        else {
-          const shift = next - hit.y;
-          order[levelOf[hit.key]]?.forEach((key) => { if (byKey[key]) byKey[key].x += shift; });
-        }
-      }
-    } finally {
-      graph = previous;
-      direction = previousDirection;
     }
+    for (const e of target.edges || []) {
+      const from = byKey[e.from];
+      const to = byKey[e.to];
+      if (!from || !to || from === to) continue;
+      const sides = chainSides(from, to);
+      e.from_port = sides.from_port;
+      e.to_port = sides.to_port;
+    }
+    if (!auto && target === graph) direction = dir;
     return target;
   }
-  function autoLayout() {
-    layoutGraph();
+
+  // The arrangements on offer. Autolayout is the organic one: flow order
+  // seeded as a serpentine through the pane and relaxed like a physical
+  // model, so edges cross as little as the forces manage. The two
+  // flow-order layouts never wrap: one strip from the first step to the
+  // last, branches in their order. Wrapped columns folds the strip into
+  // serpentine bands matched to the pane and stretched across it (the
+  // original auto layout, grown up).
+  const LAYOUT_MODES = {
+    'autolayout': { label: 'Autolayout', auto: true },
+    'flow-right': { label: 'Flow order (left → right)', dir: 'lr', bands: 0 },
+    'flow-down': { label: 'Flow order (top → bottom)', dir: 'tb', bands: 0 },
+    'wrapped': { label: 'Wrapped columns', dir: null, bands: 'auto', fill: true },
+  };
+
+  async function applyLayout(mode) {
+    const spec = LAYOUT_MODES[mode] || LAYOUT_MODES.wrapped;
+    if (!await confirmAction(
+      `Arrange the nodes with the "${spec.label}" layout? Their current positions will be replaced.`,
+      'Apply layout')) return false;
+    layoutGraph(graph, { auto: spec.auto, direction: spec.dir || direction, bands: spec.bands, fill: spec.fill });
     chainChange?.();
     render();
     zoomed = false;      // after re-layouting, show the whole graph
     fitZoom();
     zoomed = true;
+    toast('Graph laid out', 'ok');
+    return true;
   }
 
   // ------------------------------------------------------------------ inspector
@@ -4322,7 +4251,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     // Flow properties occupy space only while something is selected. Closing
     // clears the selection, so later redraws keep the panel closed.
     if (!plannedMode) {
-      const open = selectionSize() > 0;
+      const open = !inspectorBlocked && selectionSize() > 0;
       inspectorPanel.hidden = !open;
       host.querySelector('.fc-grid').classList.toggle('fc-no-inspector', !open);
       if (!open) { inspector.innerHTML = ''; return; }
@@ -5323,7 +5252,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return p.x !== 0 || p.y !== 0;
     });
     if (placed) target.nodes.forEach(readPosition);
-    else layoutGraph(target);
+    else layoutGraph(target, { bands: 'auto', fill: true });
   };
   ensurePositions();
   renderTemplateList();
@@ -5411,7 +5340,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const badge = host.querySelector('#fc-bar-dirty');
       if (badge) badge.textContent = '';
     },
-    layout: autoLayout,
+    layout: applyLayout,
+    // No Properties panel at all (the flow's "hide properties" choice): the
+    // selection still works, the panel just never opens.
+    setInspectorBlocked: (blocked) => { inspectorBlocked = !!blocked; renderInspector(); },
     addNode,
     deleteSelected,
     deleteSelection,

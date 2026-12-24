@@ -84,6 +84,585 @@ function depthOf(nodes, edges) {
   return depth;
 }
 
+
+/**
+ * Layered layout of a flow graph — the pure core behind the canvas layouts
+ * and the Draft-flow save. Layers follow the longest path from the starts;
+ * an edge that skips layers keeps a thin dummy lane in each skipped layer,
+ * and barycentre/median sweeps over the real and dummy lanes together
+ * untwist crossings while keeping branches in their drawn order. `direction`
+ * is the flow axis: 'lr' lays the layers left-to-right, 'tb' top-to-bottom.
+ * `bands` folds the layers into serpentine bands (0 = one strip from the
+ * first step to the last); 'auto' picks the count whose drawing best matches
+ * `paneAspect` (pane width/height), so the wrapped layout fills its pane.
+ * `spanOf(key)` supplies each node's {main, cross} size along/across the
+ * flow axis (a label-based estimate by default). Returns {key: {x, y}}
+ * top-left corners.
+ */
+export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
+                                               paneAspect = 1.6,
+                                               spanOf = null } = {}) {
+  const positions = {};
+  if (!nodes?.length) return positions;
+  const byKey = Object.fromEntries(nodes.map((n) => [n.key, n]));
+  const mainIsX = direction !== 'tb';
+  const MARGIN = 40;
+  const GAP_MAIN = 78;       // between layer columns, along the flow
+  const GAP_CROSS = 26;      // between neighbours stacked across it
+  const DUMMY_CROSS = 20;    // the lane a long edge keeps inside a layer it crosses
+  const BAND_GAP = 96;       // between wrapped bands
+
+  const spanDefault = (key) => {
+    const lines = String(byKey[key]?.label || key || '').split('\n').length;
+    const h = Math.max(NODE_H, 40 + lines * 16);
+    return mainIsX ? { main: NODE_W, cross: h } : { main: h, cross: NODE_W };
+  };
+  const spanCache = {};
+  const spanOfKey = (key) => spanCache[key] ??= (spanOf?.(key) || spanDefault(key));
+
+  // Flow edges only: a link to a note carries no execution and must not stretch
+  // the layering, and a self-loop has no layers to span.
+  const flowEdges = (edges || []).filter((e) => byKey[e.from] && byKey[e.to]
+    && e.from !== e.to && byKey[e.from].kind !== 'note' && byKey[e.to].kind !== 'note');
+
+  const levelOf = depthOf(nodes, flowEdges);
+  const layerCount = Math.max(1, ...Object.values(levelOf).map((v) => (v || 0) + 1));
+
+  // Items are the real nodes plus a dummy per layer an edge skips over. The
+  // dummy keeps a lane in the skipped layer, so ordering and spacing leave
+  // the long edge a corridor instead of running it through the nodes there.
+  const items = [];
+  const itemOf = {};
+  const newItem = (key) => {
+    const span = key ? spanOfKey(key) : { main: 0, cross: DUMMY_CROSS };
+    const item = { key, id: key ?? `dummy-${items.length}`, main: span.main,
+                   cross: span.cross, preds: [], succs: [] };
+    items.push(item);
+    return item;
+  };
+  const layers = Array.from({ length: layerCount }, () => []);
+  for (const n of nodes) {
+    const item = newItem(n.key);
+    itemOf[n.key] = item;
+    layers[levelOf[n.key] || 0].push(item);
+  }
+  const link = (a, b) => { a.succs.push(b); b.preds.push(a); };
+  for (const e of flowEdges) {
+    let prev = itemOf[e.from];
+    for (let l = (levelOf[e.from] || 0) + 1; l <= (levelOf[e.to] || 0); l++) {
+      const dummy = newItem(null);
+      layers[l].push(dummy);
+      link(prev, dummy);
+      prev = dummy;
+    }
+    link(prev, itemOf[e.to]);
+  }
+
+  const indexOf = new Map();
+  const reindex = () => layers.forEach((layer) => layer.forEach((it, i) => indexOf.set(it, i)));
+  const median = (vals) => {
+    const sorted = [...vals].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  };
+  const crossings = () => {
+    let total = 0;
+    for (let l = 1; l < layers.length; l++) {
+      const seq = [];
+      for (const it of layers[l]) for (const p of it.preds) seq.push(indexOf.get(p));
+      for (let i = 0; i < seq.length; i++) {
+        for (let j = i + 1; j < seq.length; j++) if (seq[i] > seq[j]) total++;
+      }
+    }
+    return total;
+  };
+  const snapshot = () => layers.map((layer) => layer.map((it) => it.id));
+  const byId = Object.fromEntries(items.map((it) => [it.id, it]));
+  const restore = (saved) => saved.forEach((ids, l) => { layers[l] = ids.map((id) => byId[id]); });
+
+  // Barycentre/median sweeps, both ways round: a layer settles by where its
+  // neighbours stand, which keeps branches together and edges untwisted.
+  function sweep(down, useMedian) {
+    reindex();
+    const order = layers.map((_, i) => i);
+    if (!down) order.reverse();
+    for (const li of order) {
+      if (down && li === 0) continue;
+      if (!down && li === layers.length - 1) continue;
+      const keyOf = (it) => {
+        const ns = down ? it.preds : it.succs;
+        if (!ns.length) return indexOf.get(it);
+        const vals = ns.map((n2) => indexOf.get(n2));
+        return useMedian ? median(vals)
+          : vals.reduce((a, b) => a + b, 0) / vals.length;
+      };
+      layers[li].sort((a, b) => keyOf(a) - keyOf(b));
+      reindex();
+    }
+  }
+  reindex();
+  let bestCrossings = crossings();
+  let bestOrder = snapshot();
+  for (let round = 0; round < 4 && bestCrossings; round++) {
+    sweep(true, false); sweep(false, false); sweep(true, true); sweep(false, true);
+    reindex();
+    const c = crossings();
+    if (c < bestCrossings) { bestCrossings = c; bestOrder = snapshot(); }
+  }
+  restore(bestOrder);
+  reindex();
+
+  const layerMain = (layer) => layer.reduce((m, it) => Math.max(m, it.main), 0);
+  const layerCrossStack = (layer) => layer.length
+    ? layer.reduce((s, it) => s + it.cross, 0) + GAP_CROSS * (layer.length - 1) : 0;
+
+  // Coordinates for one band: columns along the flow, lanes stacked across
+  // it, then every lane pulled toward its neighbours' middle (re-stacked so
+  // lanes never overlap) — long edges run down their reserved corridor.
+  function bandCoords(bandLayers) {
+    const place = new Map();
+    const layerMainStart = [];
+    const layerMainSize = [];
+    let mainCursor = 0;
+    for (const layer of bandLayers) {
+      const size = layerMain(layer);
+      layerMainStart.push(mainCursor);
+      layerMainSize.push(size);
+      mainCursor += size + GAP_MAIN;
+    }
+    const totalMain = bandLayers.length ? mainCursor - GAP_MAIN : 0;
+
+    const center = new Map();
+    const layerCrossSize = bandLayers.map((layer) => {
+      let y = 0;
+      for (const it of layer) { center.set(it, y + it.cross / 2); y += it.cross + GAP_CROSS; }
+      return layer.length ? y - GAP_CROSS : 0;
+    });
+    const widest = Math.max(0, ...layerCrossSize);
+    bandLayers.forEach((layer, li) => {
+      const shift = (widest - layerCrossSize[li]) / 2;
+      if (shift) for (const it of layer) center.set(it, center.get(it) + shift);
+    });
+    for (let pass = 0; pass < 3; pass++) {
+      const order = bandLayers.map((_, i) => i);
+      if (pass % 2) order.reverse();
+      for (const li of order) {
+        const layer = bandLayers[li];
+        const desired = layer.map((it) => {
+          const ns = [...it.preds, ...it.succs].filter((n2) => center.has(n2));
+          return ns.length ? median(ns.map((n2) => center.get(n2))) : center.get(it);
+        });
+        let bottom = null;
+        layer.forEach((it, i) => {
+          let c = desired[i];
+          if (bottom !== null) c = Math.max(c, bottom + GAP_CROSS + it.cross / 2);
+          center.set(it, c);
+          bottom = c + it.cross / 2;
+        });
+      }
+    }
+    let minEdge = Infinity;
+    let maxEdge = -Infinity;
+    for (const it of bandLayers.flat()) {
+      minEdge = Math.min(minEdge, center.get(it) - it.cross / 2);
+      maxEdge = Math.max(maxEdge, center.get(it) + it.cross / 2);
+    }
+    const shift = minEdge === Infinity ? 0 : -minEdge;
+    const totalCross = maxEdge === -Infinity ? 0 : maxEdge + shift;
+    bandLayers.forEach((layer, li) => {
+      for (const it of layer) {
+        place.set(it, {
+          main: layerMainStart[li] + (layerMainSize[li] - it.main) / 2,
+          cross: center.get(it) + shift - it.cross / 2,
+        });
+      }
+    });
+    return { place, mainSize: totalMain, crossSize: totalCross };
+  }
+
+  // Fold the layers into bands: consecutive layers side by side, the next
+  // band under them (serpentine — flipped, so the flow drops straight from
+  // one band's end into the next band's start). 'auto' tries every count
+  // and keeps the drawing closest to the pane's shape.
+  function partition(count) {
+    const per = Math.max(1, Math.ceil(layers.length / count));
+    const groups = [];
+    for (let i = 0; i < layers.length; i += per) groups.push(layers.slice(i, i + per));
+    return groups;
+  }
+  function chooseBands() {
+    if (!bands) return [layers];
+    if (typeof bands === 'number') return partition(Math.min(Math.max(1, bands), layers.length));
+    let bestB = 1;
+    let bestScore = Infinity;
+    for (let count = 1; count <= Math.min(layers.length, 12); count++) {
+      const groups = partition(count);
+      const totalMain = Math.max(0, ...groups.map((g) => g.reduce((s, l) => s + layerMain(l), 0)
+        + GAP_MAIN * Math.max(0, g.length - 1)));
+      const totalCross = groups.reduce((s, g) => s + Math.max(0, ...g.map(layerCrossStack)), 0)
+        + BAND_GAP * (groups.length - 1);
+      const aspect = mainIsX ? totalMain / Math.max(1, totalCross)
+                             : totalCross / Math.max(1, totalMain);
+      const score = Math.abs(Math.log(aspect / Math.max(0.05, paneAspect || 1.6)))
+        + (groups.length - 1) * 0.02;
+      if (score < bestScore) { bestScore = score; bestB = count; }
+    }
+    return partition(bestB);
+  }
+
+  let crossCursor = 0;
+  chooseBands().forEach((bandLayers, bi) => {
+    const { place, mainSize, crossSize } = bandCoords(bandLayers);
+    const flip = bi % 2 === 1;
+    for (const [it, p] of place) {
+      if (!it.key) continue;
+      const main = flip ? mainSize - p.main - it.main : p.main;
+      const cross = crossCursor + p.cross;
+      positions[it.key] = mainIsX
+        ? { x: MARGIN + main, y: MARGIN + cross }
+        : { x: MARGIN + cross, y: MARGIN + main };
+    }
+    crossCursor += crossSize + BAND_GAP;
+  });
+  return positions;
+}
+
+/**
+ * The organic layout — "Autolayout": nodes are taken in flow order (a
+ * depth-first walk, so branches stay neighbours and a repair loop's back
+ * edge simply joins the walk), seeded several ways — serpentine grids
+ * matched to the pane and the layered layout — then each seed is relaxed
+ * like a physical model: connected nodes attract, all nodes repel and may
+ * never overlap, everything stays in the pane. The seed whose drawing
+ * crosses its edges least (then draws them shortest) wins — the
+ * hand-arranged look, without arranging by hand. Returns {key: {x, y}}
+ * top-left corners inside a paneW×paneH area.
+ */
+export function autolayoutGraph(nodes, edges, { paneW = 1200, paneH = 800,
+                                                spanOf = null } = {}) {
+  const positions = {};
+  if (!nodes?.length) return positions;
+  const byKey = Object.fromEntries(nodes.map((n) => [n.key, n]));
+  const MARGIN = 40;
+  const sizeDefault = (key) => {
+    const lines = String(byKey[key]?.label || key || '').split('\n').length;
+    return { w: NODE_W, h: Math.max(NODE_H, 40 + lines * 16) };
+  };
+  const sizeOf = (key) => spanOf?.(key) || sizeDefault(key);
+  const flowEdges = (edges || []).filter((e) => byKey[e.from] && byKey[e.to]
+    && e.from !== e.to && byKey[e.from].kind !== 'note' && byKey[e.to].kind !== 'note');
+
+  // Flow order: depth-first from the starts — a back edge (the repair loop)
+  // is just an edge the walk has already finished with, never a dead end.
+  const succsOf = new Map(nodes.map((n) => [n.key, []]));
+  flowEdges.forEach((e) => succsOf.get(e.from).push(e.to));
+  const state = new Map();
+  const order = [];
+  const visit = (key) => {
+    state.set(key, 1);
+    for (const to of succsOf.get(key)) if (!state.has(to)) visit(to);
+    state.set(key, 2);
+    order.push(key);
+  };
+  const hasPred = new Set(flowEdges.map((e) => e.to));
+  [...nodes.filter((n) => !hasPred.has(n.key)), ...nodes]
+    .forEach((n) => { if (!state.has(n.key)) visit(n.key); });
+  order.reverse();
+
+  const n = nodes.length;
+  const items = nodes.map((node) => ({ key: node.key, ...sizeOf(node.key), x: 0, y: 0 }));
+  const itemOf = Object.fromEntries(items.map((it) => [it.key, it]));
+  const edgesIdx = flowEdges.map((e) => [itemOf[e.from], itemOf[e.to]]);
+  const disp = new Map(items.map((it) => [it, { x: 0, y: 0 }]));
+
+  const resolveOverlaps = (gap = 12) => {
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i], b = items[j];
+        const ox = (a.w + b.w) / 2 + gap - Math.abs(a.x - b.x);
+        const oy = (a.h + b.h) / 2 + gap - Math.abs(a.y - b.y);
+        if (ox <= 0 || oy <= 0) continue;
+        if (ox < oy) {
+          const push = ox / 2 + 0.5, s = a.x <= b.x ? -1 : 1;
+          a.x += s * push; b.x -= s * push;
+        } else {
+          const push = oy / 2 + 0.5, s = a.y <= b.y ? -1 : 1;
+          a.y += s * push; b.y -= s * push;
+        }
+      }
+    }
+  };
+  const clampToPane = () => {
+    for (const it of items) {
+      it.x = Math.min(Math.max(it.x, MARGIN + it.w / 2),
+        Math.max(MARGIN + it.w / 2, paneW - MARGIN - it.w / 2));
+      it.y = Math.min(Math.max(it.y, MARGIN + it.h / 2),
+        Math.max(MARGIN + it.h / 2, paneH - MARGIN - it.h / 2));
+    }
+  };
+
+  // Seeds — where a relaxation starts from. The serpentines put the flow
+  // order on a grid matched to the pane (across, or down the columns); the
+  // layered seed starts from the columns and lets the forces unfold loops.
+  const colsAuto = Math.max(1, Math.round(Math.sqrt(n * paneW / Math.max(1, paneH))));
+  function seedSerpentine(cols) {
+    const rows = Math.ceil(n / cols);
+    order.forEach((key, i) => {
+      const r = Math.floor(i / cols);
+      let c = i % cols;
+      if (r % 2) c = cols - 1 - c;
+      const it = itemOf[key];
+      it.x = ((c + 0.5) * paneW) / cols;
+      it.y = ((r + 0.5) * paneH) / rows;
+    });
+  }
+  function seedSerpentineDown() {
+    const rows = Math.max(1, Math.round(Math.sqrt(n * paneH / Math.max(1, paneW))));
+    const cols = Math.ceil(n / rows);
+    order.forEach((key, i) => {
+      const c = Math.floor(i / rows);
+      let r = i % rows;
+      if (c % 2) r = rows - 1 - r;
+      const it = itemOf[key];
+      it.x = ((c + 0.5) * paneW) / cols;
+      it.y = ((r + 0.5) * paneH) / rows;
+    });
+  }
+  function seedLayered() {
+    const placed = layoutFlowGraph(nodes, flowEdges, {
+      direction: 'lr', bands: 'auto', paneAspect: paneW / Math.max(1, paneH),
+      spanOf: (key) => ({ main: itemOf[key].w, cross: itemOf[key].h }),
+    });
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const it of items) {
+      const p = placed[it.key] || { x: 0, y: 0 };
+      it.x = p.x + it.w / 2; it.y = p.y + it.h / 2;
+      minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + it.w); maxY = Math.max(maxY, p.y + it.h);
+    }
+    const scale = Math.min((paneW - 2 * MARGIN) / Math.max(1, maxX - minX),
+                           (paneH - 2 * MARGIN) / Math.max(1, maxY - minY));
+    for (const it of items) {
+      it.x = MARGIN + (it.x - it.w / 2 - minX) * scale + it.w / 2;
+      it.y = MARGIN + (it.y - it.h / 2 - minY) * scale + it.h / 2;
+    }
+    resolveOverlaps();
+    clampToPane();
+  }
+
+  // Relax one seed: springs along the edges, repulsion between every pair,
+  // the temperature easing off so the drawing settles instead of boiling.
+  function relax() {
+    const pitch = Math.sqrt((paneW * paneH) / n);
+    const k = pitch * 0.9;
+    const iterations = n <= 30 ? 300 : n <= 80 ? 200 : 140;
+    for (let iter = 0; iter < iterations; iter++) {
+      const temp = pitch * (0.55 * (1 - iter / iterations) + 0.03);
+      for (const d of disp.values()) { d.x = 0; d.y = 0; }
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          const a = items[i], b = items[j];
+          let dx = a.x - b.x, dy = a.y - b.y;
+          let dist = Math.hypot(dx, dy);
+          if (dist < 0.01) { dx = 0.01 * (i - j + 1); dy = 0.01; dist = Math.hypot(dx, dy); }
+          const f = (k * k) / dist;
+          const fx = (dx / dist) * f, fy = (dy / dist) * f;
+          const da = disp.get(a), db = disp.get(b);
+          da.x += fx; da.y += fy; db.x -= fx; db.y -= fy;
+        }
+      }
+      for (const [a, b] of edgesIdx) {
+        const dx = a.x - b.x, dy = a.y - b.y;
+        const dist = Math.max(0.01, Math.hypot(dx, dy));
+        const f = (dist * dist) / k;
+        const fx = (dx / dist) * f, fy = (dy / dist) * f;
+        const da = disp.get(a), db = disp.get(b);
+        da.x -= fx; da.y -= fy; db.x += fx; db.y += fy;
+      }
+      for (const it of items) {
+        const d = disp.get(it);
+        const len = Math.hypot(d.x, d.y);
+        if (!len) continue;
+        const step = Math.min(len, temp);
+        it.x += (d.x / len) * step;
+        it.y += (d.y / len) * step;
+      }
+      resolveOverlaps();
+      clampToPane();
+    }
+    for (let pass = 0; pass < 40; pass++) { resolveOverlaps(10); clampToPane(); }
+  }
+
+  // Fit the relaxed drawing into the pane with margins, centred.
+  function normalize() {
+    const pos = {};
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const it of items) {
+      minX = Math.min(minX, it.x - it.w / 2); maxX = Math.max(maxX, it.x + it.w / 2);
+      minY = Math.min(minY, it.y - it.h / 2); maxY = Math.max(maxY, it.y + it.h / 2);
+    }
+    const bw = Math.max(1, maxX - minX), bh = Math.max(1, maxY - minY);
+    const scale = Math.min(2.5, (paneW - 2 * MARGIN) / bw, (paneH - 2 * MARGIN) / bh);
+    const offX = (paneW - bw * scale) / 2, offY = (paneH - bh * scale) / 2;
+    for (const it of items) {
+      pos[it.key] = {
+        x: offX + (it.x - it.w / 2 - minX) * scale,
+        y: offY + (it.y - it.h / 2 - minY) * scale,
+      };
+    }
+    // A last separation pass in pane space (scaling never shrinks the gaps,
+    // but the clamp above may have nudged a pair together).
+    for (let pass = 0; pass < 30; pass++) {
+      let moved = false;
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          const a = items[i], b = items[j];
+          const pa = pos[a.key], pb = pos[b.key];
+          const ox = Math.min(pa.x + a.w, pb.x + b.w) - Math.max(pa.x, pb.x) + 8;
+          const oy = Math.min(pa.y + a.h, pb.y + b.h) - Math.max(pa.y, pb.y) + 8;
+          if (ox <= 0 || oy <= 0) continue;
+          moved = true;
+          if (ox < oy) {
+            const push = ox / 2 + 0.5, s = pa.x <= pb.x ? -1 : 1;
+            pa.x += s * push; pb.x -= s * push;
+          } else {
+            const push = oy / 2 + 0.5, s = pa.y <= pb.y ? -1 : 1;
+            pa.y += s * push; pb.y -= s * push;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+    return pos;
+  }
+
+  // Score a drawing: crossings of the centre lines first, then total edge
+  // length — a tangled seed loses to a clean one every time.
+  function score(pos) {
+    const ctr = (key) => ({ x: pos[key].x + itemOf[key].w / 2,
+                            y: pos[key].y + itemOf[key].h / 2 });
+    const hit = (a, b, c, d) => {
+      const den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+      if (Math.abs(den) < 1e-9) return false;
+      const t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / den;
+      const u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / den;
+      return t > 0.04 && t < 0.96 && u > 0.04 && u < 0.96;
+    };
+    let crossings = 0, length = 0;
+    for (let i = 0; i < flowEdges.length; i++) {
+      const a = ctr(flowEdges[i].from), b = ctr(flowEdges[i].to);
+      length += Math.hypot(b.x - a.x, b.y - a.y);
+      for (let j = i + 1; j < flowEdges.length; j++) {
+        const e1 = flowEdges[i], e2 = flowEdges[j];
+        if (e1.from === e2.from || e1.from === e2.to
+          || e1.to === e2.from || e1.to === e2.to) continue;
+        if (hit(a, b, ctr(e2.from), ctr(e2.to))) crossings++;
+      }
+    }
+    return crossings * 10000000 + length;
+  }
+
+  // Final untangle — crossings are the hard constraint, not a preference:
+  // while any node still takes part in a crossing, it tries the middle of
+  // its neighbours (and their centroid); the drawing is re-separated and
+  // re-scored each time, and only a strictly better score — fewer
+  // crossings first, then shorter edges — is ever kept.
+  function polish(pos) {
+    if (n > 60 || score(pos) < 10000000) return pos;
+    const neighboursOf = new Map(items.map((it) => [it.key, new Set()]));
+    for (const e of flowEdges) {
+      neighboursOf.get(e.from).add(e.to);
+      neighboursOf.get(e.to).add(e.from);
+    }
+    const separate = (p) => {
+      for (let pass = 0; pass < 30; pass++) {
+        let moved = false;
+        for (let i = 0; i < items.length; i++) {
+          for (let j = i + 1; j < items.length; j++) {
+            const a = items[i], b = items[j];
+            const pa = p[a.key], pb = p[b.key];
+            const ox = Math.min(pa.x + a.w, pb.x + b.w) - Math.max(pa.x, pb.x) + 8;
+            const oy = Math.min(pa.y + a.h, pb.y + b.h) - Math.max(pa.y, pb.y) + 8;
+            if (ox <= 0 || oy <= 0) continue;
+            moved = true;
+            if (ox < oy) {
+              const push = ox / 2 + 0.5, s = pa.x <= pb.x ? -1 : 1;
+              pa.x += s * push; pb.x -= s * push;
+            } else {
+              const push = oy / 2 + 0.5, s = pa.y <= pb.y ? -1 : 1;
+              pa.y += s * push; pb.y -= s * push;
+            }
+          }
+        }
+        if (!moved) break;
+      }
+    };
+    const clampPos = (p) => {
+      for (const it of items) {
+        p[it.key].x = Math.min(Math.max(p[it.key].x, MARGIN),
+          Math.max(MARGIN, paneW - MARGIN - it.w));
+        p[it.key].y = Math.min(Math.max(p[it.key].y, MARGIN),
+          Math.max(MARGIN, paneH - MARGIN - it.h));
+      }
+    };
+    const median = (vals) => {
+      const s = [...vals].sort((a, b) => a - b);
+      const m = s.length >> 1;
+      return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+    };
+    let bestScore = score(pos);
+    for (let round = 0; round < 3; round++) {
+      let improved = false;
+      for (const it of items) {
+        const ns = [...neighboursOf.get(it.key)];
+        if (!ns.length) continue;
+        const ctrs = ns.map((k) => ({ x: pos[k].x + itemOf[k].w / 2,
+                                      y: pos[k].y + itemOf[k].h / 2 }));
+        const mean = (get) => ctrs.reduce((s, c) => s + get(c), 0) / ctrs.length;
+        const candidates = [
+          { x: median(ctrs.map((c) => c.x)) - it.w / 2,
+            y: median(ctrs.map((c) => c.y)) - it.h / 2 },
+          { x: mean((c) => c.x) - it.w / 2, y: mean((c) => c.y) - it.h / 2 },
+        ];
+        for (const cand of candidates) {
+          const trial = Object.fromEntries(
+            Object.entries(pos).map(([k, p]) => [k, { ...p }]));
+          trial[it.key] = { x: cand.x, y: cand.y };
+          clampPos(trial);
+          separate(trial);
+          clampPos(trial);
+          const sc = score(trial);
+          if (sc < bestScore) {
+            bestScore = sc;
+            for (const k of Object.keys(pos)) pos[k] = trial[k];
+            improved = true;
+            if (bestScore < 10000000) return pos;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+    return pos;
+  }
+
+  const seeds = n <= 45
+    ? [() => seedSerpentine(colsAuto), () => seedSerpentine(Math.max(1, colsAuto - 1)),
+       seedSerpentineDown, seedLayered]
+    : n <= 90
+      ? [() => seedSerpentine(colsAuto), seedSerpentineDown, seedLayered]
+      : [() => seedSerpentine(colsAuto), seedLayered];
+  let best = null;
+  let bestScore = Infinity;
+  for (const seed of seeds) {
+    seed();
+    relax();
+    const pos = normalize();
+    const sc = score(pos);
+    if (sc < bestScore) { bestScore = sc; best = pos; }
+  }
+  return best ? polish(best) : positions;
+}
+
 // Simple layered layout — used when the graph carries no coordinates.
 function layeredLayout(nodes, edges, direction) {
   const depth = depthOf(nodes, edges);

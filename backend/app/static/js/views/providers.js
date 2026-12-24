@@ -356,7 +356,7 @@ export async function providersView(_args, ctx) {
         let model = p.default_model || '';
         if (!model) {   // no default picked yet — start from the first model the host offers
           const models = await api.get(`/api/model-providers/${p.id}/models`);
-          model = models[0]?.id || '';
+          model = models?.models?.[0]?.id || '';
         }
         if (!model) {
           toast('This provider has no models — set a default model there first', 'err');
