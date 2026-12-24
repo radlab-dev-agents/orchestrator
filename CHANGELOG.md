@@ -11,6 +11,20 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Model providers + provider chats.** A new **Providers** item in the Runtime
+  menu manages LLM endpoints chats talk to directly (no agent, no CLI runner):
+  **Ollama** (`http://host:11434`) and **OpenAI-compatible** (any API speaking the
+  OpenAI chat format — `/v1` is added for you), each with a host and an optional
+  API key. Two defaults are seeded on first startup. **Test connection** fetches
+  the model list from the host; **Models** shows it. Inside **Sessions**, a new
+  **Chats** tab lists conversations with a bare model of a provider — global or
+  in the current project, exactly like agent sessions. Creating one fetches the
+  provider's models to pick from; replies stream token-by-token (SSE) and every
+  message persists, so the transcript survives a reload. The provider and model
+  can be switched mid-chat from the pane header, which also edits the title and
+  system prompt. Deleting a provider deletes its chats with it. HTTP is
+  stdlib-only, so no new dependency.
+
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
   the old reply stays on its branch, the chat switches to the new one, and the
