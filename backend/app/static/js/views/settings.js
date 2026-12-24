@@ -114,8 +114,9 @@ function copilotCard(copilot, providers) {
   const efforts = [['', 'Effort: provider default'], ['low', 'Effort: low'],
     ['medium', 'Effort: medium'], ['high', 'Effort: high'],
     ['xhigh', 'Effort: xhigh'], ['max', 'Effort: max']];
-  const flag = (id, label, on) => `<label class="row" style="gap:6px">
-    <input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}</label>`;
+  const feat = (key, label) => `<label class="row" style="gap:6px">
+    <input type="checkbox" data-copilot-feature="${key}" ${copilot[key] !== false ? 'checked' : ''}> ${label}</label>`;
+  const featGroup = (title) => `<div class="tiny faint" style="margin:12px 0 4px"><b>${title}</b></div>`;
   return `<div class="card" id="copilot-card">
     <b>Copilot (model-side help)</b>
     <p class="tiny faint" style="margin:4px 0 12px">A bare model — not an agent — that helps
@@ -145,9 +146,27 @@ function copilotCard(copilot, providers) {
       </select></label>
     <label class="field"><span class="lbl">Extra system prompt (optional)</span>
       <textarea id="copilot-system" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea></label>
-    ${flag('copilot-auto-titles', 'Auto-title new sessions after the first reply', copilot.auto_titles !== false)}
-    ${flag('copilot-explain-errors', 'Explain failed turns and propose a fixed prompt', copilot.explain_errors !== false)}
-    ${flag('copilot-suggest-next', 'Suggest next steps after a reply', copilot.suggest_next !== false)}
+    <p class="tiny faint" style="margin:14px 0 0">Every feature has its own switch — turning one
+      off hides only that button/automation, the rest keep working.</p>
+    ${featGroup('Composer')}
+    ${feat('rewrite', 'Rewrite my instruction')}
+    ${feat('expand', 'Expand into a task brief')}
+    ${feat('translate', 'Translate PL ↔ EN')}
+    ${featGroup('While chatting')}
+    ${feat('explain', 'Explain a turn')}
+    ${feat('tasks', 'Extract next steps from a reply')}
+    ${feat('summarize', 'Summarize the session')}
+    ${featGroup('Automations')}
+    ${feat('suggest_next', 'Suggest next steps after a reply')}
+    ${feat('explain_errors', 'Explain failed turns and propose a fixed prompt')}
+    ${feat('auto_titles', 'Auto-title new sessions after the first reply')}
+    ${featGroup('Flows')}
+    ${feat('draft_flow', 'Draft a whole flow with the model')}
+    ${feat('add_step', 'Add a step by description (canvas right-click)')}
+    ${feat('node_prompt', 'Write a node prompt from intent')}
+    ${feat('node_review', 'Review a node prompt')}
+    ${feat('names', 'Generate names (flow name, node label)')}
+    ${feat('description', 'Generate flow descriptions')}
     <div style="margin-top:10px">
       <button class="btn primary" id="save-copilot-settings">Save copilot settings</button>
     </div>
@@ -189,15 +208,16 @@ async function saveCopilotSettings(card) {
     return;
   }
   try {
-    await api.patch('/api/copilot/settings', {
+    const payload = {
       provider_id: providerId,
       model,
       effort: card.querySelector('#copilot-effort').value,
       system_prompt: card.querySelector('#copilot-system').value.trim(),
-      auto_titles: card.querySelector('#copilot-auto-titles').checked,
-      explain_errors: card.querySelector('#copilot-explain-errors').checked,
-      suggest_next: card.querySelector('#copilot-suggest-next').checked,
+    };
+    card.querySelectorAll('[data-copilot-feature]').forEach((cb) => {
+      payload[cb.dataset.copilotFeature] = cb.checked;
     });
+    await api.patch('/api/copilot/settings', payload);
     copilotInvalidate();
     toast('Copilot settings saved', 'ok');
     window.dispatchEvent(new Event('orch:system-changed'));
@@ -263,26 +283,6 @@ export async function settingsView(_args, ctx) {
         </div>
 
         <div class="card">
-          <b>Event log</b>
-          <div style="max-height:360px;overflow:auto;margin-top:10px">
-            ${audit.length ? `<table class="table"><tbody>
-              ${audit.map((row) => `<tr>
-                <td class="tiny faint" style="width:80px;white-space:nowrap">${fmtTime(row.ts)}</td>
-                <td class="tiny">${esc(row.action)}</td>
-                <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
-              </tr>`).join('')}
-            </tbody></table>` : '<div class="tiny faint">no entries</div>'}
-          </div>
-        </div>
-      </div>
-
-      <div class="settings-col">
-        ${limitsCard(info.limits)}
-        ${providerCard(info.provider_timeout_s ?? 30)}
-        ${thinkingCard(info.thinking_max_chars)}
-        ${copilotCard(copilotInfo || {}, providers)}
-
-        <div class="card">
           <b>Appearance</b>
           <p class="tiny faint" style="margin:4px 0 10px">
             The choice is stored in this browser. "Auto" follows the system setting and
@@ -319,6 +319,26 @@ export async function settingsView(_args, ctx) {
           </div>
           ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:8px">The server requires a token (APP_TOKEN is set).</div>' : ''}
         </div>
+
+        <div class="card">
+          <b>Event log</b>
+          <div style="max-height:360px;overflow:auto;margin-top:10px">
+            ${audit.length ? `<table class="table"><tbody>
+              ${audit.map((row) => `<tr>
+                <td class="tiny faint" style="width:80px;white-space:nowrap">${fmtTime(row.ts)}</td>
+                <td class="tiny">${esc(row.action)}</td>
+                <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
+              </tr>`).join('')}
+            </tbody></table>` : '<div class="tiny faint">no entries</div>'}
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-col">
+        ${copilotCard(copilotInfo || {}, providers)}
+        ${limitsCard(info.limits)}
+        ${providerCard(info.provider_timeout_s ?? 30)}
+        ${thinkingCard(info.thinking_max_chars)}
 
         </div>
       </div>

@@ -8,7 +8,7 @@ import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
-import { loadCopilot, copilotOn, copilotComplete } from '../copilot.js';
+import { loadCopilot, copilotOn, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 
@@ -583,14 +583,14 @@ async function editor(flowId, ctx) {
         ${icon('chevronDown', 14, 'fc-details-chevron')}</summary>
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
-        <span class="row" style="gap:6px"><input type="text" id="f-name" style="flex:1" value="${esc(flow.name)}">${copilotOn() ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Copilot: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row" style="gap:6px"><input type="text" id="f-name" style="flex:1" value="${esc(flow.name)}">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Copilot: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <label class="field"><span class="lbl">Project</span>
         <select id="f-project">
           <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
-        <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotOn() ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Copilot: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Copilot: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>

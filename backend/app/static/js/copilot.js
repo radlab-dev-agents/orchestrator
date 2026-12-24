@@ -26,6 +26,12 @@ export function copilotOn() {
   return !!(cached && cached.provider_id && cached.model);
 }
 
+/** One copilot feature is usable: configured, and its own Settings toggle
+ * not switched off (absent keys in older saved settings count as on). */
+export function copilotFeature(key) {
+  return !!(cached && cached.provider_id && cached.model && cached[key] !== false);
+}
+
 export function copilotInvalidate() {
   cached = null;
 }

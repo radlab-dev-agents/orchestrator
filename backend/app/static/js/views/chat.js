@@ -5,7 +5,7 @@ import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
-import { loadCopilot, copilotOn, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
+import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
 import { layoutFlowGraph } from './flow-diagram.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
@@ -738,7 +738,7 @@ export async function chatView(args, ctx) {
           title="Collapse every finished turn to a one-line preview">Collapse all</button>
         <button class="btn small ghost" id="btn-expand-all" title="Expand every turn">Expand all</button>
         <span class="right row" style="gap:6px;align-items:center">
-          ${copilotOn() ? `<button class="btn small ghost" id="btn-summarize"
+          ${copilotFeature('summarize') ? `<button class="btn small ghost" id="btn-summarize"
             title="Copilot: summarize this conversation into a brief for a fresh chat">${icon('sparkles', 12)} Summarize</button>` : ''}
           <button class="btn small ghost" id="btn-checkpoint"
             title="Queue a summarize-me turn on this branch — branches forked later start from its summary">${icon('note', 12)} Checkpoint</button>
@@ -773,11 +773,11 @@ export async function chatView(args, ctx) {
                 <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
-              ${copilotOn() ? `<button class="btn small ghost ico-only" id="btn-copilot-rewrite"
-                title="Copilot: rewrite this instruction">${icon('sparkles', 13)}</button>
-              <button class="btn small ghost ico-only" id="btn-copilot-expand"
-                title="Copilot: expand into a task brief">${icon('list', 13)}</button>
-              <button class="btn small ghost ico-only" id="btn-copilot-translate"
+              ${copilotFeature('rewrite') ? `<button class="btn small ghost ico-only" id="btn-copilot-rewrite"
+                title="Copilot: rewrite this instruction">${icon('sparkles', 13)}</button>` : ''}
+              ${copilotFeature('expand') ? `<button class="btn small ghost ico-only" id="btn-copilot-expand"
+                title="Copilot: expand into a task brief">${icon('list', 13)}</button>` : ''}
+              ${copilotFeature('translate') ? `<button class="btn small ghost ico-only" id="btn-copilot-translate"
                 title="Copilot: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
               <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
                 title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
@@ -789,7 +789,7 @@ export async function chatView(args, ctx) {
                 <span class="draft-scope-lbl" id="draft-scope-lbl">${esc(draftScopeLabel())}</span>
                 ${icon('chevronDown', 12)}
               </button>
-              ${copilotOn() && state.draftMode ? `<button class="btn small ghost" id="btn-draft-copilot"
+              ${copilotFeature('draft_flow') && state.draftMode ? `<button class="btn small ghost" id="btn-draft-copilot"
                 title="Copilot: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
               ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
                 title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
@@ -2185,8 +2185,8 @@ ${turn.result_text || ''}`.toLowerCase();
             ${!isActive ? `<button class="btn small ghost${turn.pinned ? ' on' : ''}" data-act="pin" data-turn="${turn.id}" title="${turn.pinned ? 'Unpin this turn' : 'Pin this turn'}">${icon('pin', 12)}</button>` : ''}
             ${!isActive && turn.status === 'succeeded'
               ? `<button class="btn small ghost" data-act="compare" data-turn="${turn.id}" title="Compare with another branch's answer to the same prompt">Compare</button>` : ''}
-            ${!isActive && copilotOn() ? `<button class="btn small ghost" data-act="explain" data-turn="${turn.id}" title="Copilot: explain this turn in plain language">${icon('sparkles', 12)} Explain</button>
-            <button class="btn small ghost" data-act="tasks" data-turn="${turn.id}" title="Copilot: extract next steps as a ready prompt">Next steps</button>` : ''}
+            ${!isActive && copilotFeature('explain') ? `<button class="btn small ghost" data-act="explain" data-turn="${turn.id}" title="Copilot: explain this turn in plain language">${icon('sparkles', 12)} Explain</button>` : ''}
+            ${!isActive && copilotFeature('tasks') ? `<button class="btn small ghost" data-act="tasks" data-turn="${turn.id}" title="Copilot: extract next steps as a ready prompt">Next steps</button>` : ''}
             ${!isActive ? `<button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Collapse this turn to a one-line preview">${icon('chevronDown', 12)} Collapse</button>` : ''}
             ${!isActive ? `<button class="btn small ghost" data-act="fork-session" data-turn="${turn.id}" title="Continue from this turn in a brand-new chat (context carried over)">${icon('branch', 12)} New chat</button>` : ''}
             ${!isActive ? `<button class="btn small danger" data-act="delete-turn" data-turn="${turn.id}" title="Delete this turn from the transcript (files already changed stay changed)">Delete</button>` : ''}
