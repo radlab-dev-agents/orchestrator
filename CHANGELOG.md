@@ -27,7 +27,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   **exports to Markdown** from the new chat toolbar, and a **Checkpoint** turn
   summarizes the branch so later forks seed from the summary instead of the
   whole history. **Compare** shows an alternative branch's answer to the same
-  prompt side by side. (The in-place **Retry** of a failed turn is unchanged.)
+  prompt side by side. Seeded turns display only your own words — the
+  branch-context scaffolding stays out of the transcript, exports and later
+  seeds. (The in-place **Retry** of a failed turn is unchanged.)
 - **Predefined prompts for Draft-flow mode, managed in their own Prompts tab.**
   While Draft flow is on, the composer's new **Prompts** button lists a library of
   scenario recipes (global ones plus the current project's own); picking one drops
