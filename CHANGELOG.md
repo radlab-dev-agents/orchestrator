@@ -64,6 +64,31 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Copilot — a small model helping while you work.** **Settings → Copilot**
+  picks any configured provider + model (plus an optional system prompt and a
+  reasoning effort); with nothing picked, no copilot button appears anywhere
+  and the app behaves exactly as before. When configured, the composers of
+  agent sessions and provider chats gain three one-click transforms that
+  stream straight into the message box (with an Undo row that survives pane
+  redraws): **rewrite** the typed text into a clear agent instruction,
+  **expand** a short note into a task brief, and **translate** PL↔EN. After a
+  reply, **next-step chips** offer clickable follow-ups above the composer;
+  a failed turn gets an **error card** proposing the likely cause and a fixed
+  prompt; each turn gains **Explain** (a plain-language modal) and
+  **Extract tasks** (a checkbox list that builds the next message). The chat
+  toolbar's **Summarize** condenses the conversation into a brief you can
+  carry into a fresh chat, and fresh sessions/chats are **auto-titled** after
+  the first exchange. In Draft-flow mode, **Draft with model** drafts the
+  whole flow directly with the copilot (validated through the same catalog +
+  apply path as agent drafts). The flow inspector writes agent-node prompts
+  from a short intent (**Write with copilot**), **reviews** a prompt
+  (stop criterion, invented files, verifiability) with an improved version,
+  and the flow editor can **name** a flow from its description. All of it runs
+  server-side through `POST /api/copilot/stream|complete`
+  (`services/copilot.py`); the three automations (auto-titles, error cards,
+  next-step chips) can each be switched off in the same Settings card, and
+  backup export carries the settings like the other `AppSetting` keys.
+
 - **Thinking, followed and capped.** Live reasoning blocks in agent sessions
   and provider chats now scroll with their own stream (pinned to the newest
   lines instead of sitting at the top of the block). A new Settings card,
