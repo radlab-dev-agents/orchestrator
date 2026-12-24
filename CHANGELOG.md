@@ -59,7 +59,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   Provider-chat model lists are fetched fresh when a chat opens and when the
   provider changes, with a refresh icon beside the model select for changes
   while the chat sits open; a message's time and buttons now hug its own
-  bubble, with a wider gap before the next message.
+  bubble, with a wider gap before the next message. A reply keeps
+  generating in the background when its chat is left: coming back shows
+  the live partial streaming with the Stop button (which settles whatever
+  arrived), instead of a transcript that looks finished.
 
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
