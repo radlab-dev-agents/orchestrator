@@ -302,21 +302,46 @@ export async function chatView(args, ctx) {
     <div id="chat-search-hits"></div>`}
     <div id="session-items">` +
     (pcMode
-      ? (providerChats.length ? providerChats.map((c) => `<div class="item ${c.id === providerChatId ? 'active' : ''}" data-pchat="${c.id}"
+      ? (providerChats.length ? providerChats.map((c) => `<div class="item${c.id === providerChatId ? ' active' : ''}${c.generating ? ' is-generating' : ''}" data-pchat="${c.id}"
         data-filter-name="${esc(c.title || 'Chat')}">
       <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this model chat">
-      <b><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
+      <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
       <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
     </div>`).join('') : `<div class="empty tiny" style="padding:20px">no model chats here</div>`)
       : (sessions.length ? sessions.map((s) => {
         const agent = agentsById[s.agent_id] || {};
-        return `<div class="item ${s.id === sessionId ? 'active' : ''}" data-session="${s.id}"
+        return `<div class="item${s.id === sessionId ? ' active' : ''}${s.generating ? ' is-generating' : ''}" data-session="${s.id}"
             data-filter-name="${esc(s.title || 'Chat')}">
           <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
-          <b><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
+          <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
           <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
         </div>`;
       }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`)) + `</div>`;
+
+  // Live "generating" dots: the list payloads flag the rows that are
+  // mid-reply; while any are, re-check quietly every few seconds — class
+  // toggles only, no re-render, so scroll and selection survive — and stop
+  // as soon as nothing is generating any more.
+  const paintGenerating = (rows) => {
+    const live = new Set(rows.filter((r) => r.generating).map((r) => r.id));
+    listEl.querySelectorAll(pcMode ? '[data-pchat]' : '[data-session]').forEach((el) => {
+      el.classList.toggle('is-generating',
+        live.has(el.dataset.pchat || el.dataset.session));
+    });
+    return live.size > 0;
+  };
+  let genTimer = null;
+  if (paintGenerating(pcMode ? providerChats : sessions)) {
+    genTimer = setInterval(async () => {
+      if (ctx.stale) { clearInterval(genTimer); return; }
+      try {
+        const rows = pcMode
+          ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150`)
+          : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`);
+        if (ctx.stale || !paintGenerating(rows)) clearInterval(genTimer);
+      } catch { /* the next tick retries */ }
+    }, 3000);
+  }
 
   // Full-text search over the transcripts (prompt + answer of every turn).
   // Typing narrows the list below to matching turns; clearing it brings the

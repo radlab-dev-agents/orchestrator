@@ -283,6 +283,15 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
 }
 .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); flex-shrink: 0; }
 .live-dot.ok { background: var(--green); }
+/* A list row whose agent/model is writing right now — the dot breathes. */
+.gen-dot { display: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--green); margin-right: 6px; vertical-align: 1px;
+  animation: gen-pulse 1.1s ease-in-out infinite; }
+.item.is-generating .gen-dot { display: inline-block; }
+@keyframes gen-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.45); opacity: .55; }
+}
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .topbar {
