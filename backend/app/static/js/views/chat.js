@@ -2543,6 +2543,7 @@ function fillModelSelect(select, models, current) {
     opts.unshift(`<option value="${esc(current)}" selected>${esc(current)}</option>`);
   }
   select.innerHTML = opts.join('') || '<option value="">no models</option>';
+  select.title = select.value || '';
 }
 
 function providerChatNewModal(modelProviders, ctx) {
@@ -2599,21 +2600,74 @@ function providerChatNewModal(modelProviders, ctx) {
   });
 }
 
-function pchatBubble(m) {
-  const user = m.role === 'user';
+function pchatThinkHtml(m) {
   // Reasoning rides above the reply in a collapsed block, like a session
   // turn's think block; the live stream opens it while reasoning arrives.
-  const think = !user && m.thinking
+  return m.role === 'assistant' && m.thinking
     ? `<details class="think">
         <summary>${icon('brain', 14)} <span class="think-label">reasoning</span>
           <span class="meta">${m.thinking.length} ch.</span></summary>
         <div class="think-body">${esc(m.thinking)}</div>
       </details>`
     : '';
-  return `<div class="msg ${user ? 'user' : ''}">
-    <div class="who">${user ? icon('user', 14) : icon('brain', 14)}</div>
-    <div class="bubble">${think}<div class="md-view">${md(m.content || '')}</div></div>
+}
+
+// Flat rows -> conversation slots: a user row alone; an assistant root with
+// its regeneration variants, naming the active one (the pager switches).
+function pchatSlots(messages) {
+  const byRoot = new Map();
+  const roots = [];
+  for (const m of messages) {
+    if (!m.fork_of_id) roots.push(m);
+    else {
+      if (!byRoot.has(m.fork_of_id)) byRoot.set(m.fork_of_id, []);
+      byRoot.get(m.fork_of_id).push(m);
+    }
+  }
+  return roots.map((root) => {
+    if (root.role !== 'assistant') return { root, variants: [root], active: root };
+    const variants = [root, ...(byRoot.get(root.id) || [])];
+    const active = variants.find((v) => v.id === (root.active_variant_id || root.id)) || root;
+    return { root, variants, active };
+  });
+}
+
+function pchatSlotHtml(slot) {
+  const { root, variants, active } = slot;
+  const bubble = `<div class="bubble">${pchatThinkHtml(active)}<div class="md-view">${md(active.content || '')}</div></div>`;
+  if (root.role === 'user') {
+    return `<div class="msg user pchat-msg" data-msg="${root.id}">
+      <div class="who">${icon('user', 14)}</div>
+      <div class="pchat-body">${bubble}
+        <div class="turn-actions">
+          <button class="btn small ghost" data-pact="copy" data-msg="${root.id}">Copy</button>
+          <button class="btn small ghost" data-pact="delete" data-msg="${root.id}">Delete</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  const idx = variants.findIndex((v) => v.id === active.id);
+  const pager = variants.length > 1
+    ? `<span class="pchat-pager"><button class="btn small ghost" data-pact="variant-prev" data-root="${root.id}" title="Previous answer">‹</button><span class="tiny faint">${idx + 1}/${variants.length}</span><button class="btn small ghost" data-pact="variant-next" data-root="${root.id}" title="Next answer">›</button></span>`
+    : '';
+  return `<div class="msg pchat-msg" data-root="${root.id}">
+    <div class="who">${icon('brain', 14)}</div>
+    <div class="pchat-body">${bubble}
+      <div class="turn-actions">
+        ${pager}
+        <button class="btn small ghost" data-pact="regenerate" data-root="${root.id}">Regenerate</button>
+        <button class="btn small ghost" data-pact="copy" data-msg="${active.id}">Copy</button>
+        <button class="btn small ghost" data-pact="delete" data-msg="${active.id}">Delete</button>
+      </div>
+    </div>
   </div>`;
+}
+
+function pchatTranscriptHtml(messages) {
+  const slots = pchatSlots(messages);
+  return slots.length
+    ? slots.map(pchatSlotHtml).join('')
+    : '<div class="empty tiny" style="padding:20px">No messages yet — say hello.</div>';
 }
 
 async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx }) {
@@ -2718,19 +2772,26 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   }
   if (ctx.stale) return;
   const chat = data.chat;
+  let chatMessages = data.messages;
   paneEl.innerHTML = `<div class="pchat-pane">
     <div class="pchat-head">
       <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
-      <button class="btn small ghost" id="pchat-edit" title="Title and system prompt">Edit</button>
+      <button class="btn small" id="pchat-edit" title="Title and system prompt">Edit</button>
       <button class="btn small danger right" id="pchat-delete">Delete</button>
     </div>
-    <div class="transcript pchat-transcript" id="pchat-transcript">${data.messages.map(pchatBubble).join('') || '<div class="empty tiny" style="padding:20px">No messages yet — say hello.</div>'}</div>
+    <div class="transcript pchat-transcript" id="pchat-transcript">${pchatTranscriptHtml(data.messages)}</div>
     <div class="pchat-composer">
       <div class="pchat-composer-inner">
         <textarea id="pchat-input" rows="3" placeholder="Message the model… (Enter sends, Shift+Enter — newline)"></textarea>
         <div class="pchat-composer-bar">
           <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
           <select id="pchat-model" title="Model"><option value="">…</option></select>
+          <select id="pchat-effort" title="Reasoning effort">
+            <option value="">Effort: default</option>
+            <option value="low">Effort: low</option>
+            <option value="medium">Effort: medium</option>
+            <option value="high">Effort: high</option>
+          </select>
           <span class="right">
             <button class="btn danger" id="pchat-stop" hidden>Stop</button>
             <button class="btn primary" id="pchat-send">Send</button>
@@ -2745,6 +2806,8 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   const stopBtn = paneEl.querySelector('#pchat-stop');
   const modelSel = paneEl.querySelector('#pchat-model');
   const provSel = paneEl.querySelector('#pchat-provider');
+  const effortSel = paneEl.querySelector('#pchat-effort');
+  effortSel.value = chat.effort || '';
   const scrollDown = () => { transcriptEl.scrollTop = transcriptEl.scrollHeight; };
   scrollDown();
   input.focus();
@@ -2755,6 +2818,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   } catch { models = []; }
   if (ctx.stale) return;
   fillModelSelect(modelSel, models, chat.model);
+  provSel.title = provSel.options[provSel.selectedIndex]?.text || provSel.title;
 
   const patchChat = async (parts) => {
     try {
@@ -2765,6 +2829,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     }
   };
   provSel.onchange = async () => {
+    provSel.title = provSel.options[provSel.selectedIndex]?.text || provSel.title;
     const fetched = await fetchProviderModels(provSel.value);
     const provider = modelProviders.find((x) => x.id === provSel.value);
     const wanted = provider?.default_model && fetched.some((m) => m.id === provider.default_model)
@@ -2773,7 +2838,11 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     fillModelSelect(modelSel, fetched, wanted);
     await patchChat({ provider_id: provSel.value, model: modelSel.value || chat.model });
   };
-  modelSel.onchange = () => patchChat({ provider_id: provSel.value, model: modelSel.value });
+  modelSel.onchange = () => {
+    modelSel.title = modelSel.value;
+    patchChat({ provider_id: provSel.value, model: modelSel.value });
+  };
+  effortSel.onchange = () => patchChat({ effort: effortSel.value });
 
   paneEl.querySelector('#pchat-edit').onclick = () => {
     modal({
@@ -2810,22 +2879,32 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
 
   let streaming = false;
   let aborter = null;
-  const send = async () => {
-    const text = input.value.trim();
-    if (!text || streaming) return;
-    streaming = true;
-    sendBtn.disabled = true;
-    stopBtn.hidden = false;
-    input.value = '';
-    transcriptEl.querySelector('.empty')?.remove();
-    transcriptEl.insertAdjacentHTML('beforeend', pchatBubble({ role: 'user', content: text }));
-    const wrap = document.createElement('div');
-    wrap.innerHTML = pchatBubble({ role: 'assistant', content: '' });
-    const bubble = wrap.firstElementChild;
-    const bodyEl = bubble.querySelector('.bubble .md-view');
-    bodyEl.innerHTML = '<span class="tiny faint">thinking…</span>';
-    transcriptEl.appendChild(bubble);
-    scrollDown();
+  const setStreaming = (on) => {
+    streaming = on;
+    sendBtn.disabled = on;
+    stopBtn.hidden = !on;
+    if (!on) aborter = null;
+  };
+
+  async function refreshTranscript(keepScroll = false) {
+    const top = transcriptEl.scrollTop;
+    let fresh;
+    try {
+      fresh = await api.get(`/api/provider-chats/${chat.id}`);
+    } catch {
+      return;
+    }
+    if (ctx.stale) return;
+    chatMessages = fresh.messages;
+    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages);
+    if (keepScroll) transcriptEl.scrollTop = top;
+    else scrollDown();
+  }
+
+  // Stream one reply into a bubble (reasoning opens live, then settles
+  // collapsed). Returns the done payload; selection titles are the caller's.
+  async function streamInto(bubbleEl, url, body) {
+    const bodyEl = bubbleEl.querySelector('.md-view');
     let acc = '';
     let accThink = '';
     let thinkEl = null;
@@ -2848,7 +2927,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       thinkLabel = thinkEl.querySelector('.think-label');
       thinkMeta = thinkEl.querySelector('.meta');
       thinkDots = thinkEl.querySelector('.dots');
-      bubble.querySelector('.bubble').prepend(thinkEl);
+      bubbleEl.prepend(thinkEl);
     };
     const settleThink = () => {
       if (!thinkEl) return;
@@ -2858,67 +2937,166 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       thinkDots.style.display = 'none';
     };
     aborter = new AbortController();
-    try {
-      const done = await streamChat(`/api/provider-chats/${chat.id}/messages`, { content: text }, {
-        signal: aborter.signal,
-        onThinking: (delta) => {
-          accThink += delta;
-          ensureThink();
-          thinkEl.open = true;
-          thinkEl.classList.add('live');
-          thinkLabel.textContent = 'thinking';
-          thinkMeta.textContent = `${accThink.length} ch.`;
-          thinkDots.style.display = '';
-          thinkBody.textContent = accThink;
-          if (!acc) bodyEl.innerHTML = '';
-          scrollDown();
-        },
-        onDelta: (delta) => {
-          acc += delta;
-          settleThink();
-          bodyEl.innerHTML = md(acc);
-          scrollDown();
-        },
-      });
-      if (done && done.message) {
-        // the persisted reply (reasoning embedded, collapsed) replaces the live bubble
-        const tmp = document.createElement('div');
-        tmp.innerHTML = pchatBubble(done.message);
-        bubble.replaceWith(tmp.firstElementChild);
-      } else {
+    const done = await streamChat(url, body, {
+      signal: aborter.signal,
+      onThinking: (delta) => {
+        accThink += delta;
+        ensureThink();
+        thinkEl.open = true;
+        thinkEl.classList.add('live');
+        thinkLabel.textContent = 'thinking';
+        thinkMeta.textContent = `${accThink.length} ch.`;
+        thinkDots.style.display = '';
+        thinkBody.textContent = accThink;
+        if (!acc) bodyEl.innerHTML = '';
+        scrollDown();
+      },
+      onDelta: (delta) => {
+        acc += delta;
         settleThink();
-        if (!acc) bodyEl.innerHTML = '<span class="tiny faint">(empty reply)</span>';
-      }
+        bodyEl.innerHTML = md(acc);
+        scrollDown();
+      },
+    });
+    settleThink();
+    return done;
+  }
+
+  const send = async () => {
+    const text = input.value.trim();
+    if (!text || streaming) return;
+    setStreaming(true);
+    input.value = '';
+    transcriptEl.querySelector('.empty')?.remove();
+    transcriptEl.insertAdjacentHTML('beforeend',
+      `<div class="msg user pchat-msg"><div class="who">${icon('user', 14)}</div>`
+      + `<div class="pchat-body"><div class="bubble"><div class="md-view">${md(text)}</div></div></div></div>`);
+    const skeleton = document.createElement('div');
+    skeleton.innerHTML = `<div class="msg pchat-msg"><div class="who">${icon('brain', 14)}</div>`
+      + `<div class="pchat-body"><div class="bubble"><div class="md-view">`
+      + '<span class="tiny faint">thinking…</span></div></div></div></div>';
+    const bubbleEl = skeleton.firstElementChild.querySelector('.bubble');
+    transcriptEl.appendChild(skeleton.firstElementChild);
+    scrollDown();
+    try {
+      const done = await streamInto(bubbleEl, `/api/provider-chats/${chat.id}/messages`,
+                                    { content: text });
       if (done && done.title) {
         chat.title = done.title;
         paneEl.querySelector('#pchat-title').textContent = done.title;
         const row = listEl.querySelector(`[data-pchat="${chat.id}"] .chat-item-title`);
         if (row) row.textContent = done.title;
       }
+      await refreshTranscript();
     } catch (err) {
-      settleThink();
       if (err.name === 'AbortError') {
-        bodyEl.innerHTML = acc
-          ? md(acc)
-          : '<span class="tiny faint">(stopped)</span>';
+        await new Promise((r) => setTimeout(r, 400));   // let the server persist the partial
       } else {
-        bodyEl.innerHTML = md(acc)
-          + `<div class="tiny" style="color:var(--err-text,#c0392b);margin-top:6px">${esc(err.message || 'the provider failed')}</div>`;
         toast(err.message || 'The provider failed', 'err');
       }
+      await refreshTranscript();
     } finally {
-      streaming = false;
-      sendBtn.disabled = false;
-      stopBtn.hidden = true;
-      aborter = null;
+      setStreaming(false);
       input.focus();
-      scrollDown();
     }
   };
+
+  const regenerate = async (rootId) => {
+    if (streaming) return;
+    const slotEl = transcriptEl.querySelector(`[data-root="${rootId}"]`);
+    if (!slotEl) return;
+    setStreaming(true);
+    const bubbleEl = slotEl.querySelector('.bubble');
+    bubbleEl.innerHTML = '<div class="md-view"><span class="tiny faint">thinking…</span></div>';
+    try {
+      await streamInto(bubbleEl,
+        `/api/provider-chats/${chat.id}/messages/${rootId}/regenerate`, {});
+      await refreshTranscript(true);
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        toast(err.message || 'Regeneration failed', 'err');
+      } else {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      await refreshTranscript(true);
+    } finally {
+      setStreaming(false);
+    }
+  };
+
+  const deleteMessage = async (msgId, cascade) => {
+    try {
+      await api.del(`/api/provider-chats/${chat.id}/messages/${msgId}?cascade=${cascade}`);
+    } catch (err) {
+      toast(err.message || 'Could not delete the message', 'err');
+      return;
+    }
+    toast(cascade ? 'Messages deleted — rewound to before this point' : 'Message deleted', 'ok');
+    await refreshTranscript(true);
+  };
+
+  transcriptEl.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-pact]');
+    if (!btn) return;
+    const act = btn.dataset.pact;
+    if (act === 'copy') {
+      const msg = chatMessages.find((m) => m.id === btn.dataset.msg);
+      const text = msg?.content || '';
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      toast('Copied', 'ok');
+    } else if (act === 'regenerate') {
+      regenerate(btn.dataset.root);
+    } else if (act === 'variant-prev' || act === 'variant-next') {
+      const rootId = btn.dataset.root;
+      const slot = pchatSlots(chatMessages).find((s) => s.root.id === rootId);
+      if (!slot || slot.variants.length < 2) return;
+      const idx = slot.variants.findIndex((v) => v.id === slot.active.id);
+      const step = act === 'variant-next' ? 1 : -1;
+      const target = slot.variants[(idx + step + slot.variants.length) % slot.variants.length];
+      try {
+        await api.post(`/api/provider-chats/${chat.id}/messages/${rootId}/activate-variant`,
+                       { variant_id: target.id });
+      } catch (err) {
+        toast(err.message || 'Could not switch the answer', 'err');
+        return;
+      }
+      const rootRow = chatMessages.find((m) => m.id === rootId);
+      if (rootRow) rootRow.active_variant_id = target.id;
+      const el = transcriptEl.querySelector(`[data-root="${rootId}"]`);
+      if (el) {
+        el.outerHTML = pchatSlotHtml(
+          pchatSlots(chatMessages).find((s) => s.root.id === rootId));
+      }
+    } else if (act === 'delete') {
+      const msgId = btn.dataset.msg;
+      modal({
+        title: 'Delete this message?',
+        body: `<p class="tiny faint">This changes the transcript only. Deleting a user message
+          also deletes the reply under it; deleting a reply deletes all its variants.</p>`,
+        actions: [
+          { label: 'Cancel', kind: 'ghost' },
+          { label: 'This message only', kind: 'ghost',
+            onClick: async () => { await deleteMessage(msgId, false); } },
+          { label: 'This and later messages', kind: 'danger',
+            onClick: async () => { await deleteMessage(msgId, true); } },
+        ],
+      });
+    }
+  });
+
   sendBtn.onclick = send;
   stopBtn.onclick = () => aborter?.abort();
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); }
   });
 }
 

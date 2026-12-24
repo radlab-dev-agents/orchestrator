@@ -24,6 +24,7 @@ function card(p) {
     <div class="row wrap card-tags" style="margin:10px 0">
       <span class="chip ${p.api_key ? 'ok' : 'dim'}">${p.api_key ? 'API key set' : 'no API key'}</span>
       <span class="chip" data-default-for="${p.id}" style="${p.default_model ? '' : 'display:none'}">default: ${esc(p.default_model || '')}</span>
+      ${p.timeout_s ? `<span class="chip">timeout ${Math.round(p.timeout_s)}s</span>` : ''}
       <span class="chip">${p.chats || 0} chat(s)</span>
     </div>
     <div class="row card-foot">
@@ -56,13 +57,23 @@ function providerForm(p) {
       placeholder="${editing && p.api_key ? '••••••••' : ''}"></label>
   ${editing && p.api_key ? `<label class="field" style="display:flex;gap:9px;align-items:center">
       <input type="checkbox" id="p-key-clear" style="width:auto"> <span>Clear the stored key</span></label>` : ''}
+  <label class="field"><span class="lbl">Request timeout <span class="tiny faint">(seconds; 0 = the Settings default)</span></span>
+    <input type="number" id="p-timeout" class="mono" min="0" step="1" value="${esc(p?.timeout_s || 0)}"></label>
   <div class="field">
     <span class="lbl">Connection</span>
-    <div class="row" style="gap:8px;align-items:center">
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <button type="button" class="btn small" id="p-test">Test connection</button>
+      <button type="button" class="btn small ghost" id="p-fetch">Fetch models</button>
       <span class="tiny faint" id="p-test-result"></span>
     </div>
-  </div>`;
+  </div>
+  <label class="field"><span class="lbl">Default model <span class="tiny faint">(preselected for new chats)</span></span>
+    <select id="p-default-model">
+      <option value="">— none —</option>
+      ${p?.default_model ? `<option value="${esc(p.default_model)}" selected>${esc(p.default_model)}</option>` : ''}
+    </select>
+    <span class="hint">Fetch the models above (or run the connection test) to pick from the host's list.</span>
+  </label>`;
 }
 
 function openProviderModal(ctx, p) {
@@ -82,14 +93,17 @@ function openProviderModal(ctx, p) {
           const clear = overlay.querySelector('#p-key-clear')?.checked;
           if (!name) { toast('Give the provider a name', 'err'); return false; }
           if (!base_url) { toast('Give the host address', 'err'); return false; }
+          const timeout_s = Math.max(0, Number(overlay.querySelector('#p-timeout').value) || 0);
+          const default_model = overlay.querySelector('#p-default-model').value;
           if (editing) {
-            const body = { name, kind, base_url };
+            const body = { name, kind, base_url, timeout_s, default_model };
             if (clear) body.api_key = '';
             else if (key) body.api_key = key;
             await api.patch(`/api/model-providers/${p.id}`, body);
             toast('Saved', 'ok');
           } else {
-            await api.post('/api/model-providers', { name, kind, base_url, api_key: key });
+            await api.post('/api/model-providers',
+              { name, kind, base_url, api_key: key, timeout_s, default_model });
             toast('Provider created', 'ok');
           }
           providersView([], ctx);
@@ -98,13 +112,32 @@ function openProviderModal(ctx, p) {
     ],
     onMount: (overlay) => {
       const btn = overlay.querySelector('#p-test');
+      const fetchBtn = overlay.querySelector('#p-fetch');
       const result = overlay.querySelector('#p-test-result');
-      btn.onclick = async () => {
+      const modelSel = overlay.querySelector('#p-default-model');
+      const fillModels = (models) => {
+        const current = modelSel.value;
+        const seen = new Set(['']);
+        const opts = ['<option value="">— none —</option>'];
+        for (const m of models) {
+          if (seen.has(m.id)) continue;
+          seen.add(m.id);
+          opts.push(`<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.label || m.id)}</option>`);
+        }
+        if (current && !seen.has(current)) {
+          opts.push(`<option value="${esc(current)}" selected>${esc(current)}</option>`);
+        }
+        modelSel.innerHTML = opts.join('');
+        modelSel.title = modelSel.value;
+      };
+      const runTest = async (fill) => {
         const base_url = overlay.querySelector('#p-url').value.trim();
         const key = overlay.querySelector('#p-key').value.trim();
         const cleared = overlay.querySelector('#p-key-clear')?.checked;
+        const timeout_s = Math.max(0, Number(overlay.querySelector('#p-timeout').value) || 0);
         if (!base_url) { result.textContent = 'enter the host first'; return; }
         btn.disabled = true;
+        fetchBtn.disabled = true;
         result.style.color = '';
         result.textContent = 'testing…';
         try {
@@ -112,12 +145,14 @@ function openProviderModal(ctx, p) {
             provider_id: editing ? p.id : null,
             kind: overlay.querySelector('#p-kind').value,
             base_url,
+            timeout_s,
             // blank in the edit form = keep the stored key (null); "clear" = ''
             api_key: editing && !key && !cleared ? null : (cleared ? '' : key),
           });
           if (r.ok) {
             result.style.color = 'var(--ok-text, #1a7f37)';
             result.textContent = `connected — ${r.models.length} model(s)`;
+            if (fill) fillModels(r.models);
           } else {
             result.style.color = 'var(--err-text, #c0392b)';
             result.textContent = r.error || 'connection failed';
@@ -127,7 +162,11 @@ function openProviderModal(ctx, p) {
           result.textContent = err.message || 'connection failed';
         }
         btn.disabled = false;
+        fetchBtn.disabled = false;
       };
+      btn.onclick = () => runTest(false);
+      fetchBtn.onclick = () => runTest(true);
+      modelSel.onchange = () => { modelSel.title = modelSel.value; };
     },
   });
 }
@@ -254,7 +293,7 @@ export async function providersView(_args, ctx) {
          ? `<table class="table">
              <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
              <tbody>${providers.map(rowHtml).join('')}</tbody></table>`
-         : `<div class="cards">${providers.map(card).join('')}</div>`}`
+         : `<div class="grid">${providers.map(card).join('')}</div>`}`
     : emptyState('No model providers yet',
         'Add an Ollama or OpenAI-compatible endpoint — nothing is created by default.');
   wireFilter(ctx.view, 'providers');
