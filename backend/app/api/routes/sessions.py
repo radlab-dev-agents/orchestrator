@@ -484,7 +484,8 @@ async def create_session_branch(session_id: str, body: BranchIn):
         branch_id = str(uuid4())
         db.add(ChatBranch(
             session_id=session_id, branch_id=branch_id,
-            name=body.name.strip() or f"from #{turn.seq}",
+            name=await branches.unique_branch_name(
+                db, session_id, body.name.strip() or f"from #{turn.seq}"),
             forked_from_turn_id=turn.id))
         session.active_branch_id = branch_id
         _log(db, "branch.created", "session", session_id,
@@ -560,7 +561,9 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
 
         branch_id = str(uuid4())
         db.add(ChatBranch(session_id=session.id, branch_id=branch_id,
-                          name=f"from #{turn.seq}", forked_from_turn_id=turn.id))
+                          name=await branches.unique_branch_name(
+                              db, session.id, f"from #{turn.seq}"),
+                          forked_from_turn_id=turn.id))
         last = (await db.execute(sa.select(Turn.seq)
                                  .where(Turn.session_id == session.id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()

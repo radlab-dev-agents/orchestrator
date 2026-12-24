@@ -186,6 +186,8 @@ def test_regenerate_creates_a_branch_and_keeps_the_original(env):
         assert by_id[bid]["first_fork_of_id"] == t2["id"]
         assert by_id["main"]["first_fork_of_id"] is None
         assert by_id[bid]["forked_from_branch_id"] == "main"
+        assert by_id[bid]["first_turn_id"] == new_turn["id"]
+        assert by_id["main"]["first_turn_id"] == t1["id"]
     asyncio.run(scenario())
 
 
@@ -239,6 +241,29 @@ def test_regenerating_a_seeded_turn_does_not_nest_contexts(env):
         assert prompt.count("<branch-context>") == 1     # the new seed only
         assert prompt.index("<branch-context>") < prompt.index("Jak się masz?")
         assert "cześć" in prompt                          # ancestor's answer seeded
+    asyncio.run(scenario())
+
+
+def test_branch_names_are_unique_within_a_session(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="a1")
+        names = []
+        for _ in range(2):
+            res = await sessions_mod.regenerate_turn(t1["id"], RegenerateIn())
+            names.append(res["turn"]["branch_id"])
+        summaries = await sessions_mod.list_session_branches(sid)
+        by_id = {b["id"]: b for b in summaries}
+        assert by_id[names[0]]["name"] == "from #1"
+        assert by_id[names[1]]["name"] == "from #1 (2)"
+        # a branch-from with a clashing name gets suffixed too
+        again = await sessions_mod.create_session_branch(
+            sid, BranchIn(from_turn_id=t1["id"], name="from #1"))
+        clash = next(b for b in again if b["is_active"])
+        assert clash["name"] == "from #1 (3)"
     asyncio.run(scenario())
 
 

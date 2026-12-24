@@ -40,6 +40,21 @@ async def ensure_main_branch(db, session: ChatSession) -> ChatBranch:
     return row
 
 
+async def unique_branch_name(db, session_id: str, desired: str) -> str:
+    """A branch name unused within the session: regenerating the same turn
+    twice used to mint two identical 'from #2' branches."""
+    names = set((await db.execute(
+        sa.select(ChatBranch.name)
+        .where(ChatBranch.session_id == session_id))).scalars().all())
+    base = desired or "branch"
+    if base not in names:
+        return base
+    n = 2
+    while f"{base} ({n})" in names:
+        n += 1
+    return f"{base} ({n})"
+
+
 async def get_branch(db, session_id: str, branch_id: str) -> ChatBranch | None:
     if branch_id == MAIN:
         session = await db.get(ChatSession, session_id)
@@ -135,12 +150,14 @@ async def branch_summaries(db, session: ChatSession) -> list[dict]:
     # What each branch's FIRST turn was regenerated from (None for main and
     # for "branch from here" forks) — the chat's variant pager reads it.
     first_fork: dict[str, str | None] = {}
-    for bid, fid in (await db.execute(
-            sa.select(Turn.branch_id, Turn.fork_of_id)
+    first_turn: dict[str, str] = {}
+    for bid, tid, fid in (await db.execute(
+            sa.select(Turn.branch_id, Turn.id, Turn.fork_of_id)
             .where(Turn.session_id == session.id)
             .order_by(Turn.seq))).all():
         if bid not in first_fork:
             first_fork[bid] = fid
+            first_turn[bid] = tid
     active = session.active_branch_id or MAIN
     forks = {r.branch_id: r.forked_from_turn_id for r in rows}
     fork_seqs: dict[str, int | None] = {}
@@ -160,6 +177,7 @@ async def branch_summaries(db, session: ChatSession) -> list[dict]:
             "forked_from_turn_id": row.forked_from_turn_id,
             "forked_from_seq": fork_seqs.get(row.forked_from_turn_id or ""),
             "first_fork_of_id": first_fork.get(row.branch_id),
+            "first_turn_id": first_turn.get(row.branch_id),
             "forked_from_branch_id": fork_branch.get(row.forked_from_turn_id or ""),
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "is_active": row.branch_id == active,
