@@ -473,26 +473,72 @@ def test_opencode_flags_prompt_last_and_readonly_note():
     assert "readonly" in argv[-1]                      # prompt-level guard appended
 
 
-# --- Copilot CLI: a realistic --output-format json fragment -----------------
+# --- Copilot CLI: the real 1.0.129 envelope format (captured stream) --------
 COPILOT_LINES = [
-    {"type": "session_start", "sessionId": "cop-1", "timestamp": 1},
-    {"type": "agent_message_chunk", "text": "Hello "},
-    {"type": "agent_message_chunk", "text": "world."},
-    {"type": "tool_call", "tool": "shell", "args": {"command": "ls"}},
-    {"type": "tool_result", "tool": "shell", "exitCode": 0, "output": "app.py"},
-    {"type": "session_complete", "stopReason": "stop", "tokensConsumed": 123},
+    {"type": "session.start", "id": "e1", "timestamp": "2026-12-24T07:01:10.947Z",
+     "data": {"sessionId": "f1d81688-e01d", "selectedModel": "meta-models/x",
+              "copilotVersion": "1.0.129"}},
+    {"type": "user.message", "id": "e2",
+     "data": {"content": "# Task\nAnswer in one sentence.", "messageId": "m0"}},
+    {"type": "assistant.turn_start", "id": "e3", "data": {"turnId": "0"}},
+    {"type": "assistant.reasoning_delta", "id": "e4", "ephemeral": True,
+     "data": {"deltaContent": "Answer"}},
+    {"type": "assistant.reasoning_delta", "id": "e5", "ephemeral": True,
+     "data": {"deltaContent": " it."}},
+    {"type": "assistant.message_start", "id": "e6", "ephemeral": True,
+     "data": {"messageId": "m1"}},
+    {"type": "assistant.message_delta", "id": "e7", "ephemeral": True,
+     "data": {"messageId": "m1", "deltaContent": "I'm"}},
+    {"type": "assistant.message_delta", "id": "e8", "ephemeral": True,
+     "data": {"messageId": "m1", "deltaContent": " Cop"}},
+    {"type": "assistant.message_delta", "id": "e9", "ephemeral": True,
+     "data": {"messageId": "m1", "deltaContent": "ilot CLI 1.0.129."}},
+    {"type": "tool.execution_start", "id": "e10",
+     "data": {"toolCallId": "tc1", "toolName": "bash",
+              "arguments": {"command": "ls"}}},
+    {"type": "tool.execution_complete", "id": "e11",
+     "data": {"toolCallId": "tc1", "success": True, "result": "app.py\n"}},
+    {"type": "assistant.message", "id": "e12",
+     "data": {"messageId": "m1", "model": "meta-models/x",
+              "content": "I'm Copilot CLI 1.0.129.", "outputTokens": 131}},
+    {"type": "assistant.turn_end", "id": "e13", "data": {"turnId": "0"}},
+    {"type": "result", "id": "e14", "sessionId": "f1d81688-e01d", "exitCode": 0,
+     "usage": {"premiumRequests": 0}},
 ]
 
 
-def test_copilot_session_and_tokens():
+def test_copilot_session_text_and_tokens():
     from app.engines.copilot import CopilotEngine
     events, state = parse_all(CopilotEngine(), COPILOT_LINES)
     types = [e.type for e in events]
-    assert state.session_id == "cop-1"
-    assert types.count("message.delta") == 2
+    assert state.session_id == "f1d81688-e01d"
+    assert types.count("message.delta") == 3
+    assert types.count("thinking.delta") == 2
     assert "tool.call" in types and "tool.result" in types
+    assert state.text == "I'm Copilot CLI 1.0.129."   # deltas, not the recap
+    assert state.tokens_out == 131
+    assert state.saw_result is True and state.error == ""
+    call = next(e for e in events if e.type == "tool.call")
+    assert call.payload["tool"] == "bash" and call.payload["call_id"] == "tc1"
+    result = next(e for e in events if e.type == "tool.result")
+    assert result.payload["is_error"] is False
+    assert "app.py" in result.payload["text"]
+
+
+def test_copilot_legacy_flat_schema_still_parses():
+    """Older documentation described flat event names; keep accepting them."""
+    from app.engines.copilot import CopilotEngine
+    lines = [
+        {"type": "session_start", "sessionId": "old-1"},
+        {"type": "agent_message_chunk", "text": "Hello "},
+        {"type": "agent_message_chunk", "text": "world."},
+        {"type": "session_complete", "stopReason": "stop",
+         "tokensConsumed": 123},
+    ]
+    _events, state = parse_all(CopilotEngine(), lines)
+    assert state.session_id == "old-1"
+    assert state.text == "Hello world."
     assert state.tokens_out == 123 and state.saw_result is True
-    assert state.error == ""
 
 
 def test_copilot_flags_by_preset():
@@ -582,3 +628,78 @@ def test_opencode_turn_end_to_end(app_env, monkeypatch, tmp_path):
     assert sess == "ses_e2e"
     assert tokens_out == 9
     assert cost == pytest.approx(0.004)
+
+
+# --- End-to-end: a real subprocess through the runner (fake `copilot`) ------
+FAKE_COPILOT = '''#!/usr/bin/env python3
+import json, sys
+if "--version" in sys.argv:
+    print("1.0.129"); sys.exit(0)
+lines = [
+    {"type": "session.start", "id": "e1",
+     "data": {"sessionId": "f1d81688-e01d", "selectedModel": "meta-models/x"}},
+    {"type": "user.message", "id": "e2", "data": {"content": "hi"}},
+    {"type": "assistant.message_delta", "id": "e3", "ephemeral": True,
+     "data": {"messageId": "m1", "deltaContent": "I'm"}},
+    {"type": "assistant.message_delta", "id": "e4", "ephemeral": True,
+     "data": {"messageId": "m1", "deltaContent": " Copilot CLI 1.0.129."}},
+    {"type": "assistant.message", "id": "e5",
+     "data": {"messageId": "m1", "content": "I'm Copilot CLI 1.0.129.",
+              "outputTokens": 131}},
+    {"type": "assistant.turn_end", "id": "e6", "data": {"turnId": "0"}},
+    {"type": "result", "id": "e7", "sessionId": "f1d81688-e01d", "exitCode": 0},
+]
+for line in lines:
+    print(json.dumps(line), flush=True)
+'''
+
+
+def test_copilot_turn_end_to_end(app_env, monkeypatch, tmp_path):
+    """Regression: a real copilot stream must land as visible session text.
+
+    The first adapter was written against the documented flat schema; the
+    shipping CLI emits the {type, data} envelope, so turns persisted empty.
+    """
+    import os as _os
+    import stat as _stat
+
+    import sqlalchemy as sa
+    from app import db as db_mod
+    from app.models import Agent, Flow, FlowRun, Turn
+    from app_harness import make_agent, make_flow, run_app, wait_for_runs
+
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    fake = fakebin / "copilot"
+    fake.write_text(FAKE_COPILOT)
+    fake.chmod(fake.stat().st_mode | _stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{fakebin}{_os.pathsep}{_os.environ['PATH']}")
+
+    async def scenario(queue, supervisor):
+        agent_id = await make_agent(app_env, "CopE2e")
+        async with db_mod.session_scope() as s:
+            agent_row = await s.get(Agent, agent_id)
+            agent_row.engine = "copilot"       # make_agent defaults to demo
+        flow_id = await make_flow("cop-flow", {"nodes": [
+            {"key": "a1", "kind": "agent", "agent_id": agent_id,
+             "prompt": "say hello"}], "edges": []})
+        async with db_mod.session_scope() as s:
+            flow = await s.get(Flow, flow_id)
+            run = FlowRun(flow_id=flow_id, project_id=flow.project_id,
+                          status="pending", inputs={}, context={})
+            s.add(run)
+            await s.flush()
+            run_id = run.id
+        supervisor.launch(run_id)
+        seen = await wait_for_runs([run_id])
+        async with db_mod.session_scope() as s:
+            turn = (await s.execute(sa.select(Turn))).scalars().first()
+            return seen, turn.status, turn.result_text, \
+                turn.engine_session_id, turn.tokens_out
+
+    seen, status, text, sess, tokens_out = run_app(monkeypatch, scenario)
+    assert seen["final"] == ["succeeded"]
+    assert status == "succeeded"
+    assert text == "I'm Copilot CLI 1.0.129."
+    assert sess == "f1d81688-e01d"
+    assert tokens_out == 131

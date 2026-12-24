@@ -1,18 +1,31 @@
-"""Adapter Copilot CLI (`copilot -p`, JSONL output).
+"""Adapter Muse CLI (`copilot -p`, JSONL output).
 
-Flag/event state: GitHub's programmatic reference for the Copilot CLI. The
-facts this code relies on:
+Flag/event state: captured from a real copilot 1.0.129 run and cross-checked
+against an independent adapter's findings (vincent issue #857, CLI 1.0.61/
+1.0.105). The facts this code relies on:
   * `copilot -p "<prompt>" --output-format json [--model M] [--continue |
     --resume[=ID]] [-s/--silent]`; npm package is `@github/copilot`.
-    Events: session_start{sessionId} / agent_message_chunk{text} /
-    tool_call{tool,args} / tool_result{tool,exitCode,output} /
-    session_complete{stopReason,tokensConsumed}. Exit codes 0 / 1 / 2
-    (permission denied) / 124 (timeout).
+    (Older documentation described a flatter event schema —
+    agent_message_chunk & friends — which the shipping CLI does not emit;
+    the parser below also accepts those names for older builds.)
+  * Real format: one JSON envelope per line, {type, data, id, timestamp,
+    parentId, ephemeral?}. The answer streams as
+    assistant.message_start / assistant.message_delta{deltaContent} /
+    assistant.message{content, outputTokens?, model}; reasoning as
+    assistant.reasoning_delta{deltaContent} / assistant.reasoning{content};
+    tools as tool.execution_start{toolCallId, toolName, arguments} and
+    tool.execution_complete{toolCallId, success, result|error}. The session
+    id arrives on session.start{sessionId, selectedModel} and again on the
+    terminal {"type":"result", "sessionId", "exitCode", "usage"} line,
+    which has NO data field. Exit codes 0 / 1 / 2 (permission denied) /
+    124 (timeout).
   * Headless runs are DENIED by default: without allow flags, any tool call
     needing approval is refused. `--allow-all-tools` (+ `--allow-all-urls`
     for network, + `--allow-all-paths` for out-of-workspace paths) is the
     unattended mode — and COPILOT_ALLOW_ALL exists as the env equivalent.
     `--allow-tool='shell(git:*)'`/--deny-tool give fine-grained rules.
+    (Do NOT set COPILOT_ALLOW_ALL=true: on 1.0.105 exactly "true" also
+    trusts the working directory, loading its skills/plugins/MCP/hooks.)
   * `--assisted-approval` adds a model-based safety review BEFORE tool
     execution in non-interactive mode and overrides --allow-all-tools: it
     is the closest thing to a supervised preset, so safe-edit/network map
@@ -21,9 +34,9 @@ facts this code relies on:
     --deny-tool (the CLI denies the call, the turn still completes).
   * `--trust-folder` only matters outside a trusted workspace; the
     orchestrator spawns inside the user's own dirs. It conflicts with
-    --resume, so it is emitted only for a fresh session — and kept out
-    entirely: an untrusted-folder Copilot run fails loudly, which beats a
-    silent flag fight. Users can add it via engine_opts.extra_args.
+    --resume, so it is kept out entirely: an untrusted-folder Copilot run
+    fails loudly, which beats a silent flag fight. Users can add it via
+    engine_opts.extra_args.
 """
 from __future__ import annotations
 
@@ -45,6 +58,19 @@ _READONLY_DENY: list[str] = [
 ]
 
 
+def _tool_text(value) -> str:
+    """Tool result/error payload as text (string, or structured blob)."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("content", "output", "text", "message"):
+            if isinstance(value.get(key), str):
+                return value[key]
+    return str(value)
+
+
 class CopilotEngine:
     name = "copilot"
     label = "Copilot CLI"
@@ -57,7 +83,7 @@ class CopilotEngine:
     def build_command(self, req: TurnRequest) -> list[str]:
         opts = req.engine_opts or {}
         argv: list[str] = [opts.get("binary", "copilot"), "-p", req.prompt,
-                           "--output-format", "json", "-s"]
+                           "--output-format", "json", "-s", "--no-auto-update"]
         if req.model:
             argv += ["-m", req.model]
         if req.session_ref:
@@ -88,57 +114,124 @@ class CopilotEngine:
         if obj is None:
             return []
         kind = obj.get("type", "")
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
 
-        if kind == "session_start":
-            state.session_id = obj.get("sessionId") or state.session_id
+        # The terminal result line (and some builds' other lines) carry the
+        # session id at the top level, outside `data`.
+        if obj.get("sessionId") and not state.session_id:
+            state.session_id = obj["sessionId"]
+
+        if kind in ("session.start", "session_start"):
+            state.session_id = data.get("sessionId") or obj.get("sessionId") \
+                or obj.get("sessionId") or state.session_id
             return [NormalizedEvent("session.init", {
                 "session_id": state.session_id,
-                "model": obj.get("model"),
-            }, raw_type="session_start")]
+                "model": data.get("selectedModel") or obj.get("model"),
+            }, raw_type=kind)]
 
-        if kind == "user_message":
-            return []                     # the prompt echo
-
-        if kind == "agent_message_chunk":
-            text = obj.get("text") or ""
+        if kind == "assistant.message_delta":
+            text = data.get("deltaContent") or ""
             if not text:
                 return []
             state.text_parts.append(text)
             return [NormalizedEvent("message.delta", {"text": text},
-                                    raw_type="agent_message_chunk")]
+                                    raw_type=kind)]
 
-        if kind == "tool_call":
+        if kind == "assistant.message":
+            tokens = data.get("outputTokens")
+            if isinstance(tokens, (int, float)) and tokens > 0:
+                state.tokens_out += int(tokens)
+            content = data.get("content") or ""
+            if not content:
+                return []
+            # Deltas normally already streamed this exact text; adopt the
+            # full message only when it adds something new (no deltas, or a
+            # later message in the same turn).
+            if content in "".join(state.text_parts):
+                return []
+            state.text_parts.append(content)
+            return [NormalizedEvent("message", {"role": "assistant",
+                                                "text": content},
+                                    raw_type=kind)]
+
+        if kind == "agent_message_chunk":            # older documented schema
+            text = obj.get("text") or data.get("text") or ""
+            if not text:
+                return []
+            state.text_parts.append(text)
+            return [NormalizedEvent("message.delta", {"text": text},
+                                    raw_type=kind)]
+
+        if kind in ("assistant.reasoning_delta", "assistant_reasoning_delta"):
+            text = data.get("deltaContent") or obj.get("text") or ""
+            if not text:
+                return []
+            state._cop_reasoning_seen = True         # dynamic attr (no __slots__)
+            return [NormalizedEvent("thinking.delta", {
+                "text": truncate(text), "source": "copilot-reasoning",
+            }, raw_type=kind)]
+
+        if kind == "assistant.reasoning":
+            # Full reasoning recap: show it only when no deltas preceded it.
+            text = data.get("content") or ""
+            if not text or getattr(state, "_cop_reasoning_seen", False):
+                return []
+            return [NormalizedEvent("thinking.delta", {
+                "text": truncate(text), "source": "copilot-reasoning",
+            }, raw_type=kind)]
+
+        if kind in ("tool.execution_start", "tool_call"):
             return [NormalizedEvent("tool.call", {
-                "call_id": obj.get("toolCallId") or obj.get("id"),
-                "tool": obj.get("tool") or "tool",
-                "input": truncate(obj.get("args") or obj.get("input")),
-            }, raw_type="tool_call")]
+                "call_id": data.get("toolCallId") or obj.get("toolCallId")
+                           or obj.get("id"),
+                "tool": data.get("toolName") or obj.get("tool") or "tool",
+                "input": truncate(data.get("arguments")
+                                  or obj.get("args") or obj.get("input")),
+            }, raw_type=kind)]
 
-        if kind == "tool_result":
-            exit_code = obj.get("exitCode")
+        if kind in ("tool.execution_complete", "tool_result"):
+            exit_code = data.get("exitCode", obj.get("exitCode"))
+            success = data.get("success", obj.get("success"))
+            is_error = (success is False) or exit_code not in (0, None)
+            payload = data.get("result")
+            if payload is None:
+                payload = data.get("error", obj.get("output"))
             return [NormalizedEvent("tool.result", {
-                "call_id": obj.get("toolCallId") or obj.get("id"),
-                "tool": obj.get("tool"),
-                "is_error": exit_code not in (0, None),
+                "call_id": data.get("toolCallId") or obj.get("toolCallId")
+                           or obj.get("id"),
+                "tool": data.get("toolName") or obj.get("tool"),
+                "is_error": bool(is_error),
                 "exit_code": exit_code,
-                "text": truncate(obj.get("output") or ""),
-            }, raw_type="tool_result")]
+                "text": truncate(_tool_text(payload)),
+            }, raw_type=kind)]
 
-        if kind == "session_complete":
+        if kind in ("result", "session_complete"):
             state.saw_result = True
-            consumed = obj.get("tokensConsumed")
-            if isinstance(consumed, (int, float)) and consumed > 0:
-                state.tokens_out += int(consumed)
-            reason = str(obj.get("stopReason") or "")
-            failed = reason.strip().lower() not in ("", "stop", "completed",
-                                                     "success", "end_turn")
+            if obj.get("sessionId"):
+                state.session_id = obj["sessionId"]
+            # Legacy schema: session_complete reported a token total.
+            consumed = obj.get("tokensConsumed") or data.get("tokensConsumed")
+            if isinstance(consumed, (int, float)) and consumed > 0 \
+                    and not state.tokens_out:
+                state.tokens_out = int(consumed)
+            exit_code = obj.get("exitCode", data.get("exitCode"))
+            reason = str(obj.get("stopReason") or data.get("stopReason") or "")
+            failed = (isinstance(exit_code, int) and exit_code != 0) or (
+                exit_code is None and reason.strip().lower() not in (
+                    "", "stop", "completed", "success", "end_turn"))
             if failed:
-                state.error = f"copilot stopped: {reason}"
+                detail = reason or f"copilot exited with code {exit_code}"
+                state.error = detail if exit_code is None \
+                    else f"copilot stopped: {detail}"
+            usage = obj.get("usage") or data.get("usage")
             return [NormalizedEvent("turn.completed", {
                 "status": "error" if failed else "success",
-                "usage": {"tokens_consumed": consumed},
+                "usage": usage,
                 "cost_usd": None,
                 "session_id": state.session_id,
-            }, raw_type="session_complete")]
+            }, raw_type=kind)]
 
+        # user.message (the prompt echo), session.*, model.*, instruction.*,
+        # assistant.turn_start/end, assistant.idle, usage checkpoints: the
+        # timeline does not need them.
         return []
