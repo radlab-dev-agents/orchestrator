@@ -15,13 +15,19 @@ from fastapi.responses import StreamingResponse
 
 from ...db import session_scope
 from ...models import ModelProvider, Project, ProviderChat, ProviderMessage
-from ...services.model_providers import ProviderError, stream_chat_events
+from ...services.model_providers import EFFORTS, ProviderError, stream_chat_events
 from .common import _log, _rows
-from .schemas import BulkDeleteIn, ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
+from .schemas import ActivateVariantIn, BulkDeleteIn, ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
 
 router = APIRouter()
 log = logging.getLogger("orchestrator.provider_chats")
 HISTORY_CAP = 100
+
+
+def _validate_effort(effort: str) -> str:
+    if effort not in EFFORTS:
+        raise HTTPException(422, f"effort must be one of: {', '.join(EFFORTS) or '(default)'}")
+    return effort
 
 
 def _chat_row(chat: ProviderChat, provider_name: str | None = None,
@@ -60,7 +66,8 @@ async def create_provider_chat(body: ProviderChatIn):
         chat = ProviderChat(
             title=body.title.strip(), project_id=project_id,
             provider_id=provider.id, model=body.model.strip(),
-            system_prompt=body.system_prompt)
+            system_prompt=body.system_prompt,
+            effort=_validate_effort(body.effort.strip()))
         db.add(chat)
         _log(db, "provider_chat.created", "provider_chat", chat.id,
              {"provider": provider.name, "model": chat.model,
@@ -105,6 +112,8 @@ async def update_provider_chat(chat_id: str, body: ProviderChatPatchIn):
             chat.title = body.title.strip()
         if "system_prompt" in fields and body.system_prompt is not None:
             chat.system_prompt = body.system_prompt
+        if "effort" in fields and body.effort is not None:
+            chat.effort = _validate_effort(body.effort.strip())
         await db.flush()
         provider = await db.get(ModelProvider, chat.provider_id)
         return _chat_row(chat, provider.name if provider else None,
@@ -145,24 +154,140 @@ async def bulk_delete_provider_chats(body: BulkDeleteIn):
     return {"ok": True, "deleted": len(existing)}
 
 
-async def _save_assistant(chat_id: str, text: str, thinking: str,
-                          first_user_text: str) -> dict:
-    """Persist the assistant reply (with its reasoning); title an untitled
-    chat from its first user message (the way agent sessions acquire titles).
-    Returns the row plus the (possibly newly set) title for the done event."""
+
+def _slots(rows: list[ProviderMessage]) -> list[dict]:
+    """Group the flat rows into conversation slots: user rows stand alone;
+    an assistant root carries its regeneration variants (fork_of_id=root)
+    and names the active one."""
+    variants: dict[str, list[ProviderMessage]] = {}
+    for row in rows:
+        if row.fork_of_id:
+            variants.setdefault(row.fork_of_id, []).append(row)
+    slots = []
+    for row in rows:
+        if row.fork_of_id:
+            continue
+        if row.role != "assistant":
+            slots.append({"root": row, "variants": [row], "active_id": row.id})
+            continue
+        family = [row, *sorted(variants.get(row.id, []),
+                                key=lambda v: (v.created_at, v.id))]
+        active_id = row.active_variant_id or row.id
+        if active_id not in {v.id for v in family}:
+            active_id = row.id
+        slots.append({"root": row, "variants": family, "active_id": active_id})
+    return slots
+
+
+def _active(slot: dict) -> ProviderMessage:
+    return next(v for v in slot["variants"] if v.id == slot["active_id"])
+
+
+def _history_payload(slots: list[dict], system_prompt: str,
+                     upto: int | None = None) -> list[dict]:
+    """What a completion sees: the system prompt plus the ACTIVE variant of
+    every slot before `upto` (all slots by default), capped like before."""
+    chosen = slots if upto is None else slots[:upto]
+    messages = [{"role": _active(s).role, "content": _active(s).content}
+                for s in chosen]
+    messages = messages[-HISTORY_CAP:]
+    if system_prompt.strip():
+        messages = [{"role": "system", "content": system_prompt}, *messages]
+    return messages
+
+
+async def _load(db, chat_id: str):
+    chat = await db.get(ProviderChat, chat_id)
+    if not chat:
+        return None, None, []
+    provider = await db.get(ModelProvider, chat.provider_id)
+    rows = (await db.execute(
+        sa.select(ProviderMessage)
+        .where(ProviderMessage.chat_id == chat_id)
+        .order_by(ProviderMessage.created_at, ProviderMessage.id))).scalars().all()
+    return chat, provider, rows
+
+
+def _provider_view(provider) -> SimpleNamespace:
+    return SimpleNamespace(id=provider.id, name=provider.name, kind=provider.kind,
+                           base_url=provider.base_url, api_key=provider.api_key,
+                           timeout_s=getattr(provider, "timeout_s", 0) or 0)
+
+
+async def _save_reply(chat_id: str, text: str, thinking: str, first_user_text: str,
+                      fork_of_id: str | None = None) -> dict:
+    """Persist an assistant reply — as a new variant of `fork_of_id`'s slot
+    when regenerating (and make it the active one), else as a fresh slot.
+    Titles an untitled chat from the first user message. Returns the row
+    plus the (possibly newly set) title for the stream's done event."""
     async with session_scope() as db:
-        message = ProviderMessage(chat_id=chat_id, role="assistant",
-                                  content=text, thinking=thinking)
+        message = ProviderMessage(chat_id=chat_id, role="assistant", content=text,
+                                  thinking=thinking, fork_of_id=fork_of_id)
         db.add(message)
         await db.flush()
         row = _rows(message)
-        chat = await db.get(ProviderChat, chat_id)
-        title = chat.title if chat else ""
-        if chat is not None and not title:
-            title = " ".join(first_user_text.split())[:60].strip()
-            if title:
-                chat.title = title
+        title = ""
+        if fork_of_id:
+            root = await db.get(ProviderMessage, fork_of_id)
+            if root is not None:
+                root.active_variant_id = message.id
+        else:
+            chat = await db.get(ProviderChat, chat_id)
+            title = chat.title if chat else ""
+            if chat is not None and not title:
+                title = " ".join(first_user_text.split())[:60].strip()
+                if title:
+                    chat.title = title
         return {"message": row, "title": title}
+
+
+async def _stream_reply(chat_id: str, provider_view, model: str, effort: str,
+                        payload: list[dict], first_user_text: str,
+                        fork_of_id: str | None = None):
+    """The SSE generator shared by sending and regenerating: streams
+    thinking/delta events and persists whatever arrived — even on a provider
+    error or a dropped client — activating the new variant when regenerating."""
+    parts: list[str] = []
+    think_parts: list[str] = []
+    saved = False
+    try:
+        async for event in stream_chat_events(provider_view, model, payload,
+                                              effort=effort):
+            if event["type"] == "thinking":
+                think_parts.append(event["text"])
+                yield "data: " + json.dumps(
+                    {"type": "thinking", "text": event["text"]}) + "\n\n"
+            else:
+                parts.append(event["text"])
+                yield "data: " + json.dumps(
+                    {"type": "delta", "text": event["text"]}) + "\n\n"
+        result = await _save_reply(chat_id, "".join(parts), "".join(think_parts),
+                                   first_user_text, fork_of_id)
+        saved = True
+        done = {"type": "done", "message": result["message"],
+                "title": result["title"]}
+        if fork_of_id:
+            done["root_id"] = fork_of_id
+        yield "data: " + json.dumps(done) + "\n\n"
+    except ProviderError as exc:
+        if parts or think_parts:
+            with contextlib.suppress(Exception):
+                await _save_reply(chat_id, "".join(parts), "".join(think_parts),
+                                  first_user_text, fork_of_id)
+            saved = True
+        yield "data: " + json.dumps(
+            {"type": "error", "message": str(exc)}) + "\n\n"
+    finally:
+        if (parts or think_parts) and not saved:   # client went away mid-reply
+            with contextlib.suppress(Exception):
+                await _save_reply(chat_id, "".join(parts), "".join(think_parts),
+                                  first_user_text, fork_of_id)
+
+
+def _sse(gen) -> StreamingResponse:
+    return StreamingResponse(
+        gen, media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/provider-chats/{chat_id}/messages")
@@ -171,63 +296,103 @@ async def send_provider_message(chat_id: str, body: ProviderMessageIn):
     if not content:
         raise HTTPException(422, "the message is empty")
     async with session_scope() as db:
-        chat = await db.get(ProviderChat, chat_id)
-        if not chat:
+        chat, provider, _rows_before = await _load(db, chat_id)
+        if chat is None:
             raise HTTPException(404, "chat does not exist")
-        provider = await db.get(ModelProvider, chat.provider_id)
-        if not provider:
+        if provider is None:
             raise HTTPException(404, "provider does not exist")
         db.add(ProviderMessage(chat_id=chat_id, role="user", content=content))
         await db.flush()
-        history = (await db.execute(
-            sa.select(ProviderMessage)
-            .where(ProviderMessage.chat_id == chat_id)
-            .order_by(ProviderMessage.created_at, ProviderMessage.id))).scalars().all()
-        payload = []
-        if chat.system_prompt.strip():
-            payload.append({"role": "system", "content": chat.system_prompt})
-        payload += [{"role": m.role, "content": m.content}
-                    for m in history[-HISTORY_CAP:]]
+        _chat, _provider, rows = await _load(db, chat_id)
+        payload = _history_payload(_slots(rows), chat.system_prompt)
         # Snapshot what the stream needs: the ORM rows expire with the session.
-        provider_view = SimpleNamespace(
-            id=provider.id, name=provider.name, kind=provider.kind,
-            base_url=provider.base_url, api_key=provider.api_key)
-        model = chat.model
+        view = _provider_view(provider)
+        model, effort = chat.model, chat.effort
+    return _sse(_stream_reply(chat_id, view, model, effort, payload, content))
 
-    async def gen():
-        parts: list[str] = []
-        think_parts: list[str] = []
-        saved = False
-        try:
-            async for event in stream_chat_events(provider_view, model, payload):
-                if event["type"] == "thinking":
-                    think_parts.append(event["text"])
-                    yield "data: " + json.dumps(
-                        {"type": "thinking", "text": event["text"]}) + "\n\n"
-                else:
-                    parts.append(event["text"])
-                    yield "data: " + json.dumps(
-                        {"type": "delta", "text": event["text"]}) + "\n\n"
-            result = await _save_assistant(
-                chat_id, "".join(parts), "".join(think_parts), content)
-            saved = True
-            yield "data: " + json.dumps(
-                {"type": "done", "message": result["message"],
-                 "title": result["title"]}) + "\n\n"
-        except ProviderError as exc:
-            if parts or think_parts:
-                with contextlib.suppress(Exception):
-                    await _save_assistant(
-                        chat_id, "".join(parts), "".join(think_parts), content)
-                saved = True
-            yield "data: " + json.dumps(
-                {"type": "error", "message": str(exc)}) + "\n\n"
-        finally:
-            if (parts or think_parts) and not saved:   # client went away mid-reply
-                with contextlib.suppress(Exception):
-                    await _save_assistant(
-                        chat_id, "".join(parts), "".join(think_parts), content)
 
-    return StreamingResponse(
-        gen(), media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+@router.post("/provider-chats/{chat_id}/messages/{message_id}/regenerate")
+async def regenerate_provider_message(chat_id: str, message_id: str):
+    """Re-run the exchange that produced this reply as a new variant of its
+    slot (the old answer stays reachable through the variant pager). The
+    history is everything before the slot — switched variants included."""
+    async with session_scope() as db:
+        chat, provider, rows = await _load(db, chat_id)
+        if chat is None:
+            raise HTTPException(404, "chat does not exist")
+        if provider is None:
+            raise HTTPException(404, "provider does not exist")
+        slots = _slots(rows)
+        idx = next((i for i, s in enumerate(slots)
+                    if any(v.id == message_id for v in s["variants"])), None)
+        if idx is None:
+            raise HTTPException(404, "message does not exist")
+        if slots[idx]["root"].role != "assistant":
+            raise HTTPException(422, "only assistant replies can be regenerated")
+        payload = _history_payload(slots, chat.system_prompt, upto=idx)
+        view = _provider_view(provider)
+        model, effort = chat.model, chat.effort
+        root_id = slots[idx]["root"].id
+    return _sse(_stream_reply(chat_id, view, model, effort, payload, "",
+                              fork_of_id=root_id))
+
+
+@router.post("/provider-chats/{chat_id}/messages/{message_id}/activate-variant")
+async def activate_provider_variant(chat_id: str, message_id: str,
+                                    body: ActivateVariantIn):
+    """Make another variant of this reply's slot the shown one."""
+    async with session_scope() as db:
+        chat, _provider, rows = await _load(db, chat_id)
+        if chat is None:
+            raise HTTPException(404, "chat does not exist")
+        slot = next((s for s in _slots(rows)
+                     if any(v.id == message_id for v in s["variants"])), None)
+        if slot is None or slot["root"].role != "assistant":
+            raise HTTPException(404, "message does not exist")
+        if body.variant_id not in {v.id for v in slot["variants"]}:
+            raise HTTPException(404, "variant does not exist")
+        slot["root"].active_variant_id = body.variant_id
+        await db.flush()
+        return {"ok": True, "root_id": slot["root"].id,
+                "active_variant_id": body.variant_id}
+
+
+@router.delete("/provider-chats/{chat_id}/messages/{message_id}")
+async def delete_provider_message(chat_id: str, message_id: str,
+                                  cascade: bool = False):
+    """Delete a message like a session turn: this message only (a user
+    message takes its reply with it; a reply takes its whole variant
+    family), or `cascade=true` for this and everything after it."""
+    async with session_scope() as db:
+        chat, _provider, rows = await _load(db, chat_id)
+        if chat is None:
+            raise HTTPException(404, "chat does not exist")
+        slots = _slots(rows)
+        idx = next((i for i, s in enumerate(slots)
+                    if any(v.id == message_id for v in s["variants"])), None)
+        if idx is None:
+            raise HTTPException(404, "message does not exist")
+        slot = slots[idx]
+        target = next(v for v in slot["variants"] if v.id == message_id)
+        victims: set[str] = set()
+        if cascade:
+            for s in slots[idx:]:
+                victims |= {v.id for v in s["variants"]}
+        elif target.fork_of_id:
+            victims = {target.id}
+        elif target.role == "user":
+            victims = {target.id}
+            if idx + 1 < len(slots) and slots[idx + 1]["root"].role == "assistant":
+                victims |= {v.id for v in slots[idx + 1]["variants"]}
+        else:
+            victims = {v.id for v in slot["variants"]}
+        if victims:
+            await db.execute(sa.delete(ProviderMessage)
+                             .where(ProviderMessage.id.in_(victims)))
+        for s in slots:      # a root whose active variant just went away shows itself
+            root = s["root"]
+            if root.id not in victims and root.active_variant_id in victims:
+                root.active_variant_id = root.id
+        _log(db, "provider_message.deleted", "provider_chat", chat_id,
+             {"count": len(victims), "cascade": cascade})
+    return {"deleted": len(victims)}

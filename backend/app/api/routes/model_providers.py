@@ -48,7 +48,8 @@ async def create_model_provider(body: ModelProviderIn):
             name=body.name.strip(), kind=_validate_kind(body.kind),
             base_url=providers.normalize_host(body.base_url),
             api_key=body.api_key.strip(),
-            default_model=body.default_model.strip())
+            default_model=body.default_model.strip(),
+            timeout_s=max(0.0, body.timeout_s))
         db.add(provider)
         _log(db, "model_provider.created", "model_provider", provider.id,
              {"name": provider.name, "kind": provider.kind})
@@ -82,6 +83,8 @@ async def update_model_provider(provider_id: str, body: ModelProviderPatchIn):
             provider.api_key = body.api_key.strip()
         if "default_model" in fields and body.default_model is not None:
             provider.default_model = body.default_model.strip()
+        if "timeout_s" in fields and body.timeout_s is not None:
+            provider.timeout_s = max(0.0, body.timeout_s)
         _log(db, "model_provider.updated", "model_provider", provider.id,
              {"fields": sorted(fields)})
         await db.flush()
@@ -173,15 +176,20 @@ async def test_provider_connection(body: ProviderTestIn):
     api_key falls back to the stored key of `provider_id` (the edit form's
     "blank = keep it"), an empty string means no key."""
     api_key = body.api_key
+    timeout_s = body.timeout_s or 0
     async with session_scope() as db:
-        if api_key is None and body.provider_id:
+        if (api_key is None or not timeout_s) and body.provider_id:
             provider = await db.get(ModelProvider, body.provider_id)
             if not provider:
                 raise HTTPException(404, "provider does not exist")
-            api_key = provider.api_key
+            if api_key is None:
+                api_key = provider.api_key
+            if not timeout_s:
+                timeout_s = provider.timeout_s or 0
         view = SimpleNamespace(
             name="provider", kind=_validate_kind(body.kind),
-            base_url=providers.normalize_host(body.base_url), api_key=api_key or "")
+            base_url=providers.normalize_host(body.base_url), api_key=api_key or "",
+            timeout_s=timeout_s)
     try:
         models = await providers.fetch_models(view)
     except providers.ProviderError as exc:

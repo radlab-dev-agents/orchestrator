@@ -674,6 +674,8 @@ class ModelProvider(Base, TimestampMixin):
     # Preselected when a new provider chat is created with this provider
     # (chosen from the Models list in the Providers view).
     default_model: Mapped[str] = mapped_column(sa.String(200), default="")
+    # Seconds to wait on this host before giving up; 0 = the Settings default.
+    timeout_s: Mapped[float] = mapped_column(sa.Float, default=0.0)
 
 
 class ProviderChat(Base, TimestampMixin):
@@ -688,6 +690,8 @@ class ProviderChat(Base, TimestampMixin):
         sa.ForeignKey("model_providers.id", ondelete="CASCADE"), index=True)
     model: Mapped[str] = mapped_column(sa.String(200), default="")
     system_prompt: Mapped[str] = mapped_column(sa.Text, default="")
+    # Reasoning effort sent to the provider: "", low, medium, high.
+    effort: Mapped[str] = mapped_column(sa.String(16), default="")
 
 
 class ProviderMessage(Base, TimestampMixin):
@@ -701,3 +705,8 @@ class ProviderMessage(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(sa.String(16))
     content: Mapped[str] = mapped_column(sa.Text, default="")
     thinking: Mapped[str] = mapped_column(sa.Text, default="")
+    # Regeneration variants: a variant's fork_of_id points at its slot's root
+    # assistant message; the root's active_variant_id is the shown variant.
+    fork_of_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
+    active_variant_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)

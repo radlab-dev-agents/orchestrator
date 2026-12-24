@@ -215,6 +215,7 @@ class ModelProviderIn(BaseModel):
     base_url: str = Field(min_length=1, max_length=500)
     api_key: str = ""
     default_model: str = ""
+    timeout_s: float = 0
 
 
 class ModelProviderPatchIn(BaseModel):
@@ -223,6 +224,7 @@ class ModelProviderPatchIn(BaseModel):
     base_url: str | None = None
     api_key: str | None = None            # present = set ("" clears the key)
     default_model: str | None = None      # present = set ("" unsets it)
+    timeout_s: float | None = None        # present = set (0 = Settings default)
 
 
 class ProviderChatIn(BaseModel):
@@ -230,6 +232,7 @@ class ProviderChatIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     title: str = ""
     system_prompt: str = ""
+    effort: str = ""                      # "", low, medium, high
     project_id: str | None = None         # null = a global chat
 
 
@@ -238,6 +241,15 @@ class ProviderChatPatchIn(BaseModel):
     model: str | None = None
     provider_id: str | None = None
     system_prompt: str | None = None
+    effort: str | None = None
+
+
+class ActivateVariantIn(BaseModel):
+    variant_id: str
+
+
+class ProviderSettingsIn(BaseModel):
+    timeout_s: float = Field(ge=1, le=600)
 
 
 class ProviderMessageIn(BaseModel):
@@ -250,6 +262,7 @@ class ProviderTestIn(BaseModel):
     base_url: str = Field(min_length=1, max_length=500)
     api_key: str | None = None       # null = fall back to the stored key
     provider_id: str | None = None   # whose stored key to fall back to
+    timeout_s: float | None = None   # the form's value; null/0 = stored, then global
 
 
 class FlowIn(BaseModel):

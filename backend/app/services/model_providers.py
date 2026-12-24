@@ -16,7 +16,55 @@ import urllib.request
 from urllib.parse import urlparse
 
 KINDS = ("ollama", "openai")
-CONNECT_TIMEOUT = 10.0
+CONNECT_TIMEOUT = 30.0          # fallback until the Settings default is read
+EFFORTS = ("", "low", "medium", "high")
+PREFS_KEY = "model_providers"
+
+
+def _clamp_timeout(value, default: float = CONNECT_TIMEOUT) -> float:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return default
+    return min(max(seconds, 1.0), 600.0)
+
+
+async def get_default_timeout(db) -> float:
+    """The Settings-wide provider timeout (app_settings), 30s until saved."""
+    from ..models import AppSetting
+
+    row = await db.get(AppSetting, PREFS_KEY)
+    stored = (row.value or {}) if row else {}
+    return _clamp_timeout(stored.get("timeout_s"))
+
+
+async def set_default_timeout(db, seconds: float) -> float:
+    from ..models import AppSetting
+
+    value = _clamp_timeout(seconds)
+    row = await db.get(AppSetting, PREFS_KEY)
+    if row is None:
+        row = AppSetting(key=PREFS_KEY, value={})
+        db.add(row)
+    row.value = {**(row.value or {}), "timeout_s": value}
+    await db.flush()
+    return value
+
+
+async def resolve_timeout(provider, timeout: float | None = None) -> float:
+    """Explicit probe timeout wins, then the provider's own, then Settings."""
+    if timeout is not None:
+        return float(timeout)
+    own = getattr(provider, "timeout_s", 0) or 0
+    if own:
+        return _clamp_timeout(own)
+    try:
+        from ..db import session_scope
+
+        async with session_scope() as db:
+            return await get_default_timeout(db)
+    except Exception:  # noqa: BLE001 — a settings read must never break a chat
+        return CONNECT_TIMEOUT
 
 class ProviderError(Exception):
     """A provider call failed in a way the user should see verbatim."""
@@ -72,14 +120,17 @@ def _http_json(method: str, url: str, headers: dict,
         raise _unreachable(url, exc) from None
 
 
-def _http_lines(url: str, headers: dict, payload: dict):
-    """Blocking line iterator over a streaming POST (runs in a thread)."""
+def _http_lines(url: str, headers: dict, payload: dict,
+                timeout: float = CONNECT_TIMEOUT):
+    """Blocking line iterator over a streaming POST (runs in a thread).
+    The timeout bounds each wait for the next chunk — a reasoning model that
+    goes quiet mid-thought trips it, so it comes from the resolved setting."""
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         url, data=data, headers={**headers, "Content-Type": "application/json"},
         method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=CONNECT_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             for raw in resp:
                 yield raw.decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
@@ -107,16 +158,18 @@ def _json_or_error(status: int, body: bytes, provider) -> dict:
     return data
 
 
-async def fetch_models(provider, *, http=None, timeout: float = CONNECT_TIMEOUT) -> list[dict]:
+async def fetch_models(provider, *, http=None, timeout: float | None = None) -> list[dict]:
     """The provider's model list as [{id, label}] (each host serves its own).
-    `timeout` bounds the whole call — the Providers view probes each card
-    with a short one to paint online/offline without hanging on dead hosts."""
+    `timeout` bounds the whole call (the Providers view probes each card with
+    a short one for its online/offline pill); when omitted, the provider's
+    own timeout or the Settings default applies."""
     headers = _headers(provider)
+    resolved = await resolve_timeout(provider, timeout)
 
     async def get(url: str) -> tuple[int, bytes]:
         if http is not None:      # tests fake the seam with a 4-arg callable
             return await asyncio.to_thread(http, "GET", url, headers, None)
-        return await asyncio.to_thread(_http_json, "GET", url, headers, None, timeout)
+        return await asyncio.to_thread(_http_json, "GET", url, headers, None, resolved)
 
     if provider.kind == "ollama":
         url = f"{api_base(provider)}/api/tags"
@@ -157,16 +210,21 @@ async def _thread_lines(open_fn):
         yield item
 
 
-async def stream_chat_events(provider, model: str, messages: list[dict], *, opener=None):
+async def stream_chat_events(provider, model: str, messages: list[dict], *,
+                             opener=None, effort: str = ""):
     """Yield {'type': 'text' | 'thinking', 'text': delta} chunks for a chat
     completion. Reasoning models stream their thinking separately (Ollama's
     message.thinking, the OpenAI dialect's delta.reasoning_content/reasoning);
-    both ride along so the UI can show them live and keep them with the reply."""
-    open_lines = opener or _http_lines
+    both ride along so the UI can show them live and keep them with the reply.
+    `effort` (low/medium/high) rides along as the provider's reasoning knob:
+    Ollama's think level, the OpenAI dialect's reasoning_effort."""
+    timeout = await resolve_timeout(provider)
+    open_lines = opener or (lambda u, h, p: _http_lines(u, h, p, timeout))
     headers = _headers(provider)
     if provider.kind == "ollama":
         url = f"{api_base(provider)}/api/chat"
-        payload = {"model": model, "messages": messages, "stream": True}
+        payload = {"model": model, "messages": messages, "stream": True,
+                   **({"think": effort} if effort else {})}
         async for raw in _thread_lines(lambda: open_lines(url, headers, payload)):
             line = raw.strip()
             if not line:
@@ -188,7 +246,8 @@ async def stream_chat_events(provider, model: str, messages: list[dict], *, open
                 break
         return
     url = f"{api_base(provider)}/chat/completions"
-    payload = {"model": model, "messages": messages, "stream": True}
+    payload = {"model": model, "messages": messages, "stream": True,
+               **({"reasoning_effort": effort} if effort else {})}
     async for raw in _thread_lines(lambda: open_lines(url, headers, payload)):
         line = raw.strip()
         if not line.startswith("data:"):
@@ -218,8 +277,10 @@ async def stream_chat_events(provider, model: str, messages: list[dict], *, open
 
 
 
-async def stream_chat(provider, model: str, messages: list[dict], *, opener=None):
+async def stream_chat(provider, model: str, messages: list[dict], *,
+                      opener=None, effort: str = ""):
     """Reply-text deltas only (reasoning dropped) — the simple view."""
-    async for event in stream_chat_events(provider, model, messages, opener=opener):
+    async for event in stream_chat_events(provider, model, messages,
+                                          opener=opener, effort=effort):
         if event["type"] == "text":
             yield event["text"]

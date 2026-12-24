@@ -20,7 +20,9 @@ from app import db as db_mod
 from app.api.routes import model_providers as mp_routes
 from app.api.routes import projects as projects_routes
 from app.api.routes import provider_chats as pc_routes
+from app.api.routes import system as system_routes
 from app.api.routes.schemas import (
+    ActivateVariantIn,
     BulkDeleteIn,
     ModelProviderIn,
     ModelProviderPatchIn,
@@ -28,6 +30,7 @@ from app.api.routes.schemas import (
     ProviderChatIn,
     ProviderChatPatchIn,
     ProviderMessageIn,
+    ProviderSettingsIn,
     ProviderTestIn,
 )
 from app.models import ModelProvider, ProviderChat, ProviderMessage
@@ -181,9 +184,11 @@ async def _collect_sse(resp) -> list[dict]:
 
 def test_provider_chat_flow_streams_persists_and_titles(app_env, monkeypatch):
     seen_payloads = []
+    seen_efforts = []
 
-    async def fake_stream(provider, model, messages):
+    async def fake_stream(provider, model, messages, effort=""):
         seen_payloads.append((provider.kind, model, list(messages)))
+        seen_efforts.append(effort)
         yield {"type": "thinking", "text": "hmm "}
         yield {"type": "text", "text": "Hello "}
         yield {"type": "text", "text": "there"}
@@ -242,10 +247,14 @@ def test_provider_chat_flow_streams_persists_and_titles(app_env, monkeypatch):
             ("user", "Hello there world"), ("assistant", "Hello there")]
         assert detail["messages"][1]["thinking"] == "hmm "      # reasoning kept with the reply
 
-        # second exchange: the history (system + both prior turns) rides along
+        # second exchange: the history (system + both prior turns) rides along,
+        # now with an effort picked in the composer bar
+        await pc_routes.update_provider_chat(
+            glob["id"], ProviderChatPatchIn(effort="high"))
         resp = await pc_routes.send_provider_message(
             glob["id"], ProviderMessageIn(content="again"))
         await _collect_sse(resp)
+        assert seen_efforts[-1] == "high"
         _, _, payload = seen_payloads[-1]
         assert payload == [
             {"role": "system", "content": "Be terse."},
@@ -266,7 +275,7 @@ def test_provider_chat_errors_and_partial_saves(app_env, monkeypatch):
             provider_id=provider["id"], model="llama"))
 
         # unreachable provider: an error event, the user turn stays, no reply
-        async def dead_stream(provider, model, messages):
+        async def dead_stream(provider, model, messages, effort=""):
             raise svc.ProviderError("cannot reach h:11434 (refused)")
             yield ""  # unreachable; keeps this an async generator
 
@@ -281,7 +290,7 @@ def test_provider_chat_errors_and_partial_saves(app_env, monkeypatch):
             ("user", "anyone there?")]
 
         # a reply that dies midway keeps the part that arrived
-        async def dying_stream(provider, model, messages):
+        async def dying_stream(provider, model, messages, effort=""):
             yield {"type": "thinking", "text": "pondering"}
             yield {"type": "text", "text": "partial "}
             yield {"type": "text", "text": "answer"}
@@ -524,6 +533,158 @@ def test_stream_chat_events_carry_thinking(app_env, monkeypatch):
             _provider(kind="openai", base_url="https://gw.example"), "m", [],
             opener=openai_lines)]
         assert events[0] == {"type": "thinking", "text": "secret"}
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- timeouts: the Settings default and the per-provider override -------------------------- #
+def test_provider_timeout_settings_round_trip(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            assert await svc.get_default_timeout(db) == 30.0      # out of the box
+            assert await svc.set_default_timeout(db, 45) == 45.0
+            assert await svc.set_default_timeout(db, 99999) == 600.0   # clamped
+            await svc.set_default_timeout(db, 45)
+        saved = await system_routes.save_provider_settings(
+            ProviderSettingsIn(timeout_s=60))
+        assert saved == {"timeout_s": 60.0}
+        info = await system_routes.system_info()
+        assert info["provider_timeout_s"] == 60.0
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_fetch_models_uses_the_resolved_timeout(app_env, monkeypatch):
+    seen = []
+
+    def fake_http_json(method, url, headers, payload, timeout=0):
+        seen.append(timeout)
+        return 200, b'{"models": []}'
+
+    monkeypatch.setattr(svc, "_http_json", fake_http_json)
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            await svc.set_default_timeout(db, 25)
+        await svc.fetch_models(_provider(kind="ollama"))
+        assert seen[-1] == 25.0                                # Settings default
+        await svc.fetch_models(_provider(kind="ollama", timeout_s=9))
+        assert seen[-1] == 9.0                                 # provider override
+        await svc.fetch_models(_provider(kind="ollama", timeout_s=9), timeout=3)
+        assert seen[-1] == 3.0                                 # explicit probe wins
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_provider_timeout_field_round_trips(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        created = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Slow", kind="ollama", base_url="http://h:11434", timeout_s=120))
+        assert created["timeout_s"] == 120.0
+        pid = created["id"]
+        kept = await mp_routes.update_model_provider(
+            pid, ModelProviderPatchIn(name="Slow2"))
+        assert kept["timeout_s"] == 120.0          # omitted = untouched
+        reset = await mp_routes.update_model_provider(
+            pid, ModelProviderPatchIn(timeout_s=0))
+        assert reset["timeout_s"] == 0.0           # back to the Settings default
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- regeneration variants + message deletion -------------------------------------------------- #
+def test_regenerate_variants_and_message_deletion(app_env, monkeypatch):
+    replies = iter(["answer one", "answer two", "answer three", "answer four"])
+    seen_payloads = []
+
+    async def fake_stream(provider, model, messages, effort=""):
+        seen_payloads.append(list(messages))
+        yield {"type": "text", "text": next(replies)}
+
+    monkeypatch.setattr(pc_routes, "stream_chat_events", fake_stream)
+
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        chat = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama"))
+        cid = chat["id"]
+
+        await _collect_sse(await pc_routes.send_provider_message(
+            cid, ProviderMessageIn(content="first question")))
+        await _collect_sse(await pc_routes.send_provider_message(
+            cid, ProviderMessageIn(content="second question")))
+        detail = await pc_routes.get_provider_chat(cid)
+        first_reply = detail["messages"][1]
+        assert first_reply["content"] == "answer one"
+        assert first_reply["fork_of_id"] is None
+
+        # regenerating the FIRST reply replays only up to its question
+        events = await _collect_sse(await pc_routes.regenerate_provider_message(
+            cid, first_reply["id"]))
+        assert events[-1]["type"] == "done"
+        assert events[-1]["root_id"] == first_reply["id"]
+        assert events[-1]["message"]["content"] == "answer three"
+        assert events[-1]["message"]["fork_of_id"] == first_reply["id"]
+        assert seen_payloads[-1] == [{"role": "user", "content": "first question"}]
+
+        detail = await pc_routes.get_provider_chat(cid)
+        root = next(m for m in detail["messages"] if m["id"] == first_reply["id"])
+        assert root["active_variant_id"] == events[-1]["message"]["id"]
+
+        # switching back to the original variant
+        back = await pc_routes.activate_provider_variant(
+            cid, first_reply["id"], ActivateVariantIn(variant_id=first_reply["id"]))
+        assert back["active_variant_id"] == first_reply["id"]
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.activate_provider_variant(
+                cid, first_reply["id"], ActivateVariantIn(variant_id="missing"))
+        assert exc.value.status_code == 404
+
+        # a fresh send now builds history from the ACTIVE variant
+        await _collect_sse(await pc_routes.send_provider_message(
+            cid, ProviderMessageIn(content="third question")))
+        assert {"role": "assistant", "content": "answer one"} in seen_payloads[-1]
+
+        # regenerate refuses user messages and unknown ids
+        user_msg = (await pc_routes.get_provider_chat(cid))["messages"][0]
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.regenerate_provider_message(cid, user_msg["id"])
+        assert exc.value.status_code == 422
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.regenerate_provider_message(cid, "missing")
+        assert exc.value.status_code == 404
+
+        # deleting one (inactive) variant leaves the slot intact
+        detail = await pc_routes.get_provider_chat(cid)
+        variant = next(m for m in detail["messages"]
+                       if m["fork_of_id"] == first_reply["id"])
+        assert await pc_routes.delete_provider_message(cid, variant["id"]) == {"deleted": 1}
+        detail = await pc_routes.get_provider_chat(cid)
+        root = next(m for m in detail["messages"] if m["id"] == first_reply["id"])
+        assert root["active_variant_id"] == first_reply["id"]
+        assert not any(m["fork_of_id"] for m in detail["messages"])
+
+        # deleting a user message takes its reply with it (this message only)
+        second_user = next(m for m in detail["messages"]
+                           if m["role"] == "user" and m["content"] == "second question")
+        assert await pc_routes.delete_provider_message(
+            cid, second_user["id"]) == {"deleted": 2}
+        contents = [m["content"] for m in
+                    (await pc_routes.get_provider_chat(cid))["messages"]]
+        assert contents == ["first question", "answer one",
+                            "third question", "answer four"]
+
+        # cascade: this and later
+        first_user = next(m for m in (await pc_routes.get_provider_chat(cid))["messages"]
+                          if m["role"] == "user")
+        assert await pc_routes.delete_provider_message(
+            cid, first_user["id"], cascade=True) == {"deleted": 4}
+        assert (await pc_routes.get_provider_chat(cid))["messages"] == []
         return None
 
     run_app(monkeypatch, scenario)
