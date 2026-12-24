@@ -1,4 +1,5 @@
-import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction } from '../ui.js';
+import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction, modal } from '../ui.js';
+import { copilotOn, copilotStream, copilotComplete } from '../copilot.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
@@ -4808,6 +4809,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
             `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
+        ${copilotOn() ? `<div class="row" style="margin:2px 0 8px">
+          <button type="button" class="btn small ghost" id="fc-prompt-ai">${icon('sparkles', 12)} Write with copilot</button>
+          <button type="button" class="btn small ghost" id="fc-prompt-review">Review prompt</button>
+        </div>` : ''}
         <div id="fc-cap-keys">${keyFields(shownKeys)}</div>
         ${field('Reasoning effort', effortSelect('fc-effort', nodeEffortValue(node), node.agent_id),
           nodeEffortHint(node, agentsById[node.agent_id]))}
@@ -4918,7 +4923,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     `;
 
     inspector.innerHTML = `<h4>Node</h4>
-      ${field('Label', `<input type="text" id="fc-label" value="${esc(node.label || '')}">`)}
+      ${field('Label', `<span class="row" style="gap:6px"><input type="text" id="fc-label" style="flex:1" value="${esc(node.label || '')}">${copilotOn() ? `<button type="button" class="btn small ghost ico-only" id="fc-label-ai" title="Copilot: suggest a label from the prompt">${icon('sparkles', 12)}</button>` : ''}</span>`)}
       ${field('Key (used in templates)', `<input type="text" id="fc-key" class="mono" value="${esc(node.key)}">`,
         'Renaming the key rewires the references in the edges.')}
       ${kindFields}
@@ -4957,6 +4962,85 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       (v) => Math.max(1, Math.min(10, Number(v) || 1)));
     bind('#fc-max-iter', 'max_iterations',
       (v) => (v === '' ? undefined : Math.max(1, Math.min(100, Number(v) || 10))));
+
+    // Copilot helpers on the prompt + label (rendered only when a copilot
+    // provider/model is configured). Node context travels with each call.
+    const copilotPromptEl = inspector.querySelector('#fc-prompt');
+    const nodesByKey = Object.fromEntries((graph.nodes || []).map((n) => [n.key, n]));
+    const copilotCtx = () => ({
+      agent: agentsById[node.agent_id]?.name || '',
+      label: node.label || '',
+      upstream: (graph.edges || []).filter((e) => e.to === node.key)
+        .map((e) => nodesByKey[e.from]?.label || e.from),
+      downstream: (graph.edges || []).filter((e) => e.from === node.key)
+        .map((e) => nodesByKey[e.to]?.label || e.to),
+    });
+    const writeBtn = inspector.querySelector('#fc-prompt-ai');
+    if (writeBtn && copilotPromptEl) writeBtn.onclick = async () => {
+      const intent = copilotPromptEl.value.trim();
+      if (!intent) { toast('Type a few words of intent first', 'err'); return; }
+      const before = copilotPromptEl.value;
+      copilotPromptEl.value = '';
+      copilotPromptEl.focus();
+      let acc = '';
+      try {
+        await copilotStream('node_prompt', { intent, ...copilotCtx() },
+          (d) => { acc += d; copilotPromptEl.value = acc; });
+      } catch (err) {
+        copilotPromptEl.value = before;
+        toast(err.message || 'Copilot failed', 'err');
+        return;
+      }
+      if (!acc.trim()) copilotPromptEl.value = before;
+      copilotPromptEl.dispatchEvent(new Event('input', { bubbles: true }));
+      copilotPromptEl.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const reviewBtn = inspector.querySelector('#fc-prompt-review');
+    if (reviewBtn && copilotPromptEl) reviewBtn.onclick = async () => {
+      if (!copilotPromptEl.value.trim()) { toast('Nothing to review yet', 'err'); return; }
+      const pre = document.createElement('pre');
+      pre.className = 'copilot-stream';
+      pre.textContent = '…';
+      let acc = '';
+      modal({
+        title: 'Prompt review (copilot)', wide: true, body: pre,
+        actions: [
+          { label: 'Use improved prompt', kind: 'primary', onClick: () => {
+              const m = acc.match(/<<IMPROVED>>([\s\S]*?)<<END>>/);
+              if (!m) { toast('No improved prompt in the reply yet', 'err'); return false; }
+              copilotPromptEl.value = m[1].trim();
+              node.prompt = m[1].trim();
+              copilotPromptEl.dispatchEvent(new Event('input', { bubbles: true }));
+              copilotPromptEl.dispatchEvent(new Event('change', { bubbles: true }));
+              chainChange?.();
+              toast('Improved prompt applied', 'ok');
+            } },
+          { label: 'Close' },
+        ],
+        onMount: async () => {
+          try {
+            await copilotStream('node_review',
+              { prompt: copilotPromptEl.value, agent: copilotCtx().agent, label: copilotCtx().label },
+              (d) => { acc += d; pre.textContent = acc; pre.scrollTop = pre.scrollHeight; });
+          } catch (err) {
+            pre.textContent = `(${err.message || 'copilot failed'})`;
+          }
+        },
+      });
+    };
+    const labelBtn = inspector.querySelector('#fc-label-ai');
+    if (labelBtn) labelBtn.onclick = async () => {
+      const text = [copilotPromptEl?.value || node.prompt || '', copilotCtx().agent]
+        .filter(Boolean).join('\n');
+      try {
+        const res = await copilotComplete('name', { text });
+        const labelEl = inspector.querySelector('#fc-label');
+        if (res.name && labelEl) {
+          labelEl.value = res.name;
+          labelEl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+    };
 
     if (node.kind === 'decision') {
       if (!Array.isArray(node.cases)) node.cases = [];

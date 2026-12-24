@@ -292,6 +292,17 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
   0%, 100% { transform: scale(1); opacity: 1; }
   50% { transform: scale(1.45); opacity: .55; }
 }
+/* Copilot: failed-turn help card, next-step chips, rewrite undo row and the
+   streaming modal body (summaries, explanations, drafts). */
+.copilot-card { margin-top: 8px; border: 1px solid var(--border);
+  border-left: 3px solid var(--accent); border-radius: var(--radius);
+  background: var(--bg-card); padding: 8px 10px; font-size: 12.5px; }
+.copilot-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.copilot-undo { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.copilot-card[hidden], .copilot-chips[hidden], .copilot-undo[hidden] { display: none; }
+.copilot-stream { white-space: pre-wrap; word-break: break-word; max-height: 52vh;
+  overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
+  margin: 0; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .topbar {
