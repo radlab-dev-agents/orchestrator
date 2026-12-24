@@ -287,7 +287,7 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
 .gen-dot { display: none; width: 7px; height: 7px; border-radius: 50%;
   background: var(--green); margin-right: 6px; vertical-align: 1px;
   animation: gen-pulse 1.1s ease-in-out infinite; }
-.item.is-generating .gen-dot { display: inline-block; }
+.item.is-generating .gen-dot, .item.is-composing .gen-dot { display: inline-block; }
 @keyframes gen-pulse {
   0%, 100% { transform: scale(1); opacity: 1; }
   50% { transform: scale(1.45); opacity: .55; }
@@ -658,16 +658,15 @@ details.tool .tools-body {
 @keyframes blink { 50% { opacity: 0; } }
 
 /* quiet editorial notices */
-.draft-scope-wrap { display: inline-flex; align-items: center; gap: 4px; height: 26px;
-  padding: 0 6px 0 8px; flex: 0 0 auto; border: 1px solid var(--border);
-  border-radius: var(--radius); background: var(--bg-card); color: var(--text-dim); }
-.draft-scope-wrap .draft-scope-ico { display: inline-flex; flex: 0 0 auto; }
-.draft-scope-wrap:has(> select:disabled) { opacity: .45; }
-select.draft-scope-select {
-  height: 24px; max-width: 190px; min-width: 104px; border: 0; background: transparent;
-  color: var(--text); font-size: 12px; padding: 0 2px 0 0;
-}
-select.draft-scope-select:focus { outline: none; }
+/* Draft-flow target picker — a Prompts-style button (globe/folder icon +
+   label + chevron); the choices open in the shared ctx-menu popup, whose
+   opened list (unlike a native select's) can actually be styled. */
+.draft-scope-btn { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  max-width: 220px; }
+.draft-scope-btn .draft-scope-ico { display: inline-flex; flex: 0 0 auto; }
+.draft-scope-btn .draft-scope-lbl { overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.draft-scope-btn:disabled { opacity: .45; }
 .draft-defs { margin-top: 6px; border-top: 1px solid var(--border-soft); padding-top: 6px; }
 .draft-lit-warn { border-left: 3px solid #d97706; padding-left: 8px; margin: 6px 0 2px; }
 .draft-attach { margin-left: 24px; }

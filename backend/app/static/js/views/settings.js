@@ -74,6 +74,41 @@ async function saveProviderSettings(card) {
   }
 }
 
+function thinkingCard(maxChars) {
+  const value = (maxChars === null || maxChars === undefined) ? '' : maxChars;
+  return `<div class="card" id="thinking-card">
+    <b>Thinking display</b>
+    <p class="tiny faint" style="margin:4px 0 12px">How much of an agent's or model's
+      reasoning the chats show. Leave empty for unlimited; <b>0</b> hides thinking
+      completely; a number keeps only the most recent characters. The full reasoning
+      is always stored — this only changes what is rendered.</p>
+    <label class="field"><span class="lbl">Max thinking characters</span>
+      <input type="number" id="thinking-max-chars" min="0" step="1" value="${value}"
+        placeholder="unlimited">
+      <span class="hint">Empty = unlimited (the default), 0 = hidden.</span></label>
+    <button class="btn primary" id="save-thinking-settings">Save thinking settings</button>
+  </div>`;
+}
+
+async function saveThinkingSettings(card) {
+  const raw = card.querySelector('#thinking-max-chars').value.trim();
+  let value = null;
+  if (raw !== '') {
+    value = Number(raw);
+    if (!Number.isInteger(value) || value < 0 || value > 10000000) {
+      toast('Thinking display: leave empty, 0, or a whole number of characters', 'err');
+      return;
+    }
+  }
+  try {
+    await api.patch('/api/system/thinking-settings', { max_chars: value });
+    toast('Thinking settings saved', 'ok');
+    window.dispatchEvent(new Event('orch:system-changed'));
+  } catch (err) {
+    toast(err.message || 'Could not save the thinking settings', 'err');
+  }
+}
+
 const APPEARANCE = [
   ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
   ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
@@ -145,6 +180,7 @@ export async function settingsView(_args, ctx) {
       <div class="settings-col">
         ${limitsCard(info.limits)}
         ${providerCard(info.provider_timeout_s ?? 30)}
+        ${thinkingCard(info.thinking_max_chars)}
 
         <div class="card">
           <b>Appearance</b>
@@ -193,6 +229,8 @@ export async function settingsView(_args, ctx) {
     saveLimits(document.getElementById('limits-card'));
   document.getElementById('save-provider-settings').onclick = () =>
     saveProviderSettings(document.getElementById('provider-card'));
+  document.getElementById('save-thinking-settings').onclick = () =>
+    saveThinkingSettings(document.getElementById('thinking-card'));
   ctx.view.querySelectorAll('[data-theme-mode]').forEach((opt) => {
     const pick = () => {
       setThemeMode(opt.dataset.themeMode);
