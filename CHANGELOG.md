@@ -46,7 +46,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   variant no longer drags unrelated branches with it. Per-message actions
   now sit in the same right-aligned row as session turns (the bubble no
   longer stretches away from them), and the chat pane's Edit button groups
-  with Delete on the right instead of floating mid-header.
+  with Delete on the right instead of floating mid-header. The Prompts tab
+  gained bulk delete like the other tabs; a new provider's timeout now
+  starts at the Settings-wide value, the connection test fills the
+  Default-model picker right away (Fetch models remains as its own
+  button), and every provider-chat message carries its time.
 
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
