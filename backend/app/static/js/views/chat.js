@@ -663,15 +663,15 @@ export async function chatView(args, ctx) {
                 <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
-              ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
-                title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
+              <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
+                title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
               <select id="draft-scope" class="draft-scope-select" ${state.draftMode ? '' : 'disabled'}
                 title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)" aria-label="Draft target">
                 <option value="global" ${state.draftScope === 'global' ? 'selected' : ''}>Global</option>
                 ${(projects || []).map((p) => `<option value="project:${p.id}" ${state.draftScope === 'project' && state.draftProjectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
               </select>
-              <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
-                title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
+              ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
+                title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
               <button class="btn small ghost" id="btn-queue-test">Sample task</button>
               <button class="btn primary small" id="btn-send">Send ↵</button>
             </div>
@@ -915,6 +915,60 @@ ${turn.result_text || ''}`.toLowerCase();
   function applyTranscriptFilter() {
     const transcript = paneEl.querySelector('#transcript');
     if (transcript) renderTranscriptInto(transcript);
+  }
+
+  function activeBranchId() {
+    return (state.session && state.session.active_branch_id) || 'main';
+  }
+
+  async function activateBranch(branchId) {
+    if (!branchId || branchId === activeBranchId()) return;
+    try {
+      await api.post(`/api/sessions/${sessionId}/branches/${encodeURIComponent(branchId)}/activate`);
+      await load({ keepScroll: true });
+    } catch (err) {
+      toast(err.message || 'Could not switch the branch', 'err');
+      await load({ keepScroll: true });
+    }
+  }
+
+  // Branches are discoverable where they diverge: a turn that other branches
+  // fork from carries a chip per continuation (click = switch to it), and a
+  // regenerated answer carries a ‹ n/m › pager over its variants.
+  function branchpointsHtml(turn) {
+    const forked = (state.branches || []).filter((b) => b.forked_from_turn_id === turn.id);
+    const active = activeBranchId();
+    const byId = {};
+    (state.branches || []).forEach((b) => { byId[b.id] = b; });
+    // The branch this turn itself lives on is a target too when we arrived
+    // here via a fork — otherwise there would be no way back at the message.
+    const own = turn.branch_id || 'main';
+    const targets = [];
+    if (own !== active && byId[own]) targets.push({ branch: byId[own], own: true });
+    forked.forEach((b) => { if (b.id !== active) targets.push({ branch: b, own: false }); });
+    const mine = forked.find((b) => b.id === active);
+    if (!targets.length && !mine) return '';
+    const buttons = targets.map(({ branch, own: isOwn }) =>
+      `<button class="btn small ghost" data-act="switch-branch" data-branch="${esc(branch.id)}" data-turn="${turn.id}"
+        title="${isOwn ? 'Switch to the branch this turn belongs to' : 'Switch to the branch forked from this turn'}">${icon('branch', 11)} ${esc(branch.name)}${branch.turns ? ` · ${branch.turns}` : ''}</button>`).join('');
+    const mineChip = mine
+      ? `<span class="chip" title="You are reading the branch forked from this turn">${icon('branch', 11)} on ${esc(mine.name)}</span>` : '';
+    return `<div class="branchpoints row wrap">${mineChip}${buttons}</div>`;
+  }
+
+  function regenerateVariants(turn) {
+    // Variants of one prompt: the original answer plus every regeneration of
+    // it. Works from any variant — the origin is fork_of_id when present.
+    const originId = turn.fork_of_id || turn.id;
+    const sibs = (state.branches || []).filter((b) => b.first_fork_of_id === originId);
+    if (!sibs.length) return null;
+    const ids = [];
+    const originBranch = sibs[0].forked_from_branch_id;
+    if (originBranch) ids.push(originBranch);
+    sibs.forEach((b) => { if (!ids.includes(b.id)) ids.push(b.id); });
+    const current = turn.branch_id || 'main';
+    if (!ids.includes(current)) ids.unshift(current);
+    return { ids, index: ids.indexOf(current), total: ids.length };
   }
 
   function branchOptionsHtml() {
@@ -1478,6 +1532,7 @@ ${turn.result_text || ''}`.toLowerCase();
 
     const isActive = ACTIVE.includes(turn.status);
     const isCollapsed = !isActive && state.collapsed.has(turn.id);
+    const variants = !isActive && turn.status === 'succeeded' ? regenerateVariants(turn) : null;
     if (!isActive) dropTransients();   // a finished turn keeps no reconnecting notice
     const isDraftTurn = !!draftTargetOf(turn);
     const hasDraft = !isActive && flow.some((item) => item.kind === 'text'
@@ -1541,6 +1596,7 @@ ${turn.result_text || ''}`.toLowerCase();
           ${turn.checkpoint ? `<span class="chip on">checkpoint</span>` : ''}
           ${turn.pinned ? `<span class="chip">${icon('pin', 11)} pinned</span>` : ''}
           ${attachChipsForTurn(turn)}
+          ${branchpointsHtml(turn)}
         </div>
       </div>
       <div class="msg">
@@ -1567,6 +1623,7 @@ ${turn.result_text || ''}`.toLowerCase();
           ${turn.checkpoint ? `<span class="chip on">checkpoint</span>` : ''}
           ${turn.pinned ? `<span class="chip">${icon('pin', 11)} pinned</span>` : ''}
           ${turn.fork_of_id ? `<span class="chip">regenerated · branch</span>` : ''}
+          ${branchpointsHtml(turn)}
           ${attachChipsForTurn(turn)}
           ${turn.status === 'queued' ? `<div class="msg-foot row">
             <span class="tiny faint">waiting in the queue${turn.waiting_for ? ` — ${esc(turn.waiting_for)}` : ''}</span>
@@ -1606,6 +1663,11 @@ ${turn.result_text || ''}`.toLowerCase();
                     title="Run this prompt again on a NEW branch — this answer stays untouched, and later messages continue on the new branch">Regenerate</button>` : ''}
               ${!isActive ? `<button class="btn small ghost" data-act="branch-from" data-turn="${turn.id}"
                     title="Start a new branch right after this turn and continue the conversation from here">${icon('branch', 12)} Branch</button>` : ''}
+              ${variants ? `<span class="row" style="gap:2px;align-items:center" title="Alternative answers to this prompt, each on its own branch">
+                <button class="btn small ghost" data-act="variant-prev" data-turn="${turn.id}" title="Previous answer">‹</button>
+                <span class="tiny faint">${variants.index + 1}/${variants.total}</span>
+                <button class="btn small ghost" data-act="variant-next" data-turn="${turn.id}" title="Next answer">›</button>
+              </span>` : ''}
               ${!isActive ? `<button class="btn small ghost" data-act="copy-reply" data-turn="${turn.id}" title="Copy this reply">${icon('copy', 12)}</button>` : ''}
               ${!isActive ? `<button class="btn small ghost${turn.pinned ? ' on' : ''}" data-act="pin" data-turn="${turn.id}" title="${turn.pinned ? 'Unpin this turn' : 'Pin this turn'}">${icon('pin', 12)}</button>` : ''}
               ${!isActive && turn.status === 'succeeded'
@@ -1899,17 +1961,7 @@ ${turn.result_text || ''}`.toLowerCase();
       }
     };
     const branchSwitch = paneEl.querySelector('#branch-switch');
-    if (branchSwitch) branchSwitch.onchange = async () => {
-      const target = branchSwitch.value;
-      if (target === ((state.session && state.session.active_branch_id) || 'main')) return;
-      try {
-        await api.post(`/api/sessions/${sessionId}/branches/${encodeURIComponent(target)}/activate`);
-        await load({ keepScroll: true });
-      } catch (err) {
-        toast(err.message || 'Could not switch the branch', 'err');
-        await load({ keepScroll: true });
-      }
-    };
+    if (branchSwitch) branchSwitch.onchange = () => activateBranch(branchSwitch.value);
     paneEl.querySelector('#btn-side').onclick = () => {
       state.sideOpen = !state.sideOpen;
       storeSide(state.sideOpen);
@@ -2174,6 +2226,15 @@ ${turn.result_text || ''}`.toLowerCase();
               } },
             ],
           });
+        } else if (btn.dataset.act === 'switch-branch') {
+          await activateBranch(btn.dataset.branch);
+        } else if (btn.dataset.act === 'variant-prev' || btn.dataset.act === 'variant-next') {
+          const turn = state.turns.find((t) => t.id === turnId);
+          const found = turn ? regenerateVariants(turn) : null;
+          if (!found) return;
+          const step = btn.dataset.act === 'variant-next' ? 1 : -1;
+          const target = found.ids[(found.index + step + found.total) % found.total];
+          await activateBranch(target);
         } else if (btn.dataset.act === 'draft-save') {
           const draft = state.draftCards.get(btn.dataset.draft);
           if (!draft) return;
