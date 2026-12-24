@@ -369,3 +369,27 @@ def test_a_retry_copies_again_when_the_workspace_is_new(db, tmp_path):
     assert prompts == ["p\n\n[attachment] spec.md"] * 2
     assert (tmp_path / "second" / "spec.md").read_text() == "# spec"
     assert Path(meta["staged"]).is_file()
+
+
+def test_agent_archive_then_unarchive(db):
+    """Archive is soft (plain DELETE); unarchive brings the agent back to
+    the active list, is idempotent, and 404s on an unknown id."""
+    async def scenario():
+        agent = await _add(db, Agent(name="Old timer", slug="old-timer",
+                                     engine="claude"))
+        await agents_mod.delete_agent(agent.id)          # plain DELETE = archive
+        async with db() as s:
+            assert (await s.get(Agent, agent.id)).is_archived is True
+
+        result = await agents_mod.unarchive_agent(agent.id)
+        assert result == {"ok": True, "is_archived": False}
+        async with db() as s:
+            assert (await s.get(Agent, agent.id)).is_archived is False
+
+        assert (await agents_mod.unarchive_agent(agent.id))["is_archived"] is False
+        with pytest.raises(HTTPException) as exc:
+            await agents_mod.unarchive_agent("missing")
+        assert exc.value.status_code == 404
+        return None
+
+    asyncio.run(scenario())
