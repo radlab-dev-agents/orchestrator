@@ -50,7 +50,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   gained bulk delete like the other tabs; a new provider's timeout now
   starts at the Settings-wide value, the connection test fills the
   Default-model picker right away (Fetch models remains as its own
-  button), and every provider-chat message carries its time.
+  button), and every provider-chat message carries its time. Provider
+  cards and rows carry a new-chat icon that opens a conversation on the
+  provider's default model in the current context. Backups now also carry
+  model providers (API keys only with secret values on), the prompt
+  library and the Settings-page values (limits, provider timeout).
 
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
