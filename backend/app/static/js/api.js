@@ -108,7 +108,7 @@ export function closeAllSockets() {
  * delta, resolves with the `done` event payload, throws ApiError with the
  * provider's own message on an `error` event. `signal` aborts the fetch
  * (the Stop button). */
-export async function streamChat(path, body, { onDelta, signal } = {}) {
+export async function streamChat(path, body, { onDelta, onThinking, signal } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   const t = token();
   if (t) headers['X-App-Token'] = t;
@@ -135,6 +135,7 @@ export async function streamChat(path, body, { onDelta, signal } = {}) {
     let obj = null;
     try { obj = JSON.parse(line.slice(5).trim()); } catch { return; }
     if (obj.type === 'delta') onDelta?.(obj.text || '');
+    else if (obj.type === 'thinking') onThinking?.(obj.text || '');
     else if (obj.type === 'done') done = obj;
     else if (obj.type === 'error') {
       throw new ApiError(obj.message || 'the provider failed', 502);

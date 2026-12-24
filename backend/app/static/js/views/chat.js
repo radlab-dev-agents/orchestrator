@@ -2601,9 +2601,18 @@ function providerChatNewModal(modelProviders, ctx) {
 
 function pchatBubble(m) {
   const user = m.role === 'user';
+  // Reasoning rides above the reply in a collapsed block, like a session
+  // turn's think block; the live stream opens it while reasoning arrives.
+  const think = !user && m.thinking
+    ? `<details class="think">
+        <summary>${icon('brain', 14)} <span class="think-label">reasoning</span>
+          <span class="meta">${m.thinking.length} ch.</span></summary>
+        <div class="think-body">${esc(m.thinking)}</div>
+      </details>`
+    : '';
   return `<div class="msg ${user ? 'user' : ''}">
     <div class="who">${user ? icon('user', 14) : icon('brain', 14)}</div>
-    <div class="bubble md-view">${md(m.content || '')}</div>
+    <div class="bubble">${think}<div class="md-view">${md(m.content || '')}</div></div>
   </div>`;
 }
 
@@ -2712,17 +2721,21 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   paneEl.innerHTML = `<div class="pchat-pane">
     <div class="pchat-head">
       <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
-      <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
-      <select id="pchat-model" title="Model"><option value="">…</option></select>
       <button class="btn small ghost" id="pchat-edit" title="Title and system prompt">Edit</button>
       <button class="btn small danger right" id="pchat-delete">Delete</button>
     </div>
     <div class="transcript pchat-transcript" id="pchat-transcript">${data.messages.map(pchatBubble).join('') || '<div class="empty tiny" style="padding:20px">No messages yet — say hello.</div>'}</div>
     <div class="pchat-composer">
-      <textarea id="pchat-input" rows="3" placeholder="Message the model… (Enter sends, Shift+Enter — newline)"></textarea>
-      <div class="row" style="justify-content:flex-end;gap:8px">
-        <button class="btn danger" id="pchat-stop" hidden>Stop</button>
-        <button class="btn primary" id="pchat-send">Send</button>
+      <div class="pchat-composer-inner">
+        <textarea id="pchat-input" rows="3" placeholder="Message the model… (Enter sends, Shift+Enter — newline)"></textarea>
+        <div class="pchat-composer-bar">
+          <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+          <select id="pchat-model" title="Model"><option value="">…</option></select>
+          <span class="right">
+            <button class="btn danger" id="pchat-stop" hidden>Stop</button>
+            <button class="btn primary" id="pchat-send">Send</button>
+          </span>
+        </div>
       </div>
     </div>
   </div>`;
@@ -2809,23 +2822,73 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     const wrap = document.createElement('div');
     wrap.innerHTML = pchatBubble({ role: 'assistant', content: '' });
     const bubble = wrap.firstElementChild;
-    const bubbleBody = bubble.querySelector('.bubble');
-    bubbleBody.innerHTML = '<span class="tiny faint">thinking…</span>';
+    const bodyEl = bubble.querySelector('.bubble .md-view');
+    bodyEl.innerHTML = '<span class="tiny faint">thinking…</span>';
     transcriptEl.appendChild(bubble);
     scrollDown();
     let acc = '';
+    let accThink = '';
+    let thinkEl = null;
+    let thinkBody = null;
+    let thinkLabel = null;
+    let thinkMeta = null;
+    let thinkDots = null;
+    const ensureThink = () => {
+      if (thinkEl) return;
+      const host = document.createElement('div');
+      host.innerHTML = `<details class="think live" open>
+          <summary>${icon('brain', 14)} <span class="think-label">thinking</span>
+            <span class="meta"></span>
+            <span class="dots"><span>.</span><span>.</span><span>.</span></span>
+          </summary>
+          <div class="think-body"></div>
+        </details>`;
+      thinkEl = host.firstElementChild;
+      thinkBody = thinkEl.querySelector('.think-body');
+      thinkLabel = thinkEl.querySelector('.think-label');
+      thinkMeta = thinkEl.querySelector('.meta');
+      thinkDots = thinkEl.querySelector('.dots');
+      bubble.querySelector('.bubble').prepend(thinkEl);
+    };
+    const settleThink = () => {
+      if (!thinkEl) return;
+      thinkEl.open = false;
+      thinkEl.classList.remove('live');
+      thinkLabel.textContent = 'reasoning';
+      thinkDots.style.display = 'none';
+    };
     aborter = new AbortController();
     try {
       const done = await streamChat(`/api/provider-chats/${chat.id}/messages`, { content: text }, {
         signal: aborter.signal,
+        onThinking: (delta) => {
+          accThink += delta;
+          ensureThink();
+          thinkEl.open = true;
+          thinkEl.classList.add('live');
+          thinkLabel.textContent = 'thinking';
+          thinkMeta.textContent = `${accThink.length} ch.`;
+          thinkDots.style.display = '';
+          thinkBody.textContent = accThink;
+          if (!acc) bodyEl.innerHTML = '';
+          scrollDown();
+        },
         onDelta: (delta) => {
           acc += delta;
-          bubbleBody.innerHTML = md(acc);
+          settleThink();
+          bodyEl.innerHTML = md(acc);
           scrollDown();
         },
       });
-      if (done && done.message) bubbleBody.innerHTML = md(done.message.content || acc);
-      if (!acc) bubbleBody.innerHTML = '<span class="tiny faint">(empty reply)</span>';
+      if (done && done.message) {
+        // the persisted reply (reasoning embedded, collapsed) replaces the live bubble
+        const tmp = document.createElement('div');
+        tmp.innerHTML = pchatBubble(done.message);
+        bubble.replaceWith(tmp.firstElementChild);
+      } else {
+        settleThink();
+        if (!acc) bodyEl.innerHTML = '<span class="tiny faint">(empty reply)</span>';
+      }
       if (done && done.title) {
         chat.title = done.title;
         paneEl.querySelector('#pchat-title').textContent = done.title;
@@ -2833,12 +2896,13 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
         if (row) row.textContent = done.title;
       }
     } catch (err) {
+      settleThink();
       if (err.name === 'AbortError') {
-        bubbleBody.innerHTML = acc
+        bodyEl.innerHTML = acc
           ? md(acc)
           : '<span class="tiny faint">(stopped)</span>';
       } else {
-        bubbleBody.innerHTML = md(acc)
+        bodyEl.innerHTML = md(acc)
           + `<div class="tiny" style="color:var(--err-text,#c0392b);margin-top:6px">${esc(err.message || 'the provider failed')}</div>`;
         toast(err.message || 'The provider failed', 'err');
       }
