@@ -1763,3 +1763,12 @@ button.chip:hover { border-color: var(--border-strong); color: var(--text); }
 .pchat-composer textarea:focus { outline: none; border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft); }
 .pchat-composer .row { margin-top: 8px; }
+
+/* Provider models list (the Models modal) */
+.model-list { display: flex; flex-direction: column; }
+.model-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border-bottom: 1px solid var(--border-soft); }
+.model-row:last-child { border-bottom: 0; }
+.model-row .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-row.is-default { background: var(--bg-hover); }
+.model-row .btn { flex: 0 0 auto; }

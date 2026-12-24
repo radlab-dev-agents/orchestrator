@@ -2590,7 +2590,8 @@ function providerChatNewModal(modelProviders, ctx) {
       const modelSel = overlay.querySelector('#pc-model');
       const load = async () => {
         modelSel.innerHTML = '<option value="">fetching…</option>';
-        fillModelSelect(modelSel, await fetchProviderModels(prov.value), '');
+        const provider = modelProviders.find((x) => x.id === prov.value);
+        fillModelSelect(modelSel, await fetchProviderModels(prov.value), provider?.default_model || '');
       };
       prov.onchange = load;
       load();
@@ -2752,8 +2753,11 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   };
   provSel.onchange = async () => {
     const fetched = await fetchProviderModels(provSel.value);
-    fillModelSelect(modelSel, fetched, modelSel.value);
-    if (fetched.length) modelSel.value = fetched[0].id;
+    const provider = modelProviders.find((x) => x.id === provSel.value);
+    const wanted = provider?.default_model && fetched.some((m) => m.id === provider.default_model)
+      ? provider.default_model
+      : (fetched[0]?.id || modelSel.value);
+    fillModelSelect(modelSel, fetched, wanted);
     await patchChat({ provider_id: provSel.value, model: modelSel.value || chat.model });
   };
   modelSel.onchange = () => patchChat({ provider_id: provSel.value, model: modelSel.value });

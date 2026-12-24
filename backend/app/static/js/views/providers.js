@@ -1,5 +1,7 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, infoButton } from '../ui.js';
+import { esc, icon, modal, toast, confirmAction, emptyState, infoButton,
+         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter,
+         bulkBarHtml, wireBulkBar } from '../ui.js';
 
 // The "Providers" view — model endpoints chats talk to directly (no agent, no
 // CLI runner): a local Ollama server, or any OpenAI-compatible API. Providers
@@ -10,6 +12,7 @@ const KIND_LABELS = { ollama: 'Ollama', openai: 'OpenAI-compatible' };
 function card(p) {
   return `<div class="card provider" data-provider="${p.id}" data-filter-name="${esc(p.name)}">
     <div class="row">
+      <input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider">
       <div class="agent-avatar">${icon('brain', 18)}</div>
       <div class="flex1">
         <b>${esc(p.name)}</b>
@@ -20,6 +23,7 @@ function card(p) {
     </div>
     <div class="row wrap card-tags" style="margin:10px 0">
       <span class="chip ${p.api_key ? 'ok' : 'dim'}">${p.api_key ? 'API key set' : 'no API key'}</span>
+      <span class="chip" data-default-for="${p.id}" style="${p.default_model ? '' : 'display:none'}">default: ${esc(p.default_model || '')}</span>
       <span class="chip">${p.chats || 0} chat(s)</span>
     </div>
     <div class="row card-foot">
@@ -55,7 +59,7 @@ function providerForm(p) {
   <div class="field">
     <span class="lbl">Connection</span>
     <div class="row" style="gap:8px;align-items:center">
-      <button type="button" class="btn small ghost" id="p-test">Test connection</button>
+      <button type="button" class="btn small" id="p-test">Test connection</button>
       <span class="tiny faint" id="p-test-result"></span>
     </div>
   </div>`;
@@ -136,12 +140,71 @@ async function showModels(p) {
     toast(err.message || 'Could not fetch the models', 'err');
     return;
   }
-  modal({
+  const renderList = () => (models.length
+    ? `<div class="model-list">${models.map((m) => {
+        const isDefault = p.default_model === m.id;
+        return `<div class="model-row ${isDefault ? 'is-default' : ''}">
+          <span class="mono">${esc(m.label || m.id)}</span>
+          ${isDefault
+            ? '<span class="chip ok">default</span>'
+            : `<button type="button" class="btn small ghost" data-set-default="${esc(m.id)}">Set as default</button>`}
+        </div>`;
+      }).join('')}</div>`
+    : '<div class="empty tiny">the provider returned no models</div>');
+  const overlay = modal({
     title: `Models — ${p.name} (${models.length})`,
-    body: models.length
-      ? `<div class="mono" style="white-space:pre-line">${models.map((m) => esc(m.label)).join('\n')}</div>`
-      : '<div class="empty tiny">the provider returned no models</div>',
+    body: `<div id="model-list-wrap">${renderList()}</div>
+      <p class="tiny faint" style="margin-top:8px">The default model is preselected when you
+        create a chat with this provider (in Sessions → Chats).</p>`,
     actions: [{ label: 'Close', kind: 'primary' }],
+  });
+  overlay.querySelector('#model-list-wrap').addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-set-default]');
+    if (!btn) return;
+    const id = btn.dataset.setDefault;
+    try {
+      await api.patch(`/api/model-providers/${p.id}`, { default_model: id });
+    } catch (err) {
+      toast(err.message || 'Could not save the default model', 'err');
+      return;
+    }
+    p.default_model = id;
+    paintDefaultChip(p.id, id);
+    overlay.querySelector('#model-list-wrap').innerHTML = renderList();
+    toast(`Default model: ${id}`, 'ok');
+  });
+}
+
+function rowHtml(p) {
+  return `<tr data-provider="${p.id}" data-filter-name="${esc(p.name)}">
+    <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider"></td>
+    <td><b>${esc(p.name)}</b>
+      <div class="tiny faint mono">${esc(p.base_url || 'no host')}${p.api_key ? ' · key set' : ''}</div></td>
+    <td><span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span></td>
+    <td><span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span></td>
+    <td><span data-default-for="${p.id}">${p.default_model
+      ? `<span class="chip mono">${esc(p.default_model)}</span>`
+      : '<span class="tiny faint">—</span>'}</span></td>
+    <td class="tiny">${p.chats || 0}</td>
+    <td class="right" style="white-space:nowrap">
+      <button class="btn small ghost" data-test="${p.id}">Test</button>
+      <button class="btn small ghost" data-models="${p.id}">Models</button>
+      <button class="btn small ghost" data-edit="${p.id}">Edit</button>
+      <button class="btn small danger" data-del="${p.id}">Delete</button>
+    </td>
+  </tr>`;
+}
+
+function paintDefaultChip(id, model) {
+  document.querySelectorAll(`[data-default-for="${id}"]`).forEach((el) => {
+    if (el.classList.contains('chip')) {
+      el.style.display = model ? '' : 'none';
+      el.textContent = model ? `default: ${model}` : '';
+    } else {
+      el.innerHTML = model
+        ? `<span class="chip mono">${esc(model)}</span>`
+        : '<span class="tiny faint">—</span>';
+    }
   });
 }
 
@@ -171,19 +234,46 @@ let liveProviders = {};
 let liveCtx = null;
 
 export async function providersView(_args, ctx) {
-  ctx.setChrome('Providers', '<button class="btn primary" id="new-provider">+ New provider</button>',
+  const mode = viewMode('providers', 'grid');
+  ctx.setChrome('Providers', viewToggle('providers', mode)
+    + '<button class="btn primary" id="new-provider">+ New provider</button>',
     infoButton(`A <b>provider</b> is an LLM endpoint chats talk to directly — no agent, no CLI runner.
       <b>Ollama</b> points at a local (or LAN) Ollama server; <b>OpenAI-compatible</b> at any API
       speaking the OpenAI chat format (OpenAI itself, a gateway, a local server). Providers are
       global; a conversation with one of their models lives under <b>Sessions → Chats</b>, global or
       inside a project. <b>Test connection</b> fetches the model list from the host; <b>Models</b>
-      shows it. Deleting a provider also deletes its chats.`));
+      shows it — and in that list you can also pick the provider's <b>default model</b>, preselected
+      for new chats. Deleting a provider also deletes its chats. The grid/list toggle switches the
+      layout; ticking several providers brings up a bar to delete them together.`));
+  wireViewToggle(() => providersView([], ctx));
   const providers = await api.get('/api/model-providers');
   if (ctx.stale) return;
   ctx.view.innerHTML = providers.length
-    ? `<div class="cards">${providers.map(card).join('')}</div>`
+    ? `${filterBox('providers') + bulkBarHtml({ movable: false })}
+       ${mode === 'list'
+         ? `<table class="table">
+             <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
+             <tbody>${providers.map(rowHtml).join('')}</tbody></table>`
+         : `<div class="cards">${providers.map(card).join('')}</div>`}`
     : emptyState('No model providers yet',
         'Add an Ollama or OpenAI-compatible endpoint — nothing is created by default.');
+  wireFilter(ctx.view, 'providers');
+  wireBulkBar(ctx.view, {
+    selected: new Set(),
+    onDelete: async (ids) => {
+      if (!await confirmAction(
+        `Delete ${ids.length} provider(s) permanently? Their chats go with them — `
+        + 'this cannot be undone.', 'Delete')) return;
+      try {
+        const r = await api.post('/api/model-providers/bulk-delete', { ids });
+        toast(`Deleted ${r.deleted} provider(s)${r.chats ? ` and ${r.chats} chat(s)` : ''}`, 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not delete the providers', 'err');
+        return;
+      }
+      providersView([], ctx);
+    },
+  });
   liveProviders = Object.fromEntries(providers.map((p) => [p.id, p]));
   liveCtx = ctx;
   providers.forEach(probeProvider);
