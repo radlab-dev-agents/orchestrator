@@ -64,6 +64,22 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Copilot: a step by description, per-feature toggles, tidier Settings.**
+  Right-clicking empty flow canvas now offers **Add step by description…**
+  (when the feature is on): describe what the step should do and the copilot
+  picks an agent or command from the flow's catalog — or proposes a new
+  definition, which is created on the spot — and drops the node where you
+  right-clicked, label and prompt filled in. Every copilot feature now has
+  its own switch in **Settings → Copilot**, grouped (Composer / While
+  chatting / Automations / Flows): rewrite, expand, translate, explain,
+  extract-tasks, summarize, the three automations, model flow drafts,
+  add-step, node-prompt writing/review, name and description generation —
+  turning one off hides only that button or automation. The Settings page
+  itself is rebalanced: the two columns now hold comparable weight (CLI
+  engines, Appearance, Environment and the event log on the left; Copilot
+  leading the tunable cards on the right) instead of one endless column
+  next to a void.
+
 - **Copilot work is visible while it runs.** Composer transforms
   (rewrite/expand/translate in agent sessions and provider chats) show a
   spinner row with a per-action label ("Rewriting your instruction…")
