@@ -272,6 +272,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
   const inspectorPanel = host.querySelector('#fc-inspector-panel');
+  let inspectorBlocked = false;   // the host asked for no Properties panel at all
   const closeInspector = host.querySelector('#fc-inspector-close');
   if (closeInspector) closeInspector.onclick = () => {
     commitFocusedField();
@@ -386,14 +387,22 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     };
   }
 
-  function portPoint(node, side) {
+  function portCenter(node) {
+    const p = pos(node);
+    const { w, h } = nodeSize(node);
+    return { x: p.x + w / 2, y: p.y + h / 2 };
+  }
+
+  /** A point on a node's side; `off` spreads it along the side when several
+   * edges share one (see the fan-out in drawEdges). */
+  function portPoint(node, side, off = 0) {
     const p = pos(node);
     const { w, h } = nodeSize(node);
     switch (side) {
-      case 'top': return { x: p.x + w / 2, y: p.y };
-      case 'bottom': return { x: p.x + w / 2, y: p.y + h };
-      case 'left': return { x: p.x, y: p.y + h / 2 };
-      default: return { x: p.x + w, y: p.y + h / 2 };
+      case 'top': return { x: p.x + w / 2 + off, y: p.y };
+      case 'bottom': return { x: p.x + w / 2 + off, y: p.y + h };
+      case 'left': return { x: p.x, y: p.y + h / 2 + off };
+      default: return { x: p.x + w, y: p.y + h / 2 + off };
     }
   }
 
@@ -481,6 +490,46 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function drawEdges() {
     const byKey = Object.fromEntries(graph.nodes.map((n) => [n.key, n]));
     edgeEnds = [];
+    // Ends sharing a side fan out along it — ordered by where the other end
+    // stands — so several edges leaving one side draw as fingers, not a knot.
+    const spread = new Map();   // `${index}:from|to` → offset along the side
+    if (!plannedMode) {
+      const groups = new Map();
+      graph.edges.forEach((edge, index) => {
+        const from = byKey[edge.from], to = byKey[edge.to];
+        if (!from || !to) return;
+        let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : null;
+        let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : null;
+        if (!sideA || !sideB) {
+          const s = chainSides(from, to);
+          sideA = sideA || s.from_port;
+          sideB = sideB || s.to_port;
+        }
+        const add = (node, side, other, tag) => {
+          const gk = `${node.key}|${side}`;
+          if (!groups.has(gk)) groups.set(gk, []);
+          groups.get(gk).push({ tag: `${index}:${tag}`, other });
+        };
+        add(from, sideA, to, 'from');
+        add(to, sideB, from, 'to');
+      });
+      for (const [gk, list] of groups) {
+        if (list.length < 2) continue;
+        const sep = gk.lastIndexOf('|');
+        const node = byKey[gk.slice(0, sep)];
+        const side = gk.slice(sep + 1);
+        const vertical = side === 'left' || side === 'right';
+        const limit = Math.max(0, (vertical ? nodeSize(node).h : nodeSize(node).w) / 2 - 14);
+        list.sort((a, b) => {
+          const ca = portCenter(a.other), cb = portCenter(b.other);
+          return vertical ? ca.y - cb.y : ca.x - cb.x;
+        });
+        list.forEach((entry, i) => {
+          const off = (i - (list.length - 1) / 2) * 16;
+          spread.set(entry.tag, Math.max(-limit, Math.min(limit, off)));
+        });
+      }
+    }
     edgeLayer.innerHTML = graph.edges.map((edge, index) => {
       const from = byKey[edge.from];
       const to = byKey[edge.to];
@@ -495,8 +544,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         sideA = sideA || sides.from_port;
         sideB = sideB || sides.to_port;
       }
-      let a = portPoint(from, sideA);
-      let b = portPoint(to, sideB);
+      let a = portPoint(from, sideA, spread.get(`${index}:from`) || 0);
+      let b = portPoint(to, sideB, spread.get(`${index}:to`) || 0);
       // An arrow of a line (Planned) passes through the sides the two flows face each
       // other with — a plan redrawn after a drag looks right without being re-routed.
       const arrow = plannedMode ? chainArrow(index) : null;
@@ -4202,7 +4251,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     // Flow properties occupy space only while something is selected. Closing
     // clears the selection, so later redraws keep the panel closed.
     if (!plannedMode) {
-      const open = selectionSize() > 0;
+      const open = !inspectorBlocked && selectionSize() > 0;
       inspectorPanel.hidden = !open;
       host.querySelector('.fc-grid').classList.toggle('fc-no-inspector', !open);
       if (!open) { inspector.innerHTML = ''; return; }
@@ -5292,6 +5341,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       if (badge) badge.textContent = '';
     },
     layout: applyLayout,
+    // No Properties panel at all (the flow's "hide properties" choice): the
+    // selection still works, the panel just never opens.
+    setInspectorBlocked: (blocked) => { inspectorBlocked = !!blocked; renderInspector(); },
     addNode,
     deleteSelected,
     deleteSelection,

@@ -591,6 +591,8 @@ async function editor(flowId, ctx) {
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
+      <label class="field"><span class="lbl">Properties panel</span>
+        <span><input type="checkbox" id="f-hide-properties"> Hide the Properties panel while editing</span></label>
     </div>
     </details>
     <div class="fc-shell" id="fc-host"></div>
@@ -718,6 +720,22 @@ async function editor(flowId, ctx) {
     },
   });
   paintFilesHint();
+
+  // The Flow details choice: never show the Properties panel while editing
+  // (the selection still works — the panel just stays closed). Remembered
+  // across visits, like the details bar's own open state above.
+  const hideProperties = ctx.view.querySelector('#f-hide-properties');
+  if (hideProperties) {
+    let blocked = false;
+    try { blocked = localStorage.getItem('orch_flow_hide_properties') === 'true'; } catch { /* private mode */ }
+    hideProperties.checked = blocked;
+    canvas.setInspectorBlocked?.(blocked);
+    hideProperties.onchange = () => {
+      canvas.setInspectorBlocked?.(hideProperties.checked);
+      try { localStorage.setItem('orch_flow_hide_properties', String(hideProperties.checked)); }
+      catch { /* private mode */ }
+    };
+  }
   stored = asStored();
   const autosave = () => {
     if (dirty || flowBoxes.busy()) return save({ silent: true });
