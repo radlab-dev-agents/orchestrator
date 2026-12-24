@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, infoButton,
          viewMode, viewToggle, wireViewToggle, filterBox, wireFilter,
          bulkBarHtml, wireBulkBar } from '../ui.js';
+import { currentProjectId } from '../context.js';
 
 // The "Providers" view — model endpoints chats talk to directly (no agent, no
 // CLI runner): a local Ollama server, or any OpenAI-compatible API. Providers
@@ -28,6 +29,7 @@ function card(p) {
       <span class="chip">${p.chats || 0} chat(s)</span>
     </div>
     <div class="row card-foot">
+      <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
       <button class="btn small ghost" data-test="${p.id}">Test connection</button>
       <button class="btn small ghost" data-models="${p.id}">Models</button>
       <button class="btn small ghost" data-edit="${p.id}">Edit</button>
@@ -233,6 +235,7 @@ function rowHtml(p) {
       : '<span class="tiny faint">—</span>'}</span></td>
     <td class="tiny">${p.chats || 0}</td>
     <td class="right" style="white-space:nowrap">
+      <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
       <button class="btn small ghost" data-test="${p.id}">Test</button>
       <button class="btn small ghost" data-models="${p.id}">Models</button>
       <button class="btn small ghost" data-edit="${p.id}">Edit</button>
@@ -331,6 +334,7 @@ export async function providersView(_args, ctx) {
     const modelsBtn = event.target.closest('[data-models]');
     const editBtn = event.target.closest('[data-edit]');
     const delBtn = event.target.closest('[data-del]');
+    const chatBtn = event.target.closest('[data-new-chat]');
     const byId = liveProviders;
     if (testBtn) {
       const p = byId[testBtn.dataset.test];
@@ -345,6 +349,27 @@ export async function providersView(_args, ctx) {
         setStatusPill(pill, 'offline', err.message || '');
       }
       testBtn.disabled = false;
+    } else if (chatBtn) {
+      const p = byId[chatBtn.dataset.newChat];
+      chatBtn.disabled = true;
+      try {
+        let model = p.default_model || '';
+        if (!model) {   // no default picked yet — start from the first model the host offers
+          const models = await api.get(`/api/model-providers/${p.id}/models`);
+          model = models[0]?.id || '';
+        }
+        if (!model) {
+          toast('This provider has no models — set a default model there first', 'err');
+          chatBtn.disabled = false;
+          return;
+        }
+        const chat = await api.post('/api/provider-chats', {
+          provider_id: p.id, model, project_id: currentProjectId() || null });
+        liveCtx.navigate(`#/sessions/chats/${chat.id}`);
+      } catch (err) {
+        toast(err.message || 'Could not start the chat', 'err');
+      }
+      chatBtn.disabled = false;
     } else if (modelsBtn) {
       showModels(byId[modelsBtn.dataset.models]);
     } else if (editBtn) {
