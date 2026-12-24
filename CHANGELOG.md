@@ -64,6 +64,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Tile footers wrap instead of overflowing the card border.** On narrow
+  tiles (~310-340px columns) the provider card's action row — chat icon,
+  Test connection, Models, Edit, Delete — was wider than the card, and the
+  right-aligned Delete button ended up flush with (even past) the card's
+  right border, so the frame looked missing at that corner. Card footers
+  now wrap like the agent/flow tiles already did (`row wrap card-foot`),
+  applied to providers, commands, groups, machines, prompts and runs
+  tiles; Delete drops to its own line, still right-aligned, inside the
+  padding.
+
 - **Canvas menu icon fixed; Settings cards collapse.** The copilot entry in
   the flow canvas right-click menu passed the icon *name* where pre-rendered
   SVG is expected, so the literal text "sparkles" leaked into the row and

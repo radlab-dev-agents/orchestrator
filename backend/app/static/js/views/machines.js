@@ -37,7 +37,7 @@ function card(runner) {
         ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
         : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
     </p>
-    <div class="row card-foot">
+    <div class="row wrap card-foot">
       ${runner.status !== 'revoked'
         ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
       <button class="btn small danger right" data-del="${runner.id}">Delete</button>

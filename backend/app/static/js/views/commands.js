@@ -34,7 +34,7 @@ function commandCard(cmd, runners, projects) {
       <span class="chip">timeout ${cmd.timeout_s}s</span>
       <span class="chip">${cmd.flows} flow node(s)</span>
     </div>
-    <div class="row card-foot">
+    <div class="row wrap card-foot">
       <button class="btn small" data-act="edit">Edit</button>
       <button class="btn small danger right" data-act="delete">Delete</button>
     </div>
