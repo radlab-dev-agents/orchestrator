@@ -39,7 +39,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   model. Replies regenerate into switchable variants (the ‹ n/m › pager, like
   session branches) and every message can be copied or deleted — this message
   only, or this and later, like session turns. The add/edit provider form also
-  fetches the host's models to pick the default right there.
+  fetches the host's models to pick the default right there. Deleting an
+  answer removes only that variant (siblings stay switchable; the earliest
+  survivor becomes the new root) and "this and later" rewinds by
+  conversation slot rather than row creation time, so a late-regenerated
+  variant no longer drags unrelated branches with it. Per-message actions
+  now sit in the same right-aligned row as session turns (the bubble no
+  longer stretches away from them), and the chat pane's Edit button groups
+  with Delete on the right instead of floating mid-header.
 
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
