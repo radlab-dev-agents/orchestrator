@@ -182,6 +182,10 @@ def test_regenerate_creates_a_branch_and_keeps_the_original(env):
         assert await _path_ids(factory, sid, "main") == [t1["id"], t2["id"]]
         assert len(data["branches"]) == 2
         assert {b["id"] for b in data["branches"] if b["is_active"]} == {bid}
+        by_id = {b["id"]: b for b in data["branches"]}
+        assert by_id[bid]["first_fork_of_id"] == t2["id"]
+        assert by_id["main"]["first_fork_of_id"] is None
+        assert by_id[bid]["forked_from_branch_id"] == "main"
     asyncio.run(scenario())
 
 
@@ -250,6 +254,7 @@ def test_branch_from_here_continues_with_context_and_switching(env):
             sid, BranchIn(from_turn_id=t1["id"], name="alt"))
         bid = next(b["id"] for b in summaries if b["is_active"])
         assert bid != "main"
+        assert next(b for b in summaries if b["id"] == bid)["first_fork_of_id"] is None
 
         t3 = await _say(factory, sid, "continue from q1")
         assert t3["branch_id"] == bid and t3["parent_id"] == t1["id"]

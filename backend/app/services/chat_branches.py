@@ -130,14 +130,26 @@ async def branch_summaries(db, session: ChatSession) -> list[dict]:
         sa.select(Turn.branch_id, sa.func.count())
         .where(Turn.session_id == session.id)
         .group_by(Turn.branch_id))).all())
+    # What each branch's FIRST turn was regenerated from (None for main and
+    # for "branch from here" forks) — the chat's variant pager reads it.
+    first_fork: dict[str, str | None] = {}
+    for bid, fid in (await db.execute(
+            sa.select(Turn.branch_id, Turn.fork_of_id)
+            .where(Turn.session_id == session.id)
+            .order_by(Turn.seq))).all():
+        if bid not in first_fork:
+            first_fork[bid] = fid
     active = session.active_branch_id or MAIN
     forks = {r.branch_id: r.forked_from_turn_id for r in rows}
     fork_seqs: dict[str, int | None] = {}
+    fork_branch: dict[str, str] = {}
     wanted = [t for t in forks.values() if t]
     if wanted:
         got = (await db.execute(
-            sa.select(Turn.id, Turn.seq).where(Turn.id.in_(wanted)))).all()
-        fork_seqs = dict(got)
+            sa.select(Turn.id, Turn.seq, Turn.branch_id)
+            .where(Turn.id.in_(wanted)))).all()
+        fork_seqs = {tid: seq for tid, seq, _b in got}
+        fork_branch = {tid: b for tid, _s, b in got}
     out = []
     for row in rows:
         out.append({
@@ -145,6 +157,8 @@ async def branch_summaries(db, session: ChatSession) -> list[dict]:
             "name": row.name or row.branch_id,
             "forked_from_turn_id": row.forked_from_turn_id,
             "forked_from_seq": fork_seqs.get(row.forked_from_turn_id or ""),
+            "first_fork_of_id": first_fork.get(row.branch_id),
+            "forked_from_branch_id": fork_branch.get(row.forked_from_turn_id or ""),
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "is_active": row.branch_id == active,
             "turns": counts.get(row.branch_id, 0),
