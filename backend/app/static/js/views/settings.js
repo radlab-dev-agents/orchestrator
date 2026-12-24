@@ -14,17 +14,63 @@ const LIMITS = [
    'Further runs stay pending and start in turn. Sub-flows do not count. 0 = no limit.'],
 ];
 
+function limitSummary(limits) {
+  const perFlow = limits.max_agents_per_flow || '∞';
+  const flows = limits.max_flows || '∞';
+  return `<span class="badge">${esc(limits.max_agents)} / ${esc(perFlow)} / ${esc(flows)}</span>`;
+}
+
+function providerSummary(timeoutS) {
+  return `<span class="badge">${esc(timeoutS)}s timeout</span>`;
+}
+
+function thinkingSummary(maxChars) {
+  if (maxChars === null || maxChars === undefined || maxChars === '') {
+    return '<span class="badge">unlimited</span>';
+  }
+  return Number(maxChars) === 0
+    ? '<span class="badge">hidden</span>'
+    : `<span class="badge">${Number(maxChars).toLocaleString()} chars</span>`;
+}
+
+function copilotSummary(copilot) {
+  if (!copilot || !copilot.provider_id || !copilot.model) {
+    return '<span class="badge">off</span>';
+  }
+  return `<span class="badge run">${esc(copilot.model)}</span>`;
+}
+
+function appearanceSummary(mode) {
+  const labels = { auto: 'Auto', light: 'Light', dark: 'Dark' };
+  return `<span class="badge">${esc(labels[mode] || 'Auto')}</span>`;
+}
+
+function setCardSummary(key, html) {
+  const slot = document.querySelector(`[data-card-summary="${key}"]`);
+  if (slot) slot.innerHTML = html;
+}
+
 function limitsCard(limits) {
-  return `<div class="card" id="limits-card" data-settings-card="limits">
+  return `<div class="card settings-card" id="limits-card" data-settings-card="limits"
+      data-icon="runs" data-subtitle="Concurrency limits for chats and flows">
     <b>Parallel work</b>
-    <p class="tiny faint" style="margin:4px 0 12px">Work over a limit waits in the queue —
+    <span class="settings-summary-src" hidden>${limitSummary(limits)}</span>
+    <p class="tiny faint settings-card-intro">Work over a limit waits in the queue —
       it does not fail. A change applies at once; nothing already running is stopped.</p>
-    ${LIMITS.map(([key, lowest, label, hint]) => `
-      <label class="field"><span class="lbl">${label}</span>
-        <input type="number" data-limit="${key}" min="${lowest}" max="100" step="1"
-          value="${limits[key]}">
-        <span class="hint">${hint}</span></label>`).join('')}
-    <button class="btn primary" id="save-limits">Save limits</button>
+    <div class="settings-num-list">
+      ${LIMITS.map(([key, lowest, label, hint]) => `
+        <label class="settings-num-row">
+          <span class="settings-num-meta">
+            <span class="lbl">${label}</span>
+            <span class="hint">${hint}</span>
+          </span>
+          <input type="number" data-limit="${key}" min="${lowest}" max="100" step="1"
+            value="${limits[key]}">
+        </label>`).join('')}
+    </div>
+    <div class="settings-card-foot">
+      <button class="btn primary" id="save-limits">Save limits</button>
+    </div>
   </div>`;
 }
 
@@ -40,6 +86,7 @@ async function saveLimits(card) {
   }
   try {
     await api.patch('/api/system/limits', values);
+    setCardSummary('limits', limitSummary(values));
     toast('Limits saved', 'ok');
     window.dispatchEvent(new Event('orch:system-changed'));
   } catch (err) {
@@ -48,15 +95,25 @@ async function saveLimits(card) {
 }
 
 function providerCard(timeoutS) {
-  return `<div class="card" id="provider-card" data-settings-card="providers">
+  return `<div class="card settings-card" id="provider-card" data-settings-card="providers"
+      data-icon="brain" data-subtitle="Default request timeout for LLM endpoints">
     <b>Model providers</b>
-    <p class="tiny faint" style="margin:4px 0 12px">How long a provider chat waits for an answer
+    <span class="settings-summary-src" hidden>${providerSummary(timeoutS)}</span>
+    <p class="tiny faint settings-card-intro">How long a provider chat waits for an answer
       (or for the next streamed chunk) before giving up — slow local reasoning models need
       room. A provider can override this in its own form.</p>
-    <label class="field"><span class="lbl">Provider request timeout (seconds)</span>
-      <input type="number" id="provider-timeout" min="1" max="600" step="1" value="${timeoutS}">
-      <span class="hint">Applies to model fetching and chat replies alike; the default is 30.</span></label>
-    <button class="btn primary" id="save-provider-settings">Save provider settings</button>
+    <div class="settings-num-list">
+      <label class="settings-num-row">
+        <span class="settings-num-meta">
+          <span class="lbl">Provider request timeout (seconds)</span>
+          <span class="hint">Applies to model fetching and chat replies alike; the default is 30.</span>
+        </span>
+        <input type="number" id="provider-timeout" min="1" max="600" step="1" value="${timeoutS}">
+      </label>
+    </div>
+    <div class="settings-card-foot">
+      <button class="btn primary" id="save-provider-settings">Save provider settings</button>
+    </div>
   </div>`;
 }
 
@@ -68,6 +125,7 @@ async function saveProviderSettings(card) {
   }
   try {
     await api.patch('/api/system/provider-settings', { timeout_s: number });
+    setCardSummary('providers', providerSummary(number));
     toast('Provider settings saved', 'ok');
     window.dispatchEvent(new Event('orch:system-changed'));
   } catch (err) {
@@ -77,17 +135,27 @@ async function saveProviderSettings(card) {
 
 function thinkingCard(maxChars) {
   const value = (maxChars === null || maxChars === undefined) ? '' : maxChars;
-  return `<div class="card" id="thinking-card" data-settings-card="thinking">
+  return `<div class="card settings-card" id="thinking-card" data-settings-card="thinking"
+      data-icon="eye" data-subtitle="How much reasoning is rendered in chats">
     <b>Thinking display</b>
-    <p class="tiny faint" style="margin:4px 0 12px">How much of an agent's or model's
+    <span class="settings-summary-src" hidden>${thinkingSummary(maxChars)}</span>
+    <p class="tiny faint settings-card-intro">How much of an agent's or model's
       reasoning the chats show. Leave empty for unlimited; <b>0</b> hides thinking
       completely; a number keeps only the most recent characters. The full reasoning
       is always stored — this only changes what is rendered.</p>
-    <label class="field"><span class="lbl">Max thinking characters</span>
-      <input type="number" id="thinking-max-chars" min="0" step="1" value="${value}"
-        placeholder="unlimited">
-      <span class="hint">Empty = unlimited (the default), 0 = hidden.</span></label>
-    <button class="btn primary" id="save-thinking-settings">Save thinking settings</button>
+    <div class="settings-num-list">
+      <label class="settings-num-row">
+        <span class="settings-num-meta">
+          <span class="lbl">Max thinking characters</span>
+          <span class="hint">Empty = unlimited (the default), 0 = hidden.</span>
+        </span>
+        <input type="number" id="thinking-max-chars" min="0" step="1" value="${value}"
+          placeholder="unlimited">
+      </label>
+    </div>
+    <div class="settings-card-foot">
+      <button class="btn primary" id="save-thinking-settings">Save thinking settings</button>
+    </div>
   </div>`;
 }
 
@@ -103,6 +171,7 @@ async function saveThinkingSettings(card) {
   }
   try {
     await api.patch('/api/system/thinking-settings', { max_chars: value });
+    setCardSummary('thinking', thinkingSummary(value));
     toast('Thinking settings saved', 'ok');
     window.dispatchEvent(new Event('orch:system-changed'));
   } catch (err) {
@@ -111,63 +180,79 @@ async function saveThinkingSettings(card) {
 }
 
 function copilotCard(copilot, providers) {
-  const efforts = [['', 'Effort: provider default'], ['low', 'Effort: low'],
-    ['medium', 'Effort: medium'], ['high', 'Effort: high'],
-    ['xhigh', 'Effort: xhigh'], ['max', 'Effort: max']];
-  const feat = (key, label) => `<label class="row" style="gap:6px">
-    <input type="checkbox" data-copilot-feature="${key}" ${copilot[key] !== false ? 'checked' : ''}> ${label}</label>`;
-  const featGroup = (title) => `<div class="tiny faint" style="margin:12px 0 4px"><b>${title}</b></div>`;
-  return `<div class="card" id="copilot-card" data-settings-card="copilot">
+  const efforts = [['', 'Provider default'], ['low', 'Low'],
+    ['medium', 'Medium'], ['high', 'High'],
+    ['xhigh', 'X-High'], ['max', 'Max']];
+  const feat = (key, label) => `<label class="settings-feat-row">
+    <input type="checkbox" data-copilot-feature="${key}" ${copilot[key] !== false ? 'checked' : ''}>
+    <span>${label}</span></label>`;
+  const featGroup = (title, items) => `<div class="settings-feat-group">
+    <div class="settings-feat-title">${title}</div>
+    ${items.map(([k, l]) => feat(k, l)).join('')}
+  </div>`;
+  return `<div class="card settings-card" id="copilot-card" data-settings-card="copilot"
+      data-icon="sparkles" data-subtitle="Optional helper model for chats and flows">
     <b>Copilot (model-side help)</b>
-    <p class="tiny faint" style="margin:4px 0 12px">A bare model — not an agent — that helps
+    <span class="settings-summary-src" hidden>${copilotSummary(copilot)}</span>
+    <p class="tiny faint settings-card-intro">A bare model — not an agent — that helps
       while you work: rewriting and expanding instructions, translations, explaining turns,
       summaries, next-step ideas, flow-node prompts and flow drafts. Pick a provider and a
       model; with neither picked, no copilot buttons appear anywhere. The toggles only gate
       the automatic bits — everything is also available on demand.</p>
-    <label class="field"><span class="lbl">Provider</span>
-      <select id="copilot-provider">
-        <option value="">— none (copilot off) —</option>
-        ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
-      </select></label>
+    <div class="two">
+      <label class="field"><span class="lbl">Provider</span>
+        <select id="copilot-provider">
+          <option value="">— none (copilot off) —</option>
+          ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
+        </select></label>
+      <label class="field"><span class="lbl">Reasoning effort</span>
+        <select id="copilot-effort">
+          ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
+        </select></label>
+    </div>
     <label class="field"><span class="lbl">Model</span>
-      <span class="row" style="gap:6px">
-        <select id="copilot-model" style="flex:1">
+      <span class="row settings-model-row">
+        <select id="copilot-model" style="flex:1;min-width:0">
           ${copilot.model
             ? `<option value="${esc(copilot.model)}" selected>${esc(copilot.model)}</option>`
             : '<option value="">— fetch models first —</option>'}
         </select>
-        <button type="button" class="btn small ghost" id="copilot-fetch-models">Fetch models</button>
+        <button type="button" class="btn" id="copilot-fetch-models">Fetch models</button>
       </span>
       <span class="hint">Pick from the provider's models (Fetch models), like a provider's default model.</span>
-      </label>
-    <label class="field"><span class="lbl">Reasoning effort</span>
-      <select id="copilot-effort">
-        ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
-      </select></label>
-    <label class="field"><span class="lbl">Extra system prompt (optional)</span>
-      <textarea id="copilot-system" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea></label>
-    <p class="tiny faint" style="margin:14px 0 0">Every feature has its own switch — turning one
-      off hides only that button/automation, the rest keep working.</p>
-    ${featGroup('Composer')}
-    ${feat('rewrite', 'Rewrite my instruction')}
-    ${feat('expand', 'Expand into a task brief')}
-    ${feat('translate', 'Translate PL ↔ EN')}
-    ${featGroup('While chatting')}
-    ${feat('explain', 'Explain a turn')}
-    ${feat('tasks', 'Extract next steps from a reply')}
-    ${feat('summarize', 'Summarize the session')}
-    ${featGroup('Automations')}
-    ${feat('suggest_next', 'Suggest next steps after a reply')}
-    ${feat('explain_errors', 'Explain failed turns and propose a fixed prompt')}
-    ${feat('auto_titles', 'Auto-title new sessions after the first reply')}
-    ${featGroup('Flows')}
-    ${feat('draft_flow', 'Draft a whole flow with the model')}
-    ${feat('add_step', 'Add a step by description (canvas right-click)')}
-    ${feat('node_prompt', 'Write a node prompt from intent')}
-    ${feat('node_review', 'Review a node prompt')}
-    ${feat('names', 'Generate names (flow name, node label)')}
-    ${feat('description', 'Generate flow descriptions')}
-    <div style="margin-top:10px">
+    </label>
+    <label class="field"><span class="lbl">Extra system prompt <span class="tiny faint">(optional)</span></span>
+      <textarea id="copilot-system" class="settings-prose" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea></label>
+    <div class="settings-feat-head">
+      <span class="lbl">Features</span>
+      <span class="tiny faint">Turning a switch off hides only that button or automation.</span>
+    </div>
+    <div class="settings-feat-grid">
+      ${featGroup('Composer', [
+        ['rewrite', 'Rewrite my instruction'],
+        ['expand', 'Expand into a task brief'],
+        ['translate', 'Translate PL ↔ EN'],
+      ])}
+      ${featGroup('While chatting', [
+        ['explain', 'Explain a turn'],
+        ['tasks', 'Extract next steps from a reply'],
+        ['summarize', 'Summarize the session'],
+      ])}
+      ${featGroup('Automations', [
+        ['suggest_next', 'Suggest next steps after a reply'],
+        ['explain_errors', 'Explain failed turns and propose a fix'],
+        ['auto_titles', 'Auto-title sessions after first reply'],
+      ])}
+      ${featGroup('Flows', [
+        ['draft_flow', 'Draft a whole flow with the model'],
+        ['add_step', 'Add a step by description'],
+        ['node_prompt', 'Write a node prompt from intent'],
+        ['node_review', 'Review a node prompt'],
+        ['names', 'Generate names (flow, node label)'],
+        ['description', 'Generate flow descriptions'],
+      ])}
+    </div>
+    <div class="settings-card-foot">
       <button class="btn primary" id="save-copilot-settings">Save copilot settings</button>
     </div>
   </div>`;
@@ -219,6 +304,7 @@ async function saveCopilotSettings(card) {
     });
     await api.patch('/api/copilot/settings', payload);
     copilotInvalidate();
+    setCardSummary('copilot', copilotSummary(payload));
     toast('Copilot settings saved', 'ok');
     window.dispatchEvent(new Event('orch:system-changed'));
   } catch (err) {
@@ -237,29 +323,66 @@ function settingsCollapsedMap() {
   catch { return {}; }
 }
 
+function syncToggleAllBtn(root) {
+  const btn = document.getElementById('settings-toggle-all');
+  if (!btn) return;
+  const anyCollapsed = [...root.querySelectorAll('[data-settings-card]')]
+    .some((card) => card.classList.contains('is-collapsed'));
+  btn.textContent = anyCollapsed ? 'Expand all' : 'Collapse all';
+}
+
 function wireSettingsCards(root) {
   root.querySelectorAll('[data-settings-card]').forEach((card) => {
     const key = card.dataset.settingsCard;
     const title = card.querySelector(':scope > b');
     if (!title) return;
+    const icoName = card.dataset.icon || 'settings';
+    const subtitle = card.dataset.subtitle || '';
+    const summarySrc = card.querySelector(':scope > .settings-summary-src');
+    const summaryHtml = summarySrc ? summarySrc.innerHTML : '';
+    if (summarySrc) summarySrc.remove();
+
     const head = document.createElement('div');
-    head.className = 'card-head-row';
+    head.className = 'card-head-row settings-card-head';
     head.dataset.cardToggle = key;
     head.title = 'Collapse / expand';
     head.setAttribute('role', 'button');
     head.tabIndex = 0;
+
+    const ico = document.createElement('span');
+    ico.className = 'stat-section-icon';
+    ico.innerHTML = icon(icoName, 15);
+
+    const text = document.createElement('span');
+    text.className = 'settings-card-title';
+    text.appendChild(title);
+    if (subtitle) {
+      const sub = document.createElement('small');
+      sub.className = 'tiny faint';
+      sub.textContent = subtitle;
+      text.appendChild(sub);
+    }
+
+    const summary = document.createElement('span');
+    summary.className = 'settings-card-summary';
+    summary.dataset.cardSummary = key;
+    summary.innerHTML = summaryHtml;
+
     const chev = document.createElement('span');
     chev.className = 'card-chev';
     chev.innerHTML = icon('chevronDown', 14);
-    head.append(title, chev);
+
+    head.append(ico, text, summary, chev);
     const body = document.createElement('div');
-    body.className = 'card-body';
+    body.className = 'card-body settings-card-body';
     while (card.firstChild) body.appendChild(card.firstChild);
     card.append(head, body);
+
     const apply = () => {
       const map = settingsCollapsedMap();
       const collapsed = key in map ? !!map[key] : !SETTINGS_OPEN_DEFAULT.has(key);
       card.classList.toggle('is-collapsed', collapsed);
+      head.setAttribute('aria-expanded', String(!collapsed));
       body.hidden = collapsed;
     };
     apply();
@@ -269,12 +392,14 @@ function wireSettingsCards(root) {
       try { localStorage.setItem(SETTINGS_COLLAPSED_KEY, JSON.stringify(map)); }
       catch { /* private mode: the choice just does not stick */ }
       apply();
+      syncToggleAllBtn(root);
     };
     head.onclick = toggle;
     head.onkeydown = (ev) => {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
     };
   });
+  syncToggleAllBtn(root);
 }
 
 const APPEARANCE = [
@@ -284,7 +409,9 @@ const APPEARANCE = [
 ];
 
 export async function settingsView(_args, ctx) {
-  ctx.setChrome('Settings', '<button class="btn" id="refresh">Refresh</button>',
+  ctx.setChrome('Settings',
+    '<button class="btn ghost" id="settings-toggle-all">Expand all</button>'
+    + '<button class="btn" id="refresh">Refresh</button>',
     infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
   const refreshBtn = document.getElementById('refresh');
   if (refreshBtn) refreshBtn.onclick = () => settingsView([], ctx);
@@ -307,96 +434,135 @@ export async function settingsView(_args, ctx) {
   }
   const [info, engines, audit, copilotInfo, providers] = fetched;
   const mode = themeMode();
+  const engineList = engines.engines || [];
+  const installedCount = engineList.filter((e) => e.installed).length;
+  const dbSummary = `${info.is_sqlite ? 'SQLite' : 'PostgreSQL'} · v${esc(info.version)}`;
 
   ctx.view.innerHTML = `
-    <div class="settings-grid">
-      <div class="settings-col">
-        <div class="card" data-settings-card="engines">
-          <b>CLI engines</b>
-          <p class="tiny faint" style="margin:4px 0 12px">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
-          ${engines.engines.map((engine) => `
-            <div style="border-top:1px solid var(--border-soft);padding:10px 0">
-              <div class="row">
-                <b>${esc(engine.label)}</b>
-                ${engine.installed
-                  ? '<span class="badge ok dot">installed</span>'
-                  : '<span class="badge err dot">missing</span>'}
-                <span class="tiny faint mono right">${esc(engine.version || '')}</span>
-              </div>
-              ${engine.binary ? `<div class="tiny mono faint" style="margin-top:3px">${esc(engine.binary)}</div>` : ''}
-              ${engine.notes.map((note) => `<div class="tiny faint" style="margin-top:5px">• ${esc(note)}</div>`).join('')}
-              ${engine.auth_hint ? `<div class="notice warn tiny" style="margin-top:6px">${esc(engine.auth_hint)}</div>` : ''}
-              <div class="row wrap card-tags" style="margin-top:7px">
-                ${Object.entries(engine.caps || {}).filter(([, value]) => value)
-                  .map(([cap]) => `<span class="chip">${esc(cap)}</span>`).join('')}
-              </div>
-            </div>`).join('')}
-        </div>
+    <div class="settings-page">
+      <div class="settings-grid">
+        <div class="settings-col">
+          <div class="settings-group-title">Runtime &amp; system</div>
+          <div class="card settings-card" data-settings-card="engines"
+              data-icon="prompt" data-subtitle="Detected agent runtimes on PATH">
+            <b>CLI engines</b>
+            <span class="settings-summary-src" hidden><span class="badge dot ${installedCount ? 'ok' : 'warn'}">${installedCount} / ${engineList.length} installed</span></span>
+            <p class="tiny faint settings-card-intro">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
+            <div class="settings-engine-list">
+              ${engineList.map((engine) => `
+                <div class="settings-engine">
+                  <div class="row">
+                    <b>${esc(engine.label)}</b>
+                    ${engine.installed
+                      ? '<span class="badge ok dot">installed</span>'
+                      : '<span class="badge err dot">missing</span>'}
+                    <span class="tiny faint mono right">${esc(engine.version || '')}</span>
+                  </div>
+                  ${engine.binary ? `<div class="tiny mono faint settings-engine-bin">${esc(engine.binary)}</div>` : ''}
+                  ${engine.notes.map((note) => `<div class="tiny faint settings-engine-note">• ${esc(note)}</div>`).join('')}
+                  ${engine.auth_hint ? `<div class="notice warn tiny settings-engine-hint">${esc(engine.auth_hint)}</div>` : ''}
+                  ${Object.entries(engine.caps || {}).some(([, value]) => value)
+                    ? `<div class="row wrap card-tags settings-engine-caps">
+                        ${Object.entries(engine.caps || {}).filter(([, value]) => value)
+                          .map(([cap]) => `<span class="chip">${esc(cap)}</span>`).join('')}
+                      </div>` : ''}
+                </div>`).join('')}
+            </div>
+          </div>
 
-        <div class="card" data-settings-card="appearance">
-          <b>Appearance</b>
-          <p class="tiny faint" style="margin:4px 0 10px">
-            The choice is stored in this browser. "Auto" follows the system setting and
-            switches together with it.
-          </p>
-          <div class="appearance">
-            ${APPEARANCE.map(([key, ico, label, hint]) => `
-              <div class="opt ${key === mode ? 'sel' : ''}" data-theme-mode="${key}" role="button" tabindex="0">
-                <span class="ico">${ico}</span>
-                <span><b>${label}</b><small>${hint}</small></span>
-              </div>`).join('')}
+          <div class="card settings-card" data-settings-card="appearance"
+              data-icon="sun" data-subtitle="Theme preference for this browser">
+            <b>Appearance</b>
+            <span class="settings-summary-src" hidden>${appearanceSummary(mode)}</span>
+            <p class="tiny faint settings-card-intro">
+              The choice is stored in this browser. "Auto" follows the system setting and
+              switches together with it.
+            </p>
+            <div class="appearance">
+              ${APPEARANCE.map(([key, ico, label, hint]) => `
+                <div class="opt ${key === mode ? 'sel' : ''}" data-theme-mode="${key}" role="button" tabindex="0">
+                  <span class="ico">${ico}</span>
+                  <span><b>${label}</b><small>${hint}</small></span>
+                </div>`).join('')}
+            </div>
+          </div>
+
+          <div class="card settings-card" data-settings-card="environment"
+              data-icon="machine" data-subtitle="Database, paths, version and API token">
+            <b>Environment</b>
+            <span class="settings-summary-src" hidden>${info.auth_required ? '<span class="badge warn">token required</span> ' : ''}<span class="badge">${dbSummary}</span></span>
+            <dl class="kv settings-kv">
+              <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
+              <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
+              <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
+              <dt>"No questions" preset</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
+              <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
+            </dl>
+            <hr>
+            <div class="settings-subhead">
+              <b>App access</b>
+              <p class="tiny faint">
+                You set the token in <span class="mono">.env</span> as <span class="mono">APP_TOKEN</span>.
+                Here you enter it on the browser side (localStorage).
+              </p>
+            </div>
+            <div class="settings-token-row">
+              <input type="password" id="token" placeholder="APP_TOKEN value" value="${esc(token())}">
+              <button class="btn" id="save-token">Save</button>
+              <button class="btn ghost" id="clear-token">Clear</button>
+            </div>
+            ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:10px">The server requires a token (APP_TOKEN is set).</div>' : ''}
+          </div>
+
+          <div class="card settings-card" data-settings-card="eventlog"
+              data-icon="history" data-subtitle="Recent administrative actions">
+            <b>Event log</b>
+            <span class="settings-summary-src" hidden><span class="badge">${audit.length} ${audit.length === 1 ? 'entry' : 'entries'}</span></span>
+            ${audit.length ? `<div class="settings-audit-scroll">
+              <table class="table settings-audit-table">
+                <thead><tr><th style="width:96px">Time</th><th>Action</th><th class="right" style="width:92px">Entity</th></tr></thead>
+                <tbody>
+                  ${audit.map((row) => `<tr>
+                    <td class="tiny faint" style="white-space:nowrap">${fmtTime(row.ts)}</td>
+                    <td class="tiny">${esc(row.action)}</td>
+                    <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>` : '<div class="stat-empty settings-audit-empty"><b>No entries yet</b><span>Administrative actions will appear here.</span></div>'}
           </div>
         </div>
 
-        <div class="card" data-settings-card="environment">
-          <b>Environment</b>
-          <dl class="kv" style="margin-top:10px">
-            <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
-            <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
-            <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
-            <dt>"No questions" preset</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
-            <dt>Version</dt><dd>${esc(info.version)}</dd>
-          </dl>
-          <hr>
-          <b>App access</b>
-          <p class="tiny faint" style="margin:4px 0 8px">
-            You set the token in <span class="mono">.env</span> as <span class="mono">APP_TOKEN</span>.
-            Here you enter it on the browser side (localStorage).
-          </p>
-          <div class="row">
-            <input type="password" id="token" placeholder="app token" value="${esc(token())}">
-            <button class="btn" id="save-token">Save</button>
-            <button class="btn ghost" id="clear-token">Clear</button>
-          </div>
-          ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:8px">The server requires a token (APP_TOKEN is set).</div>' : ''}
-        </div>
-
-        <div class="card" data-settings-card="eventlog">
-          <b>Event log</b>
-          <div style="max-height:360px;overflow:auto;margin-top:10px">
-            ${audit.length ? `<table class="table"><tbody>
-              ${audit.map((row) => `<tr>
-                <td class="tiny faint" style="width:80px;white-space:nowrap">${fmtTime(row.ts)}</td>
-                <td class="tiny">${esc(row.action)}</td>
-                <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
-              </tr>`).join('')}
-            </tbody></table>` : '<div class="tiny faint">no entries</div>'}
-          </div>
-        </div>
-      </div>
-
-      <div class="settings-col">
-        ${copilotCard(copilotInfo || {}, providers)}
-        ${limitsCard(info.limits)}
-        ${providerCard(info.provider_timeout_s ?? 30)}
-        ${thinkingCard(info.thinking_max_chars)}
-
+        <div class="settings-col">
+          <div class="settings-group-title">Model &amp; execution</div>
+          ${copilotCard(copilotInfo || {}, providers)}
+          ${limitsCard(info.limits)}
+          ${providerCard(info.provider_timeout_s ?? 30)}
+          ${thinkingCard(info.thinking_max_chars)}
         </div>
       </div>
     </div>`;
 
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
   wireSettingsCards(ctx.view);
+  const toggleAllBtn = document.getElementById('settings-toggle-all');
+  if (toggleAllBtn) toggleAllBtn.onclick = () => {
+    const cards = [...ctx.view.querySelectorAll('[data-settings-card]')];
+    const shouldExpand = cards.some((card) => card.classList.contains('is-collapsed'));
+    const map = settingsCollapsedMap();
+    cards.forEach((card) => {
+      const key = card.dataset.settingsCard;
+      map[key] = !shouldExpand;
+      card.classList.toggle('is-collapsed', !shouldExpand);
+      const head = card.querySelector('.settings-card-head');
+      const body = card.querySelector('.settings-card-body');
+      if (head) head.setAttribute('aria-expanded', String(shouldExpand));
+      if (body) body.hidden = !shouldExpand;
+    });
+    try { localStorage.setItem(SETTINGS_COLLAPSED_KEY, JSON.stringify(map)); }
+    catch { /* private mode */ }
+    syncToggleAllBtn(ctx.view);
+  };
   document.getElementById('save-limits').onclick = () =>
     saveLimits(document.getElementById('limits-card'));
   document.getElementById('save-provider-settings').onclick = () =>
@@ -412,6 +578,7 @@ export async function settingsView(_args, ctx) {
   ctx.view.querySelectorAll('[data-theme-mode]').forEach((opt) => {
     const pick = () => {
       setThemeMode(opt.dataset.themeMode);
+      setCardSummary('appearance', appearanceSummary(opt.dataset.themeMode));
       ctx.view.querySelectorAll('[data-theme-mode]').forEach((other) => {
         other.classList.toggle('sel', other === opt);
       });
@@ -443,24 +610,32 @@ function tokenGate(ctx) {
   ctx.setChrome('Settings', '',
     infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
   ctx.view.innerHTML = `
-    <div class="card" style="max-width:560px">
-      <b>API token required</b>
-      <p class="tiny faint" style="margin:8px 0">
-        The server was started with <span class="mono">APP_TOKEN</span> set, so every API
-        call needs it. The value is in <span class="mono">.env</span> in the project root
-        (the startup log also prints it when it had to generate one).
-        Paste it below — it is stored only in this browser (localStorage).
-      </p>
-      <div class="row">
-        <input type="password" id="token" placeholder="APP_TOKEN value" value="${esc(token())}">
-        <button class="btn primary" id="save-token">Save</button>
-        <button class="btn ghost" id="clear-token">Clear</button>
+    <div class="card settings-card" style="max-width:580px">
+      <div class="settings-card-head settings-card-head-static">
+        <span class="stat-section-icon">${icon('env', 15)}</span>
+        <span class="settings-card-title">
+          <b>API token required</b>
+          <small class="tiny faint">Authenticate this browser to view and edit settings</small>
+        </span>
       </div>
-      <p class="tiny faint" style="margin-top:10px">
-        Running only on localhost? Set <span class="mono">APP_HOST=127.0.0.1</span> and clear
-        <span class="mono">APP_TOKEN</span> in <span class="mono">.env</span>, then restart —
-        no token is needed on loopback.
-      </p>
+      <div class="settings-card-body">
+        <p class="tiny faint settings-card-intro">
+          The server was started with <span class="mono">APP_TOKEN</span> set, so every API
+          call needs it. The value is in <span class="mono">.env</span> in the project root
+          (the startup log also prints it when it had to generate one).
+          Paste it below — it is stored only in this browser (localStorage).
+        </p>
+        <div class="settings-token-row">
+          <input type="password" id="token" placeholder="APP_TOKEN value" value="${esc(token())}">
+          <button class="btn primary" id="save-token">Save</button>
+          <button class="btn ghost" id="clear-token">Clear</button>
+        </div>
+        <p class="tiny faint" style="margin:12px 0 0">
+          Running only on localhost? Set <span class="mono">APP_HOST=127.0.0.1</span> and clear
+          <span class="mono">APP_TOKEN</span> in <span class="mono">.env</span>, then restart —
+          no token is needed on loopback.
+        </p>
+      </div>
     </div>`;
   document.getElementById('save-token').onclick = () => {
     setToken(document.getElementById('token').value.trim());
