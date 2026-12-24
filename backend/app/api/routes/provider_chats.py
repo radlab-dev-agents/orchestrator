@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 
 from ...db import session_scope
 from ...models import ModelProvider, Project, ProviderChat, ProviderMessage
-from ...services.model_providers import ProviderError, stream_chat
+from ...services.model_providers import ProviderError, stream_chat_events
 from .common import _log, _rows
 from .schemas import BulkDeleteIn, ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
 
@@ -145,12 +145,14 @@ async def bulk_delete_provider_chats(body: BulkDeleteIn):
     return {"ok": True, "deleted": len(existing)}
 
 
-async def _save_assistant(chat_id: str, text: str, first_user_text: str) -> dict:
-    """Persist the assistant reply; title an untitled chat from its first
-    user message (the way agent sessions acquire titles). Returns the row
-    plus the (possibly newly set) title for the stream's done event."""
+async def _save_assistant(chat_id: str, text: str, thinking: str,
+                          first_user_text: str) -> dict:
+    """Persist the assistant reply (with its reasoning); title an untitled
+    chat from its first user message (the way agent sessions acquire titles).
+    Returns the row plus the (possibly newly set) title for the done event."""
     async with session_scope() as db:
-        message = ProviderMessage(chat_id=chat_id, role="assistant", content=text)
+        message = ProviderMessage(chat_id=chat_id, role="assistant",
+                                  content=text, thinking=thinking)
         db.add(message)
         await db.flush()
         row = _rows(message)
@@ -194,27 +196,37 @@ async def send_provider_message(chat_id: str, body: ProviderMessageIn):
 
     async def gen():
         parts: list[str] = []
+        think_parts: list[str] = []
         saved = False
         try:
-            async for delta in stream_chat(provider_view, model, payload):
-                parts.append(delta)
-                yield f"data: {json.dumps({'type': 'delta', 'text': delta})}\n\n"
-            result = await _save_assistant(chat_id, "".join(parts), content)
+            async for event in stream_chat_events(provider_view, model, payload):
+                if event["type"] == "thinking":
+                    think_parts.append(event["text"])
+                    yield "data: " + json.dumps(
+                        {"type": "thinking", "text": event["text"]}) + "\n\n"
+                else:
+                    parts.append(event["text"])
+                    yield "data: " + json.dumps(
+                        {"type": "delta", "text": event["text"]}) + "\n\n"
+            result = await _save_assistant(
+                chat_id, "".join(parts), "".join(think_parts), content)
             saved = True
             yield "data: " + json.dumps(
                 {"type": "done", "message": result["message"],
                  "title": result["title"]}) + "\n\n"
         except ProviderError as exc:
-            if parts:
+            if parts or think_parts:
                 with contextlib.suppress(Exception):
-                    await _save_assistant(chat_id, "".join(parts), content)
+                    await _save_assistant(
+                        chat_id, "".join(parts), "".join(think_parts), content)
                 saved = True
             yield "data: " + json.dumps(
                 {"type": "error", "message": str(exc)}) + "\n\n"
         finally:
-            if parts and not saved:      # client went away mid-reply: keep what arrived
+            if (parts or think_parts) and not saved:   # client went away mid-reply
                 with contextlib.suppress(Exception):
-                    await _save_assistant(chat_id, "".join(parts), content)
+                    await _save_assistant(
+                        chat_id, "".join(parts), "".join(think_parts), content)
 
     return StreamingResponse(
         gen(), media_type="text/event-stream",

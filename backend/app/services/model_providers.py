@@ -157,8 +157,11 @@ async def _thread_lines(open_fn):
         yield item
 
 
-async def stream_chat(provider, model: str, messages: list[dict], *, opener=None):
-    """Yield reply-text deltas for a chat completion against the provider."""
+async def stream_chat_events(provider, model: str, messages: list[dict], *, opener=None):
+    """Yield {'type': 'text' | 'thinking', 'text': delta} chunks for a chat
+    completion. Reasoning models stream their thinking separately (Ollama's
+    message.thinking, the OpenAI dialect's delta.reasoning_content/reasoning);
+    both ride along so the UI can show them live and keep them with the reply."""
     open_lines = opener or _http_lines
     headers = _headers(provider)
     if provider.kind == "ollama":
@@ -175,8 +178,12 @@ async def stream_chat(provider, model: str, messages: list[dict], *, opener=None
             if isinstance(obj, dict) and obj.get("error"):
                 raise ProviderError(str(obj["error"])[:300]) from None
             delta = ((obj.get("message") or {}).get("content") or "") if isinstance(obj, dict) else ""
+            if isinstance(obj, dict):
+                thinking = (obj.get("message") or {}).get("thinking") or ""
+                if thinking:
+                    yield {"type": "thinking", "text": thinking}
             if delta:
-                yield delta
+                yield {"type": "text", "text": delta}
             if isinstance(obj, dict) and obj.get("done"):
                 break
         return
@@ -200,8 +207,19 @@ async def stream_chat(provider, model: str, messages: list[dict], *, opener=None
                 raise ProviderError(
                     str(err.get("message") if isinstance(err, dict) else err)[:300]) from None
             continue
-        delta = ((choices[0].get("delta") or {}).get("content") or "")
+        delta_obj = choices[0].get("delta") or {}
+        thinking = delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or ""
+        if thinking:
+            yield {"type": "thinking", "text": thinking}
+        delta = delta_obj.get("content") or ""
         if delta:
-            yield delta
+            yield {"type": "text", "text": delta}
 
 
+
+
+async def stream_chat(provider, model: str, messages: list[dict], *, opener=None):
+    """Reply-text deltas only (reasoning dropped) — the simple view."""
+    async for event in stream_chat_events(provider, model, messages, opener=opener):
+        if event["type"] == "text":
+            yield event["text"]

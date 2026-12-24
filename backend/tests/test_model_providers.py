@@ -184,10 +184,11 @@ def test_provider_chat_flow_streams_persists_and_titles(app_env, monkeypatch):
 
     async def fake_stream(provider, model, messages):
         seen_payloads.append((provider.kind, model, list(messages)))
-        yield "Hello "
-        yield "there"
+        yield {"type": "thinking", "text": "hmm "}
+        yield {"type": "text", "text": "Hello "}
+        yield {"type": "text", "text": "there"}
 
-    monkeypatch.setattr(pc_routes, "stream_chat", fake_stream)
+    monkeypatch.setattr(pc_routes, "stream_chat_events", fake_stream)
 
     async def scenario(queue, supervisor):
         provider = await mp_routes.create_model_provider(ModelProviderIn(
@@ -224,7 +225,8 @@ def test_provider_chat_flow_streams_persists_and_titles(app_env, monkeypatch):
         resp = await pc_routes.send_provider_message(
             glob["id"], ProviderMessageIn(content="  Hello there world  "))
         events = await _collect_sse(resp)
-        assert [e["type"] for e in events] == ["delta", "delta", "done"]
+        assert [e["type"] for e in events] == ["thinking", "delta", "delta", "done"]
+        assert events[0] == {"type": "thinking", "text": "hmm "}
         assert events[-1]["message"]["content"] == "Hello there"
         assert events[-1]["title"] == "Hello there world"
         kind, model, payload = seen_payloads[-1]
@@ -238,6 +240,7 @@ def test_provider_chat_flow_streams_persists_and_titles(app_env, monkeypatch):
         assert detail["chat"]["title"] == "Hello there world"
         assert [(m["role"], m["content"]) for m in detail["messages"]] == [
             ("user", "Hello there world"), ("assistant", "Hello there")]
+        assert detail["messages"][1]["thinking"] == "hmm "      # reasoning kept with the reply
 
         # second exchange: the history (system + both prior turns) rides along
         resp = await pc_routes.send_provider_message(
@@ -267,7 +270,7 @@ def test_provider_chat_errors_and_partial_saves(app_env, monkeypatch):
             raise svc.ProviderError("cannot reach h:11434 (refused)")
             yield ""  # unreachable; keeps this an async generator
 
-        monkeypatch.setattr(pc_routes, "stream_chat", dead_stream)
+        monkeypatch.setattr(pc_routes, "stream_chat_events", dead_stream)
         resp = await pc_routes.send_provider_message(
             chat["id"], ProviderMessageIn(content="anyone there?"))
         events = await _collect_sse(resp)
@@ -279,18 +282,20 @@ def test_provider_chat_errors_and_partial_saves(app_env, monkeypatch):
 
         # a reply that dies midway keeps the part that arrived
         async def dying_stream(provider, model, messages):
-            yield "partial "
-            yield "answer"
+            yield {"type": "thinking", "text": "pondering"}
+            yield {"type": "text", "text": "partial "}
+            yield {"type": "text", "text": "answer"}
             raise svc.ProviderError("connection reset")
 
-        monkeypatch.setattr(pc_routes, "stream_chat", dying_stream)
+        monkeypatch.setattr(pc_routes, "stream_chat_events", dying_stream)
         resp = await pc_routes.send_provider_message(
             chat["id"], ProviderMessageIn(content="try again"))
         events = await _collect_sse(resp)
-        assert [e["type"] for e in events] == ["delta", "delta", "error"]
+        assert [e["type"] for e in events] == ["thinking", "delta", "delta", "error"]
         detail = await pc_routes.get_provider_chat(chat["id"])
         assert detail["messages"][-1] == {
             **detail["messages"][-1], "role": "assistant", "content": "partial answer"}
+        assert detail["messages"][-1]["thinking"] == "pondering"
 
         # whitespace-only messages are refused before anything is stored
         with pytest.raises(HTTPException) as exc:
@@ -482,6 +487,43 @@ def test_bulk_delete_providers_takes_chats_along(app_env, monkeypatch):
             assert await db.get(ModelProvider, drop_a["id"]) is None
             assert (await db.execute(sa.select(sa.func.count()).select_from(
                 ProviderMessage))).scalar() == 0
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- reasoning chunks ride their own event kind --------------------------------------------- #
+def test_stream_chat_events_carry_thinking(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        def ollama_lines(url, headers, payload):
+            yield json.dumps({"message": {"thinking": "Let me ", "content": ""},
+                              "done": False}) + "\n"
+            yield json.dumps({"message": {"thinking": "think.", "content": "Ans"},
+                              "done": False}) + "\n"
+            yield json.dumps({"message": {"content": "wer"}, "done": True}) + "\n"
+
+        events = [e async for e in svc.stream_chat_events(
+            _provider(kind="ollama"), "llama", [], opener=ollama_lines)]
+        assert events == [
+            {"type": "thinking", "text": "Let me "},
+            {"type": "thinking", "text": "think."},
+            {"type": "text", "text": "Ans"},
+            {"type": "text", "text": "wer"},
+        ]
+
+        # OpenAI dialect: reasoning_content (and the text-only view drops it)
+        def openai_lines(url, headers, payload):
+            yield 'data: {"choices":[{"delta":{"reasoning_content":"secret","content":"hi"}}]}\n\n'
+            yield "data: [DONE]\n\n"
+
+        texts = [d async for d in svc.stream_chat(
+            _provider(kind="openai", base_url="https://gw.example"), "m", [],
+            opener=openai_lines)]
+        assert texts == ["hi"]
+        events = [e async for e in svc.stream_chat_events(
+            _provider(kind="openai", base_url="https://gw.example"), "m", [],
+            opener=openai_lines)]
+        assert events[0] == {"type": "thinking", "text": "secret"}
         return None
 
     run_app(monkeypatch, scenario)

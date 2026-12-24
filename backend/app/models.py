@@ -691,10 +691,13 @@ class ProviderChat(Base, TimestampMixin):
 
 
 class ProviderMessage(Base, TimestampMixin):
-    """One message of a ProviderChat (role: user | assistant)."""
+    """One message of a ProviderChat (role: user | assistant). `thinking`
+    carries the model's reasoning stream (assistant only), shown collapsed
+    above the reply like a session turn's reasoning block."""
     __tablename__ = "provider_messages"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
     chat_id: Mapped[str] = mapped_column(
         sa.ForeignKey("provider_chats.id", ondelete="CASCADE"), index=True)
     role: Mapped[str] = mapped_column(sa.String(16))
     content: Mapped[str] = mapped_column(sa.Text, default="")
+    thinking: Mapped[str] = mapped_column(sa.Text, default="")
