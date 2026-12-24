@@ -1239,14 +1239,17 @@ class Runner:
             turn.finished_at = utcnow()
             turn.error = clean_text(error or "", 8000)
             for key, value in fields.items():
-                if value is not None and hasattr(turn, key):
+                # The caller says `cost`; the column is `cost_usd` (the old
+                # hasattr guard silently dropped every turn's cost).
+                attr = "cost_usd" if key == "cost" else key
+                if value is not None and hasattr(turn, attr):
                     # Result text, structured output and stderr tails land in JSON
                     # columns — the same U+0000 that broke `run_events` breaks these.
                     if key == "output" and (turn.output or {}).get("base_root"):
                         # Recorded with the worktree; merging a chat or a run
                         # without a project has nothing else to go by.
                         value = {**value, "base_root": turn.output["base_root"]}
-                    setattr(turn, key, clean(value))
+                    setattr(turn, attr, clean(value))
             if fields.get("cost") is None:
                 turn.cost_usd = turn.cost_usd or 0.0
             session = await s.get(ChatSession, turn.session_id)
