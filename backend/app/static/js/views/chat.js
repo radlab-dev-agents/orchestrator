@@ -2997,7 +2997,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       await refreshTranscript();
     } catch (err) {
       if (err.name === 'AbortError') {
-        await new Promise((r) => setTimeout(r, 400));   // let the server persist the partial
+        await waitForIdle();   // the stopped reply settles server-side; then show it
       } else {
         toast(err.message || 'The provider failed', 'err');
       }
@@ -3023,7 +3023,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       if (err.name !== 'AbortError') {
         toast(err.message || 'Regeneration failed', 'err');
       } else {
-        await new Promise((r) => setTimeout(r, 400));
+        await waitForIdle();
       }
       await refreshTranscript(true);
     } finally {
@@ -3101,11 +3101,76 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     }
   });
 
+  const waitForIdle = async () => {
+    for (let i = 0; i < 20 && !ctx.stale; i++) {
+      try {
+        const st = await api.get(`/api/provider-chats/${chat.id}/stream-state`);
+        if (!st.generating) return;
+      } catch { return; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  };
+
+  // Reaching a chat whose reply is still generating (left mid-reply and
+  // came back): show the live partial in place — appended for a fresh
+  // send, over the slot being regenerated otherwise — and poll until the
+  // server settles it, then swap in the persisted transcript.
+  let pollTimer = null;
+  const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  const attachToGeneration = () => {
+    stopPolling();
+    setStreaming(true);
+    let bubbleEl = null;
+    const render = (st) => {
+      if (!bubbleEl) {
+        const slotEl = st.fork_of_id
+          ? transcriptEl.querySelector(`[data-root="${st.fork_of_id}"]`)
+          : null;
+        bubbleEl = slotEl?.querySelector('.bubble');
+        if (!bubbleEl) {
+          const skeleton = document.createElement('div');
+          skeleton.innerHTML = `<div class="msg pchat-msg"><div class="who">${icon('brain', 14)}</div>`
+            + `<div class="pchat-body"><div class="bubble"></div></div></div>`;
+          bubbleEl = skeleton.firstElementChild.querySelector('.bubble');
+          transcriptEl.appendChild(skeleton.firstElementChild);
+        }
+      }
+      const think = st.thinking
+        ? `<details class="think"${st.text ? '' : ' open'}>`
+          + `<summary>${icon('brain', 14)} <span class="think-label">${st.text ? 'reasoning' : 'thinking'}</span>`
+          + `<span class="meta">${st.thinking.length} ch.</span></summary>`
+          + `<div class="think-body">${esc(st.thinking)}</div></details>`
+        : '';
+      bubbleEl.innerHTML = think
+        + `<div class="md-view">${st.text ? md(st.text) : '<span class="tiny faint">thinking…'}</div>`;
+      scrollDown();
+    };
+    const tick = async () => {
+      if (ctx.stale) { stopPolling(); return; }
+      let st;
+      try { st = await api.get(`/api/provider-chats/${chat.id}/stream-state`); }
+      catch { return; }
+      if (!st.generating) {
+        stopPolling();
+        setStreaming(false);
+        await refreshTranscript();
+        return;
+      }
+      render(st);
+    };
+    pollTimer = setInterval(tick, 800);
+    tick();
+  };
+
   sendBtn.onclick = send;
-  stopBtn.onclick = () => aborter?.abort();
+  stopBtn.onclick = async () => {
+    try { await api.post(`/api/provider-chats/${chat.id}/stop`); } catch { /* already finished */ }
+    aborter?.abort();
+  };
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); }
   });
+  if (data.generating) attachToGeneration();
 }
 
 function newSessionModal(agents, ctx) {
