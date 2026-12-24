@@ -64,6 +64,20 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Flow layouts redrawn properly.** Applying a layout now also re-aims every
+  edge's ports at the new geometry — edges leave and enter through the sides
+  the two nodes face each other with (left/right across a left-to-right flow,
+  top/bottom down a vertical one, whatever a wrapped band's drop needs) — so
+  the curves run the short, plastic way round instead of looping across the
+  canvas, and the Bézier handles are capped for the same reason. The layering
+  keeps a thin lane for edges that skip columns and untwists over those lanes
+  too, so long edges bend around the columns instead of through them.
+  **Wrapped columns** folds the layers into serpentine bands matched to the
+  pane's shape and stretches the spacing so the drawing fills the page. In
+  the flow header, choosing a layout in the dropdown applies it immediately
+  (after the confirmation; declining restores the previous choice) — the
+  separate Auto layout button is gone, and the header wraps cleanly instead
+  of pushing its buttons off-screen.
 - **Flow layout choices.** The flow canvas's Auto layout is now a choice of three
   arrangements — **Flow order (left → right)**, **Flow order (top → bottom)** and
   **Wrapped columns** (the original pane-fitted one) — each confirmed before it
