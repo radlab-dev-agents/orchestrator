@@ -657,3 +657,56 @@ class AppSetting(Base):
     value: Mapped[dict] = mapped_column(JSONType, default=dict)
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ModelProvider(Base, TimestampMixin):
+    """An LLM endpoint chats talk to directly (no agent, no CLI runner): a
+    local Ollama server or any OpenAI-compatible API. Global by design — a
+    provider chat picks one per conversation. The api_key sits in plain text
+    in our own DB (Backup export warns about secrets, like everywhere else).
+    """
+    __tablename__ = "model_providers"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120), default="")
+    kind: Mapped[str] = mapped_column(sa.String(24), default="ollama")  # ollama | openai
+    base_url: Mapped[str] = mapped_column(sa.String(500), default="")
+    api_key: Mapped[str] = mapped_column(sa.String(500), default="")
+    # Preselected when a new provider chat is created with this provider
+    # (chosen from the Models list in the Providers view).
+    default_model: Mapped[str] = mapped_column(sa.String(200), default="")
+    # Seconds to wait on this host before giving up; 0 = the Settings default.
+    timeout_s: Mapped[float] = mapped_column(sa.Float, default=0.0)
+
+
+class ProviderChat(Base, TimestampMixin):
+    """One conversation with a model of a ModelProvider (the Sessions tab's
+    'Chats'). Global or bound to a project, exactly like an agent session."""
+    __tablename__ = "provider_chats"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    title: Mapped[str] = mapped_column(sa.String(200), default="")
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    provider_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("model_providers.id", ondelete="CASCADE"), index=True)
+    model: Mapped[str] = mapped_column(sa.String(200), default="")
+    system_prompt: Mapped[str] = mapped_column(sa.Text, default="")
+    # Reasoning effort sent to the provider: "", low, medium, high.
+    effort: Mapped[str] = mapped_column(sa.String(16), default="")
+
+
+class ProviderMessage(Base, TimestampMixin):
+    """One message of a ProviderChat (role: user | assistant). `thinking`
+    carries the model's reasoning stream (assistant only), shown collapsed
+    above the reply like a session turn's reasoning block."""
+    __tablename__ = "provider_messages"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    chat_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("provider_chats.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(sa.String(16))
+    content: Mapped[str] = mapped_column(sa.Text, default="")
+    thinking: Mapped[str] = mapped_column(sa.Text, default="")
+    # Regeneration variants: a variant's fork_of_id points at its slot's root
+    # assistant message; the root's active_variant_id is the shown variant.
+    fork_of_id: Mapped[str | None] = mapped_column(
+        sa.String(36), nullable=True, index=True)
+    active_variant_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)

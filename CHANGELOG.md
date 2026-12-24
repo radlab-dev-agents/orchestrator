@@ -11,6 +11,59 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Model providers + provider chats.** A new **Providers** item in the Runtime
+  menu manages LLM endpoints chats talk to directly (no agent, no CLI runner):
+  **Ollama** (`http://host:11434`) and **OpenAI-compatible** (any API speaking the
+  OpenAI chat format — `/v1` is added for you), each with a host and an optional
+  API key. No provider is created by default — the list starts empty.
+  **Test connection** (on the card and inside the add/edit form, before saving)
+  fetches the model list from the host; **Models** shows it, and each card
+  probes its host and paints an online/offline pill. The view toggles between
+  tiles and a list like Agents — name filter, checkboxes, bulk delete — and
+  the Models list also picks the provider's **default model**, preselected
+  when a new chat is created with that provider. Inside **Sessions**, a new
+  **Chats** tab lists conversations with a bare model of a provider — global or
+  in the current project, exactly like agent sessions — including the
+  multi-select bulk delete. Creating one fetches the
+  provider's models to pick from; replies stream token-by-token (SSE) and every
+  message persists, so the transcript survives a reload. The provider and model
+  can be switched mid-chat from the pane header, which also edits the title and
+  system prompt. Deleting a provider deletes its chats with it. HTTP is
+  stdlib-only, so no new dependency. The chat uses the same centered 840px
+  column as agent sessions, with the provider/model pickers in the composer
+  bar next to Send; a reasoning model's thinking streams live into a
+  collapsible block above the reply and stays embedded in the persisted
+  message, like a session turn's reasoning. Providers carry their own request
+  timeout on top of the Settings-wide default (30s — slow reasoning models no
+  longer trip a 10s wall), and chats a reasoning-effort picker next to the
+  model. Replies regenerate into switchable variants (the ‹ n/m › pager, like
+  session branches) and every message can be copied or deleted — this message
+  only, or this and later, like session turns. The add/edit provider form also
+  fetches the host's models to pick the default right there. Deleting an
+  answer removes only that variant (siblings stay switchable; the earliest
+  survivor becomes the new root) and "this and later" rewinds by
+  conversation slot rather than row creation time, so a late-regenerated
+  variant no longer drags unrelated branches with it. Per-message actions
+  now sit in the same right-aligned row as session turns (the bubble no
+  longer stretches away from them), and the chat pane's Edit button groups
+  with Delete on the right instead of floating mid-header. The Prompts tab
+  gained bulk delete like the other tabs; a new provider's timeout now
+  starts at the Settings-wide value, the connection test fills the
+  Default-model picker right away (Fetch models remains as its own
+  button), and every provider-chat message carries its time. Provider
+  cards and rows carry a new-chat icon that opens a conversation on the
+  provider's default model in the current context. Backups now also carry
+  model providers (API keys only with secret values on), the prompt
+  library and the Settings-page values (limits, provider timeout). Archived
+  agents can be unarchived from their chip under the Archived heading.
+  Provider-chat model lists are fetched fresh when a chat opens and when the
+  provider changes, with a refresh icon beside the model select for changes
+  while the chat sits open; a message's time and buttons now hug its own
+  bubble, with a wider gap before the next message. A reply keeps
+  generating in the background when its chat is left: coming back shows
+  the live partial streaming with the Stop button (which settles whatever
+  arrived), instead of a transcript that looks finished.
+
 - **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
   turn now runs its prompt on a **new branch** instead of overwriting the answer:
   the old reply stays on its branch, the chat switches to the new one, and the

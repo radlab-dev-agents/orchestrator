@@ -229,6 +229,19 @@ async def update_agent_files(agent_id: str, body: AgentFilesIn):
         return {"files": agent.files}
 
 
+@router.post("/agents/{agent_id}/unarchive")
+async def unarchive_agent(agent_id: str):
+    """Bring an archived agent back to the active list — the inverse of the
+    plain DELETE archive. Idempotent: an active agent stays active."""
+    async with session_scope() as db:
+        agent = await db.get(Agent, agent_id)
+        if not agent:
+            raise HTTPException(404, "agent does not exist")
+        agent.is_archived = False
+        _log(db, "agent.unarchived", "agent", agent.id)
+    return {"ok": True, "is_archived": False}
+
+
 @router.delete("/agents/{agent_id}")
 async def delete_agent(agent_id: str, permanent: bool = False):
     """Archive (the default) or permanently remove the agent.

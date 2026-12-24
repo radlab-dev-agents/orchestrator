@@ -103,3 +103,54 @@ export function closeAllSockets() {
   }
   liveSockets.clear();
 }
+
+/** POST + server-sent events (provider chats): calls onDelta(text) per
+ * delta, resolves with the `done` event payload, throws ApiError with the
+ * provider's own message on an `error` event. `signal` aborts the fetch
+ * (the Stop button). */
+export async function streamChat(path, body, { onDelta, onThinking, signal } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  const t = token();
+  if (t) headers['X-App-Token'] = t;
+  const res = await fetch(path, {
+    method: 'POST', headers, body: JSON.stringify(body), signal,
+  });
+  if (res.status === 401) {
+    throw new ApiError(
+      'Unauthorized — set the API token in Settings (value: APP_TOKEN in .env).', 401);
+  }
+  if (!res.ok || !res.body) {
+    const text = await res.text().catch(() => '');
+    let detail = text;
+    try { detail = JSON.parse(text).detail || text; } catch { /* keep the raw text */ }
+    throw new ApiError(
+      typeof detail === 'string' && detail ? detail : res.statusText, res.status);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let done = null;
+  const handle = (line) => {
+    if (!line.startsWith('data:')) return;
+    let obj = null;
+    try { obj = JSON.parse(line.slice(5).trim()); } catch { return; }
+    if (obj.type === 'delta') onDelta?.(obj.text || '');
+    else if (obj.type === 'thinking') onThinking?.(obj.text || '');
+    else if (obj.type === 'done') done = obj;
+    else if (obj.type === 'error') {
+      throw new ApiError(obj.message || 'the provider failed', 502);
+    }
+  };
+  for (;;) {
+    const { value, done: eof } = await reader.read();
+    if (eof) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      handle(buf.slice(0, nl).trim());
+      buf = buf.slice(nl + 1);
+    }
+  }
+  if (buf.trim()) handle(buf.trim());
+  return done;
+}

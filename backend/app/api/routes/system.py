@@ -12,8 +12,9 @@ from ...db import session_scope
 from ...engines.registry import discover, engine_names, presets
 from ...models import AuditLog
 from ...services.limits import get_limits, set_limits
+from ...services.model_providers import get_default_timeout, set_default_timeout
 from .common import _log, _rows
-from .schemas import LimitsIn
+from .schemas import LimitsIn, ProviderSettingsIn
 
 router = APIRouter()
 
@@ -88,12 +89,25 @@ async def save_limits(body: LimitsIn):
     return asdict(limits)
 
 
+@router.patch("/system/provider-settings")
+async def save_provider_settings(body: ProviderSettingsIn):
+    """The default request timeout for model providers (Settings page);
+    a provider's own timeout_s overrides it."""
+    async with session_scope() as db:
+        value = await set_default_timeout(db, body.timeout_s)
+        _log(db, "provider_settings.changed", "settings", "model_providers",
+             {"timeout_s": value})
+    return {"timeout_s": value}
+
+
 @router.get("/system")
 async def system_info():
     async with session_scope() as db:
         limits = await get_limits(db)
+        provider_timeout_s = await get_default_timeout(db)
     return {
         "app": "Agent Orchestrator",
+        "provider_timeout_s": provider_timeout_s,
         "version": app_version(),
         "database": settings.database_url.split("@")[-1],
         "is_sqlite": settings.is_sqlite,

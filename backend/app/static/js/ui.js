@@ -8,6 +8,7 @@ export function esc(value) {
 const ICONS = {
   agent: '<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="12" r="1" fill="currentColor" stroke="none"/><path d="M9.5 15h5"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
   prompt: '<polyline points="4 6 9 12 4 18"/><line x1="12" y1="18" x2="20" y2="18"/><line x1="12" y1="12" x2="20" y2="12"/><line x1="12" y1="6" x2="20" y2="6"/>',
   flow: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/>',
   runs: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',

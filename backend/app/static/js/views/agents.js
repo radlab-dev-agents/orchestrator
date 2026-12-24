@@ -141,12 +141,27 @@ export async function agentsView(_args, ctx) {
     ${agents.some((a) => a.is_archived)
       ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Archived (${agents.filter((a) => a.is_archived).length})</h3>
          <div class="row wrap">${agents.filter((a) => a.is_archived)
-            .map((a) => `<span class="chip" data-filter-name="${esc(a.name)}">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
+            .map((a) => `<span class="chip" data-filter-name="${esc(a.name)}" data-unarchive="${a.id}" title="Click to unarchive" style="cursor:pointer">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
       : ''}
   `;
 
   document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
   wireFilter(ctx.view, 'agents');
+  ctx.view.querySelectorAll('[data-unarchive]').forEach((chip) => {
+    chip.onclick = async () => {
+      const agent = agents.find((a) => a.id === chip.dataset.unarchive);
+      if (!await confirmAction(
+        `Unarchive agent "${agent.name}"? It returns to the active list.`, 'Unarchive')) return;
+      try {
+        await api.post(`/api/agents/${agent.id}/unarchive`);
+        toast('Agent unarchived', 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not unarchive the agent', 'err');
+        return;
+      }
+      agentsView(_args, ctx);
+    };
+  });
   wireBulkBar(ctx.view, {
     selected: new Set(), projects,
     onDelete: async (ids) => {

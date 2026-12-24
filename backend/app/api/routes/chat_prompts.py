@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException
 from ...db import session_scope
 from ...models import ChatPrompt, Project
 from .common import _log, _rows
-from .schemas import ChatPromptIn
+from .schemas import BulkDeleteIn, ChatPromptIn
 
 router = APIRouter()
 
@@ -94,6 +94,23 @@ async def update_chat_prompt(prompt_id: str, body: ChatPromptIn):
         _log(db, "prompt.updated", "chat_prompt", row.id, {"name": row.name})
         await db.flush()
         return _rows(row)
+
+
+@router.post("/chat-prompts/bulk-delete")
+async def bulk_delete_chat_prompts(body: BulkDeleteIn):
+    """Delete several prompts at once (the Prompts tab's bulk bar);
+    duplicates and unknown ids are skipped."""
+    ids = list(dict.fromkeys(body.ids))
+    async with session_scope() as db:
+        rows = (await db.execute(
+            sa.select(ChatPrompt).where(ChatPrompt.id.in_(ids)))).scalars().all()
+        for row in rows:
+            await db.delete(row)
+        if rows:
+            _log(db, "prompt.bulk_deleted", "chat_prompt", "",
+                 {"count": len(rows)})
+        await db.flush()
+    return {"ok": True, "deleted": len(rows)}
 
 
 @router.delete("/chat-prompts/{prompt_id}")

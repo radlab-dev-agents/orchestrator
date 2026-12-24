@@ -46,6 +46,34 @@ async function saveLimits(card) {
   }
 }
 
+function providerCard(timeoutS) {
+  return `<div class="card" id="provider-card">
+    <b>Model providers</b>
+    <p class="tiny faint" style="margin:4px 0 12px">How long a provider chat waits for an answer
+      (or for the next streamed chunk) before giving up — slow local reasoning models need
+      room. A provider can override this in its own form.</p>
+    <label class="field"><span class="lbl">Provider request timeout (seconds)</span>
+      <input type="number" id="provider-timeout" min="1" max="600" step="1" value="${timeoutS}">
+      <span class="hint">Applies to model fetching and chat replies alike; the default is 30.</span></label>
+    <button class="btn primary" id="save-provider-settings">Save provider settings</button>
+  </div>`;
+}
+
+async function saveProviderSettings(card) {
+  const number = Number(card.querySelector('#provider-timeout').value || NaN);
+  if (!Number.isInteger(number) || number < 1 || number > 600) {
+    toast('Provider timeout: a whole number from 1 to 600 seconds', 'err');
+    return;
+  }
+  try {
+    await api.patch('/api/system/provider-settings', { timeout_s: number });
+    toast('Provider settings saved', 'ok');
+    window.dispatchEvent(new Event('orch:system-changed'));
+  } catch (err) {
+    toast(err.message || 'Could not save the provider settings', 'err');
+  }
+}
+
 const APPEARANCE = [
   ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
   ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
@@ -116,6 +144,7 @@ export async function settingsView(_args, ctx) {
 
       <div class="settings-col">
         ${limitsCard(info.limits)}
+        ${providerCard(info.provider_timeout_s ?? 30)}
 
         <div class="card">
           <b>Appearance</b>
@@ -162,6 +191,8 @@ export async function settingsView(_args, ctx) {
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
   document.getElementById('save-limits').onclick = () =>
     saveLimits(document.getElementById('limits-card'));
+  document.getElementById('save-provider-settings').onclick = () =>
+    saveProviderSettings(document.getElementById('provider-card'));
   ctx.view.querySelectorAll('[data-theme-mode]').forEach((opt) => {
     const pick = () => {
       setThemeMode(opt.dataset.themeMode);
