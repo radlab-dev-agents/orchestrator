@@ -11,6 +11,23 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Conversation branches in chat, plus turn-level tools.** Regenerating a finished
+  turn now runs its prompt on a **new branch** instead of overwriting the answer:
+  the old reply stays on its branch, the chat switches to the new one, and the
+  branch selector above the transcript switches between lines of conversation
+  (later messages always continue on the active branch; each branch resumes its
+  own engine session, a fork's first turn being seeded with the ancestors'
+  transcript — or with a checkpoint summary when the branch has one).
+  **Branch from here** starts an empty branch after any turn; **New chat**
+  continues from a turn in a fresh session carrying the context. Turns can be
+  **deleted** (this turn only, or this and later — a rewind; files the agent
+  already changed stay changed), **pinned** (with a pinned-only filter),
+  **collapsed** to a one-line preview, **searched** within the chat, and their
+  replies **copied** (code blocks get hover copy buttons too). The transcript
+  **exports to Markdown** from the new chat toolbar, and a **Checkpoint** turn
+  summarizes the branch so later forks seed from the summary instead of the
+  whole history. **Compare** shows an alternative branch's answer to the same
+  prompt side by side. (The in-place **Retry** of a failed turn is unchanged.)
 - **Predefined prompts for Draft-flow mode, managed in their own Prompts tab.**
   While Draft flow is on, the composer's new **Prompts** button lists a library of
   scenario recipes (global ones plus the current project's own); picking one drops
