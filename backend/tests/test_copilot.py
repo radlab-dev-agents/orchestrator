@@ -157,3 +157,24 @@ def test_copilot_draft_prompt_carries_the_catalog(app_env, monkeypatch):
         return None
 
     run_app(monkeypatch, scenario)
+def test_copilot_description_kind_writes_a_flow_description(
+        app_env, monkeypatch):
+    captured = []
+    monkeypatch.setattr(copilot_svc, "stream_chat_events", _fake_stream(
+        captured, ["Scans the target's ports and writes a report."]))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+            provider_id=pid, model="m"))
+        result = await copilot_routes.copilot_complete(CopilotCompleteIn(
+            kind="description", text="Port audit\nScan ports → Report"))
+        assert result["description"] == (
+            "Scans the target's ports and writes a report.")
+        assert "2-4 sentences" in captured[-1]["messages"][0]["content"]
+        assert captured[-1]["messages"][1] == {
+            "role": "user", "content": "Port audit\nScan ports → Report"}
+        return None
+
+    run_app(monkeypatch, scenario)

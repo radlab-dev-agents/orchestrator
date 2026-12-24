@@ -82,6 +82,10 @@ INSTRUCTIONS = {
     "name": (
         "Suggest ONE short name (at most 6 words, no quotes, no trailing "
         "period) for the thing described. Output ONLY the name."),
+    "description": (
+        "Write a short description (2-4 sentences, plain text) of the flow "
+        "described by its name and steps: what it does and when to run it. "
+        "Output ONLY the description."),
     "title": (
         "Suggest ONE short chat title (at most 8 words, no quotes) for this "
         "exchange. Output ONLY the title."),
@@ -195,7 +199,7 @@ def _user_text(kind: str, data: dict) -> str:
         _need(data, "prompt")
         ctx = {k: data[k] for k in ("prompt", "agent", "label") if data.get(k)}
         return json.dumps(ctx, ensure_ascii=False)
-    if kind == "name":
+    if kind in ("name", "description"):
         _need(data, "text")
         return str(data["text"])
     raise CopilotBadRequest(f"unknown copilot kind: {kind!r}")
@@ -277,6 +281,8 @@ def parse_result(kind: str, text: str) -> dict:
         return {"title": _first_line(text)[:200]}
     if kind == "name":
         return {"name": _first_line(text)[:120]}
+    if kind == "description":
+        return {"description": text.strip()[:1000]}
     if kind == "next":
         items = _list_items(text)
         if not items:
