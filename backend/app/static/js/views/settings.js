@@ -15,7 +15,7 @@ const LIMITS = [
 ];
 
 function limitsCard(limits) {
-  return `<div class="card" id="limits-card">
+  return `<div class="card" id="limits-card" data-settings-card="limits">
     <b>Parallel work</b>
     <p class="tiny faint" style="margin:4px 0 12px">Work over a limit waits in the queue —
       it does not fail. A change applies at once; nothing already running is stopped.</p>
@@ -48,7 +48,7 @@ async function saveLimits(card) {
 }
 
 function providerCard(timeoutS) {
-  return `<div class="card" id="provider-card">
+  return `<div class="card" id="provider-card" data-settings-card="providers">
     <b>Model providers</b>
     <p class="tiny faint" style="margin:4px 0 12px">How long a provider chat waits for an answer
       (or for the next streamed chunk) before giving up — slow local reasoning models need
@@ -77,7 +77,7 @@ async function saveProviderSettings(card) {
 
 function thinkingCard(maxChars) {
   const value = (maxChars === null || maxChars === undefined) ? '' : maxChars;
-  return `<div class="card" id="thinking-card">
+  return `<div class="card" id="thinking-card" data-settings-card="thinking">
     <b>Thinking display</b>
     <p class="tiny faint" style="margin:4px 0 12px">How much of an agent's or model's
       reasoning the chats show. Leave empty for unlimited; <b>0</b> hides thinking
@@ -117,7 +117,7 @@ function copilotCard(copilot, providers) {
   const feat = (key, label) => `<label class="row" style="gap:6px">
     <input type="checkbox" data-copilot-feature="${key}" ${copilot[key] !== false ? 'checked' : ''}> ${label}</label>`;
   const featGroup = (title) => `<div class="tiny faint" style="margin:12px 0 4px"><b>${title}</b></div>`;
-  return `<div class="card" id="copilot-card">
+  return `<div class="card" id="copilot-card" data-settings-card="copilot">
     <b>Copilot (model-side help)</b>
     <p class="tiny faint" style="margin:4px 0 12px">A bare model — not an agent — that helps
       while you work: rewriting and expanding instructions, translations, explaining turns,
@@ -226,6 +226,57 @@ async function saveCopilotSettings(card) {
   }
 }
 
+// Settings cards collapse by clicking their title row. The per-card choice
+// is remembered in localStorage; until the user touches a card, CLI
+// engines, Appearance and Environment start open and the rest collapsed.
+const SETTINGS_OPEN_DEFAULT = new Set(['engines', 'appearance', 'environment']);
+const SETTINGS_COLLAPSED_KEY = 'orch_settings_collapsed';
+
+function settingsCollapsedMap() {
+  try { return JSON.parse(localStorage.getItem(SETTINGS_COLLAPSED_KEY) || '{}'); }
+  catch { return {}; }
+}
+
+function wireSettingsCards(root) {
+  root.querySelectorAll('[data-settings-card]').forEach((card) => {
+    const key = card.dataset.settingsCard;
+    const title = card.querySelector(':scope > b');
+    if (!title) return;
+    const head = document.createElement('div');
+    head.className = 'card-head-row';
+    head.dataset.cardToggle = key;
+    head.title = 'Collapse / expand';
+    head.setAttribute('role', 'button');
+    head.tabIndex = 0;
+    const chev = document.createElement('span');
+    chev.className = 'card-chev';
+    chev.innerHTML = icon('chevronDown', 14);
+    head.append(title, chev);
+    const body = document.createElement('div');
+    body.className = 'card-body';
+    while (card.firstChild) body.appendChild(card.firstChild);
+    card.append(head, body);
+    const apply = () => {
+      const map = settingsCollapsedMap();
+      const collapsed = key in map ? !!map[key] : !SETTINGS_OPEN_DEFAULT.has(key);
+      card.classList.toggle('is-collapsed', collapsed);
+      body.hidden = collapsed;
+    };
+    apply();
+    const toggle = () => {
+      const map = settingsCollapsedMap();
+      map[key] = !card.classList.contains('is-collapsed');
+      try { localStorage.setItem(SETTINGS_COLLAPSED_KEY, JSON.stringify(map)); }
+      catch { /* private mode: the choice just does not stick */ }
+      apply();
+    };
+    head.onclick = toggle;
+    head.onkeydown = (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
+    };
+  });
+}
+
 const APPEARANCE = [
   ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
   ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
@@ -260,7 +311,7 @@ export async function settingsView(_args, ctx) {
   ctx.view.innerHTML = `
     <div class="settings-grid">
       <div class="settings-col">
-        <div class="card">
+        <div class="card" data-settings-card="engines">
           <b>CLI engines</b>
           <p class="tiny faint" style="margin:4px 0 12px">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
           ${engines.engines.map((engine) => `
@@ -282,7 +333,7 @@ export async function settingsView(_args, ctx) {
             </div>`).join('')}
         </div>
 
-        <div class="card">
+        <div class="card" data-settings-card="appearance">
           <b>Appearance</b>
           <p class="tiny faint" style="margin:4px 0 10px">
             The choice is stored in this browser. "Auto" follows the system setting and
@@ -297,7 +348,7 @@ export async function settingsView(_args, ctx) {
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" data-settings-card="environment">
           <b>Environment</b>
           <dl class="kv" style="margin-top:10px">
             <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
@@ -320,7 +371,7 @@ export async function settingsView(_args, ctx) {
           ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:8px">The server requires a token (APP_TOKEN is set).</div>' : ''}
         </div>
 
-        <div class="card">
+        <div class="card" data-settings-card="eventlog">
           <b>Event log</b>
           <div style="max-height:360px;overflow:auto;margin-top:10px">
             ${audit.length ? `<table class="table"><tbody>
@@ -345,6 +396,7 @@ export async function settingsView(_args, ctx) {
     </div>`;
 
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
+  wireSettingsCards(ctx.view);
   document.getElementById('save-limits').onclick = () =>
     saveLimits(document.getElementById('limits-card'));
   document.getElementById('save-provider-settings').onclick = () =>
