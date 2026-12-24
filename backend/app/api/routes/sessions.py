@@ -555,7 +555,7 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
                     raise HTTPException(400, str(exc)) from None
                 prompt = prompt.rstrip() + "\n\n" + section
         else:
-            prompt, role = turn.prompt, turn.role_prompts
+            prompt, role = branches.strip_branch_context(turn.prompt), turn.role_prompts
         prompt = branches.with_context_prefix(prompt, ancestors)
 
         branch_id = str(uuid4())

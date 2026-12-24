@@ -221,6 +221,27 @@ def test_running_turn_cannot_be_regenerated_or_deleted(env):
     asyncio.run(scenario())
 
 
+def test_regenerating_a_seeded_turn_does_not_nest_contexts(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))
+        t1 = await _say(factory, sid, "Hejka")
+        await _finish(factory, t1["id"], result="cześć")
+        summaries = await sessions_mod.create_session_branch(
+            sid, BranchIn(from_turn_id=t1["id"]))
+        assert summaries[-1]["is_active"] or any(b["is_active"] for b in summaries)
+        seeded = await _say(factory, sid, "Jak się masz?")
+        assert seeded["prompt"].count("<branch-context>") == 1
+        await _finish(factory, seeded["id"], result="dobrze")
+        res = await sessions_mod.regenerate_turn(seeded["id"], RegenerateIn())
+        prompt = res["turn"]["prompt"]
+        assert prompt.count("<branch-context>") == 1     # the new seed only
+        assert prompt.index("<branch-context>") < prompt.index("Jak się masz?")
+        assert "cześć" in prompt                          # ancestor's answer seeded
+    asyncio.run(scenario())
+
+
 def test_flow_turns_are_never_branched_or_deleted_here(env):
     factory = env
 
@@ -345,6 +366,28 @@ def test_clean_prompt_strips_the_draft_catalog():
     assert clean_prompt("plain") == "plain"
 
 
+def test_clean_prompt_strips_nested_branch_contexts():
+    nested = ("<branch-context>\n--- turn #2 ---\nuser: Hejka\nagent:\n"
+              "--- turn #5 ---\nuser: <branch-context>\n--- turn #2 ---\n"
+              "user: Hejka\nagent:\n</branch-context>\nJak się masz?\nagent:\n"
+              "</branch-context>\nOK a co tam masz jeszcze?")
+    assert clean_prompt(nested) == "OK a co tam masz jeszcze?"
+    assert clean_prompt("<branch-context>x</branch-context>\n\nhello") == "hello"
+
+
+def test_context_text_skips_scaffold_and_empty_answers():
+    def t(seq, prompt, result=""):
+        return Turn(session_id="s", seq=seq, prompt=prompt, result_text=result,
+                    status="succeeded")
+    path = [t(1, "<branch-context>only scaffold</branch-context>"),
+            t(2, "question", result=""),
+            t(3, "next", result="the answer")]
+    ctx = context_text(path)
+    assert "only scaffold" not in ctx
+    assert ctx.count("agent:") == 1 and "the answer" in ctx
+    assert "user: question" in ctx
+
+
 # --- fork into a new session + export ------------------------------------------------------------ #
 
 def test_fork_session_carries_the_context_into_a_new_chat(env):
@@ -380,10 +423,13 @@ def test_export_markdown_strips_the_draft_catalog(env):
         sid = await _chat(factory, await _agent(factory))
         t1 = await _say(factory, sid, "hello")
         await _finish(factory, t1["id"], result="the answer",
-                      prompt="hello\n\n<flow-draft>CATALOG-SECRET</flow-draft>")
+                      prompt="<branch-context>CTX-SECRET</branch-context>\nhello"
+                             "\n\n<flow-draft>CATALOG-SECRET</flow-draft>")
         doc = await sessions_mod.export_session_markdown(sid)
         assert doc["filename"].endswith(".md")
         assert "CATALOG-SECRET" not in doc["content"]
+        assert "CTX-SECRET" not in doc["content"]
+        assert "<branch-context>" not in doc["content"]
         assert "hello" in doc["content"] and "the answer" in doc["content"]
         assert "## Turn #1" in doc["content"]
     asyncio.run(scenario())

@@ -15,6 +15,8 @@ bounded however long the conversation grows.
 """
 from __future__ import annotations
 
+import re
+
 import sqlalchemy as sa
 
 from ..models import ChatBranch, ChatSession, Turn
@@ -166,11 +168,31 @@ async def branch_summaries(db, session: ChatSession) -> list[dict]:
     return out
 
 
+_BRANCH_CTX_RE = re.compile(
+    r"<branch-context>(?:(?!<branch-context>).)*?</branch-context>\s*", re.S)
+
+
+def strip_branch_context(text: str) -> str:
+    """Remove every `<branch-context>…</branch-context>` seed block, nested
+    ones included (a forked turn's own seed must not ride into the next
+    seed — that duplicated ancestors and showed machinery as conversation)."""
+    text = text or ""
+    previous = None
+    while previous != text:            # each pass peels the innermost layer
+        previous = text
+        text = _BRANCH_CTX_RE.sub("", text)
+    return text
+
+
 def clean_prompt(text: str) -> str:
-    """A stored prompt without the Draft-flow catalog section (queue-time
-    baggage that neither belongs in a context seed nor in an export)."""
+    """The user's own words of a stored prompt: no branch seed, no Draft-flow
+    catalog section (queue-time baggage that belongs neither in a context
+    seed nor in an export)."""
+    text = strip_branch_context(text)
     cut = text.find("\n\n<flow-draft")
-    return text[:cut] if cut >= 0 else text
+    if cut >= 0:
+        text = text[:cut]
+    return text.strip()
 
 
 def _excerpt(text: str, cap: int) -> str:
@@ -193,8 +215,13 @@ def context_text(path: list[Turn]) -> str:
         head = f"--- turn #{turn.seq} ---"
         if turn.checkpoint:
             head += " (checkpoint summary)"
-        block = (f"{head}\nuser: {_excerpt(clean_prompt(turn.prompt or ''), _PROMPT_CAP)}"
-                 f"\nagent: {_excerpt(turn.result_text or '', _RESULT_CAP)}")
+        user = _excerpt(clean_prompt(turn.prompt or ''), _PROMPT_CAP).strip()
+        answer = _excerpt(turn.result_text or '', _RESULT_CAP).strip()
+        if not user and not answer:
+            continue                    # a turn that was only scaffolding
+        block = f"{head}\nuser: {user}"
+        if answer:
+            block += f"\nagent: {answer}"
         blocks.append(block)
     # Bound the whole seed: drop the oldest blocks (never the checkpoint head).
     total = sum(len(b) for b in blocks)
