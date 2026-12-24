@@ -2791,6 +2791,8 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
             <option value="low">Effort: low</option>
             <option value="medium">Effort: medium</option>
             <option value="high">Effort: high</option>
+            <option value="xhigh">Effort: xhigh</option>
+            <option value="max">Effort: max</option>
           </select>
           <span class="right">
             <button class="btn danger" id="pchat-stop" hidden>Stop</button>

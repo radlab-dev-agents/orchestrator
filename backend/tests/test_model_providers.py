@@ -832,3 +832,27 @@ def test_generation_survives_leaving_and_stop_settles_partial(app_env, monkeypat
         return None
 
     run_app(monkeypatch, scenario)
+
+
+def test_provider_chat_effort_levels(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        chat = None
+        for level in ("low", "medium", "high", "xhigh", "max"):
+            chat = await pc_routes.create_provider_chat(ProviderChatIn(
+                provider_id=provider["id"], model="m", effort=level))
+            assert chat["effort"] == level
+        patched = await pc_routes.update_provider_chat(
+            chat["id"], ProviderChatPatchIn(effort="xhigh"))
+        assert patched["effort"] == "xhigh"
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.create_provider_chat(ProviderChatIn(
+                provider_id=provider["id"], model="m", effort="turbo"))
+        assert exc.value.status_code == 422
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.update_provider_chat(
+                chat["id"], ProviderChatPatchIn(effort="maxx"))
+        assert exc.value.status_code == 422
+
+    run_app(monkeypatch, scenario)

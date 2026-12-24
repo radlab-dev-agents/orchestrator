@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 KINDS = ("ollama", "openai")
 CONNECT_TIMEOUT = 30.0          # fallback until the Settings default is read
-EFFORTS = ("", "low", "medium", "high")
+EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 PREFS_KEY = "model_providers"
 
 
@@ -216,7 +216,7 @@ async def stream_chat_events(provider, model: str, messages: list[dict], *,
     completion. Reasoning models stream their thinking separately (Ollama's
     message.thinking, the OpenAI dialect's delta.reasoning_content/reasoning);
     both ride along so the UI can show them live and keep them with the reply.
-    `effort` (low/medium/high) rides along as the provider's reasoning knob:
+    `effort` (low/medium/high/xhigh/max) rides along as the provider's reasoning knob:
     Ollama's think level, the OpenAI dialect's reasoning_effort."""
     timeout = await resolve_timeout(provider)
     open_lines = opener or (lambda u, h, p: _http_lines(u, h, p, timeout))
