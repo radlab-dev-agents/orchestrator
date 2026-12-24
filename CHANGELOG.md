@@ -64,6 +64,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Thinking, followed and capped.** Live reasoning blocks in agent sessions
+  and provider chats now scroll with their own stream (pinned to the newest
+  lines instead of sitting at the top of the block). A new Settings card,
+  **Thinking display**, controls how much reasoning is rendered: empty (the
+  default) is unlimited, `0` hides thinking entirely, a number keeps only
+  the newest N characters — the full text is always stored. The Draft-flow
+  target picker is now a proper popup in the Prompts picker's style
+  (globe/folder icon, name, chevron; choices in the shared menu with a ✓ on
+  the current one) instead of a native select, whose opened list cannot be
+  styled. And while you type in a session or chat composer, that row's
+  green dot pulses on the list — the same breathing dot as a generating reply.
 - **Composer polish (session pane).** The **Sample task** button is a
   first-message helper only — it shows while the box is empty and the chat
   has no turns, and hides on typing, on picking the sample, and once the
