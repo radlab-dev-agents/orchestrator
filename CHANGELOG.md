@@ -64,6 +64,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Copilot model picker shows every fetched model.** The Settings → Copilot
+  model field was a text input with a `datalist`; a datalist filters its
+  suggestions by the field's current value, so once fetching had put the
+  first model in the box, the dropdown appeared to contain only that one.
+  It is a real `<select>` now (like a provider's default model), listing
+  every fetched model; a saved value that the host no longer returns is
+  kept as an extra option.
+
 - **Copilot — a small model helping while you work.** **Settings → Copilot**
   picks any configured provider + model (plus an optional system prompt and a
   reasoning effort); with nothing picked, no copilot button appears anywhere
