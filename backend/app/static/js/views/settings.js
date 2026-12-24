@@ -227,9 +227,9 @@ async function saveCopilotSettings(card) {
 }
 
 // Settings cards collapse by clicking their title row. The per-card choice
-// is remembered in localStorage; until the user touches a card, CLI
-// engines, Appearance and Environment start open and the rest collapsed.
-const SETTINGS_OPEN_DEFAULT = new Set(['engines', 'appearance', 'environment']);
+// is remembered in localStorage; until the user touches a card, only CLI
+// engines starts open and every other card starts collapsed.
+const SETTINGS_OPEN_DEFAULT = new Set(['engines']);
 const SETTINGS_COLLAPSED_KEY = 'orch_settings_collapsed';
 
 function settingsCollapsedMap() {

@@ -80,9 +80,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   overlapped the label — it renders `icon('sparkles', 14)` now. Settings
   cards are collapsible by clicking their title row (chevron rotates,
   keyboard accessible), with the choice remembered per card: by default
-  only **CLI engines**, **Appearance** and **Environment** start open, and
-  Copilot, Parallel work, Model providers, Thinking display and the Event
-  log start collapsed.
+  only **CLI engines** starts open, and Copilot, Parallel work, Model
+  providers, Thinking display, Appearance, Environment and the Event log
+  start collapsed.
 
 - **New projects open on a planning board.** The New project dialog gains
   **Create & specify flows**: it creates the project and lands you straight
