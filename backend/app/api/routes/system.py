@@ -10,11 +10,11 @@ from fastapi import APIRouter, HTTPException
 from ...config import app_version, settings
 from ...db import session_scope
 from ...engines.registry import discover, engine_names, presets
-from ...models import AuditLog
+from ...models import AppSetting, AuditLog
 from ...services.limits import get_limits, set_limits
 from ...services.model_providers import get_default_timeout, set_default_timeout
 from .common import _log, _rows
-from .schemas import LimitsIn, ProviderSettingsIn
+from .schemas import LimitsIn, ProviderSettingsIn, ThinkingSettingsIn
 
 router = APIRouter()
 
@@ -89,6 +89,41 @@ async def save_limits(body: LimitsIn):
     return asdict(limits)
 
 
+THINKING_KEY = "thinking_display"
+
+
+async def _thinking_max_chars(db):
+    """The Settings-wide cap on displayed reasoning text: None (unlimited,
+    the default), 0 (hidden) or N (only the newest N characters render)."""
+    row = await db.get(AppSetting, THINKING_KEY)
+    stored = (row.value or {}) if row else {}
+    value = stored.get("max_chars")
+    return value if isinstance(value, int) and not isinstance(value, bool) \
+        and value >= 0 else None
+
+
+async def _set_thinking_max_chars(db, value):
+    row = await db.get(AppSetting, THINKING_KEY)
+    if row is None:
+        row = AppSetting(key=THINKING_KEY, value={})
+        db.add(row)
+    row.value = {**(row.value or {}), "max_chars": value}
+    await db.flush()
+    return value
+
+
+@router.patch("/system/thinking-settings")
+async def save_thinking_settings(body: ThinkingSettingsIn):
+    """How much reasoning text chats display (Settings page): null is
+    unlimited, 0 hides thinking entirely, N keeps the newest N characters.
+    Display only — the full reasoning is always stored."""
+    async with session_scope() as db:
+        value = await _set_thinking_max_chars(db, body.max_chars)
+        _log(db, "thinking_settings.changed", "settings", THINKING_KEY,
+             {"max_chars": value})
+    return {"thinking_max_chars": value}
+
+
 @router.patch("/system/provider-settings")
 async def save_provider_settings(body: ProviderSettingsIn):
     """The default request timeout for model providers (Settings page);
@@ -105,9 +140,11 @@ async def system_info():
     async with session_scope() as db:
         limits = await get_limits(db)
         provider_timeout_s = await get_default_timeout(db)
+        thinking_max_chars = await _thinking_max_chars(db)
     return {
         "app": "Agent Orchestrator",
         "provider_timeout_s": provider_timeout_s,
+        "thinking_max_chars": thinking_max_chars,
         "version": app_version(),
         "database": settings.database_url.split("@")[-1],
         "is_sqlite": settings.is_sqlite,

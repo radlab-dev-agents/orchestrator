@@ -252,6 +252,11 @@ class ProviderSettingsIn(BaseModel):
     timeout_s: float = Field(ge=1, le=600)
 
 
+class ThinkingSettingsIn(BaseModel):
+    # null = unlimited, 0 = hide thinking entirely, N = keep the newest N chars
+    max_chars: int | None = Field(default=None, ge=0, le=10_000_000)
+
+
 class ProviderMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
 

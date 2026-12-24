@@ -33,6 +33,7 @@ from app.api.routes.schemas import (
     ProviderMessageIn,
     ProviderSettingsIn,
     ProviderTestIn,
+    ThinkingSettingsIn,
 )
 from app.models import ModelProvider, ProviderChat, ProviderMessage
 from app.services import model_providers as svc
@@ -892,5 +893,26 @@ def test_provider_chat_list_flags_the_generating_chat(app_env, monkeypatch):
             await asyncio.sleep(0.05)
         rows = {r["id"]: r for r in await pc_routes.list_provider_chats()}
         assert rows[chat["id"]]["generating"] is False
+
+    run_app(monkeypatch, scenario)
+
+def test_thinking_display_settings_round_trip(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        info = await system_routes.system_info()
+        assert info["thinking_max_chars"] is None        # unlimited out of the box
+        saved = await system_routes.save_thinking_settings(
+            ThinkingSettingsIn(max_chars=0))
+        assert saved == {"thinking_max_chars": 0}         # 0 = hidden entirely
+        info = await system_routes.system_info()
+        assert info["thinking_max_chars"] == 0
+        saved = await system_routes.save_thinking_settings(
+            ThinkingSettingsIn(max_chars=500))
+        assert saved == {"thinking_max_chars": 500}       # newest N characters
+        saved = await system_routes.save_thinking_settings(
+            ThinkingSettingsIn(max_chars=None))
+        assert saved == {"thinking_max_chars": None}      # back to unlimited
+        info = await system_routes.system_info()
+        assert info["thinking_max_chars"] is None
+        return None
 
     run_app(monkeypatch, scenario)
