@@ -4975,22 +4975,37 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       downstream: (graph.edges || []).filter((e) => e.from === node.key)
         .map((e) => nodesByKey[e.to]?.label || e.to),
     });
+    // While a copilot call runs, its button spins (label swapped, original
+    // restored after) so the wait reads as work, not as a dead click.
+    const setCopilotBtnBusy = (btn, on, label) => {
+      if (!btn) return;
+      if (on) {
+        btn.dataset.copilotOrig = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> ${label}`;
+      } else {
+        btn.disabled = false;
+        if (btn.dataset.copilotOrig) btn.innerHTML = btn.dataset.copilotOrig;
+      }
+    };
     const writeBtn = inspector.querySelector('#fc-prompt-ai');
     if (writeBtn && copilotPromptEl) writeBtn.onclick = async () => {
       const intent = copilotPromptEl.value.trim();
       if (!intent) { toast('Type a few words of intent first', 'err'); return; }
       const before = copilotPromptEl.value;
-      copilotPromptEl.value = '';
       copilotPromptEl.focus();
+      setCopilotBtnBusy(writeBtn, true, 'Writing…');
       let acc = '';
       try {
         await copilotStream('node_prompt', { intent, ...copilotCtx() },
           (d) => { acc += d; copilotPromptEl.value = acc; });
       } catch (err) {
         copilotPromptEl.value = before;
+        setCopilotBtnBusy(writeBtn, false);
         toast(err.message || 'Copilot failed', 'err');
         return;
       }
+      setCopilotBtnBusy(writeBtn, false);
       if (!acc.trim()) copilotPromptEl.value = before;
       copilotPromptEl.dispatchEvent(new Event('input', { bubbles: true }));
       copilotPromptEl.dispatchEvent(new Event('change', { bubbles: true }));
@@ -4998,12 +5013,21 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const reviewBtn = inspector.querySelector('#fc-prompt-review');
     if (reviewBtn && copilotPromptEl) reviewBtn.onclick = async () => {
       if (!copilotPromptEl.value.trim()) { toast('Nothing to review yet', 'err'); return; }
+      const wrap = document.createElement('div');
+      const prog = document.createElement('div');
+      prog.className = 'copilot-progress';
+      prog.innerHTML = '<span></span>';
+      const busy = document.createElement('div');
+      busy.className = 'row';
+      busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+      busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is reviewing…</span>';
       const pre = document.createElement('pre');
       pre.className = 'copilot-stream';
       pre.textContent = '…';
+      wrap.append(prog, busy, pre);
       let acc = '';
       modal({
-        title: 'Prompt review (copilot)', wide: true, body: pre,
+        title: 'Prompt review (copilot)', wide: true, body: wrap,
         actions: [
           { label: 'Use improved prompt', kind: 'primary', onClick: () => {
               const m = acc.match(/<<IMPROVED>>([\s\S]*?)<<END>>/);
@@ -5025,6 +5049,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           } catch (err) {
             pre.textContent = `(${err.message || 'copilot failed'})`;
           }
+          prog.hidden = true;
+          busy.hidden = true;
         },
       });
     };
@@ -5032,6 +5058,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (labelBtn) labelBtn.onclick = async () => {
       const text = [copilotPromptEl?.value || node.prompt || '', copilotCtx().agent]
         .filter(Boolean).join('\n');
+      setCopilotBtnBusy(labelBtn, true, 'Naming…');
       try {
         const res = await copilotComplete('name', { text });
         const labelEl = inspector.querySelector('#fc-label');
@@ -5040,6 +5067,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           labelEl.dispatchEvent(new Event('change', { bubbles: true }));
         }
       } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+      setCopilotBtnBusy(labelBtn, false);
     };
 
     if (node.kind === 'decision') {

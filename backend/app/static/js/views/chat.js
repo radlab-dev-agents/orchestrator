@@ -758,6 +758,9 @@ export async function chatView(args, ctx) {
             <span class="tiny faint">Copilot rewrote the message.</span>
             <button class="btn small ghost" id="copilot-undo-btn">Undo</button>
           </div>
+          <div id="copilot-busy" class="copilot-busy" hidden>
+            <span class="spinner"></span><span class="tiny faint" id="copilot-busy-label">Copilot is working…</span>
+          </div>
           <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
           <div class="row composer-foot">
             <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
@@ -1276,13 +1279,48 @@ ${turn.result_text || ''}`.toLowerCase();
 
   // Stream a copilot reply into a modal <pre>; extra actions receive the
   // accumulated text when clicked.
-  function streamCopilotModal({ title, kind, data, extraActions = [], onDone }) {
+  // Streaming copilot reply in a modal: an indeterminate progress bar and a
+  // spinner while it streams, and a Raw MD / Formatted toggle (the raw
+  // <pre> stays in the DOM either way). `format: false` (flow drafts —
+  // JSON) hides the toggle and shows the raw text only.
+  function streamCopilotModal({ title, kind, data, extraActions = [], onDone, format = true }) {
+    const wrap = document.createElement('div');
+    const prog = document.createElement('div');
+    prog.className = 'copilot-progress';
+    prog.innerHTML = '<span></span>';
+    const head = document.createElement('div');
+    head.className = 'row';
+    head.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+    head.innerHTML = '<span class="spinner" data-copilot-busy></span>'
+      + '<span class="tiny faint" data-copilot-busy>Copilot is working…</span>';
+    const toggle = document.createElement('span');
+    toggle.className = 'row';
+    toggle.style.cssText = 'gap:4px;margin-left:auto';
+    toggle.hidden = !format;
+    toggle.innerHTML = '<button type="button" class="btn small ghost on" data-view="formatted">Formatted</button>'
+      + '<button type="button" class="btn small ghost" data-view="raw">Raw MD</button>';
+    head.appendChild(toggle);
     const pre = document.createElement('pre');
     pre.className = 'copilot-stream';
     pre.textContent = '…';
+    pre.hidden = format;
+    const formatted = document.createElement('div');
+    formatted.className = 'copilot-formatted';
+    formatted.hidden = !format;
+    wrap.append(prog, head, pre, formatted);
     let acc = '';
+    toggle.querySelectorAll('[data-view]').forEach((b) => {
+      b.onclick = () => {
+        const view = b.dataset.view;
+        pre.hidden = view !== 'raw';
+        formatted.hidden = view !== 'formatted';
+        toggle.querySelectorAll('[data-view]').forEach((x) =>
+          x.classList.toggle('on', x === b));
+        if (view === 'formatted') formatted.innerHTML = md(acc) || '_(empty)_';
+      };
+    });
     modal({
-      title, wide: true, body: pre,
+      title, wide: true, body: wrap,
       actions: [
         ...extraActions.map((a) => ({
           label: a.label, kind: a.kind || '',
@@ -1301,11 +1339,21 @@ ${turn.result_text || ''}`.toLowerCase();
             acc += d;
             pre.textContent = acc;
             pre.scrollTop = pre.scrollHeight;
+            if (format) {
+              formatted.innerHTML = md(acc);
+              formatted.scrollTop = formatted.scrollHeight;
+            }
           });
-          if (!acc) pre.textContent = '(empty reply)';
+          if (!acc) {
+            pre.textContent = '(empty reply)';
+            formatted.textContent = '(empty reply)';
+          }
         } catch (err) {
           pre.textContent = `(${err.message || 'copilot failed'})`;
+          formatted.textContent = pre.textContent;
         }
+        prog.hidden = true;
+        head.querySelectorAll('[data-copilot-busy]').forEach((el) => { el.hidden = true; });
         onDone?.(acc, pre);
       },
     });
@@ -1314,12 +1362,21 @@ ${turn.result_text || ''}`.toLowerCase();
   // Extract-next-steps modal: streams the checklist, then swaps it for
   // checkboxes whose ticked items become the next prompt.
   function copilotTasksModal(turn) {
+    const wrap = document.createElement('div');
+    const prog = document.createElement('div');
+    prog.className = 'copilot-progress';
+    prog.innerHTML = '<span></span>';
+    const busy = document.createElement('div');
+    busy.className = 'row';
+    busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is working…</span>';
     const pre = document.createElement('pre');
     pre.className = 'copilot-stream';
     pre.textContent = '…';
+    wrap.append(prog, busy, pre);
     let acc = '';
     modal({
-      title: 'Next steps (copilot)', wide: true, body: pre,
+      title: 'Next steps (copilot)', wide: true, body: wrap,
       actions: [
         { label: 'Use checked as prompt', kind: 'primary', onClick: (overlay) => {
             const picked = [...overlay.querySelectorAll('[data-task]:checked')]
@@ -1340,7 +1397,11 @@ ${turn.result_text || ''}`.toLowerCase();
           await copilotStream('tasks',
             { prompt: userTextOf(turn.prompt), answer: turnAnswerText(turn) },
             (d) => { acc += d; pre.textContent = acc; });
+          prog.hidden = true;
+          busy.hidden = true;
         } catch (err) {
+          prog.hidden = true;
+          busy.hidden = true;
           pre.textContent = `(${err.message || 'copilot failed'})`;
           return;
         }
@@ -1398,9 +1459,27 @@ ${turn.result_text || ''}`.toLowerCase();
     };
   }
 
+  // While a background copilot call runs, its placeholder row shows a
+  // spinner — the silence before chips (or an error card) reads as work.
+  function showCopilotChipsBusy() {
+    const box = paneEl.querySelector('#copilot-chips');
+    if (!box) return;
+    box.hidden = false;
+    box.innerHTML = `<span class="row tiny faint" style="gap:6px;align-items:center"><span class="spinner"></span>${icon('sparkles', 12)} Thinking of next steps…</span>`;
+  }
+
+  function hideCopilotBusy() {
+    const chips = paneEl.querySelector('#copilot-chips');
+    if (chips && chips.querySelector('.spinner')) chips.hidden = true;
+    const card = paneEl.querySelector('#copilot-error-card');
+    if (card && card.querySelector('.spinner')
+        && !card.querySelector('#copilot-use-fixed')) card.hidden = true;
+  }
+
   function showCopilotChips(items) {
     const box = paneEl.querySelector('#copilot-chips');
-    if (!box || !items.length) return;
+    if (!box) return;
+    if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
     box.hidden = false;
     box.innerHTML = items.map((t, i) =>
       `<button class="btn small ghost" data-chip="${i}">${icon('sparkles', 11)} ${esc(t)}</button>`).join('');
@@ -1442,6 +1521,11 @@ ${turn.result_text || ''}`.toLowerCase();
     try {
       if ((turn.status === 'failed' || turn.status === 'timeout')
           && settings.explain_errors !== false) {
+        const card = paneEl.querySelector('#copilot-error-card');
+        if (card) {
+          card.hidden = false;
+          card.innerHTML = `<span class="row tiny" style="gap:6px;align-items:center"><span class="spinner"></span>${icon('sparkles', 12)} Copilot is looking at what went wrong…</span>`;
+        }
         const res = await copilotComplete('error_help', {
           prompt: userTextOf(turn.prompt),
           answer: turnAnswerText(turn).slice(-1500),
@@ -1453,6 +1537,7 @@ ${turn.result_text || ''}`.toLowerCase();
       } else if (turn.status === 'succeeded') {
         if (settings.auto_titles !== false) await copilotAutoTitle(turn);
         if (!ctx.stale && settings.suggest_next !== false) {
+          showCopilotChipsBusy();
           const res = await copilotComplete('next', {
             prompt: userTextOf(turn.prompt),
             answer: turnAnswerText(turn).slice(0, 2000),
@@ -1460,7 +1545,9 @@ ${turn.result_text || ''}`.toLowerCase();
           if (!ctx.stale) showCopilotChips(res.items || []);
         }
       }
-    } catch { /* copilot reactions are best-effort */ }
+    } catch { /* copilot reactions are best-effort */
+      hideCopilotBusy();
+    }
   }
 
   // Save a copilot-drafted flow through the same apply path as draft cards.
@@ -2100,7 +2187,7 @@ ${turn.result_text || ''}`.toLowerCase();
               ? `<button class="btn small ghost" data-act="compare" data-turn="${turn.id}" title="Compare with another branch's answer to the same prompt">Compare</button>` : ''}
             ${!isActive && copilotOn() ? `<button class="btn small ghost" data-act="explain" data-turn="${turn.id}" title="Copilot: explain this turn in plain language">${icon('sparkles', 12)} Explain</button>
             <button class="btn small ghost" data-act="tasks" data-turn="${turn.id}" title="Copilot: extract next steps as a ready prompt">Next steps</button>` : ''}
-            ${!isActive ? `<button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Collapse this turn to a one-line preview">${icon('chevronDown', 12)}</button>` : ''}
+            ${!isActive ? `<button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Collapse this turn to a one-line preview">${icon('chevronDown', 12)} Collapse</button>` : ''}
             ${!isActive ? `<button class="btn small ghost" data-act="fork-session" data-turn="${turn.id}" title="Continue from this turn in a brand-new chat (context carried over)">${icon('branch', 12)} New chat</button>` : ''}
             ${!isActive ? `<button class="btn small danger" data-act="delete-turn" data-turn="${turn.id}" title="Delete this turn from the transcript (files already changed stay changed)">Delete</button>` : ''}
             ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
@@ -2331,29 +2418,51 @@ ${turn.result_text || ''}`.toLowerCase();
     // rebuilds the composer on every redraw (a turn finishing, a toggle),
     // and the Undo row must survive that — its visibility comes from state.
     const copilotUndoRow = paneEl.querySelector('#copilot-undo');
+    const copilotBusyRow = paneEl.querySelector('#copilot-busy');
+    const copilotBusyLabel = paneEl.querySelector('#copilot-busy-label');
+    const TRANSFORM_LABELS = {
+      rewrite: 'Rewriting your instruction…',
+      expand: 'Expanding into a task brief…',
+      translate: 'Translating…',
+    };
+    const setTransformBusy = (on, kind) => {
+      if (copilotBusyRow) copilotBusyRow.hidden = !on;
+      if (on && copilotBusyLabel) {
+        copilotBusyLabel.textContent = TRANSFORM_LABELS[kind] || 'Copilot is working…';
+      }
+      paneEl.querySelectorAll('#btn-copilot-rewrite, #btn-copilot-expand, #btn-copilot-translate')
+        .forEach((b) => { b.disabled = on; });
+    };
     const runCopilotTransform = async (kind) => {
       const before = input.value;
       if (!before.trim()) { toast('Type something first', 'err'); return; }
-      input.value = '';
-      input.focus();
+      // The typed text stays until the first token lands — clearing the box
+      // up front just looks broken while the model thinks; the busy row
+      // (spinner + label) says what is happening instead.
+      setTransformBusy(true, kind);
       let acc = '';
+      const live = () => paneEl.querySelector('#prompt') || input;
       try {
         await copilotStream(kind, { text: before },
-          (d) => { acc += d; input.value = acc; });
+          (d) => { acc += d; live().value = acc; });
       } catch (err) {
-        input.value = before;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const el = live();
+        el.value = before;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        setTransformBusy(false);
         toast(err.message || 'Copilot failed', 'err');
         return;
       }
-      if (!acc.trim()) input.value = before;
+      setTransformBusy(false);
+      const el = live();
+      if (!acc.trim()) el.value = before;
       else {
         state.copilotUndo = before;
         if (copilotUndoRow) copilotUndoRow.hidden = false;
         toast('Copilot rewrote the message — Undo is above the box', 'ok');
       }
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.focus();
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.focus();
     };
     if (copilotOn()) {
       const rwBtn = paneEl.querySelector('#btn-copilot-rewrite');
@@ -2382,7 +2491,7 @@ ${turn.result_text || ''}`.toLowerCase();
         };
         let parsed = null;
         streamCopilotModal({
-          title: 'Flow draft (copilot)', kind: 'draft_flow',
+          title: 'Flow draft (copilot)', kind: 'draft_flow', format: false,
           data: { goal, scope: state.draftScope || 'global',
                   project_id: state.draftProjectId },
           extraActions: [{ label: 'Save flow', kind: 'primary',
@@ -3281,6 +3390,9 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
           <span class="tiny faint">Copilot rewrote the message.</span>
           <button type="button" class="btn small ghost" id="pchat-copilot-undo-btn">Undo</button>
         </div>
+        <div id="pchat-copilot-busy" class="copilot-busy" hidden>
+          <span class="spinner"></span><span class="tiny faint" id="pchat-copilot-busy-label">Copilot is working…</span>
+        </div>
         <div class="pchat-composer-bar">
           <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
           <select id="pchat-model" title="Model"><option value="">…</option></select>
@@ -3684,11 +3796,25 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   // Copilot transforms, same pattern as the session composer.
   let pchatUndoText = null;
   const pchatUndoRow = paneEl.querySelector('#pchat-copilot-undo');
+  const pchatBusyRow = paneEl.querySelector('#pchat-copilot-busy');
+  const pchatBusyLabel = paneEl.querySelector('#pchat-copilot-busy-label');
+  const PCHAT_TRANSFORM_LABELS = {
+    rewrite: 'Rewriting your instruction…',
+    expand: 'Expanding into a task brief…',
+    translate: 'Translating…',
+  };
+  const setPchatBusy = (on, kind) => {
+    if (pchatBusyRow) pchatBusyRow.hidden = !on;
+    if (on && pchatBusyLabel) {
+      pchatBusyLabel.textContent = PCHAT_TRANSFORM_LABELS[kind] || 'Copilot is working…';
+    }
+    paneEl.querySelectorAll('#pchat-copilot-rewrite, #pchat-copilot-expand, #pchat-copilot-translate')
+      .forEach((b) => { b.disabled = on; });
+  };
   const runPchatTransform = async (kind) => {
     const before = input.value;
     if (!before.trim()) { toast('Type something first', 'err'); return; }
-    input.value = '';
-    input.focus();
+    setPchatBusy(true, kind);
     let acc = '';
     try {
       await copilotStream(kind, { text: before },
@@ -3696,9 +3822,11 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     } catch (err) {
       input.value = before;
       input.dispatchEvent(new Event('input', { bubbles: true }));
+      setPchatBusy(false);
       toast(err.message || 'Copilot failed', 'err');
       return;
     }
+    setPchatBusy(false);
     if (!acc.trim()) input.value = before;
     else {
       pchatUndoText = before;

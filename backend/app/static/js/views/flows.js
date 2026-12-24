@@ -590,7 +590,7 @@ async function editor(flowId, ctx) {
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
-        <textarea id="f-desc" rows="2" placeholder="What this flow does">${esc(flow.description || '')}</textarea></label>
+        <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotOn() ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Copilot: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
@@ -657,12 +657,25 @@ async function editor(flowId, ctx) {
   });
   wireFlowFiles();
   ctx.view.querySelectorAll('#f-name, #f-desc, #f-project').forEach((el) => el.addEventListener('input', markDirty));
+  // Both meta buttons spin while their copilot call runs.
+  const setMetaBtnBusy = (btn, on) => {
+    if (!btn) return;
+    if (on) {
+      btn.dataset.copilotOrig = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>';
+    } else {
+      btn.disabled = false;
+      if (btn.dataset.copilotOrig) btn.innerHTML = btn.dataset.copilotOrig;
+    }
+  };
   const nameAiBtn = ctx.view.querySelector('#f-name-ai');
   if (nameAiBtn) nameAiBtn.onclick = async () => {
     const text = [
       ctx.view.querySelector('#f-desc')?.value || '',
       (graph.nodes || []).map((n) => n.label || n.key).join(' → '),
     ].filter(Boolean).join('\n');
+    setMetaBtnBusy(nameAiBtn, true);
     try {
       const res = await copilotComplete('name', { text });
       const nameEl = ctx.view.querySelector('#f-name');
@@ -672,6 +685,29 @@ async function editor(flowId, ctx) {
         toast('Copilot named the flow', 'ok');
       }
     } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+    setMetaBtnBusy(nameAiBtn, false);
+  };
+  const descAiBtn = ctx.view.querySelector('#f-desc-ai');
+  if (descAiBtn) descAiBtn.onclick = async () => {
+    const text = [
+      ctx.view.querySelector('#f-name')?.value || '',
+      (graph.nodes || []).map((n) => n.label || n.key).join(' → '),
+    ].filter(Boolean).join('\n');
+    if (!text.trim()) { toast('Name the flow or add steps first', 'err'); return; }
+    setMetaBtnBusy(descAiBtn, true);
+    try {
+      const res = await copilotComplete('description', { text });
+      const descEl = ctx.view.querySelector('#f-desc');
+      const description = (res.description || res.text || '').trim();
+      if (description && descEl) {
+        descEl.value = description;
+        descEl.dispatchEvent(new Event('input', { bubbles: true }));
+        toast('Copilot described the flow', 'ok');
+      } else {
+        toast('Copilot returned nothing', 'err');
+      }
+    } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+    setMetaBtnBusy(descAiBtn, false);
   };
 
   const canvas = createFlowCanvas({

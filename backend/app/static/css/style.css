@@ -303,6 +303,23 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
 .copilot-stream { white-space: pre-wrap; word-break: break-word; max-height: 52vh;
   overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
   margin: 0; }
+.spinner { display: inline-block; width: 12px; height: 12px; flex: none;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  border-radius: 50%; animation: copilot-spin 0.7s linear infinite;
+  vertical-align: -2px; }
+@keyframes copilot-spin { to { transform: rotate(360deg); } }
+.copilot-busy { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.copilot-busy[hidden] { display: none; }
+.copilot-progress { height: 4px; border-radius: 2px; background: var(--border);
+  overflow: hidden; margin-bottom: 10px; position: relative; }
+.copilot-progress[hidden] { display: none; }
+.copilot-progress > span { position: absolute; top: 0; bottom: 0; width: 40%;
+  background: var(--accent); border-radius: 2px;
+  animation: copilot-slide 1.15s ease-in-out infinite; }
+@keyframes copilot-slide { 0% { left: -40%; } 100% { left: 100%; } }
+.copilot-formatted { max-height: 52vh; overflow: auto; font-size: 13.5px;
+  line-height: 1.55; }
+.copilot-formatted[hidden] { display: none; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .topbar {
