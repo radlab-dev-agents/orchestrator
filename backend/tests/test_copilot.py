@@ -45,6 +45,11 @@ def test_copilot_settings_round_trip(app_env, monkeypatch):
         assert settings["auto_titles"] is True        # automations default on
         assert settings["explain_errors"] is True
         assert settings["suggest_next"] is True
+        # every per-feature toggle defaults on too
+        for key in ("rewrite", "expand", "translate", "explain", "tasks",
+                    "summarize", "draft_flow", "add_step", "node_prompt",
+                    "node_review", "names", "description"):
+            assert settings[key] is True, key
 
         async with db_mod.session_scope() as db:
             pid = await _make_provider(db)
@@ -57,6 +62,7 @@ def test_copilot_settings_round_trip(app_env, monkeypatch):
         assert saved["effort"] == "high"
         assert saved["auto_titles"] is False
         assert saved["explain_errors"] is True        # untouched flag stays on
+        assert saved["rewrite"] is True               # new keys default on
 
         with pytest.raises(HTTPException) as err:
             await copilot_routes.save_copilot_settings(CopilotSettingsIn(
@@ -175,6 +181,33 @@ def test_copilot_description_kind_writes_a_flow_description(
         assert "2-4 sentences" in captured[-1]["messages"][0]["content"]
         assert captured[-1]["messages"][1] == {
             "role": "user", "content": "Port audit\nScan ports → Report"}
+        return None
+
+    run_app(monkeypatch, scenario)
+def test_copilot_add_step_returns_the_parsed_step(app_env, monkeypatch):
+    captured = []
+    monkeypatch.setattr(copilot_svc, "stream_chat_events", _fake_stream(
+        captured, ['{"kind": "script", "label": "Scan ports", '
+                   '"command_key": null, "agent_key": null, "prompt": "", '
+                   '"definition": {"type": "command", "name": "Scan ports", '
+                   '"command": "nmap target"}}']))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+            provider_id=pid, model="m"))
+        result = await copilot_routes.copilot_complete(CopilotCompleteIn(
+            kind="add_step", text="scan the target ports",
+            scope="global",
+            nodes=[{"key": "a1", "kind": "agent", "label": "Probe"}]))
+        assert result["step"]["kind"] == "script"
+        assert result["step"]["definition"]["command"] == "nmap target"
+        user = captured[-1]["messages"][1]["content"]
+        assert "scan the target ports" in user
+        assert "Probe" in user
+        system = captured[-1]["messages"][0]["content"]
+        assert "add ONE step" in system
         return None
 
     run_app(monkeypatch, scenario)

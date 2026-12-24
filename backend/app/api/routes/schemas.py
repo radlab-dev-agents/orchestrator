@@ -265,6 +265,19 @@ class CopilotSettingsIn(BaseModel):
     auto_titles: bool | None = None
     explain_errors: bool | None = None
     suggest_next: bool | None = None
+    # Per-feature toggles (Settings → Copilot); absent = on.
+    rewrite: bool | None = None
+    expand: bool | None = None
+    translate: bool | None = None
+    explain: bool | None = None
+    tasks: bool | None = None
+    summarize: bool | None = None
+    draft_flow: bool | None = None
+    add_step: bool | None = None
+    node_prompt: bool | None = None
+    node_review: bool | None = None
+    names: bool | None = None
+    description: bool | None = None
 
 
 class CopilotCompleteIn(BaseModel):
@@ -284,6 +297,7 @@ class CopilotCompleteIn(BaseModel):
     goal: str | None = None
     scope: str = "global"
     project_id: str | None = None
+    nodes: list | None = None
 
 
 class ProviderMessageIn(BaseModel):

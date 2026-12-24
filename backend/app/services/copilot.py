@@ -99,6 +99,23 @@ INSTRUCTIONS = {
         "<2-3 sentences: the likely cause, in plain language>\n"
         "FIXED_PROMPT:\n"
         "<the original instruction rewritten so the failure is avoided>"),
+    "add_step": (
+        "You add ONE step to a flow in Agent Orchestrator. The user "
+        "describes what the step should do; you pick the agent or command "
+        "for it from the catalog (reference it by exact NAME via agent_key "
+        "/ command_key), or propose a new definition only when nothing in "
+        "the catalog fits. Reply with ONLY one JSON object (no fences): "
+        '{"kind": "agent"|"script", "label": short step label, '
+        '"agent_key": exact catalog agent name or null, '
+        '"command_key": exact catalog command name or null, '
+        '"prompt": the step instruction for the agent (goal, inputs as '
+        "{{ inputs.x }} when relevant, a verifiable done criterion; empty "
+        'for script steps), "definition": null or '
+        '{"type": "agent", "name": str, "engine": one catalog engine, '
+        '"system_prompt": str, "description": str} or '
+        '{"type": "command", "name": str, "command": str, '
+        '"timeout_s": int, "description": str}}. '
+        "Prefer catalog entries over definitions."),
 }
 
 
@@ -110,20 +127,31 @@ class CopilotBadRequest(Exception):
     """Unknown kind or missing input for a kind (route answers 400)."""
 
 
+# Every copilot feature has its own Settings toggle; absent keys default
+# to on (the toggles only bite once the user switches something off).
+FEATURE_KEYS = (
+    "rewrite", "expand", "translate",
+    "explain", "tasks", "summarize",
+    "auto_titles", "explain_errors", "suggest_next",
+    "draft_flow", "add_step", "node_prompt", "node_review",
+    "names", "description",
+)
+
+
 async def get_settings(db) -> dict:
-    """The saved copilot choices, normalized: the three automations default
+    """The saved copilot choices, normalized: every feature toggle defaults
     to on once a provider+model is picked (keys absent = on)."""
     row = await db.get(AppSetting, KEY)
     v = (row.value or {}) if row else {}
-    return {
+    settings = {
         "provider_id": v.get("provider_id") or None,
         "model": v.get("model") or "",
         "system_prompt": v.get("system_prompt") or "",
         "effort": v.get("effort") or "",
-        "auto_titles": v.get("auto_titles") is not False,
-        "explain_errors": v.get("explain_errors") is not False,
-        "suggest_next": v.get("suggest_next") is not False,
     }
+    for key in FEATURE_KEYS:
+        settings[key] = v.get(key) is not False
+    return settings
 
 
 async def set_settings(db, values: dict) -> dict:
@@ -212,20 +240,37 @@ async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict
     if settings["system_prompt"].strip():
         system += f"\n\n{settings['system_prompt'].strip()}"
     system += f"\n\n{INSTRUCTIONS[kind]}"
-    if kind == "draft_flow":
-        _need(data, "goal")
+    if kind in ("draft_flow", "add_step"):
+        _need(data, "goal" if kind == "draft_flow" else "text")
         scope = data.get("scope") or "global"
         if scope not in ("global", "project"):
             raise CopilotBadRequest("scope must be 'project' or 'global'")
-        project_id = data.get("project_id")
+        project_id = data.get("project_id") or None
         if scope == "project" and not project_id:
             raise CopilotBadRequest("project_id is required for a project draft")
         cat = await flow_draft.catalog(db, scope=scope, project_id=project_id)
-        slim = {k: [{"id": r["id"], "name": r["name"]} for r in cat.get(k) or []]
-                for k in ("agents", "commands", "flows")}
-        user = (f"Goal:\n{data['goal']}\n\nCatalog (reference agents/commands "
-                f"by their NAME via agent_key/command_key):\n"
-                f"{json.dumps(slim, ensure_ascii=False)}")
+        if kind == "add_step":
+            agents = [{"name": a["name"], "engine": a["engine"],
+                       "description": a.get("description") or ""}
+                      for a in cat.get("agents") or []]
+            commands = [{"name": c["name"],
+                         "command": (c.get("command") or "")[:160],
+                         "description": c.get("description") or ""}
+                        for c in cat.get("commands") or []]
+            payload = {"agents": agents, "commands": commands,
+                       "engines": cat.get("engines") or []}
+            nodes = data.get("nodes") or []
+            user = (f"What the new step should do:\n{data['text']}\n\n"
+                    f"Existing steps in this flow:\n"
+                    f"{json.dumps(nodes, ensure_ascii=False)[:2000]}\n\n"
+                    f"Catalog (reference by exact NAME):\n"
+                    f"{json.dumps(payload, ensure_ascii=False)}")
+        else:
+            slim = {k: [{"id": r["id"], "name": r["name"]} for r in cat.get(k) or []]
+                    for k in ("agents", "commands", "flows")}
+            user = (f"Goal:\n{data['goal']}\n\nCatalog (reference agents/commands "
+                    f"by their NAME via agent_key/command_key):\n"
+                    f"{json.dumps(slim, ensure_ascii=False)}")
     else:
         user = _user_text(kind, data)
     return [{"role": "system", "content": system},
@@ -283,6 +328,14 @@ def parse_result(kind: str, text: str) -> dict:
         return {"name": _first_line(text)[:120]}
     if kind == "description":
         return {"description": text.strip()[:1000]}
+    if kind == "add_step":
+        step = None
+        try:
+            cleaned = text.replace("```json", "").replace("```", "").strip()
+            step = json.loads(cleaned[cleaned.index("{"):cleaned.rindex("}") + 1])
+        except (ValueError, json.JSONDecodeError):
+            step = None
+        return {"step": step, "text": text}
     if kind == "next":
         items = _list_items(text)
         if not items:
