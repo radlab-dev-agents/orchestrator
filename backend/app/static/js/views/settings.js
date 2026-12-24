@@ -1,6 +1,7 @@
 import { api, setToken, token } from '../api.js';
 import { esc, icon, toast, fmtTime, infoButton } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
+import { copilotInvalidate } from '../copilot.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
 const LIMITS = [
@@ -109,6 +110,91 @@ async function saveThinkingSettings(card) {
   }
 }
 
+function copilotCard(copilot, providers) {
+  const efforts = [['', 'Effort: provider default'], ['low', 'Effort: low'],
+    ['medium', 'Effort: medium'], ['high', 'Effort: high'],
+    ['xhigh', 'Effort: xhigh'], ['max', 'Effort: max']];
+  const flag = (id, label, on) => `<label class="row" style="gap:6px">
+    <input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}</label>`;
+  return `<div class="card" id="copilot-card">
+    <b>Copilot (model-side help)</b>
+    <p class="tiny faint" style="margin:4px 0 12px">A bare model — not an agent — that helps
+      while you work: rewriting and expanding instructions, translations, explaining turns,
+      summaries, next-step ideas, flow-node prompts and flow drafts. Pick a provider and a
+      model; with neither picked, no copilot buttons appear anywhere. The toggles only gate
+      the automatic bits — everything is also available on demand.</p>
+    <label class="field"><span class="lbl">Provider</span>
+      <select id="copilot-provider">
+        <option value="">— none (copilot off) —</option>
+        ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
+      </select></label>
+    <label class="field"><span class="lbl">Model</span>
+      <span class="row" style="gap:6px">
+        <input type="text" id="copilot-model" list="copilot-models" style="flex:1"
+          value="${esc(copilot.model || '')}" placeholder="model name">
+        <button type="button" class="btn small ghost" id="copilot-fetch-models">Fetch models</button>
+      </span>
+      <span class="hint">Fetched model ids land in the list — or just type one.</span>
+      <datalist id="copilot-models"></datalist></label>
+    <label class="field"><span class="lbl">Reasoning effort</span>
+      <select id="copilot-effort">
+        ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+    <label class="field"><span class="lbl">Extra system prompt (optional)</span>
+      <textarea id="copilot-system" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea></label>
+    ${flag('copilot-auto-titles', 'Auto-title new sessions after the first reply', copilot.auto_titles !== false)}
+    ${flag('copilot-explain-errors', 'Explain failed turns and propose a fixed prompt', copilot.explain_errors !== false)}
+    ${flag('copilot-suggest-next', 'Suggest next steps after a reply', copilot.suggest_next !== false)}
+    <div style="margin-top:10px">
+      <button class="btn primary" id="save-copilot-settings">Save copilot settings</button>
+    </div>
+  </div>`;
+}
+
+async function fillCopilotModels(card, loud) {
+  const pid = card.querySelector('#copilot-provider').value;
+  if (!pid) {
+    if (loud) toast('Pick a provider first', 'err');
+    return;
+  }
+  try {
+    const res = await api.get(`/api/model-providers/${pid}/models`);
+    const models = res.models || [];
+    card.querySelector('#copilot-models').innerHTML =
+      models.map((m) => `<option value="${esc(m.id)}">`).join('');
+    const input = card.querySelector('#copilot-model');
+    if (!input.value.trim() && models.length) input.value = models[0].id;
+    if (loud) toast(`Fetched ${models.length} models`, 'ok');
+  } catch (err) {
+    if (loud) toast(err.message || 'Could not fetch the models', 'err');
+  }
+}
+
+async function saveCopilotSettings(card) {
+  const providerId = card.querySelector('#copilot-provider').value || null;
+  const model = card.querySelector('#copilot-model').value.trim();
+  if (providerId && !model) {
+    toast('Pick a model too — or clear the provider to turn the copilot off', 'err');
+    return;
+  }
+  try {
+    await api.patch('/api/copilot/settings', {
+      provider_id: providerId,
+      model,
+      effort: card.querySelector('#copilot-effort').value,
+      system_prompt: card.querySelector('#copilot-system').value.trim(),
+      auto_titles: card.querySelector('#copilot-auto-titles').checked,
+      explain_errors: card.querySelector('#copilot-explain-errors').checked,
+      suggest_next: card.querySelector('#copilot-suggest-next').checked,
+    });
+    copilotInvalidate();
+    toast('Copilot settings saved', 'ok');
+    window.dispatchEvent(new Event('orch:system-changed'));
+  } catch (err) {
+    toast(err.message || 'Could not save the copilot settings', 'err');
+  }
+}
+
 const APPEARANCE = [
   ['auto', icon('monitor', 16), 'Auto', 'Follow the system'],
   ['light', icon('sun', 16), 'Light', 'Bright surfaces'],
@@ -126,6 +212,8 @@ export async function settingsView(_args, ctx) {
     fetched = await Promise.all([
       api.get('/api/system'), api.get('/api/system/engines'),
       api.get('/api/system/audit?limit=40'),
+      api.get('/api/copilot/settings').catch(() => null),
+      api.get('/api/model-providers').catch(() => []),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -135,7 +223,7 @@ export async function settingsView(_args, ctx) {
     if (err && err.status === 401) { tokenGate(ctx); return; }
     throw err;
   }
-  const [info, engines, audit] = fetched;
+  const [info, engines, audit, copilotInfo, providers] = fetched;
   const mode = themeMode();
 
   ctx.view.innerHTML = `
@@ -181,6 +269,7 @@ export async function settingsView(_args, ctx) {
         ${limitsCard(info.limits)}
         ${providerCard(info.provider_timeout_s ?? 30)}
         ${thinkingCard(info.thinking_max_chars)}
+        ${copilotCard(copilotInfo || {}, providers)}
 
         <div class="card">
           <b>Appearance</b>
@@ -231,6 +320,12 @@ export async function settingsView(_args, ctx) {
     saveProviderSettings(document.getElementById('provider-card'));
   document.getElementById('save-thinking-settings').onclick = () =>
     saveThinkingSettings(document.getElementById('thinking-card'));
+  document.getElementById('save-copilot-settings').onclick = () =>
+    saveCopilotSettings(document.getElementById('copilot-card'));
+  document.getElementById('copilot-fetch-models').onclick = () =>
+    fillCopilotModels(document.getElementById('copilot-card'), true);
+  document.getElementById('copilot-provider').onchange = () =>
+    fillCopilotModels(document.getElementById('copilot-card'), false);
   ctx.view.querySelectorAll('[data-theme-mode]').forEach((opt) => {
     const pick = () => {
       setThemeMode(opt.dataset.themeMode);
