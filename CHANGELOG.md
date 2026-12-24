@@ -64,6 +64,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **New projects open on a planning board.** The New project dialog gains
+  **Create & specify flows**: it creates the project and lands you straight
+  in its first session — titled "Planning: <project>" — with a one-time
+  tutorial board explaining, in a longer read, how to specify every flow
+  the project will need from inside a session: plain-words turns and
+  approvals, Draft-flow mode with its scope picker and draft cards, saving
+  flows plus their missing definitions, iterating in chat, the copilot's
+  Draft-with-model alternative, composer helpers, and the road from a
+  saved draft to a running flow in the editor. The board is bilingual with
+  an **English/Polski** toggle (remembered), and shows only on that first
+  arrival. If the workspace has no usable agent yet, the project is still
+  created and you land on its page with a hint to add an agent first.
+
 - **Copilot: a step by description, per-feature toggles, tidier Settings.**
   Right-clicking empty flow canvas now offers **Add step by description…**
   (when the feature is on): describe what the step should do and the copilot
