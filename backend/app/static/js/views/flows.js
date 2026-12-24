@@ -714,6 +714,7 @@ async function editor(flowId, ctx) {
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
     projectId: flow.project_id || null,
+    flowId, flowName: flow.name || '', flowDescription: flow.description || '',
     // A sub-flow or fan-out node links to the flow it runs; leaving saves the draft.
     onOpenFlow: (id) => ctx.navigate(`#/flows/${id}`),
     templates: groupTemplates,

@@ -320,6 +320,26 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
 .copilot-formatted { max-height: 52vh; overflow: auto; font-size: 13.5px;
   line-height: 1.55; }
 .copilot-formatted[hidden] { display: none; }
+/* Add-step-by-description modal: kind/preference controls, the editable
+   proposal preview and its warnings. */
+.fc-addstep { display: flex; flex-direction: column; gap: 10px; }
+.fc-addstep-form { display: flex; flex-direction: column; gap: 8px; }
+.fc-addstep-form[hidden], .fc-addstep-preview[hidden] { display: none; }
+.fc-addstep-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.fc-addstep-controls label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.fc-addstep textarea { width: 100%; box-sizing: border-box; }
+.fc-addstep-preview { border: 1px solid var(--border); border-left: 3px solid var(--accent);
+  border-radius: var(--radius); background: var(--bg-card); padding: 12px;
+  display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow: auto; }
+.fc-addstep-field { display: flex; flex-direction: column; gap: 3px; }
+.fc-addstep-field > label { display: flex; flex-direction: column; gap: 3px;
+  font-size: 12px; font-weight: 600; }
+.fc-addstep-field input, .fc-addstep-field select, .fc-addstep-field textarea { width: 100%; box-sizing: border-box; font-weight: 400; }
+.fc-addstep-field .fc-case-label { width: 130px; flex: none; }
+.fc-addstep-warnings { margin: 0; padding-left: 18px; color: var(--kind-decision); }
+.fc-addstep-raw { font-size: 12px; }
+.fc-addstep-feedback { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.fc-addstep-feedback .fc-addstep-field { width: 100%; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .topbar {
