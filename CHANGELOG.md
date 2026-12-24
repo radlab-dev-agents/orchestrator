@@ -64,6 +64,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Sessions can be renamed.** The session pane header gains the same Edit
+  affordance provider chats have: a small dialog for the session's title,
+  saved through the existing session PATCH, updating the header and the
+  sessions list in place (an empty title is refused). While there: a deep
+  link to a session (`#/sessions/<id>`) now opens that session even when the
+  last-visited tab was Chats, instead of landing on the Chats list.
 - **Autolayout untangles harder, and two editor conveniences.** Edge crossings
   are now the layout's dominant constraint, not a hope: several seeds
   (serpentine grids in both directions and the layered layout) are relaxed

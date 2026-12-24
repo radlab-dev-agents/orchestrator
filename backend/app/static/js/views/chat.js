@@ -243,6 +243,9 @@ export async function chatView(args, ctx) {
   const sessionId = chatsRoute ? null : (args[0] || null);
   let originEarly = localStorage.getItem('orch_chat_origin') || 'chat';
   if (originEarly === 'all') originEarly = 'chat';
+  // A deep link to a session (#/sessions/<id>) must open that session even
+  // when the last-visited tab was Chats — otherwise the id is swallowed.
+  if (sessionId && originEarly === 'chats') originEarly = 'chat';
   const pcMode = chatsRoute || originEarly === 'chats';
   ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">${pcMode ? '+ New chat' : '+ New session'}</button>`,
     infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion. <b>Draft flow</b> in the composer makes the agent propose a whole flow from this conversation — for this project or for the global library — which you save from the draft card in the transcript. The <b>Chats</b> tab lists conversations with a bare model of a <b>provider</b> (Ollama or OpenAI-compatible, managed under Providers) — no agent involved.`));
@@ -254,6 +257,7 @@ export async function chatView(args, ctx) {
   let origin = localStorage.getItem('orch_chat_origin') || 'chat';
   if (origin === 'all') origin = 'chat';
   if (chatsRoute) origin = 'chats';
+  if (sessionId && origin === 'chats') origin = 'chat';
   const projectId = currentProjectId();
   const [agents, sessions, projects, providerChats, modelProviders] = await Promise.all([
     api.get('/api/agents'),
@@ -646,7 +650,8 @@ export async function chatView(args, ctx) {
       <div class="chat-head">
         <div class="chat-head-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
-          <b style="font-size:13px">${esc(session.title || 'Chat')}</b>
+          <b style="font-size:13px" id="sess-title">${esc(session.title || 'Chat')}</b>
+          <button class="btn small" id="sess-edit" title="Rename this session">Edit</button>
           <div class="tiny faint">
             ${esc(agent.name || '')} · ${esc(agent.engine || '')}${agent.model ? ` / ${esc(agent.model)}` : ''}
             · ${esc(agent.permission_preset || '')} · <button class="iso-switch" id="btn-isolate"
@@ -1979,6 +1984,33 @@ ${turn.result_text || ''}`.toLowerCase();
         input.focus();
       };
     }
+    // Rename — the same header affordance (and dialog) as a provider chat's.
+    paneEl.querySelector('#sess-edit').onclick = () => {
+      const sess = state.session;
+      if (!sess) return;
+      modal({
+        title: 'Session settings',
+        body: `<label class="field"><span class="lbl">Title</span>
+            <input type="text" id="sess-set-title" maxlength="200" value="${esc(sess.title || '')}"></label>`,
+        actions: [
+          { label: 'Cancel', kind: 'ghost' },
+          {
+            label: 'Save', kind: 'primary',
+            onClick: async (overlay) => {
+              const title = overlay.querySelector('#sess-set-title').value.trim().slice(0, 200);
+              if (!title) { toast('The title cannot be empty', 'err'); return false; }
+              await api.patch(`/api/sessions/${sess.id}`, { title });
+              sess.title = title;
+              paneEl.querySelector('#sess-title').textContent = title;
+              const row = document.querySelector(
+                `[data-session="${sess.id}"] .chat-item-title`);
+              if (row) row.textContent = title;
+              toast('Saved', 'ok');
+            },
+          },
+        ],
+      });
+    };
     paneEl.querySelector('#btn-isolate').onclick = async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
