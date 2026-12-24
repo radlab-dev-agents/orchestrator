@@ -15,10 +15,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   menu manages LLM endpoints chats talk to directly (no agent, no CLI runner):
   **Ollama** (`http://host:11434`) and **OpenAI-compatible** (any API speaking the
   OpenAI chat format — `/v1` is added for you), each with a host and an optional
-  API key. Two defaults are seeded on first startup. **Test connection** fetches
-  the model list from the host; **Models** shows it. Inside **Sessions**, a new
+  API key. No provider is created by default — the list starts empty.
+  **Test connection** (on the card and inside the add/edit form, before saving)
+  fetches the model list from the host; **Models** shows it, and each card
+  probes its host and paints an online/offline pill. Inside **Sessions**, a new
   **Chats** tab lists conversations with a bare model of a provider — global or
-  in the current project, exactly like agent sessions. Creating one fetches the
+  in the current project, exactly like agent sessions — including the
+  multi-select bulk delete. Creating one fetches the
   provider's models to pick from; replies stream token-by-token (SSE) and every
   message persists, so the transcript survives a reload. The provider and model
   can be switched mid-chat from the pane header, which also edits the title and
