@@ -64,13 +64,20 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Composer polish (session pane).** The **Sample task** button is a
+  first-message helper only — it shows while the box is empty and the chat
+  has no turns, and hides on typing, on picking the sample, and once the
+  first turn is sent. The composer foot row no longer wraps: **Send** stays
+  on the button row and the hint truncates instead of pushing buttons down.
+  The Draft-flow target picker now matches the Prompts scope chip — a globe
+  (Global) or folder (project) icon leads the select and follows the choice.
 - **Generating sessions/chats breathe on the lists.** `GET /api/sessions`
   and `GET /api/provider-chats` now flag rows that are mid-reply (a queued,
   running or waiting-approval turn; a chat with live background generation)
   with `generating`. The Sessions and Chats lists render a pulsing green
-  dot on those rows before the title, and while anything is generating the
-  list quietly re-checks every few seconds (class toggles only — scroll
-  and selection survive) until the last reply settles.
+  dot on those rows before the title, and while the list is open it quietly
+  re-checks every few seconds (class toggles only — scroll and selection
+  survive), so a reply that starts elsewhere lights its dot too.
 - **Sessions can be renamed.** The session pane header gains the same Edit
   affordance provider chats have: a small dialog for the session's title,
   saved through the existing session PATCH, updating the header and the
