@@ -30,6 +30,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   prompt side by side. Seeded turns display only your own words — the
   branch-context scaffolding stays out of the transcript, exports and later
   seeds. (The in-place **Retry** of a failed turn is unchanged.)
+- **Branches UX fixes:** the variant pager (`‹ n/m ›`) counts the whole family —
+  regenerations of regenerations included — branch names are unique within a
+  chat, **Compare** offers only branches holding an alternative answer, a
+  collapsed turn previews its last text, reasoning or tool call instead of
+  "(no reply text)", reasoning blocks are collapsed by default (open only
+  while the turn runs), the turn actions live in their own separated row under
+  the status badges, and the composer's Draft-flow footer wraps cleanly
+  instead of squeezing controls apart.
 - **Predefined prompts for Draft-flow mode, managed in their own Prompts tab.**
   While Draft flow is on, the composer's new **Prompts** button lists a library of
   scenario recipes (global ones plus the current project's own); picking one drops
