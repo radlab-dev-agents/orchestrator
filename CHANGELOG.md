@@ -64,6 +64,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   the live partial streaming with the Stop button (which settles whatever
   arrived), instead of a transcript that looks finished.
 
+- **Autolayout untangles harder, and two editor conveniences.** Edge crossings
+  are now the layout's dominant constraint, not a hope: several seeds
+  (serpentine grids in both directions and the layered layout) are relaxed
+  and scored, the drawing with the fewest crossings wins, and a final
+  untangle pass moves any node still crossing edges toward the middle of its
+  neighbours while that strictly improves the score. Edges sharing a node
+  side also fan out along the side instead of leaving from a single point,
+  so bundles read as fingers rather than knots. The flow's **Flow details**
+  bar gains a "Hide the Properties panel" checkbox (remembered across
+  visits) for a wider canvas while wiring. Provider chats gain the **xhigh**
+  and **max** reasoning-effort levels, matching agents and flow nodes.
 - **Autolayout.** A fourth arrangement joins the flow canvas, named for the
   hand-arranged drawings it imitates: nodes are taken in flow order (a
   depth-first walk, so parallel branches stay neighbours and a repair loop's
