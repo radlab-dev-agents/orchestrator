@@ -917,6 +917,18 @@ ${turn.result_text || ''}`.toLowerCase();
     if (transcript) renderTranscriptInto(transcript);
   }
 
+  // The user's own words of a stored prompt: no <branch-context> seed (it is
+  // machinery, not conversation — and it can nest), no Draft-flow catalog.
+  function userTextOf(prompt) {
+    let text = (prompt || '').replace(/<flow-draft[\s\S]*?<\/flow-draft>/g, '');
+    let prev;
+    do {
+      prev = text;
+      text = text.replace(/<branch-context>(?:(?!<branch-context>)[\s\S])*?<\/branch-context>\s*/g, '');
+    } while (prev !== text);
+    return text.trim();
+  }
+
   function activeBranchId() {
     return (state.session && state.session.active_branch_id) || 'main';
   }
@@ -1537,8 +1549,7 @@ ${turn.result_text || ''}`.toLowerCase();
     const isDraftTurn = !!draftTargetOf(turn);
     const hasDraft = !isActive && flow.some((item) => item.kind === 'text'
       && draftParse(item.text, turn).length);
-    const shownPrompt = md((turn.prompt || '')
-      .replace(/<flow-draft[\s\S]*?<\/flow-draft>/g, '').trim());
+    const shownPrompt = md(userTextOf(turn.prompt));
     const lastEvent = events[events.length - 1];
     const thinkingNow = isActive && !!lastEvent && lastEvent.type === 'reasoning';
     const lastIdx = flow.length - 1;
@@ -1595,6 +1606,7 @@ ${turn.result_text || ''}`.toLowerCase();
         <div class="bubble"><div class="body-text">${shownPrompt}</div>
           ${turn.checkpoint ? `<span class="chip on">checkpoint</span>` : ''}
           ${turn.pinned ? `<span class="chip">${icon('pin', 11)} pinned</span>` : ''}
+          ${(turn.prompt || '').startsWith('<branch-context>') ? `<span class="chip">branched · context seeded</span>` : ''}
           ${attachChipsForTurn(turn)}
           ${branchpointsHtml(turn)}
         </div>
@@ -1623,6 +1635,7 @@ ${turn.result_text || ''}`.toLowerCase();
           ${turn.checkpoint ? `<span class="chip on">checkpoint</span>` : ''}
           ${turn.pinned ? `<span class="chip">${icon('pin', 11)} pinned</span>` : ''}
           ${turn.fork_of_id ? `<span class="chip">regenerated · branch</span>` : ''}
+          ${(turn.prompt || '').startsWith('<branch-context>') ? `<span class="chip">branched · context seeded</span>` : ''}
           ${branchpointsHtml(turn)}
           ${attachChipsForTurn(turn)}
           ${turn.status === 'queued' ? `<div class="msg-foot row">
@@ -2141,8 +2154,7 @@ ${turn.result_text || ''}`.toLowerCase();
         } else if (btn.dataset.act === 'regenerate') {
           const turn = state.turns.find((t) => t.id === turnId);
           if (!turn) return;
-          const clean = (turn.prompt || '')
-            .replace(/<flow-draft[\s\S]*?<\/flow-draft>/g, '').trim();
+          const clean = userTextOf(turn.prompt);
           modal({
             title: 'Regenerate on a new branch',
             wide: true,
