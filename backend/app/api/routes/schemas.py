@@ -209,6 +209,39 @@ class PinIn(BaseModel):
     pinned: bool
 
 
+class ModelProviderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = "ollama"                  # ollama | openai
+    base_url: str = Field(min_length=1, max_length=500)
+    api_key: str = ""
+
+
+class ModelProviderPatchIn(BaseModel):
+    name: str | None = None
+    kind: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None            # present = set ("" clears the key)
+
+
+class ProviderChatIn(BaseModel):
+    provider_id: str
+    model: str = Field(min_length=1, max_length=200)
+    title: str = ""
+    system_prompt: str = ""
+    project_id: str | None = None         # null = a global chat
+
+
+class ProviderChatPatchIn(BaseModel):
+    title: str | None = None
+    model: str | None = None
+    provider_id: str | None = None
+    system_prompt: str | None = None
+
+
+class ProviderMessageIn(BaseModel):
+    content: str = Field(min_length=1, max_length=100_000)
+
+
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = ""

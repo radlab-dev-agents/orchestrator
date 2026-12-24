@@ -657,3 +657,41 @@ class AppSetting(Base):
     value: Mapped[dict] = mapped_column(JSONType, default=dict)
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ModelProvider(Base, TimestampMixin):
+    """An LLM endpoint chats talk to directly (no agent, no CLI runner): a
+    local Ollama server or any OpenAI-compatible API. Global by design — a
+    provider chat picks one per conversation. The api_key sits in plain text
+    in our own DB (Backup export warns about secrets, like everywhere else).
+    """
+    __tablename__ = "model_providers"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120), default="")
+    kind: Mapped[str] = mapped_column(sa.String(24), default="ollama")  # ollama | openai
+    base_url: Mapped[str] = mapped_column(sa.String(500), default="")
+    api_key: Mapped[str] = mapped_column(sa.String(500), default="")
+
+
+class ProviderChat(Base, TimestampMixin):
+    """One conversation with a model of a ModelProvider (the Sessions tab's
+    'Chats'). Global or bound to a project, exactly like an agent session."""
+    __tablename__ = "provider_chats"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    title: Mapped[str] = mapped_column(sa.String(200), default="")
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    provider_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("model_providers.id", ondelete="CASCADE"), index=True)
+    model: Mapped[str] = mapped_column(sa.String(200), default="")
+    system_prompt: Mapped[str] = mapped_column(sa.Text, default="")
+
+
+class ProviderMessage(Base, TimestampMixin):
+    """One message of a ProviderChat (role: user | assistant)."""
+    __tablename__ = "provider_messages"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    chat_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("provider_chats.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(sa.String(16))
+    content: Mapped[str] = mapped_column(sa.Text, default="")

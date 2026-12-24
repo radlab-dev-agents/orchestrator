@@ -1,0 +1,325 @@
+"""Model providers + provider chats: the two seeded defaults, CRUD with the
+api_key patch semantics, host-side model fetching (faked HTTP), streamed
+replies persisted as SSE, and the Global/project scope of provider chats."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import sqlalchemy as sa
+from fastapi import HTTPException
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app import db as db_mod
+from app.api.routes import model_providers as mp_routes
+from app.api.routes import projects as projects_routes
+from app.api.routes import provider_chats as pc_routes
+from app.api.routes.schemas import (
+    ModelProviderIn,
+    ModelProviderPatchIn,
+    ProjectIn,
+    ProviderChatIn,
+    ProviderChatPatchIn,
+    ProviderMessageIn,
+)
+from app.models import ModelProvider, ProviderChat, ProviderMessage
+from app.services import model_providers as svc
+from app_harness import app_env_fixture, run_app  # noqa: F401
+
+
+def _provider(**kw):
+    base = {"name": "P", "kind": "ollama", "base_url": "http://h:11434", "api_key": ""}
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+# --- host math ------------------------------------------------------------------- #
+def test_api_base_and_normalize_host():
+    assert svc.normalize_host("localhost:11434") == "http://localhost:11434"
+    assert svc.normalize_host("http://nas:11434/") == "http://nas:11434"
+    assert svc.normalize_host("  https://api.openai.com/ ") == "https://api.openai.com"
+    assert svc.api_base(_provider(kind="ollama", base_url="nas:11434")) == "http://nas:11434"
+    assert svc.api_base(_provider(kind="openai", base_url="https://api.openai.com")) \
+        == "https://api.openai.com/v1"
+    assert svc.api_base(_provider(kind="openai", base_url="https://gw.example/v1")) \
+        == "https://gw.example/v1"                      # never doubled
+
+
+# --- the seed ---------------------------------------------------------------------- #
+def test_seed_inserts_the_two_defaults_once(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            assert await svc.seed_model_providers(db) == 2
+            assert await svc.seed_model_providers(db) == 0
+            rows = (await db.execute(
+                sa.select(ModelProvider).order_by(ModelProvider.created_at))).scalars().all()
+        assert [(r.name, r.kind) for r in rows] == [
+            ("Ollama", "ollama"), ("OpenAI-compatible", "openai")]
+        assert rows[0].base_url == "http://localhost:11434"
+        assert rows[1].base_url == "https://api.openai.com"
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- provider CRUD ------------------------------------------------------------------- #
+def test_provider_crud_and_key_patch_semantics(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        created = await mp_routes.create_model_provider(ModelProviderIn(
+            name="My Ollama", kind="ollama", base_url="nas:11434", api_key="secret"))
+        assert created["base_url"] == "http://nas:11434"     # scheme added for you
+        pid = created["id"]
+
+        with pytest.raises(HTTPException) as exc:
+            await mp_routes.create_model_provider(ModelProviderIn(
+                name="Bad", kind="anthropic", base_url="http://x"))
+        assert exc.value.status_code == 422
+
+        # omitting the key keeps it; "" clears it; a new value replaces it
+        kept = await mp_routes.update_model_provider(pid, ModelProviderPatchIn(name="Renamed"))
+        assert kept["name"] == "Renamed" and kept["api_key"] == "secret"
+        cleared = await mp_routes.update_model_provider(pid, ModelProviderPatchIn(api_key=""))
+        assert cleared["api_key"] == ""
+        reset = await mp_routes.update_model_provider(pid, ModelProviderPatchIn(api_key=" k2 "))
+        assert reset["api_key"] == "k2"
+
+        listed = await mp_routes.list_model_providers()
+        assert listed[0]["chats"] == 0
+        return pid
+
+    run_app(monkeypatch, scenario)
+
+
+# --- fetching models (faked HTTP) ------------------------------------------------------ #
+def test_fetch_models_parses_both_hosts(app_env, monkeypatch):
+    calls = []
+
+    def fake_ollama(method, url, headers, payload):
+        calls.append((method, url, headers))
+        return 200, json.dumps({"models": [{"name": "llama3.1:8b"}, {"name": "qwen2.5:7b"},
+                                            {"nope": 1}]}).encode()
+
+    def fake_openai(method, url, headers, payload):
+        calls.append((method, url, headers))
+        return 200, json.dumps({"data": [{"id": "gpt-x"}, {"id": "gpt-y"}]}).encode()
+
+    async def scenario(queue, supervisor):
+        ollama = _provider(kind="ollama", base_url="http://h:11434")
+        models = await svc.fetch_models(ollama, http=fake_ollama)
+        assert [m["id"] for m in models] == ["llama3.1:8b", "qwen2.5:7b"]
+        assert calls[-1][1] == "http://h:11434/api/tags"
+
+        openai = _provider(kind="openai", base_url="https://api.openai.com", api_key="sk-1")
+        models = await svc.fetch_models(openai, http=fake_openai)
+        assert [m["id"] for m in models] == ["gpt-x", "gpt-y"]
+        _method, url, headers = calls[-1]
+        assert url == "https://api.openai.com/v1/models"
+        assert headers["Authorization"] == "Bearer sk-1"
+
+        # an HTTP error surfaces the provider's answer, not a bare status
+        def fake_401(method, url, headers, payload):
+            return 401, b'{"error": "bad key"}'
+
+        with pytest.raises(svc.ProviderError) as exc:
+            await svc.fetch_models(openai, http=fake_401)
+        assert "HTTP 401" in str(exc.value) and "bad key" in str(exc.value)
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- streaming replies (faked HTTP lines) ------------------------------------------------ #
+def test_stream_chat_parses_both_wire_formats(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        # Ollama: NDJSON chunks, ends on done:true
+        def ollama_lines(url, headers, payload):
+            assert url.endswith("/api/chat") and payload["stream"] is True
+            yield json.dumps({"message": {"content": "Hel"}, "done": False}) + "\n"
+            yield "\n"
+            yield json.dumps({"message": {"content": "lo"}, "done": True}) + "\n"
+            yield json.dumps({"message": {"content": "IGNORED"}, "done": True}) + "\n"
+
+        deltas = [d async for d in svc.stream_chat(
+            _provider(kind="ollama"), "llama", [{"role": "user", "content": "hi"}],
+            opener=ollama_lines)]
+        assert deltas == ["Hel", "lo"]
+
+        # OpenAI-compatible: SSE data lines, ends on [DONE]
+        def openai_lines(url, headers, payload):
+            assert url.endswith("/v1/chat/completions")
+            yield 'data: {"choices":[{"delta":{"content":"A"}}]}\n\n'
+            yield "data: not-json\n\n"
+            yield 'data: {"choices":[{"delta":{"content":"B"}}]}\n\n'
+            yield "data: [DONE]\n\n"
+            yield 'data: {"choices":[{"delta":{"content":"IGNORED"}}]}\n\n'
+
+        deltas = [d async for d in svc.stream_chat(
+            _provider(kind="openai", base_url="https://api.openai.com", api_key="k"),
+            "gpt-x", [{"role": "user", "content": "hi"}], opener=openai_lines)]
+        assert deltas == ["A", "B"]
+
+        # a failed connection says where it failed
+        def dead(method, url, headers, payload):
+            raise svc._unreachable(url, ConnectionRefusedError(111, "Connection refused"))
+
+        with pytest.raises(svc.ProviderError) as exc:
+            await svc.fetch_models(_provider(base_url="http://h:9"), http=dead)
+        assert "cannot reach h:9" in str(exc.value)
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+# --- provider chats ------------------------------------------------------------------------ #
+async def _collect_sse(resp) -> list[dict]:
+    parts = []
+    async for chunk in resp.body_iterator:
+        parts.append(chunk if isinstance(chunk, str) else chunk.decode())
+    return [json.loads(line[5:]) for line in "".join(parts).splitlines()
+            if line.startswith("data:")]
+
+
+def test_provider_chat_flow_streams_persists_and_titles(app_env, monkeypatch):
+    seen_payloads = []
+
+    async def fake_stream(provider, model, messages):
+        seen_payloads.append((provider.kind, model, list(messages)))
+        yield "Hello "
+        yield "there"
+
+    monkeypatch.setattr(pc_routes, "stream_chat", fake_stream)
+
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        project = await projects_routes.create_project(ProjectIn(name="P", root_path="/tmp"))
+        glob = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama3.1:8b", system_prompt="Be terse."))
+        assert glob["project_id"] is None and glob["provider_name"] == "Ollama"
+        # the UI's Global context travels as '' from some clients: NULL on disk
+        empty_ctx = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama3.1:8b", project_id=""))
+        assert empty_ctx["project_id"] is None
+        await pc_routes.delete_provider_chat(empty_ctx["id"])
+        in_project = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="qwen2.5:7b", project_id=project["id"]))
+
+        # scope mirrors the sessions list: global / one project / all
+        assert [c["id"] for c in await pc_routes.list_provider_chats(project_id="global")] \
+            == [glob["id"]]
+        assert [c["id"] for c in await pc_routes.list_provider_chats(
+            project_id=project["id"])] == [in_project["id"]]
+        assert len(await pc_routes.list_provider_chats()) == 2
+
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.create_provider_chat(ProviderChatIn(
+                provider_id="missing", model="m"))
+        assert exc.value.status_code == 404
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.create_provider_chat(ProviderChatIn(
+                provider_id=provider["id"], model="m", project_id="missing"))
+        assert exc.value.status_code == 422
+
+        # first exchange: streams, persists both sides, titles from the prompt
+        resp = await pc_routes.send_provider_message(
+            glob["id"], ProviderMessageIn(content="  Hello there world  "))
+        events = await _collect_sse(resp)
+        assert [e["type"] for e in events] == ["delta", "delta", "done"]
+        assert events[-1]["message"]["content"] == "Hello there"
+        assert events[-1]["title"] == "Hello there world"
+        kind, model, payload = seen_payloads[-1]
+        assert (kind, model) == ("ollama", "llama3.1:8b")
+        assert payload == [
+            {"role": "system", "content": "Be terse."},
+            {"role": "user", "content": "Hello there world"},
+        ]
+
+        detail = await pc_routes.get_provider_chat(glob["id"])
+        assert detail["chat"]["title"] == "Hello there world"
+        assert [(m["role"], m["content"]) for m in detail["messages"]] == [
+            ("user", "Hello there world"), ("assistant", "Hello there")]
+
+        # second exchange: the history (system + both prior turns) rides along
+        resp = await pc_routes.send_provider_message(
+            glob["id"], ProviderMessageIn(content="again"))
+        await _collect_sse(resp)
+        _, _, payload = seen_payloads[-1]
+        assert payload == [
+            {"role": "system", "content": "Be terse."},
+            {"role": "user", "content": "Hello there world"},
+            {"role": "assistant", "content": "Hello there"},
+            {"role": "user", "content": "again"},
+        ]
+        return glob["id"], provider["id"], in_project["id"]
+
+    _chat_id, _provider_id, _project_chat = run_app(monkeypatch, scenario)
+
+
+def test_provider_chat_errors_and_partial_saves(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        provider = await mp_routes.create_model_provider(ModelProviderIn(
+            name="Ollama", kind="ollama", base_url="http://h:11434"))
+        chat = await pc_routes.create_provider_chat(ProviderChatIn(
+            provider_id=provider["id"], model="llama"))
+
+        # unreachable provider: an error event, the user turn stays, no reply
+        async def dead_stream(provider, model, messages):
+            raise svc.ProviderError("cannot reach h:11434 (refused)")
+            yield ""  # unreachable; keeps this an async generator
+
+        monkeypatch.setattr(pc_routes, "stream_chat", dead_stream)
+        resp = await pc_routes.send_provider_message(
+            chat["id"], ProviderMessageIn(content="anyone there?"))
+        events = await _collect_sse(resp)
+        assert events == [{"type": "error",
+                           "message": "cannot reach h:11434 (refused)"}]
+        detail = await pc_routes.get_provider_chat(chat["id"])
+        assert [(m["role"], m["content"]) for m in detail["messages"]] == [
+            ("user", "anyone there?")]
+
+        # a reply that dies midway keeps the part that arrived
+        async def dying_stream(provider, model, messages):
+            yield "partial "
+            yield "answer"
+            raise svc.ProviderError("connection reset")
+
+        monkeypatch.setattr(pc_routes, "stream_chat", dying_stream)
+        resp = await pc_routes.send_provider_message(
+            chat["id"], ProviderMessageIn(content="try again"))
+        events = await _collect_sse(resp)
+        assert [e["type"] for e in events] == ["delta", "delta", "error"]
+        detail = await pc_routes.get_provider_chat(chat["id"])
+        assert detail["messages"][-1] == {
+            **detail["messages"][-1], "role": "assistant", "content": "partial answer"}
+
+        # whitespace-only messages are refused before anything is stored
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.send_provider_message(
+                chat["id"], ProviderMessageIn(content="   "))
+        assert exc.value.status_code == 422
+
+        # switching model/provider + rename through PATCH; unknown provider 404s
+        other = await mp_routes.create_model_provider(ModelProviderIn(
+            name="GW", kind="openai", base_url="https://gw.example", api_key="k"))
+        updated = await pc_routes.update_provider_chat(chat["id"], ProviderChatPatchIn(
+            provider_id=other["id"], model="gpt-x", title="Renamed"))
+        assert updated["provider_name"] == "GW" and updated["model"] == "gpt-x"
+        with pytest.raises(HTTPException) as exc:
+            await pc_routes.update_provider_chat(
+                chat["id"], ProviderChatPatchIn(provider_id="missing"))
+        assert exc.value.status_code == 404
+
+        # deleting the provider takes its chats (and their messages) along
+        result = await mp_routes.delete_model_provider(other["id"])
+        assert result["chats"] == 1
+        async with db_mod.session_scope() as db:
+            assert await db.get(ProviderChat, chat["id"]) is None
+            assert (await db.execute(sa.select(sa.func.count()).select_from(
+                ProviderMessage))).scalar() == 0
+        return None
+
+    run_app(monkeypatch, scenario)
