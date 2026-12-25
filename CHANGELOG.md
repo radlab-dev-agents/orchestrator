@@ -11,6 +11,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Double-click an agent node in a run preview to open it in the flow
+  editor.** The run's diagram keeps its single-click, pan and zoom behaviour;
+  a double-click on an agent step navigates to the source flow and centres
+  and pulses that agent's node (matched by node key, falling back to
+  `agent_id`), clearing the highlight after a few seconds or the next
+  interaction. Double-clicking a non-agent node, or a node whose flow is
+  gone, shows a hint instead of navigating away.
+
 - **Add-step-by-description understands every canvas kind.** Right-clicking
   the canvas, a node ("after/before this…") or an arrow ("insert here…")
   now opens one copilot modal that can propose any step — an existing or a
