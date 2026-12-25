@@ -95,6 +95,21 @@ class MergeIn(BaseModel):
     target_branch: str = Field(default="", max_length=200)
 
 
+class MergeResolveFileIn(BaseModel):
+    """One resolved file of an open merge conflict (content, then `git add`)."""
+    path: str = Field(min_length=1, max_length=1024)
+    content: str = Field(default="", max_length=2_000_000)
+
+
+class MergeProposeIn(BaseModel):
+    """Ask the helper for a proposed resolution of one conflicted file.
+
+    `instruction` is the resolve-by-description mode: what the user wants the
+    merged file to end up containing."""
+    path: str = Field(min_length=1, max_length=1024)
+    instruction: str = Field(default="", max_length=2000)
+
+
 class ToolDecisionIn(BaseModel):
     decision: str = Field(pattern="^(allow|deny)$")
     note: str = ""
@@ -273,6 +288,8 @@ class CopilotSettingsIn(BaseModel):
     expand: bool | None = None
     translate: bool | None = None
     explain: bool | None = None
+    merge_resolver: bool | None = None
+    merge_helper: bool | None = None
     tasks: bool | None = None
     summarize: bool | None = None
     draft_flow: bool | None = None
@@ -310,6 +327,12 @@ class CopilotCompleteIn(BaseModel):
     edges: list | None = None
     insertion: dict | None = None
     current_flow_id: str | None = None
+    # merge_resolve: one conflicted file's three versions
+    path: str | None = None
+    base: str | None = None
+    ours: str | None = None
+    theirs: str | None = None
+    instruction: str | None = None
 
 
 class CopilotApplyStepIn(BaseModel):

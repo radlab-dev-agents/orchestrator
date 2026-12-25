@@ -65,6 +65,14 @@ INSTRUCTIONS = {
         "Review this flow-step prompt: name its strengths, risks and anything "
         "missing (above all a verifiable done-criterion). Then output the "
         "improved prompt between <<IMPROVED>> and <<END>> markers."),
+    "merge_resolve": (
+        "Resolve ONE git merge conflict. The context gives the file's three "
+        "versions: BASE (common ancestor), OURS (the target branch) and THEIRS "
+        "(the incoming run branch), plus optionally the user's own description "
+        "of what the merge should end up containing. Produce the merged file "
+        "content that keeps both sides' intent where they do not clash, and "
+        "honours the user's description when given. Output ONLY the merged "
+        "file content — no markers, no commentary, no fences."),
     "draft_flow": (
         "You design flows for Agent Orchestrator, under the same contract as "
         "the Draft-flow chat mode. Reply with ONLY one JSON object (no code "
@@ -712,6 +720,7 @@ FEATURE_KEYS = (
     "auto_titles", "explain_errors", "suggest_next",
     "draft_flow", "add_step", "node_prompt", "node_review",
     "names", "description",
+    "merge_resolver", "merge_helper",
 )
 
 
@@ -803,6 +812,14 @@ def _user_text(kind: str, data: dict) -> str:
     if kind == "node_review":
         _need(data, "prompt")
         ctx = {k: data[k] for k in ("prompt", "agent", "label") if data.get(k)}
+        return json.dumps(ctx, ensure_ascii=False)
+    if kind == "merge_resolve":
+        _need(data, "path")
+        ctx = {"path": data["path"], "base": str(data.get("base") or "")[:20000],
+               "ours": str(data.get("ours") or "")[:20000],
+               "theirs": str(data.get("theirs") or "")[:20000]}
+        if data.get("instruction"):
+            ctx["instruction"] = str(data["instruction"])[:2000]
         return json.dumps(ctx, ensure_ascii=False)
     if kind in ("name", "description"):
         _need(data, "text")

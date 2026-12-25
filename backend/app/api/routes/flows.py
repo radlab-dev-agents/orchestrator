@@ -48,7 +48,16 @@ from ...models import (
 )
 from ...realtime import bus
 from ...runner import runner
-from ...services import agent_files, flow_draft, run_check, run_files, versions, worktrees
+from ...services import (
+    agent_files,
+    copilot,
+    flow_draft,
+    merge_conflict,
+    run_check,
+    run_files,
+    versions,
+    worktrees,
+)
 from ...services.secretbox import encrypt, preview
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import (
@@ -58,6 +67,8 @@ from .schemas import (
     FlowRerunIn,
     FlowRunIn,
     MergeIn,
+    MergeProposeIn,
+    MergeResolveFileIn,
     ProjectMoveIn,
     RunFormIn,
 )
@@ -1239,10 +1250,24 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
     committed = None
     if worktree_path and Path(worktree_path).is_dir():
         committed = await worktrees.commit_all(worktree_path, message)
+    async with session_scope() as db:
+        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
     try:
         output = await worktrees.merge_branch(base_root, branch, message,
                                               squash=payload.squash,
-                                              target_branch=target, switch=True)
+                                              target_branch=target, switch=True,
+                                              keep_conflict=resolver_on)
+    except worktrees.MergeConflict as exc:
+        # The merge stays in progress for the resolver; record where it is.
+        async with session_scope() as db:
+            row = await db.get(FlowRun, flow_run_id)
+            if row:
+                row.context = {**(row.context or {}), "merge_conflict": {
+                    "target": target, "branch": branch, "base_root": base_root,
+                    "worktree_path": worktree_path, "files": exc.files}}
+        return {"ok": False, "conflict": True, "files": exc.files,
+                "target": target, "branch": branch, "repo": base_root,
+                "message": str(exc)}
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
@@ -1250,6 +1275,88 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base_root, "commit": committed,
             "target": target, "output": output[:2000]}
+
+
+async def _run_conflict(db, flow_run_id: str) -> dict:
+    run = await db.get(FlowRun, flow_run_id)
+    if run is None:
+        raise HTTPException(404, "run does not exist")
+    conflict = (run.context or {}).get("merge_conflict")
+    if not conflict or not conflict.get("base_root"):
+        raise HTTPException(404, "this run has no open merge conflict")
+    return conflict
+
+
+@router.get("/flow-runs/{flow_run_id}/merge-conflict")
+async def get_merge_conflict(flow_run_id: str):
+    async with session_scope() as db:
+        conflict = await _run_conflict(db, flow_run_id)
+    return {**conflict,
+            **await merge_conflict.conflict_state(conflict["base_root"])}
+
+
+@router.post("/flow-runs/{flow_run_id}/merge-conflict/file")
+async def resolve_merge_conflict_file(flow_run_id: str, body: MergeResolveFileIn):
+    async with session_scope() as db:
+        conflict = await _run_conflict(db, flow_run_id)
+    remaining = await merge_conflict.write_resolved(
+        conflict["base_root"], body.path, body.content)
+    return {"remaining": remaining}
+
+
+@router.post("/flow-runs/{flow_run_id}/merge-conflict/complete")
+async def complete_merge_conflict(flow_run_id: str):
+    async with session_scope() as db:
+        conflict = await _run_conflict(db, flow_run_id)
+    try:
+        output = await merge_conflict.complete_merge(
+            conflict["base_root"],
+            f"Orchestrator: merge {conflict.get('branch', '')} into "
+            f"{conflict.get('target', '')} (resolved)")
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        row = await db.get(FlowRun, flow_run_id)
+        if row:
+            row.context = {**(row.context or {}), "merged": True,
+                           "merged_into": conflict.get("target"),
+                           "merge_conflict": None}
+    return {"ok": True, "output": output[:2000]}
+
+
+@router.post("/flow-runs/{flow_run_id}/merge-conflict/abort")
+async def abort_merge_conflict(flow_run_id: str):
+    async with session_scope() as db:
+        conflict = await _run_conflict(db, flow_run_id)
+    await merge_conflict.abort_merge(conflict["base_root"])
+    async with session_scope() as db:
+        row = await db.get(FlowRun, flow_run_id)
+        if row:
+            row.context = {**(row.context or {}), "merge_conflict": None}
+    return {"ok": True}
+
+
+@router.post("/flow-runs/{flow_run_id}/merge-conflict/propose")
+async def propose_merge_conflict(flow_run_id: str, body: MergeProposeIn):
+    async with session_scope() as db:
+        conflict = await _run_conflict(db, flow_run_id)
+        settings = await copilot.get_settings(db)
+        if settings.get("merge_helper") is False:
+            raise HTTPException(409, "the merge helper is disabled in Settings")
+        versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
+        data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
+                "theirs": versions["theirs"]}
+        if body.instruction.strip():
+            data["instruction"] = body.instruction.strip()
+        try:
+            proposal = await copilot.complete_text(db, "merge_resolve", data)
+        except copilot.CopilotNotConfigured as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except copilot.CopilotBadRequest as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, str(exc)) from exc
+    return {"path": body.path, "proposal": proposal}
 
 
 @router.post("/flow-runs/{flow_run_id}/cancel")

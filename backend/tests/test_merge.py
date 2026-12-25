@@ -245,3 +245,51 @@ def test_merge_failure_never_returns_an_empty_message(repo):
     message = asyncio.run(scenario())
     assert message.startswith("git merge failed (conflicts?)")
     assert len(message) > len("git merge failed (conflicts?)")
+
+
+def test_keep_conflict_leaves_the_merge_in_progress(repo):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-keep")
+        (Path(wt.path) / "app.py").write_text("print('agent')\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "agent change")
+        (repo / "app.py").write_text("print('main')\n", encoding="utf-8")
+        git("add", "-A", cwd=repo)
+        git("-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "main change",
+            cwd=repo)
+        with pytest.raises(worktrees.MergeConflict) as exc:
+            await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                         keep_conflict=True)
+        return exc.value.files
+
+    assert asyncio.run(scenario()) == ["app.py"]
+    assert (repo / ".git" / "MERGE_HEAD").exists()
+    assert "print('agent')" in (repo / "app.py").read_text(encoding="utf-8")
+
+
+def test_resolver_versions_write_and_complete(repo):
+    from app.services import merge_conflict
+
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-resolve")
+        (Path(wt.path) / "app.py").write_text("print('agent')\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "agent change")
+        (repo / "app.py").write_text("print('main')\n", encoding="utf-8")
+        git("add", "-A", cwd=repo)
+        git("-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "main change",
+            cwd=repo)
+        with pytest.raises(worktrees.MergeConflict):
+            await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                         keep_conflict=True)
+        versions = await merge_conflict.file_versions(str(repo), "app.py")
+        remaining = await merge_conflict.write_resolved(
+            str(repo), "app.py", "print('merged')\n")
+        output = await merge_conflict.complete_merge(str(repo), "resolved")
+        return versions, remaining, output
+
+    versions, remaining, _output = asyncio.run(scenario())
+    assert versions["base"] == "print('v1')\n"
+    assert versions["ours"] == "print('main')\n"
+    assert versions["theirs"] == "print('agent')\n"
+    assert remaining == []
+    assert (repo / "app.py").read_text(encoding="utf-8") == "print('merged')\n"
+    assert not (repo / ".git" / "MERGE_HEAD").exists()

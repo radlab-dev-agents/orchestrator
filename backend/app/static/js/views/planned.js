@@ -381,6 +381,11 @@ async function planRunView(planRunId, ctx) {
         mergeBtn.disabled = true;
         try {
           const result = await api.post(`/api/plan-runs/${planRunId}/merge`, {});
+          if (result.conflict) {
+            const { openMergeResolver } = await import('./merge-resolver.js');
+            await openMergeResolver({ kind: 'plan', id: planRunId, onDone: () => load() });
+            return;
+          }
           toast(`Merged ${result.branch} into ${result.target || result.repo}`, 'ok');
           load();
         } catch (err) {

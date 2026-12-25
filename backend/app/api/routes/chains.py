@@ -24,11 +24,19 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import run_check, run_files, worktrees
+from ...services import copilot, merge_conflict, run_check, run_files, worktrees
 from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
 from .common import _log, _rows
 from .planned import _chain_row, _chain_steps, _planned_payload
-from .schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn, PlanRunIn, RunFormIn
+from .schemas import (
+    ChainStepIn,
+    FlowChainIn,
+    FlowChainPatchIn,
+    MergeProposeIn,
+    MergeResolveFileIn,
+    PlanRunIn,
+    RunFormIn,
+)
 from .triggers import _check_no_cycle, _check_source
 
 router = APIRouter()
@@ -724,9 +732,22 @@ async def merge_plan_run(plan_run_id: str):
     committed = None
     if path and Path(path).is_dir():
         committed = await worktrees.commit_all(path, message)
+    async with session_scope() as db:
+        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
     try:
         output = await worktrees.merge_branch(base, branch, message,
-                                              target_branch=target, switch=True)
+                                              target_branch=target, switch=True,
+                                              keep_conflict=resolver_on)
+    except worktrees.MergeConflict as exc:
+        async with session_scope() as db:
+            row = await db.get(PlanRun, plan_run_id)
+            if row:
+                row.context = {**(row.context or {}), "merge_conflict": {
+                    "target": target, "branch": branch, "base_root": base,
+                    "worktree_path": path, "files": exc.files}}
+        return {"ok": False, "conflict": True, "files": exc.files,
+                "target": target, "branch": branch, "repo": base,
+                "message": str(exc)}
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
@@ -734,6 +755,88 @@ async def merge_plan_run(plan_run_id: str):
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base, "commit": committed,
             "target": target, "output": output[:2000]}
+
+
+async def _plan_conflict(db, plan_run_id: str) -> dict:
+    plan = await db.get(PlanRun, plan_run_id)
+    if plan is None:
+        raise HTTPException(404, "plan run does not exist")
+    conflict = (plan.context or {}).get("merge_conflict")
+    if not conflict or not conflict.get("base_root"):
+        raise HTTPException(404, "this plan has no open merge conflict")
+    return conflict
+
+
+@router.get("/plan-runs/{plan_run_id}/merge-conflict")
+async def get_plan_merge_conflict(plan_run_id: str):
+    async with session_scope() as db:
+        conflict = await _plan_conflict(db, plan_run_id)
+    return {**conflict,
+            **await merge_conflict.conflict_state(conflict["base_root"])}
+
+
+@router.post("/plan-runs/{plan_run_id}/merge-conflict/file")
+async def resolve_plan_merge_conflict_file(plan_run_id: str, body: MergeResolveFileIn):
+    async with session_scope() as db:
+        conflict = await _plan_conflict(db, plan_run_id)
+    remaining = await merge_conflict.write_resolved(
+        conflict["base_root"], body.path, body.content)
+    return {"remaining": remaining}
+
+
+@router.post("/plan-runs/{plan_run_id}/merge-conflict/complete")
+async def complete_plan_merge_conflict(plan_run_id: str):
+    async with session_scope() as db:
+        conflict = await _plan_conflict(db, plan_run_id)
+    try:
+        output = await merge_conflict.complete_merge(
+            conflict["base_root"],
+            f"Orchestrator: merge {conflict.get('branch', '')} into "
+            f"{conflict.get('target', '')} (resolved)")
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        row = await db.get(PlanRun, plan_run_id)
+        if row:
+            row.context = {**(row.context or {}), "merged": True,
+                           "merged_into": conflict.get("target"),
+                           "merge_conflict": None}
+    return {"ok": True, "output": output[:2000]}
+
+
+@router.post("/plan-runs/{plan_run_id}/merge-conflict/abort")
+async def abort_plan_merge_conflict(plan_run_id: str):
+    async with session_scope() as db:
+        conflict = await _plan_conflict(db, plan_run_id)
+    await merge_conflict.abort_merge(conflict["base_root"])
+    async with session_scope() as db:
+        row = await db.get(PlanRun, plan_run_id)
+        if row:
+            row.context = {**(row.context or {}), "merge_conflict": None}
+    return {"ok": True}
+
+
+@router.post("/plan-runs/{plan_run_id}/merge-conflict/propose")
+async def propose_plan_merge_conflict(plan_run_id: str, body: MergeProposeIn):
+    async with session_scope() as db:
+        conflict = await _plan_conflict(db, plan_run_id)
+        settings = await copilot.get_settings(db)
+        if settings.get("merge_helper") is False:
+            raise HTTPException(409, "the merge helper is disabled in Settings")
+        versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
+        data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
+                "theirs": versions["theirs"]}
+        if body.instruction.strip():
+            data["instruction"] = body.instruction.strip()
+        try:
+            proposal = await copilot.complete_text(db, "merge_resolve", data)
+        except copilot.CopilotNotConfigured as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except copilot.CopilotBadRequest as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, str(exc)) from exc
+    return {"path": body.path, "proposal": proposal}
 
 
 __all__ = [
