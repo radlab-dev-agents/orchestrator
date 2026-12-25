@@ -11,6 +11,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Target branch for a flow run.** A flow now has a default *target branch*
+  (Flow details), and the Run dialog may override it per run. An isolated run
+  forks its worktree from that branch's tip (recorded as `base_commit` in the
+  run context) instead of whatever `HEAD` happens to be, and the one-click
+  merge refuses to run unless the repository is checked out on the target
+  branch — changes can no longer land on the wrong branch by accident. A
+  non-existent target branch is reported in the run context instead of
+  silently falling back to the shared directory.
+
 - **Double-click a flow node in the Planned network to open its latest
   run.** The scheduled-network diagram reuses the run preview's
   double-click handling: a double-click on a flow that has run navigates
