@@ -588,7 +588,13 @@ async function detail(runId, ctx) {
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } catch (err) {
-          toast(err.message || 'Merge failed', 'err');
+          modal({
+            title: 'Merge failed',
+            wide: true,
+            body: `<p class="tiny faint">The repository was left untouched — resolve the conflicts and merge again.</p>
+              <pre style="white-space:pre-wrap;font-size:12px">${esc(err.message || 'Merge failed')}</pre>`,
+            actions: [{ label: 'Close', kind: 'ghost' }],
+          });
         }
       };
     }

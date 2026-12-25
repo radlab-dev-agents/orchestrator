@@ -218,3 +218,30 @@ def test_merge_with_switch_reports_unusable_names_in_polish(repo):
         return str(exc.value)
 
     assert "nie można przełączyć na gałąź 'bad name'" in asyncio.run(scenario())
+
+
+def test_merge_conflict_names_the_conflicted_file(repo):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-conflict")
+        (Path(wt.path) / "app.py").write_text("print('agent')\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "agent change")
+        (repo / "app.py").write_text("print('main')\n", encoding="utf-8")
+        git("add", "-A", cwd=repo)
+        git("-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "main change",
+            cwd=repo)
+        with pytest.raises(worktrees.GitError) as exc:
+            await worktrees.merge_branch(str(repo), wt.branch, "merge")
+        return str(exc.value)
+
+    message = asyncio.run(scenario())
+    assert "Conflicted files:" in message
+    assert "app.py" in message
+
+
+def test_merge_failure_never_returns_an_empty_message(repo):
+    async def scenario():
+        return await worktrees._merge_failure(str(repo), "", "")
+
+    message = asyncio.run(scenario())
+    assert message.startswith("git merge failed (conflicts?)")
+    assert len(message) > len("git merge failed (conflicts?)")

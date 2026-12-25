@@ -155,6 +155,30 @@ async def branch_is_ancestor(branch: str, worktree: str) -> bool:
     return code == 0
 
 
+async def _merge_failure(cwd: str, out: str, err: str) -> str:
+    """A merge failure worth showing: git prints the conflict report on
+    stdout, not stderr, so reading stderr alone leaves an empty message.
+    Collect the conflicted files before the caller aborts the merge."""
+    _, conflicted, _ = await _git("diff", "--name-only", "--diff-filter=U",
+                                  cwd=cwd, check=False)
+    lines = ["git merge failed (conflicts?)"]
+    files = [name for name in conflicted.splitlines() if name.strip()]
+    if files:
+        lines.append("Conflicted files:\n" + "\n".join(files))
+    detail = "\n".join(part for part in (out.strip(), err.strip()) if part)
+    if detail:
+        lines.append(detail[-1200:])
+    if not files and not detail:
+        # Never show a bare header: fall back to the working-tree state, and
+        # say so explicitly when git gave us nothing at all.
+        _, status, _ = await _git("status", "--short", cwd=cwd, check=False)
+        if status.strip():
+            lines.append("Working tree:\n" + status.strip()[:1200])
+        else:
+            lines.append("(git reported no conflicts and no output)")
+    return "\n".join(lines)
+
+
 async def merge_into_worktree(target_worktree: str, branch: str, message: str) -> str:
     """Merges `branch` into another worktree (e.g. an agent's worktree into the
     run's). The target must be clean; on conflict the merge is aborted and a
@@ -170,9 +194,10 @@ async def merge_into_worktree(target_worktree: str, branch: str, message: str) -
     code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
                                 cwd=target_worktree, check=False)
     if code != 0:
+        message = await _merge_failure(target_worktree, out, err)
         with contextlib.suppress(Exception):
             await _git("merge", "--abort", cwd=target_worktree, check=False)
-        raise GitError(f"git merge failed (conflicts?): {err.strip()[:600]}")
+        raise GitError(message)
     return out.strip()
 
 
@@ -239,7 +264,8 @@ async def merge_branch(repo: str, branch: str, message: str,
         code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
                                     cwd=root, check=False)
     if code != 0:
+        message = await _merge_failure(root, out, err)
         with contextlib.suppress(Exception):
             await _git("merge", "--abort", cwd=root, check=False)
-        raise GitError(f"git merge failed (conflicts?): {err.strip()[:600]}")
+        raise GitError(message)
     return out.strip()
