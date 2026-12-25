@@ -236,3 +236,12 @@ def test_merge_conflict_names_the_conflicted_file(repo):
     message = asyncio.run(scenario())
     assert "Conflicted files:" in message
     assert "app.py" in message
+
+
+def test_merge_failure_never_returns_an_empty_message(repo):
+    async def scenario():
+        return await worktrees._merge_failure(str(repo), "", "")
+
+    message = asyncio.run(scenario())
+    assert message.startswith("git merge failed (conflicts?)")
+    assert len(message) > len("git merge failed (conflicts?)")

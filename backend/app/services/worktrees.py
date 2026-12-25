@@ -168,6 +168,14 @@ async def _merge_failure(cwd: str, out: str, err: str) -> str:
     detail = "\n".join(part for part in (out.strip(), err.strip()) if part)
     if detail:
         lines.append(detail[-1200:])
+    if not files and not detail:
+        # Never show a bare header: fall back to the working-tree state, and
+        # say so explicitly when git gave us nothing at all.
+        _, status, _ = await _git("status", "--short", cwd=cwd, check=False)
+        if status.strip():
+            lines.append("Working tree:\n" + status.strip()[:1200])
+        else:
+            lines.append("(git reported no conflicts and no output)")
     return "\n".join(lines)
 
 
