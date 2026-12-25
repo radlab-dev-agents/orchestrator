@@ -11,6 +11,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Draft-flow quality pass** (`plans/draft-flow-improvement.md`). The draft
+  card now previews the exact diagram layout that will be saved (layered,
+  serpentine or autolayout, chosen by shape) with L4 metrics, blocks the
+  save on deterministic validation (schema, references, graph rules and
+  condition syntax — mirrored in Python and JS), reports dropped
+  nodes/edges instead of hiding them, and sends every save through
+  `POST /flow-draft/apply` even without definitions. Blocking problems can
+  be sent back to the model as a structured repair round (max 3, the best
+  draft so far is marked), "Tidy" transforms are validated before they
+  apply and stay one-click undoable, and saves log layout/quality
+  telemetry (`flow_draft.applied`) without prompt text. A 17-draft corpus
+  (`backend/tests/fixtures/drafts/`) pins validation and layout baselines.
+
 - **Auto-merge of a finished run into its target branch.** The Run dialog
   gains *Merge into the target branch when the run succeeds* (implies
   isolation, requires a target branch). A succeeded run then commits its
