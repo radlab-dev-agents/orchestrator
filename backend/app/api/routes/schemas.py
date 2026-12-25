@@ -528,6 +528,10 @@ class FlowRunIn(BaseModel):
     # Give every agent node its own worktree, merged back into the run's
     # worktree before the next node starts. Implies `isolate`.
     isolate_agents: bool = False
+    # Merge the run's worktree into `target_branch` automatically when the run
+    # succeeds (gated: clean repo on the target, target tip unchanged). Implies
+    # `isolate`; requires a target branch.
+    merge_on_finish: bool = False
     # Branch the run's worktree forks from and merges back into; empty = the
     # flow's default target_branch, and empty there too = current HEAD.
     target_branch: str = Field(default="", max_length=200)

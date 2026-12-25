@@ -23,7 +23,6 @@ top of `validate_graph_structure`.
 from __future__ import annotations
 
 import re
-from typing import Any
 
 from .order import (
     conditional_cycle_problems,
@@ -97,9 +96,8 @@ def validate_graph_structure(graph: dict | None) -> list[str]:
         elif kind == "script":
             if not node.get("command_id") and not str(node.get("command") or "").strip():
                 problems.append(f"node '{key}': no command")
-        elif kind in ("subflow", "foreach"):
-            if not node.get("flow_id"):
-                problems.append(f"node '{key}': no sub-flow selected")
+        elif kind in ("subflow", "foreach") and not node.get("flow_id"):
+            problems.append(f"node '{key}': no sub-flow selected")
         if kind == "foreach":
             mp = node.get("max_parallel", 1)
             if not isinstance(mp, int) or isinstance(mp, bool) or not 1 <= mp <= 10:
@@ -230,12 +228,12 @@ def lint_graph(graph: dict | None) -> list[str]:
     # A decision without a `default` edge leaves unmatched outputs unrouted.
     edges = _edges(graph)
     for key, node in by_key.items():
-        if node.get("kind") == "decision":
-            if not any(e.get("from") == key and (e.get("condition") or "") == "default"
-                       for e in edges):
-                warnings.append(
-                    f"decision node '{key}': no 'default' outgoing edge — "
-                    "unmatched outputs have nowhere to go")
+        if node.get("kind") == "decision" and not any(
+                e.get("from") == key and (e.get("condition") or "") == "default"
+                for e in edges):
+            warnings.append(
+                f"decision node '{key}': no 'default' outgoing edge — "
+                "unmatched outputs have nowhere to go")
     # Orphans: a runnable node with no edge at all in a multi-node graph.
     if len(by_key) > 1:
         linked = {str(e.get("from")) for e in edges} | {str(e.get("to")) for e in edges}

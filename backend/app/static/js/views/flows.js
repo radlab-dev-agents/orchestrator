@@ -258,6 +258,10 @@ async function runFlowModal(flowId, allFlows, ctx) {
       <label class="field" id="r-target-row">
         <span class="lbl">Target branch — fork from and merge back into</span>
         <input type="text" id="r-target-branch" placeholder="empty = flow default / current HEAD"></label>
+      <label class="field" style="display:flex;gap:9px;align-items:center">
+        <input type="checkbox" id="r-merge-on-finish" style="width:auto">
+        <span>Merge into the target branch when the run succeeds <span class="muted tiny">(implies
+          isolation; refused if the target moved or the repo is not on it — merge by hand then)</span></span></label>
       <div class="field">
         <span class="lbl">When should this flow start?</span>
         <select id="r-when">
@@ -305,6 +309,7 @@ async function runFlowModal(flowId, allFlows, ctx) {
           const body = {
             inputs, isolate: overlay.querySelector('#r-isolate').checked,
             isolate_agents: overlay.querySelector('#r-isolate-agents')?.checked || false,
+            merge_on_finish: overlay.querySelector('#r-merge-on-finish')?.checked || false,
             target_branch: overlay.querySelector('#r-target-branch')?.value.trim() || '',
             project_id: overlay.querySelector('#r-project')?.value || null,
             files: files.payload(inputs), vars: typedVars(overlay),
