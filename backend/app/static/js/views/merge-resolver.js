@@ -3,7 +3,7 @@
 // file is split into hunks; each hunk takes ours, theirs or both, and the
 // result is rebuilt live. The helper only proposes, never writes. Closing
 // with unresolved files asks for confirmation first.
-import { api } from '../api.js';
+import { api, streamChat } from '../api.js';
 import { copilotComplete, copilotFeature, loadCopilot } from '../copilot.js';
 import { closeModal, confirmAction, esc, icon, modal, toast } from '../ui.js';
 
@@ -83,10 +83,21 @@ export async function openMergeResolver({ kind, id, onDone }) {
     const blocks = parseHunks(versions.current || '');
     const hunks = blocks.map((b, i) => ({ ...b, index: i })).filter((b) => b.type === 'conflict');
     const result = buildResult(blocks, choices);
+    const resultDiff = lineDiff(versions.base, result);
+    const hasMarkers = /^<<<<<<<|^>>>>>>>/m.test(result);
+    const done = state.files.length - remaining.length;
     overlay.querySelector('.body').innerHTML = `
       <p class="tiny faint">Merging <span class="mono">${esc(state.branch)}</span> into
         <span class="mono">${esc(state.target)}</span>. Pick a side per conflict hunk —
         the result rebuilds live. Scroll is synced across the three versions.</p>
+      <div class="row" style="gap:8px;align-items:center;margin-bottom:8px">
+        <span class="tiny">${done} of ${state.files.length} files resolved</span>
+        <div style="flex:1;height:6px;border-radius:3px;background:var(--border-soft);overflow:hidden">
+          <div style="height:100%;width:${state.files.length ? (done / state.files.length) * 100 : 100}%;background:var(--green)"></div>
+        </div>
+        <button class="btn small ghost" id="mr-prev" ${state.files.indexOf(selected) <= 0 ? 'disabled' : ''} title="Previous file">← Prev</button>
+        <button class="btn small ghost" id="mr-next" ${state.files.indexOf(selected) >= state.files.length - 1 ? 'disabled' : ''} title="Next file">Next →</button>
+      </div>
       <div class="row wrap" style="gap:6px;margin:8px 0">
         ${state.files.map((name) => `<button class="btn small mr-file ${name === selected ? 'primary' : 'ghost'}"
           title="${remaining.includes(name) ? 'Open this file — it still has unresolved conflicts' : 'Open this file — already resolved'}"
@@ -114,9 +125,14 @@ export async function openMergeResolver({ kind, id, onDone }) {
             </div>
           </div>`).join('') : '<p class="tiny faint">No conflict markers in this file — it can be saved as-is.</p>'}
       </div>
-      <label class="field" style="margin-top:10px"><span class="lbl">Result</span>
+      <label class="field" style="margin-top:10px"><span class="lbl">Result
+        <span class="tiny faint">(+${resultDiff.added.size} −${resultDiff.removed.size} vs base)</span></span>
+        ${hasMarkers ? '<span class="tiny" style="color:var(--red)">⚠ result still contains conflict markers</span>' : ''}
         <textarea id="mr-editor" class="mono" style="min-height:200px;width:100%">${esc(result)}</textarea></label>
       <div class="row wrap" style="gap:6px">
+        <button class="btn small ghost" id="mr-all-ours" title="Take the target version for every hunk in this file">All ours</button>
+        <button class="btn small ghost" id="mr-all-theirs" title="Take the run version for every hunk in this file">All theirs</button>
+        <button class="btn small ghost" id="mr-all-both" title="Keep both sides for every hunk in this file">All both</button>
         <button class="btn small primary" id="mr-save" title="Write the result to the file and stage it (git add)">${icon('download', 12)} Save file (stage)</button>
       </div>
       ${helperOn ? `<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
@@ -145,11 +161,33 @@ export async function openMergeResolver({ kind, id, onDone }) {
       };
     });
     const editor = overlay.querySelector('#mr-editor');
-    overlay.querySelector('#mr-save').onclick = async () => {
-      const result = await api.post(`${base}/file`, { path: selected, content: editor.value });
-      remaining = result.remaining || [];
-      toast(remaining.length ? `Saved — ${remaining.length} file(s) left` : 'All files resolved', 'ok');
+    const setAll = (choice) => {
+      for (const hunk of hunks) choices[hunk.index] = choice;
       render(overlay);
+    };
+    overlay.querySelector('#mr-all-ours').onclick = () => setAll('ours');
+    overlay.querySelector('#mr-all-theirs').onclick = () => setAll('theirs');
+    overlay.querySelector('#mr-all-both').onclick = () => setAll('both');
+    overlay.querySelector('#mr-prev').onclick = () => {
+      const i = state.files.indexOf(selected);
+      if (i > 0) { selected = state.files[i - 1]; render(overlay); }
+    };
+    overlay.querySelector('#mr-next').onclick = () => {
+      const i = state.files.indexOf(selected);
+      if (i < state.files.length - 1) { selected = state.files[i + 1]; render(overlay); }
+    };
+    overlay.querySelector('#mr-save').onclick = async () => {
+      try {
+        const result = await api.post(`${base}/file`, { path: selected, content: editor.value });
+        remaining = result.remaining || [];
+        toast(remaining.length ? `Saved — ${remaining.length} file(s) left` : 'All files resolved', 'ok');
+        // Jump straight to the next unresolved file.
+        const next = remaining[0];
+        if (next && next !== selected) selected = next;
+        render(overlay);
+      } catch (err) {
+        toast(err.message || 'Could not save the file', 'err');
+      }
     };
     overlay.querySelector('#mr-abort').onclick = async () => {
       if (!await confirmAction('Abort the merge? The repository returns to the target branch as it was.', 'Abort')) return;
@@ -178,18 +216,26 @@ export async function openMergeResolver({ kind, id, onDone }) {
         catch (err) { out.textContent = err.message || 'Helper failed'; }
         busy(btn, false);
       };
-      overlay.querySelector('#mr-propose').onclick = (e) => ask(e.currentTarget, async () => {
-        const proposal = await api.post(`${base}/propose`, { path: selected });
-        editor.value = proposal.proposal;
-        return 'Proposal placed in the editor — review, then Save file.';
-      });
-      overlay.querySelector('#mr-resolve').onclick = (e) => ask(e.currentTarget, async () => {
+      const streamProposal = async (btn, instruction) => {
+        busy(btn, true);
+        out.innerHTML = `<span class="mr-spin">${icon('refresh', 12)}</span> Thinking…`;
+        editor.value = '';
+        try {
+          await streamChat(`${base}/propose/stream`,
+            { path: selected, ...(instruction ? { instruction } : {}) },
+            { onDelta: (delta) => { editor.value += delta; } });
+          out.innerHTML = 'Proposal streamed into the editor — review, then Save file.';
+        } catch (err) {
+          out.textContent = err.message || 'Helper failed';
+        }
+        busy(btn, false);
+      };
+      overlay.querySelector('#mr-propose').onclick = (e) => streamProposal(e.currentTarget, '');
+      overlay.querySelector('#mr-resolve').onclick = (e) => {
         const instruction = overlay.querySelector('#mr-instruction').value.trim();
-        if (!instruction) return 'Describe what the merged file should contain first.';
-        const proposal = await api.post(`${base}/propose`, { path: selected, instruction });
-        editor.value = proposal.proposal;
-        return 'Proposal placed in the editor — review, then Save file.';
-      });
+        if (!instruction) { out.textContent = 'Describe what the merged file should contain first.'; return; }
+        streamProposal(e.currentTarget, instruction);
+      };
       overlay.querySelector('#mr-explain').onclick = (e) => ask(e.currentTarget, async () => {
         const reply = await copilotComplete('explain', {
           prompt: `Merge conflict in ${selected}. Base, ours (target) and theirs (run) versions are in the resolver. Explain why this conflict likely happened and what each side changed.`,

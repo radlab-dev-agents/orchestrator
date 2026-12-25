@@ -45,6 +45,10 @@ async def conflict_state(base_root: str) -> dict:
 
 async def write_resolved(base_root: str, path: str, content: str) -> list[str]:
     """Write the chosen content and stage it; returns what is still unresolved."""
+    if any(line.startswith("<<<<<<<") or line.startswith(">>>>>>>")
+           for line in content.splitlines()):
+        raise GitError("the result still contains conflict markers — "
+                       "pick a side per hunk first")
     if path in (await worktrees.conflicted_files(base_root)) or \
             (Path(base_root) / path).is_file():
         (Path(base_root) / path).write_text(content, encoding="utf-8")

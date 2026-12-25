@@ -15,10 +15,12 @@ The routes take no FastAPI dependencies — like the rest of the API they open t
 from __future__ import annotations
 
 import contextlib
+import json
 from pathlib import Path
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 
 from ...db import session_scope
 from ...flows import plans
@@ -837,6 +839,39 @@ async def propose_plan_merge_conflict(plan_run_id: str, body: MergeProposeIn):
         except Exception as exc:
             raise HTTPException(502, str(exc)) from exc
     return {"path": body.path, "proposal": proposal}
+
+
+@router.post("/plan-runs/{plan_run_id}/merge-conflict/propose/stream")
+async def propose_plan_merge_conflict_stream(plan_run_id: str, body: MergeProposeIn):
+    """Stream a helper proposal for one conflicted file, delta by delta."""
+
+    def _sse(payload: dict) -> str:
+        return f"data: {json.dumps(payload)}\n\n"
+
+    async def gen():
+        try:
+            async with session_scope() as db:
+                conflict = await _plan_conflict(db, plan_run_id)
+                settings = await copilot.get_settings(db)
+                if settings.get("merge_helper") is False:
+                    yield _sse({"type": "error",
+                                "message": "the merge helper is disabled in Settings"})
+                    return
+                versions = await merge_conflict.file_versions(
+                    conflict["base_root"], body.path)
+                data = {"path": body.path, "base": versions["base"],
+                        "ours": versions["ours"], "theirs": versions["theirs"]}
+                if body.instruction.strip():
+                    data["instruction"] = body.instruction.strip()
+                async for event in copilot.stream_events(db, "merge_resolve", data):
+                    yield _sse(event)
+        except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
+            yield _sse({"type": "error", "message": str(exc)})
+            return
+        yield _sse({"type": "done"})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
 
 
 __all__ = [
