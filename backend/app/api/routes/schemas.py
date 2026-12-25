@@ -90,6 +90,9 @@ class ApprovalIn(BaseModel):
 class MergeIn(BaseModel):
     message: str = ""
     squash: bool = False
+    # Branch to merge into; empty = the run's own target, the flow's default,
+    # and `main` when neither was set.
+    target_branch: str = Field(default="", max_length=200)
 
 
 class ToolDecisionIn(BaseModel):

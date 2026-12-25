@@ -11,6 +11,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **A finished step run can merge its plan.** Deleting a plan drawing keeps
+  its runs, and a succeeded step run now merges the shared plan worktree into
+  the first step's target — but only once the plan itself is done, so a
+  mid-plan merge can never land a half-finished line.
+
 - **Merge buttons now target a branch.** Merging a flow run or a plan takes
   its target from the run's context, then the flow's default, and `main` when
   neither was set — and refuses unless the repository is checked out on that
