@@ -270,7 +270,7 @@ class CopilotSettingsIn(BaseModel):
     auto_titles: bool | None = None
     explain_errors: bool | None = None
     suggest_next: bool | None = None
-    # Per-feature toggles (Settings → Copilot); absent = on.
+    # Per-feature toggles (Settings → Helper model); absent = on.
     rewrite: bool | None = None
     expand: bool | None = None
     translate: bool | None = None
@@ -286,7 +286,7 @@ class CopilotSettingsIn(BaseModel):
 
 
 class CopilotCompleteIn(BaseModel):
-    # One copilot call: a kind plus whichever inputs that kind needs
+    # One helper call: a kind plus whichever inputs that kind needs
     # (the service validates per kind and 400s on the missing ones).
     kind: str
     text: str | None = None

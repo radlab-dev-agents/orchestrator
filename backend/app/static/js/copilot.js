@@ -1,13 +1,13 @@
-// The copilot: one bare model (Settings → Copilot) helping while you work —
+// The helper: one bare model (Settings → Helper model) helping while you work —
 // composer rewrites, explanations, summaries, node prompts, flow drafts.
 // The settings are fetched once at a view mount and cached here; views ask
-// `copilotOn()` before offering any copilot button, so with nothing picked
+// `copilotOn()` before offering any helper button, so with nothing picked
 // the UI is exactly as it was. Saving in Settings invalidates the cache.
 import { api, streamChat } from './api.js';
 
 let cached = null;
 
-/** Fetch (and cache) the copilot settings; null when unreachable. */
+/** Fetch (and cache) the helper settings; null when unreachable. */
 export async function loadCopilot() {
   try {
     cached = await api.get('/api/copilot/settings');
@@ -21,12 +21,12 @@ export function copilotSettings() {
   return cached;
 }
 
-/** A provider and a model are both chosen — copilot buttons may appear. */
+/** A provider and a model are both chosen — helper buttons may appear. */
 export function copilotOn() {
   return !!(cached && cached.provider_id && cached.model);
 }
 
-/** One copilot feature is usable: configured, and its own Settings toggle
+/** One helper feature is usable: configured, and its own Settings toggle
  * not switched off (absent keys in older saved settings count as on). */
 export function copilotFeature(key) {
   return !!(cached && cached.provider_id && cached.model && cached[key] !== false);
@@ -36,7 +36,7 @@ export function copilotInvalidate() {
   cached = null;
 }
 
-/** Stream one copilot reply; resolves with the full accumulated text. */
+/** Stream one helper reply; resolves with the full accumulated text. */
 export async function copilotStream(kind, data, onDelta) {
   let acc = '';
   await streamChat('/api/copilot/stream', { kind, ...data }, {
@@ -48,7 +48,7 @@ export async function copilotStream(kind, data, onDelta) {
   return acc;
 }
 
-/** One collected copilot reply, shaped per kind ({title}, {items}, …). */
+/** One collected helper reply, shaped per kind ({title}, {items}, …). */
 export async function copilotComplete(kind, data) {
   return api.post('/api/copilot/complete', { kind, ...data });
 }

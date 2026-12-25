@@ -192,17 +192,17 @@ function copilotCard(copilot, providers) {
   </div>`;
   return `<div class="card settings-card" id="copilot-card" data-settings-card="copilot"
       data-icon="sparkles" data-subtitle="Optional helper model for chats and flows">
-    <b>Copilot (model-side help)</b>
+    <b>Helper model</b>
     <span class="settings-summary-src" hidden>${copilotSummary(copilot)}</span>
     <p class="tiny faint settings-card-intro">A bare model — not an agent — that helps
       while you work: rewriting and expanding instructions, translations, explaining turns,
       summaries, next-step ideas, flow-node prompts and flow drafts. Pick a provider and a
-      model; with neither picked, no copilot buttons appear anywhere. The toggles only gate
+      model; with neither picked, no helper buttons appear anywhere. The toggles only gate
       the automatic bits — everything is also available on demand.</p>
     <div class="two">
       <label class="field"><span class="lbl">Provider</span>
         <select id="copilot-provider">
-          <option value="">— none (copilot off) —</option>
+          <option value="">— none (helper off) —</option>
           ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
         </select></label>
       <label class="field"><span class="lbl">Reasoning effort</span>
@@ -253,7 +253,7 @@ function copilotCard(copilot, providers) {
       ])}
     </div>
     <div class="settings-card-foot">
-      <button class="btn primary" id="save-copilot-settings">Save copilot settings</button>
+      <button class="btn primary" id="save-copilot-settings">Save helper settings</button>
     </div>
   </div>`;
 }
@@ -289,7 +289,7 @@ async function saveCopilotSettings(card) {
   const providerId = card.querySelector('#copilot-provider').value || null;
   const model = card.querySelector('#copilot-model').value.trim();
   if (providerId && !model) {
-    toast('Pick a model too — or clear the provider to turn the copilot off', 'err');
+    toast('Pick a model too — or clear the provider to turn the helper off', 'err');
     return;
   }
   try {
@@ -305,10 +305,10 @@ async function saveCopilotSettings(card) {
     await api.patch('/api/copilot/settings', payload);
     copilotInvalidate();
     setCardSummary('copilot', copilotSummary(payload));
-    toast('Copilot settings saved', 'ok');
+    toast('Helper settings saved', 'ok');
     window.dispatchEvent(new Event('orch:system-changed'));
   } catch (err) {
-    toast(err.message || 'Could not save the copilot settings', 'err');
+    toast(err.message || 'Could not save the helper settings', 'err');
   }
 }
 
