@@ -199,7 +199,8 @@ async def _export_commands(db: AsyncSession) -> list[dict]:
 
 async def _export_flows(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "description", "project_id", "graph", "files")
+    return [_rows(item, "id", "name", "description", "project_id", "graph", "files",
+                  "target_branch")
             for item in rows]
 
 
@@ -600,6 +601,8 @@ async def _import_flows(db, item, on_match, id_map):
     files, nodes = agent_files.flow_files(item.get("files"), data["graph"]["nodes"])
     if "files" in item or files:     # absent in older backups → the flow keeps its own
         data["files"] = files
+    if "target_branch" in item:      # absent in older backups → keep the flow's own
+        data["target_branch"] = _text(item, "target_branch")[:200]
     data["graph"]["nodes"] = nodes
     row = await _find(db, Flow, item)
     if row is not None:

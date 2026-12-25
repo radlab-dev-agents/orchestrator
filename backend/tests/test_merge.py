@@ -78,3 +78,36 @@ def test_commit_all_is_noop_without_changes(repo, tmp_path, monkeypatch):
         return await worktrees.commit_all(wt.path, "empty")
 
     assert asyncio.run(scenario()) is None
+
+
+def test_merge_refuses_wrong_target_branch(repo):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-target")
+        (Path(wt.path) / "t.txt").write_text("x", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "change")
+        with pytest.raises(worktrees.GitError) as exc:
+            await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                         target_branch="develop")
+        return str(exc.value)
+
+    assert "not 'develop'" in asyncio.run(scenario())
+
+
+def test_merge_into_named_target_branch(repo):
+    async def scenario():
+        git("checkout", "-q", "-b", "develop", cwd=repo)
+        wt = await worktrees.create_worktree(str(repo), "turn-develop",
+                                             base_ref="develop")
+        (Path(wt.path) / "d.txt").write_text("on develop\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "change")
+        await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                     target_branch="develop")
+        return await worktrees.resolve_ref(repo, "develop")
+
+    tip = asyncio.run(scenario())
+    assert (repo / "d.txt").read_text(encoding="utf-8").startswith("on develop")
+    assert tip  # the branch moved to include the merged work
+
+
+def test_resolve_ref_unknown_branch(repo):
+    assert asyncio.run(worktrees.resolve_ref(repo, "no-such-branch")) is None

@@ -36,6 +36,13 @@ async def _git(*args: str, cwd: str | Path, check: bool = True) -> tuple[int, st
     return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
+async def resolve_ref(repo: str | Path, ref: str) -> str | None:
+    """The commit a ref (branch, tag, SHA) points at, or None when it does not exist."""
+    code, out, _ = await _git("rev-parse", "--verify", f"{ref}^{{commit}}",
+                              cwd=repo, check=False)
+    return out.strip() if code == 0 and out.strip() else None
+
+
 async def is_git_repo(path: str | Path) -> bool:
     p = Path(path)
     if not (p / ".git").exists():
@@ -146,11 +153,22 @@ async def current_branch(path: str) -> str:
 
 
 async def merge_branch(repo: str, branch: str, message: str,
-                       squash: bool = False) -> str:
-    """Merges the worktree branch into the base repository (fast, with safeguards)."""
+                       squash: bool = False,
+                       target_branch: str | None = None) -> str:
+    """Merges the worktree branch into the base repository (fast, with safeguards).
+
+    With `target_branch` the repository must be checked out on that branch:
+    merging into whatever happens to be checked out would land the run's
+    changes on the wrong branch, so we refuse instead of switching for the user.
+    """
     root = await repo_root(repo)
     if not root:
         raise GitError(f"{repo} is not a git repository")
+    if target_branch:
+        current = await current_branch(root)
+        if current != target_branch:
+            raise GitError(f"the repository is on '{current}', not '{target_branch}' "
+                           f"— switch branches first")
     clean, dirty = await is_clean(root)
     if not clean:
         raise GitError("The repository has uncommitted changes — save them first "

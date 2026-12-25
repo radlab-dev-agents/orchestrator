@@ -287,14 +287,28 @@ class FlowSupervisor:
                 project = await s.get(Project, flow_run.project_id)
                 isolate = bool(ctx.get("isolate", False))
                 if project and isolate and await worktrees.is_git_repo(project.root_path):
-                    try:
-                        wt = await worktrees.create_worktree(
-                            project.root_path, flow_run_id, prefix="flow")
-                        ctx["worktree_path"] = wt.path
-                        ctx["worktree_branch"] = wt.branch
-                        ctx["base_root"] = project.root_path
-                    except worktrees.GitError as exc:
-                        ctx["worktree_error"] = str(exc)
+                    # The run forks from its target branch (default: current HEAD)
+                    # and merges back into the same branch — never silently into
+                    # whatever happens to be checked out.
+                    target = (ctx.get("target_branch") or "").strip()
+                    base_ref = target or "HEAD"
+                    base_commit = await worktrees.resolve_ref(project.root_path, base_ref) \
+                        if target else None
+                    if target and not base_commit:
+                        ctx["worktree_error"] = f"no such branch: {target}"
+                    else:
+                        try:
+                            wt = await worktrees.create_worktree(
+                                project.root_path, flow_run_id, prefix="flow",
+                                base_ref=base_ref)
+                            ctx["worktree_path"] = wt.path
+                            ctx["worktree_branch"] = wt.branch
+                            ctx["base_root"] = project.root_path
+                            if target:
+                                ctx["target_branch"] = target
+                                ctx["base_commit"] = base_commit
+                        except worktrees.GitError as exc:
+                            ctx["worktree_error"] = str(exc)
                 if project:
                     ctx.setdefault("base_root", project.root_path)
             if not flow_run.project_id and settings.global_workdir \

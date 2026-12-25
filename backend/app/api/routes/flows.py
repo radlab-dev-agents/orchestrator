@@ -218,7 +218,8 @@ async def _insert_flow(db, body: FlowIn) -> dict:
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
-                graph=_graph(nodes, body.edges, body.groups), files=files)
+                graph=_graph(nodes, body.edges, body.groups), files=files,
+                target_branch=(body.target_branch or "").strip()[:200])
     db.add(flow)
     await db.flush()
     _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
@@ -745,6 +746,7 @@ async def update_flow(flow_id: str, body: FlowIn):
             raise HTTPException(404, "flow does not exist")
         flow.name = body.name
         flow.description = body.description
+        flow.target_branch = (body.target_branch or "").strip()[:200]
         # An explicit null makes the flow global; a body without the key keeps it.
         if "project_id" in body.model_fields_set:
             flow.project_id = await _checked_project(db, body.project_id)
@@ -977,9 +979,13 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         typed = run_check.clean_vars(body.vars)
         if problem := await run_check.refusal(db, flow, body.inputs, typed):
             raise HTTPException(400, problem)
+        # A run-level target branch wins; otherwise the flow's default applies.
+        target_branch = (body.target_branch or "").strip() or \
+            (flow.target_branch or "").strip()
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs,
                            context={"isolate": body.isolate}
+                           | ({"target_branch": target_branch} if target_branch else {})
                            | ({"files": files} if files else {})
                            | ({"vars": typed} if typed else {}),
                            started_at=utcnow())
@@ -1198,7 +1204,8 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
         committed = await worktrees.commit_all(worktree_path, message)
     try:
         output = await worktrees.merge_branch(base_root, branch, message,
-                                              squash=payload.squash)
+                                              squash=payload.squash,
+                                              target_branch=ctx.get("target_branch") or None)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:

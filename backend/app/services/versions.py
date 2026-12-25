@@ -54,6 +54,7 @@ def flow_payload(flow: Flow) -> dict:
         "project_id": flow.project_id,
         "graph": copy.deepcopy(flow.graph or {}),
         "files": copy.deepcopy(flow.files or []),
+        "target_branch": flow.target_branch or "",
     }
 
 

@@ -297,6 +297,9 @@ class Flow(Base, TimestampMixin):
     graph: Mapped[dict] = mapped_column(JSONType, default=dict)   # {nodes:[...], edges:[...]}
     # Files of the flow, used by every run: [{batch, path, size}] — services/agent_files.py.
     files: Mapped[list] = mapped_column(JSONType, default=list)
+    # Default branch an isolated run forks from and merges back into; empty =
+    # the repository's current HEAD. A run may override it at launch.
+    target_branch: Mapped[str] = mapped_column(sa.String(200), default="")
 
 
 class FlowRun(Base, TimestampMixin):
