@@ -712,6 +712,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **The Copilot model pick now reaches the CLI.** The adapter passed the
+  chosen model as `-m`, which the CLI does not accept as the model flag, so
+  a model selected for a Copilot agent never took effect. The adapter now
+  passes `--model <model>` (and no flag at all when no model is set).
+
 - **Copilot reasoning rendered as one block per token.** The CLI streams
   `assistant.reasoning_delta` per token, and the adapter forwarded each
   delta as its own `reasoning` event — hundreds of tiny "step N"
