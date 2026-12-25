@@ -10,10 +10,16 @@ from ..config import settings
 from .base import PERMISSION_PRESETS
 from .claude import ClaudeEngine
 from .codex import CodexEngine
+from .copilot import CopilotEngine
 from .custom import CustomEngine
 from .demo import DemoEngine
+from .gemini import GeminiEngine
+from .opencode import OpenCodeEngine
+from .qwen import QwenEngine
 
-_ENGINES = {e.name: e for e in (ClaudeEngine(), CodexEngine(), CustomEngine())}
+_ENGINES = {e.name: e for e in (
+    ClaudeEngine(), CodexEngine(), CopilotEngine(), QwenEngine(),
+    OpenCodeEngine(), GeminiEngine(), CustomEngine())}
 if settings.expose_demo_engine:
     _ENGINES["demo"] = DemoEngine()
 
@@ -56,16 +62,56 @@ async def _probe(binary: str, version_args: list[str]) -> tuple[bool, str, str]:
         return True, "", path
 
 
+# CLI-probed engines: name == binary on PATH (engine_version() relies on it).
+_PROBED = ("claude", "codex", "copilot", "qwen", "opencode", "gemini")
+
+_AUTH_HINTS: dict[str, tuple[Path, str]] = {
+    "claude": (Path.home() / ".claude",
+               "No ~/.claude — you probably need to run `claude login`."),
+    "codex": (Path.home() / ".codex" / "auth.json",
+              "No ~/.codex/auth.json — you probably need to run `codex login`."),
+    "copilot": (Path.home() / ".copilot",
+                "No ~/.copilot — run `copilot` once to sign in with GitHub "
+                "(or set COPILOT_GITHUB_TOKEN)."),
+    "qwen": (Path.home() / ".qwen",
+             "No ~/.qwen — run `qwen` once to configure a model/provider "
+             "(OAuth or an API key)."),
+    "opencode": (Path.home() / ".local/share/opencode",
+                 "No ~/.local/share/opencode — run `opencode auth login` "
+                 "to add a provider."),
+    "gemini": (Path.home() / ".gemini",
+               "No ~/.gemini — run `gemini` once to sign in with a Google "
+               "account (or set GEMINI_API_KEY)."),
+}
+
+_NOTES: dict[str, str] = {
+    "codex": ("`codex exec` cannot display an approval prompt — permissions "
+              "are settled by the policy (never/auto-review), not by the UI."),
+    "copilot": ("Headless Copilot denies tool calls without allow flags, so the "
+                "permission preset is baked into the launch (`--allow-all-tools`, "
+                "plus `--assisted-approval` safety review for safe-edit/network) — "
+                "there is no mid-turn approval prompt."),
+    "qwen": ("Headless Qwen with the default approval mode silently drops the "
+             "write tools, so editable presets launch with `--approval-mode yolo` "
+             "(readonly uses `plan`) — permissions are settled by the preset, "
+             "not by the UI."),
+    "opencode": ("OpenCode has no headless read-only mode: the readonly preset "
+                 "launches with `--auto` plus a do-not-edit instruction. "
+                 "Sessions are stored per project in its own database."),
+    "gemini": ("Gemini headless stops on shell approvals nobody can answer, so "
+               "editable presets launch with `--approval-mode yolo` (readonly "
+               "uses `plan`), always with `--skip-trust` for project folders."),
+}
+
+
 async def discover() -> list[EngineStatus]:
-    """Probing both CLIs concurrently — used by /api/system/engines and the UI."""
-    claude = _probe("claude", ["--version"])
-    codex = _probe("codex", ["--version"])
-    c_inst, c_ver, c_path = await claude
-    x_inst, x_ver, x_path = await codex
+    """Probing all CLIs concurrently — used by /api/system/engines and the UI."""
+    probes = {name: _probe(name, ["--version"]) for name in _PROBED}
+    results = {name: await task for name, task in probes.items()}
 
     statuses: list[EngineStatus] = []
-    for name, installed, version, path in (
-            ("claude", c_inst, c_ver, c_path), ("codex", x_inst, x_ver, x_path)):
+    for name in _PROBED:
+        installed, version, path = results[name]
         eng = _ENGINES[name]
         st = EngineStatus(name=name, label=eng.label, installed=installed,
                           version=version, binary=path, caps=eng.caps)
@@ -74,14 +120,11 @@ async def discover() -> list[EngineStatus]:
                 f"`{name}` was not found in PATH. Install the CLI and log in, "
                 "or use the demo agent.")
         else:
-            if name == "claude" and not (Path.home() / ".claude").exists():
-                st.auth_hint = "No ~/.claude — you probably need to run `claude login`."
-            if name == "codex" and not (Path.home() / ".codex" / "auth.json").exists():
-                st.auth_hint = "No ~/.codex/auth.json — you probably need to run `codex login`."
-            if name == "codex":
-                st.notes.append(
-                    "`codex exec` cannot display an approval prompt — permissions "
-                    "are settled by the policy (never/auto-review), not by the UI.")
+            hint_path, hint_text = _AUTH_HINTS.get(name, (None, ""))
+            if hint_path is not None and not hint_path.exists():
+                st.auth_hint = hint_text
+            if name in _NOTES:
+                st.notes.append(_NOTES[name])
         statuses.append(st)
 
     if "demo" in _ENGINES:

@@ -11,6 +11,25 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Four more CLI engines: Copilot CLI, Qwen Code, OpenCode and Gemini CLI.**
+  Agents can now pick these engines next to Claude Code, Codex, Custom and
+  Demo — they appear in the engine dropdown, the Settings → CLI engines card
+  (probed on PATH with a login hint when their config folder is missing) and
+  every flow node. Each adapter launches the CLI headless in the session's
+  working directory, streams its JSONL events into the usual chat/run view
+  (text, thinking, tool calls and results) and resumes the same conversation
+  on the next turn. Permissions follow the same rule as Codex — there is no
+  mid-turn approval popup for these CLIs, so the preset is baked into the
+  launch: `readonly` maps to each CLI's plan/deny mode wherever one exists
+  (Gemini/Qwen `plan`, Copilot `--deny-tool`), editable presets run with the
+  CLI's unattended approvals (Gemini/Qwen `yolo`, Copilot `--allow-all-tools`
+  plus the `--assisted-approval` safety review for safe-edit/network,
+  OpenCode `--auto`; `autonomous`/dangerous skips even the review). Effort
+  passes through to OpenCode as `--variant`; the other three CLIs decide
+  themselves. OpenCode also reports per-step token usage and USD cost.
+  Install: `npm i -g @github/copilot`, `npm i -g @qwen-code/qwen-code`,
+  `npm i -g opencode-ai` (or the curl installer), `npm i -g @google/gemini-cli`.
+
 - **Model providers + provider chats.** A new **Providers** item in the Runtime
   menu manages LLM endpoints chats talk to directly (no agent, no CLI runner):
   **Ollama** (`http://host:11434`) and **OpenAI-compatible** (any API speaking the
@@ -669,6 +688,38 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   was waiting for, and the plan simply keeps waiting for it.
 
 ### Fixed
+
+- **Copilot reasoning rendered as one block per token.** The CLI streams
+  `assistant.reasoning_delta` per token, and the adapter forwarded each
+  delta as its own `reasoning` event — hundreds of tiny "step N"
+  collapsibles in the session view. The adapter now coalesces consecutive
+  deltas and emits one block per reasoning phase (flushed before the next
+  message, tool call or result), matching how Claude Code blocks render.
+  (The previous patch also merged consecutive blocks in the session fold;
+  the adapter-side coalescing makes the result independent of the
+  browser-side script version.)
+
+- **Reasoning from the new engines (Copilot/OpenCode/Qwen) never rendered.**
+  Those adapters emitted the thinking stream as `thinking.delta`, but the
+  session view folds events on the canonical `reasoning` type (what Claude
+  Code and Codex emit), so the blocks were dropped on the floor. The
+  adapters now emit `reasoning`, and the session fold merges consecutive
+  reasoning deltas into one block — Copilot streams its thinking token by
+  token, which would otherwise become hundreds of tiny collapsibles.
+
+- **Copilot CLI sessions showed no content.** The first adapter parsed the
+  flat event names from the documentation (`agent_message_chunk` and
+  friends), but the shipping CLI (verified on 1.0.129) emits a
+  `{type, data}` envelope — `assistant.message_delta{deltaContent}` for the
+  streamed answer, `session.start{sessionId}`, `tool.execution_start/
+  complete`, and a terminal `result{exitCode}` line with no `data`. The
+  parser now reads the real envelope (thinking deltas, per-message output
+  tokens, tool calls/results included) and still accepts the older flat
+  names. Turns also launch with `--no-auto-update`.
+- **Turn costs are now saved on the turn row.** The runner handed the cost to
+  the finalizer as `cost` while the column is `cost_usd`, so the saved value
+  was silently dropped (session totals were unaffected). Claude turns keep
+  their printed cost now too.
 
 - The secret of a webhook added in the **Triggers** window could not be read: the window
   showing it closed the moment it opened.

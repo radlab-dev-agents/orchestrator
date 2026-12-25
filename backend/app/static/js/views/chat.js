@@ -2105,9 +2105,14 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         else flow.push({ kind: 'text', text: chunk });
         anyText = true;
       } else if (event.type === 'reasoning') {
-        const thought = (payload.text || '').trim();
+        const thought = payload.text || '';
         if (!thought) continue;
-        flow.push({ kind: 'think', text: thought, step: thinkStep++ });
+        // Some CLIs stream reasoning token by token (Copilot) — consecutive
+        // deltas are one block, not one collapsible per token. Whole-block
+        // engines (Claude/Codex) emit one event per block, unaffected.
+        const last = flow[flow.length - 1];
+        if (last && last.kind === 'think') last.text += thought;
+        else flow.push({ kind: 'think', text: thought, step: thinkStep++ });
         lastThink = flow.length - 1;
       } else if (event.type === 'tool.call') {
         const card = { tool: payload.tool || 'tool', input: payload.input, result: null, isError: false };

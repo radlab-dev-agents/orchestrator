@@ -311,7 +311,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <span class="hint">How hard the model thinks before it answers: more effort = better
         reasoning, more tokens and time. The CLI default applies when nothing is picked
         (Claude Code: <span class="mono">--effort</span>, Codex:
-        <span class="mono">model_reasoning_effort</span>).</span>
+        <span class="mono">model_reasoning_effort</span>, OpenCode: passed through as
+        <span class="mono">--variant</span>; other engines ignore it).</span>
     </label>
     <label class="field"><span class="lbl">Working directory</span>
       <div class="row" style="gap:6px">
