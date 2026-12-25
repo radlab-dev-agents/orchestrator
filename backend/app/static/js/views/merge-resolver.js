@@ -50,14 +50,17 @@ function lineDiff(base, side) {
   return { added, removed };
 }
 
-/** Render one version pane, marking `marked` lines (added/removed vs base). */
+/** Render one version pane, marking lines in `mark.lines` (added/removed vs base). */
 function pane(title, text, mark) {
+  const marked = mark && typeof mark === 'object' && mark.lines instanceof Set
+    ? mark.lines : null;
   const lines = String(text || '').split('\n').map((line) => {
-    const cls = mark && mark.has(line) ? ` class="${mark.cls}"` : '';
+    const cls = marked && marked.has(line) ? ` class="${mark.cls}"` : '';
     return `<div${cls}>${esc(line) || ' '}</div>`;
   }).join('');
+  const stat = mark && typeof mark === 'object' ? mark.stat : null;
   return `<div class="mr-pane">
-    <div class="mr-pane-head">${esc(title)}${mark?.stat ? ` <span class="tiny faint">${esc(mark.stat)}</span>` : ''}</div>
+    <div class="mr-pane-head">${esc(title)}${stat ? ` <span class="tiny faint">${esc(stat)}</span>` : ''}</div>
     <pre class="mr-scroll">${lines}</pre>
   </div>`;
 }
@@ -126,13 +129,13 @@ export async function openMergeResolver({ kind, id, onDone }) {
       </div>
       <div class="row" style="gap:10px;align-items:flex-start">
         ${pane('Base (common ancestor)', versions.base,
-          { cls: 'mr-del', has: new Set([...lineDiff(versions.base, versions.ours).removed,
+          { cls: 'mr-del', lines: new Set([...lineDiff(versions.base, versions.ours).removed,
                                         ...lineDiff(versions.base, versions.theirs).removed]) })}
         ${pane('Ours (target branch)', versions.ours,
-          { cls: 'mr-add', has: lineDiff(versions.base, versions.ours).added,
+          { cls: 'mr-add', lines: lineDiff(versions.base, versions.ours).added,
             stat: `+${lineDiff(versions.base, versions.ours).added.size} −${lineDiff(versions.base, versions.ours).removed.size}` })}
         ${pane('Theirs (run branch)', versions.theirs,
-          { cls: 'mr-add', has: lineDiff(versions.base, versions.theirs).added,
+          { cls: 'mr-add', lines: lineDiff(versions.base, versions.theirs).added,
             stat: `+${lineDiff(versions.base, versions.theirs).added.size} −${lineDiff(versions.base, versions.theirs).removed.size}` })}
       </div>
       <div style="margin-top:12px">
