@@ -3,7 +3,7 @@ import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDura
          money, confirmAction, viewMode, viewToggle, wireViewToggle, filterBox,
          wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
-import { mountFlowDiagram } from './flow-diagram.js';
+import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
 
 // --- flows picker -----------------------------------------------------------
@@ -340,7 +340,7 @@ async function detail(runId, ctx) {
       `<button class="btn" id="back">← list</button>
        ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}
        <button class="btn danger" id="delete-run">Delete</button>`,
-      infoButton(`The diagram is drawn exactly like the editor — the graph this run was launched with, in status colours. Click a node to jump to its step on the timeline below. Rerunning from a node replays that node and everything downstream of it; the earlier steps keep their results, so a fix in step 3 does not cost steps 1–2. When a version chip is shown, it opens the exact definition snapshot this run was launched with.`));
+      infoButton(`The diagram is drawn exactly like the editor — the graph this run was launched with, in status colours. Click a node to jump to its step on the timeline below; double-click an agent node to open that agent in the flow editor. Rerunning from a node replays that node and everything downstream of it; the earlier steps keep their results, so a fix in step 3 does not cost steps 1–2. When a version chip is shown, it opens the exact definition snapshot this run was launched with.`));
 
     const diagramView = diagram?.view();    // read before the redraw drops the old one
     ctx.view.innerHTML = `
@@ -384,7 +384,7 @@ async function detail(runId, ctx) {
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap" style="margin-bottom:8px">
           <b style="font-size:13px">Flow timeline</b>
-          <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command; scroll over the diagram to zoom, drag it to pan</span>
+          <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command; scroll over the diagram to zoom, drag it to pan, double-click an agent node to open it in the flow editor</span>
           <div class="right row wrap" style="gap:10px">
             ${Object.entries({
               succeeded: icon('check', 12), running: icon('runs', 12),
@@ -463,6 +463,34 @@ async function detail(runId, ctx) {
         }).join('') || '<div class="tiny faint">no nodes</div>'}
       </div>`;
 
+    // Double-clicking an agent node jumps to that agent in the flow editor:
+    // the pending highlight is one-shot (sessionStorage) and the editor
+    // consumes it once its canvas is drawn. Anything that cannot be opened
+    // says so instead of navigating somewhere wrong.
+    function openAgentInFlow(key) {
+      const definition = byKey[key];
+      if (!definition || (definition.kind || 'agent') !== 'agent' || !definition.agent_id) {
+        toast(`“${definition?.label || key}” is not an agent node — double-click an agent step to open it in the flow`, 'err');
+        return;
+      }
+      if (!flow?.id) {
+        toast('This run has no source flow to open', 'err');
+        return;
+      }
+      try {
+        sessionStorage.setItem(FLOW_HIGHLIGHT_KEY, JSON.stringify({
+          flow_id: flow.id, node_key: key, agent_id: definition.agent_id, ts: Date.now(),
+        }));
+      } catch { /* storage unavailable — the flow still opens, just without the highlight */ }
+      const target = `#/flows/${flow.id}`;
+      if (location.hash === target) {
+        // Setting the same hash fires no hashchange — step aside first so
+        // the route actually re-runs and the pending highlight is consumed.
+        history.replaceState(null, '', '#/flows');
+      }
+      ctx.navigate(target);
+    }
+
     diagram = mountFlowDiagram(document.getElementById('fd-host'), {
       view: diagramView,
       graph,
@@ -470,6 +498,7 @@ async function detail(runId, ctx) {
       agents: agentCache,
       steps: stepOf,
       over: ['succeeded', 'failed', 'cancelled'].includes(run.status),
+      onDoublePick: (key) => openAgentInFlow(key),
       onPick: (key) => {
         const row = ctx.view.querySelector(`.tl-item[data-tl="${key}"]`);
         if (!row) return;

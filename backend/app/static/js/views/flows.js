@@ -8,6 +8,7 @@ import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
+import { FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
@@ -18,6 +19,23 @@ const KINDS = {
   script: 'Script (command)',
   note: 'Note (skipped)',
 };
+
+// The run-preview double-click handoff: one-shot, five minutes at most — a
+// stale pending highlight must not surprise an unrelated editor visit.
+const FLOW_HIGHLIGHT_TTL_MS = 5 * 60 * 1000;
+
+function consumeFlowHighlight(flowId, canvas) {
+  let pending = null;
+  try {
+    pending = JSON.parse(sessionStorage.getItem(FLOW_HIGHLIGHT_KEY) || 'null');
+    sessionStorage.removeItem(FLOW_HIGHLIGHT_KEY);   // one-shot, whatever happens next
+  } catch { return; }
+  if (!pending || pending.flow_id !== flowId) return;
+  if (pending.ts && Date.now() - pending.ts > FLOW_HIGHLIGHT_TTL_MS) return;
+  if (!canvas.highlightNode?.({ key: pending.node_key, agent_id: pending.agent_id })) {
+    toast('The agent node from the run is no longer in this flow — it may have been removed or renamed', 'err');
+  }
+}
 
 export async function flowsView(args, ctx) {
   const flowId = args[0];
@@ -776,6 +794,9 @@ async function editor(flowId, ctx) {
       toast('Group removed from the library', 'ok');
     },
   });
+  // A double-click on an agent node in a run preview lands here: centre and
+  // pulse that agent once the canvas is drawn.
+  consumeFlowHighlight(flowId, canvas);
   paintFilesHint();
 
   // The Flow details choice: never show the Properties panel while editing

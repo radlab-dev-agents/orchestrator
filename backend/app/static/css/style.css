@@ -1185,6 +1185,17 @@ details.tool .tools-body {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
 }
+/* The node a run-preview double-click opened the editor for: a pulsing ring
+   that fades once the user interacts or a few seconds pass (see highlightNode). */
+.fc-node.highlighted {
+  border-color: var(--accent);
+  z-index: 4;
+  animation: fcHighlightPulse 1s ease-in-out infinite;
+}
+@keyframes fcHighlightPulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px color-mix(in srgb, var(--accent) 30%, transparent); }
+  50% { box-shadow: 0 0 0 2px var(--accent), 0 0 0 11px color-mix(in srgb, var(--accent) 45%, transparent); }
+}
 .fc-node.dragging { cursor: grabbing; opacity: .94; z-index: 5; }
 /* Reorder: the card a release would act on says what it will do; the dragged one turns
    see-through so that card stays readable underneath. */
