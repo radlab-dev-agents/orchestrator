@@ -251,6 +251,10 @@ async function runFlowModal(flowId, allFlows, ctx) {
         <input type="checkbox" id="r-isolate" style="width:auto">
         <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
           default — a chain of runs then never piles up worktrees)</span></span></label>
+      <label class="field" style="display:flex;gap:9px;align-items:center">
+        <input type="checkbox" id="r-isolate-agents" style="width:auto">
+        <span>Isolate each agent node in its own worktree <span class="muted tiny">(implies
+          whole-run isolation — each agent merges back into the run's worktree)</span></span></label>
       <label class="field" id="r-target-row">
         <span class="lbl">Target branch — fork from and merge back into</span>
         <input type="text" id="r-target-branch" placeholder="empty = flow default / current HEAD"></label>
@@ -300,6 +304,7 @@ async function runFlowModal(flowId, allFlows, ctx) {
           }
           const body = {
             inputs, isolate: overlay.querySelector('#r-isolate').checked,
+            isolate_agents: overlay.querySelector('#r-isolate-agents')?.checked || false,
             target_branch: overlay.querySelector('#r-target-branch')?.value.trim() || '',
             project_id: overlay.querySelector('#r-project')?.value || null,
             files: files.payload(inputs), vars: typedVars(overlay),
@@ -320,6 +325,16 @@ async function runFlowModal(flowId, allFlows, ctx) {
     onClose: () => { if (!sending) files?.discard(); },
     onMount: (overlay) => {
       files = wireRunFiles(overlay);
+      // Per-agent isolation needs a run worktree to merge into, so it forces
+      // whole-run isolation; unchecking it hands the decision back.
+      const runIsolate = overlay.querySelector('#r-isolate');
+      const agentIsolate = overlay.querySelector('#r-isolate-agents');
+      if (runIsolate && agentIsolate) {
+        agentIsolate.onchange = () => {
+          runIsolate.checked = agentIsolate.checked || runIsolate.checked;
+          runIsolate.disabled = agentIsolate.checked;
+        };
+      }
       const whenEl = overlay.querySelector('#r-when');
       const afterEl = overlay.querySelector('#r-after');
       const srcEl = overlay.querySelector('#r-src');
