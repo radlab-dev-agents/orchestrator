@@ -7,7 +7,7 @@ import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
 import { mountFlowDiagram } from './flow-diagram.js';
-import { applyLayout, draftExecutionOrder, droppedDraftItems, validateDraft } from './draft-validate.js';
+import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -1666,6 +1666,19 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     }
   }
 
+  // Quality telemetry for the apply log (§5.7): numbers/labels only.
+  function draftQuality(layout, repairRounds) {
+    return {
+      strategy: layout?.strategy?.strategy || null,
+      layout: layout?.strategy?.label || null,
+      crossings: layout?.metrics?.crossings ?? null,
+      overlaps: layout?.metrics?.overlaps ?? null,
+      fit_zoom: layout?.metrics?.fitZoom ?? null,
+      repair_rounds: repairRounds || 0,
+      first_attempt: !(repairRounds > 0),
+    };
+  }
+
   // Save a copilot-drafted flow through the same apply path as draft cards —
   // always `apply` (even without definitions), so the draft gets the same
   // server validation either way, and the layout the card would preview.
@@ -1679,8 +1692,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
       .map((e) => ({ from: String(e.from), to: String(e.to),
                      ...(e.condition ? { condition: e.condition } : {}) }));
-    const { positions } = applyLayout(nodes, edges);
-    nodes.forEach((n) => { n.position = positions[n.key] || { x: 60, y: 40 }; });
+    const layout = applyLayout(nodes, edges);
+    nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
     const defs = draft.definitions || {};
     const targetPid = scope === 'project'
       ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
@@ -1696,6 +1709,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       },
       definitions: { agents: defs.agents || [], commands: defs.commands || [],
                      maps: defs.maps || [] },
+      draft_quality: draftQuality(layout, 0),
     });
     return result.flow;
   }
@@ -2085,6 +2099,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const layout = applyLayout(layoutNodes, edges);
     state.draftLayouts.set(uid, layout);
     const blocking = validation.errors.length > 0;
+    // Across repair rounds every card stays visible; mark the best so far
+    // (fewest blocking problems) instead of silently discarding the rest.
+    const bestUid = state.draftCards.size > 1
+      ? pickBestDraft([...state.draftCards.entries()].map(([k, v]) => {
+          const r = validateDraft(v);
+          return { uid: k, errors: r.errors.length, warnings: r.warnings.length };
+        })) : null;
     const repairRounds = state.draftRepairRounds.get(uid) || 0;
     const issuesHtml = (blocking || validation.warnings.length || dropped.length)
       ? `<div class="draft-issues">
@@ -2199,6 +2220,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           <div class="draft-title-row">
             ${icon('flow', 15)}
             <b>${esc(draft.name || 'Untitled flow')}</b>
+            ${bestUid === uid ? '<span class="chip ok">best draft so far</span>' : ''}
             ${scopeChip}
             <span class="badge">${order.length} step${order.length === 1 ? '' : 's'}</span>
           </div>
@@ -3286,6 +3308,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
               },
               definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
+              draft_quality: draftQuality(layout, state.draftRepairRounds.get(btn.dataset.draft) || 0),
             });
             const flow = result.flow;
             state.appliedDrafts.set(btn.dataset.draft,
@@ -3331,14 +3354,14 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           if (!problems.length) return;
           state.draftRepairRounds.set(uid, rounds);
           try {
+            // Structured problems: the server appends its repair section
+            // (flow_draft.repair_section) after the catalog, round-clamped.
             await api.post(`/api/sessions/${sessionId}/turns`, {
-              prompt: `Fix the flow draft from your previous reply. Blocking validation problems:\n`
-                + problems.map((p) => `- ${p}`).join('\n')
-                + '\nReturn the COMPLETE corrected draft (one "Plan:" line naming the shape, '
-                + 'then one ```flow-draft JSON block, then at most 2-3 sentences of assumptions). '
-                + 'Fix every problem listed; keep every step that was already valid.',
+              prompt: 'Fix the flow draft from your previous reply.',
               flow_builder: true,
               draft_scope: state.draftScope || (state.session.project_id ? 'project' : 'global'),
+              draft_repair_problems: problems,
+              draft_repair_round: rounds,
               ...(state.draftScope === 'project'
                 ? { draft_project_id: state.draftProjectId || state.session.project_id } : {}),
             });

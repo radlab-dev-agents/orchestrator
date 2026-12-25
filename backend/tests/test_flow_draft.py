@@ -709,3 +709,74 @@ def test_map_duplicate_targets_warn_on_apply_and_400_on_register(env):
         asyncio.run(shared_maps_mod.create_shared_map(
             SharedMapIn(key="dupmap", entries={"A": "s.md", "B": "s.md"})))
     assert excinfo.value.status_code == 400
+
+
+# -- repair loop + quality telemetry -------------------------------------------
+
+def test_repair_section_is_appended_by_the_server(env):
+    factory = env
+    architect = _agent(factory, "Architect")
+    session_id = _session(factory, architect, None)
+
+    async def scenario():
+        turn = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="Fix the flow draft from your previous reply.",
+            flow_builder=True, draft_scope="global",
+            draft_repair_problems=["node 'scan': no agent assigned",
+                                   "edge scan -> report: unknown node"],
+            draft_repair_round=2))
+        plain = await sessions_mod.create_turn(
+            session_id, TurnIn(prompt="Fix the flow draft from your previous reply.",
+                               flow_builder=True, draft_scope="global"))
+        return turn["id"], plain["id"]
+
+    repair_id, plain_id = asyncio.run(scenario())
+    prompt = _turn_prompt(factory, repair_id)
+    assert "<flow-draft-repair>" in prompt
+    assert "repair round 2 of 3" in prompt
+    assert "node 'scan': no agent assigned" in prompt
+    assert "edge scan -> report: unknown node" in prompt
+    assert "COMPLETE corrected draft" in prompt
+    assert "<flow-draft-repair>" not in _turn_prompt(factory, plain_id)
+
+
+def test_repair_round_is_clamped_to_three(env):
+    factory = env
+    architect = _agent(factory, "Architect")
+    session_id = _session(factory, architect, None)
+
+    async def scenario():
+        turn = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="fix", flow_builder=True, draft_scope="global",
+            draft_repair_problems=["p"], draft_repair_round=9))
+        return turn["id"]
+
+    assert "repair round 3 of 3" in _turn_prompt(factory, asyncio.run(scenario()))
+
+
+def test_apply_logs_draft_quality_telemetry(env):
+    factory = env
+    from app.models import AuditLog
+
+    payload = _pentest_payload()
+    payload["draft_quality"] = {
+        "strategy": "layered", "layout": "layered, left-to-right",
+        "crossings": 0, "overlaps": 0, "fit_zoom": 1.0,
+        "repair_rounds": 1, "first_attempt": False,
+        "prompt": "this must never be logged",
+    }
+    result = _apply(payload)
+    assert result["flow"]["id"]
+
+    async def scenario():
+        async with factory() as s:
+            rows = (await s.execute(
+                _sel(AuditLog).where(AuditLog.action == "flow_draft.applied"))).scalars().all()
+            return rows[-1].meta
+
+    meta = asyncio.run(scenario())
+    assert meta["quality"] == {
+        "strategy": "layered", "layout": "layered, left-to-right",
+        "crossings": 0, "overlaps": 0, "fit_zoom": 1.0,
+        "repair_rounds": 1, "first_attempt": False,
+    }

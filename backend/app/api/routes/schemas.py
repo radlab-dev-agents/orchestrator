@@ -170,6 +170,11 @@ class TurnIn(BaseModel):
     # When draft_scope is "project": the target project (any project, picked
     # in the composer dropdown); omitted = the session's own project.
     draft_project_id: str | None = None
+    # Repair loop (§4.4): structured blocking problems from the previous
+    # draft card. With `flow_builder` the server appends a repair section
+    # listing them, instead of the client embedding them in the prompt text.
+    draft_repair_problems: list[str] = Field(default_factory=list)
+    draft_repair_round: int = 0
 
 
 class BulkDeleteIn(BaseModel):
@@ -486,6 +491,9 @@ class DraftApplyIn(BaseModel):
     project_id: str | None = None            # target project when scope is "project"
     flow: FlowIn
     definitions: DraftDefinitionsIn = Field(default_factory=DraftDefinitionsIn)
+    # Quality telemetry (§5.7): layout strategy, L4 metrics, repair rounds —
+    # numbers and labels only, never prompt text. Logged, not stored on the flow.
+    draft_quality: dict = Field(default_factory=dict)
 
 
 class SharedMapIn(BaseModel):

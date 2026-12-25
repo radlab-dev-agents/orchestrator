@@ -659,11 +659,17 @@ async def flow_draft_apply(body: DraftApplyIn):
             name=body.flow.name, description=body.flow.description, project_id=target_pid,
             nodes=rewritten, edges=body.flow.edges, groups=body.flow.groups,
             files=body.flow.files))
+        # Quality telemetry: only the whitelisted numbers/labels the client
+        # measured (layout strategy, L4 metrics, repair rounds) — no text.
+        quality = {key: body.draft_quality[key] for key in
+                   ("strategy", "layout", "crossings", "overlaps", "fit_zoom",
+                    "repair_rounds", "first_attempt")
+                   if key in (body.draft_quality or {})}
         _log(db, "flow_draft.applied", "flow", flow["id"],
              {"agents": len(created_agents), "commands": len(created_commands),
               "maps": len(maps_by_key), "nodes": len(graph["nodes"]),
               "edges": len(graph["edges"]), "dropped": len(dropped),
-              "lint_warnings": len(lint_graph(graph))})
+              "lint_warnings": len(lint_graph(graph)), "quality": quality})
         return {"flow": flow,
                 "created": {"agents": created_agents, "commands": created_commands,
                             "maps": [{"key": r["key"], "path": r["path"],
