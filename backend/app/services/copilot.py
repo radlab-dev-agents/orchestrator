@@ -122,7 +122,10 @@ INSTRUCTIONS = {
         "\"new\" may propose a specialized agent/command definition, "
         "\"auto\" reuses the catalog first. Reference catalog entries by "
         "their exact ID (agent_id / command_id / flow_id copied from "
-        "the catalog below) — never invent an ID. For an agent step "
+        "the catalog below) — never invent an ID. runner_id must be a "
+        "catalog runner ID or null (the local machine): revoked machines "
+        "are never listed and must never be chosen; pick an ONLINE runner "
+        "unless the user explicitly named that machine. For an agent step "
         "write prompt as THIS step's task (goal, {{ inputs.x }} and "
         "{{ nodes.<key>.output... }} from the context, a verifiable done "
         "criterion); a new agent's definition.system_prompt is its "
@@ -262,6 +265,42 @@ def _resolve_ref(rows: list, ref_id: object, ref_name: object, label: str,
     return None
 
 
+def _clean_runner_id(value: object, catalog: dict | None,
+                     warnings: list) -> str | None:
+    """A proposed runner_id → a usable machine ID or None (local machine).
+
+    The catalog never lists revoked machines, so an unknown or revoked ID
+    here is a model invention (or a machine revoked since the preview):
+    drop it to the local machine with a warning instead of assigning a
+    definition to a machine that can never run it. An offline machine is
+    kept — with a warning — because the user may have named it explicitly
+    and it may reconnect; the preview shows that state before confirming."""
+    rid = _s(value)
+    if not rid:
+        return None
+    rows = (catalog or {}).get("runners")
+    if rows is None:
+        return rid                       # no catalog to judge against
+    row = next((r for r in rows if _s(r.get("id")) == rid), None)
+    if row is None:                      # a name slipped into the id field?
+        row = next((r for r in rows
+                    if _s(r.get("name")).casefold() == rid.casefold()), None)
+    if row is None:
+        warnings.append(f"runner '{rid}' is not an available machine "
+                        "(revoked machines are never offered) — using the "
+                        "local machine instead")
+        return None
+    status = _s(row.get("status")).lower()
+    if status == "revoked":
+        warnings.append(f"runner '{row.get('name') or rid}' is revoked — "
+                        "using the local machine instead")
+        return None
+    if status == "offline":
+        warnings.append(f"runner '{row.get('name') or rid}' is offline — "
+                        "the step will run there only once it reconnects")
+    return _s(row.get("id")) or rid
+
+
 def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
                             nodes: list | None = None,
                             kind_hint: str | None = None,
@@ -318,6 +357,21 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
         pref = "auto"
     cat = catalog or {}
     node_keys = {_s(n.get("key")) for n in (nodes or []) if isinstance(n, dict)}
+
+    def _warn_dead_runner(label: str, row: dict | None) -> None:
+        """An existing definition whose machine is gone (revoked machines
+        never reach the catalog's runner list): warn, but keep the pick —
+        the preview can still switch to a working definition."""
+        rid = _s((row or {}).get("runner_id"))
+        runners = cat.get("runners")
+        entry = next((r for r in runners or [] if _s(r.get("id")) == rid), None)
+        if rid and runners is not None \
+                and (entry is None or _s(entry.get("status")) == "revoked"):
+            warnings.append(f"{label} '{row.get('name')}' runs on a machine "
+                            "that is revoked or unavailable")
+
+    def _row_by_id(rows: list | None, rid: str | None) -> dict | None:
+        return next((r for r in rows or [] if _s(r.get("id")) == _s(rid)), None)
     try:
         confidence = max(0.0, min(1.0, float(raw.get("confidence"))))
     except (TypeError, ValueError):
@@ -453,7 +507,7 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
                     "skill_prompt": str(defn.get("skill_prompt") or "").strip(),
                     "permission_preset": preset,
                     "working_dir": _s(defn.get("working_dir"))[:1024],
-                    "runner_id": _s(defn.get("runner_id")) or None,
+                    "runner_id": _clean_runner_id(defn.get("runner_id"), cat, warnings),
                     "engine_opts": defn.get("engine_opts")
                     if isinstance(defn.get("engine_opts"), dict) else {},
                     "capabilities": defn.get("capabilities")
@@ -477,6 +531,7 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
                     pass
         else:
             step.update({"mode": "existing", "agent_id": resolved})
+            _warn_dead_runner("agent", _row_by_id(cat.get("agents"), resolved))
             if not resolved:
                 warnings.append("no agent chosen yet — pick one in the "
                                 "preview (nothing was silently substituted)")
@@ -513,6 +568,8 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
         if resolved and pref != "new":
             step.update({"mode": "existing", "command_id": resolved,
                          "inline_command": ""})
+            _warn_dead_runner("command",
+                              _row_by_id(cat.get("commands"), resolved))
         elif defn is not None:
             step.update({
                 "mode": "new_definition", "command_id": None,
@@ -525,7 +582,7 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
                     "description": _s(defn.get("description"))[:1000],
                     "command": str(defn.get("command") or inline).strip(),
                     "timeout_s": _step_int(defn.get("timeout_s"), 900, 1, 86400),
-                    "runner_id": _s(defn.get("runner_id")) or None,
+                    "runner_id": _clean_runner_id(defn.get("runner_id"), cat, warnings),
                 },
             })
             if not step["definition"]["command"]:
@@ -536,6 +593,8 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
         else:
             step.update({"mode": "existing", "command_id": resolved,
                          "inline_command": ""})
+            _warn_dead_runner("command",
+                              _row_by_id(cat.get("commands"), resolved))
             if not resolved:
                 warnings.append("no command chosen yet — pick one, write "
                                 "an inline command, or create a definition "
@@ -760,6 +819,7 @@ async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict
             agents = [{"id": a["id"], "name": a["name"],
                        "engine": a["engine"], "model": a.get("model") or "",
                        "capabilities": a.get("capabilities") or [],
+                       "runner_id": a.get("runner_id"),
                        "project_id": a.get("project_id"),
                        "description": a.get("description") or ""}
                       for a in cat.get("agents") or []]

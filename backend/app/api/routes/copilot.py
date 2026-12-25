@@ -29,6 +29,7 @@ from ...models import (
     SharedMap,
     utcnow,
 )
+from ...runners.hub import hub
 from ...services import copilot, versions
 from ...services.model_providers import ProviderError
 from .common import _log, _rows, _slugify
@@ -150,6 +151,26 @@ def _check_existing_scope(row, target_pid: str | None, warnings: list,
             "that project")
 
 
+async def _apply_runner(db, runner_id: str | None, warnings: list) -> str | None:
+    """The machine a new definition may point at — never a revoked one.
+
+    A revoked (or deleted) machine downgrades to the local machine with a
+    warning rather than failing the confirmed step; an offline machine is
+    kept with a warning, matching the agent/command forms, which offer
+    offline machines but never revoked ones."""
+    if not runner_id:
+        return None
+    row = await db.get(Runner, runner_id)
+    if row is None or row.revoked_at is not None or row.status == "revoked":
+        warnings.append(f"runner '{runner_id}' is revoked or no longer "
+                        "exists — using this machine instead")
+        return None
+    if runner_id not in hub.snapshot():
+        warnings.append(f"machine '{row.name}' is offline — the definition "
+                        "points at it and will run there once it reconnects")
+    return runner_id
+
+
 def _map_section(rec) -> str:
     """The rendered section of one stored shared map (flow-draft apply's shape)."""
     lines = [f'Shared map "{rec.key}" ({rec.path}):']
@@ -228,10 +249,8 @@ async def copilot_apply_step(body: CopilotApplyStepIn):
                             or "").strip():
                         raise HTTPException(422, "the custom engine needs "
                                                  "a command")
-                    if defn.get("runner_id") and \
-                            await db.get(Runner, defn["runner_id"]) is None:
-                        raise HTTPException(400, "the selected machine "
-                                                 "does not exist")
+                    defn["runner_id"] = await _apply_runner(
+                        db, defn.get("runner_id"), warnings)
                     preset = defn["permission_preset"]
                     if preset == "autonomous" and not settings.allow_yolo:
                         preset = "safe-edit"
@@ -331,10 +350,8 @@ async def copilot_apply_step(body: CopilotApplyStepIn):
                     warnings.append(f"command '{existing.name}' already "
                                     "exists — it was reused, not duplicated")
                 else:
-                    if defn.get("runner_id") and await db.get(
-                            Runner, defn["runner_id"]) is None:
-                        raise HTTPException(400, "the selected machine "
-                                                 "does not exist")
+                    defn["runner_id"] = await _apply_runner(
+                        db, defn.get("runner_id"), warnings)
                     row = CommandDef(
                         name=defn["name"], description=defn["description"],
                         command=defn["command"],

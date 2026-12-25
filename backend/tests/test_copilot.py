@@ -11,10 +11,12 @@ from fastapi import HTTPException
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from datetime import UTC
+
 from app import db as db_mod
 from app.api.routes import copilot as copilot_routes
 from app.api.routes.schemas import CopilotApplyStepIn, CopilotCompleteIn, CopilotSettingsIn
-from app.models import Agent, AgentEnvSet, EnvSet, Flow, ModelProvider, SharedMap
+from app.models import Agent, AgentEnvSet, EnvSet, Flow, ModelProvider, Runner, SharedMap
 from app.services import copilot as copilot_svc
 from app_harness import app_env_fixture, run_app  # noqa: F401
 
@@ -421,6 +423,132 @@ def test_copilot_apply_agent_with_existing_map_and_env_set(
             links = (await db.execute(sa.select(AgentEnvSet).where(
                 AgentEnvSet.agent_id == agent["id"]))).scalars().all()
             assert [link.env_set_id for link in links] == [env_id]
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_normalize_step_never_keeps_a_revoked_or_unknown_runner():
+    catalog = {"engines": ["claude"], "runners": [
+        {"id": "on-1", "name": "Build", "status": "online"},
+        {"id": "off-1", "name": "Old", "status": "offline"},
+        {"id": "rev-1", "name": "Gone", "status": "revoked"}]}
+
+    def agent_with(runner_id):
+        return copilot_svc.normalize_step_proposal(
+            {"kind": "agent", "label": "X", "prompt": "do it",
+             "definition": {"type": "agent", "name": "X", "engine": "claude",
+                            "system_prompt": "role", "runner_id": runner_id}},
+            catalog=catalog)
+
+    revoked = agent_with("rev-1")
+    assert revoked["definition"]["runner_id"] is None
+    assert any("revoked" in w for w in revoked["warnings"])
+
+    unknown = agent_with("Ghost")
+    assert unknown["definition"]["runner_id"] is None
+    assert any("not an available machine" in w for w in unknown["warnings"])
+
+    offline = agent_with("off-1")
+    assert offline["definition"]["runner_id"] == "off-1"
+    assert any("offline" in w for w in offline["warnings"])
+
+    by_name = agent_with("Build")
+    assert by_name["definition"]["runner_id"] == "on-1"
+
+    dead_catalog = {"engines": ["claude"], "runners": catalog["runners"],
+                    "agents": [{"id": "a-dead", "name": "Dead Tester",
+                                "runner_id": "rev-1", "project_id": None}]}
+    dead_agent = copilot_svc.normalize_step_proposal(
+        {"kind": "agent", "label": "T", "agent_key": "Dead Tester",
+         "prompt": "test"}, catalog=dead_catalog)
+    assert dead_agent["agent_id"] == "a-dead"      # pick kept, preview warns
+    assert any("revoked or unavailable" in w for w in dead_agent["warnings"])
+
+    command = copilot_svc.normalize_step_proposal(
+        {"kind": "script", "label": "Scan",
+         "definition": {"type": "command", "name": "Scan",
+                        "command": "nmap x", "runner_id": "rev-1"}},
+        catalog=catalog)
+    assert command["definition"]["runner_id"] is None
+
+
+def test_catalog_never_offers_a_revoked_runner(app_env, monkeypatch):
+    from datetime import datetime
+
+    captured = []
+    monkeypatch.setattr(copilot_svc, "stream_chat_events",
+                        _fake_stream(captured, ['{"kind": "note"}']))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+            dead = Runner(name="Deadbox", secret_hash="revoked:test", status="revoked",
+                          revoked_at=datetime.now(UTC))
+            db.add(dead)
+            db.add(Runner(name="Buildbox", secret_hash="test", status="online"))
+            await db.flush()
+            dead_id = dead.id
+            cat = await copilot_svc.flow_draft.catalog(db, scope="global")
+        names = [r["name"] for r in cat["runners"]]
+        assert names == ["Buildbox"]          # revoked never reaches a model
+        assert cat["runners"][0]["status"] in ("online", "offline")
+        await copilot_routes.save_copilot_settings(
+            CopilotSettingsIn(provider_id=pid, model="m"))
+        async with db_mod.session_scope() as db:
+            await copilot_svc.complete_text(
+                db, "add_step", {"text": "note hi", "scope": "global"})
+        user = captured[-1]["messages"][1]["content"]
+        system = captured[-1]["messages"][0]["content"]
+        assert "Deadbox" not in user and dead_id not in user
+        assert "Buildbox" in user
+        assert "revoked machines" in system
+        section = copilot_svc.flow_draft.catalog_section(cat)
+        assert "Deadbox" not in section and "revoked machines are never" in section
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_copilot_apply_never_assigns_a_revoked_runner(app_env, monkeypatch):
+    from datetime import datetime
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            dead = Runner(name="Deadbox", secret_hash="revoked:test", status="revoked",
+                          revoked_at=datetime.now(UTC))
+            idle = Runner(name="Idlebox", secret_hash="test", status="offline")
+            db.add_all([dead, idle])
+            await db.flush()
+            dead_id, idle_id = dead.id, idle.id
+
+        agent = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+            step={"kind": "agent", "label": "A", "mode": "new_definition",
+                  "definition": {"type": "agent", "name": "Local Agent",
+                                 "engine": "claude", "system_prompt": "role",
+                                 "runner_id": dead_id},
+                  "prompt": "work"},
+            scope="global"))
+        assert agent["created"] is True
+        assert agent["agent"]["runner_id"] is None
+        assert any("revoked" in w for w in agent["warnings"])
+
+        command = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+            step={"kind": "script", "label": "C", "mode": "new_definition",
+                  "definition": {"type": "command", "name": "Local Cmd",
+                                 "command": "true", "runner_id": dead_id}},
+            scope="global"))
+        assert command["command"]["runner_id"] is None
+
+        offline = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+            step={"kind": "agent", "label": "B", "mode": "new_definition",
+                  "definition": {"type": "agent", "name": "Idle Agent",
+                                 "engine": "claude", "system_prompt": "role",
+                                 "runner_id": idle_id},
+                  "prompt": "work"},
+            scope="global"))
+        assert offline["agent"]["runner_id"] == idle_id
+        assert any("offline" in w for w in offline["warnings"])
         return None
 
     run_app(monkeypatch, scenario)
