@@ -525,6 +525,9 @@ class FlowRunIn(BaseModel):
     own tree, so a chain of runs never piles up worktrees."""
     inputs: dict = Field(default_factory=dict)
     isolate: bool = False
+    # Give every agent node its own worktree, merged back into the run's
+    # worktree before the next node starts. Implies `isolate`.
+    isolate_agents: bool = False
     # Branch the run's worktree forks from and merges back into; empty = the
     # flow's default target_branch, and empty there too = current HEAD.
     target_branch: str = Field(default="", max_length=200)

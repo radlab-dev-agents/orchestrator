@@ -111,3 +111,62 @@ def test_merge_into_named_target_branch(repo):
 
 def test_resolve_ref_unknown_branch(repo):
     assert asyncio.run(worktrees.resolve_ref(repo, "no-such-branch")) is None
+
+
+def test_merge_into_worktree_brings_agent_changes_into_run_tree(repo):
+    async def scenario():
+        run_wt = await worktrees.create_worktree(str(repo), "run-1", prefix="flow")
+        base = await worktrees.resolve_ref(run_wt.path, "HEAD")
+        agent_wt = await worktrees.create_worktree(
+            str(repo), "node-1", base_ref=base, prefix="node",
+            branch="node/node-1-1",
+            dest=worktrees.settings.worktrees_dir / "node-node1-1")
+        (Path(agent_wt.path) / "agent.txt").write_text("agent work\n", encoding="utf-8")
+        await worktrees.commit_all(agent_wt.path, "agent work")
+        await worktrees.merge_into_worktree(run_wt.path, agent_wt.branch, "integrate")
+        return run_wt, agent_wt
+
+    run_wt, _agent_wt = asyncio.run(scenario())
+    assert (Path(run_wt.path) / "agent.txt").read_text(encoding="utf-8") == "agent work\n"
+    assert (repo / "agent.txt").exists() is False  # only the run's tree got it
+
+
+def test_merge_into_worktree_conflict_leaves_target_untouched(repo):
+    async def scenario():
+        run_wt = await worktrees.create_worktree(str(repo), "run-2", prefix="flow")
+        base = await worktrees.resolve_ref(run_wt.path, "HEAD")
+        # Both sides rewrite the same line of app.py from the same base.
+        (Path(run_wt.path) / "app.py").write_text("print('run')\n", encoding="utf-8")
+        await worktrees.commit_all(run_wt.path, "run change")
+        agent_wt = await worktrees.create_worktree(
+            str(repo), "node-2", base_ref=base, prefix="node",
+            branch="node/node-2-1",
+            dest=worktrees.settings.worktrees_dir / "node-node2-1")
+        (Path(agent_wt.path) / "app.py").write_text("print('agent')\n", encoding="utf-8")
+        await worktrees.commit_all(agent_wt.path, "agent change")
+        with pytest.raises(worktrees.GitError):
+            await worktrees.merge_into_worktree(run_wt.path, agent_wt.branch, "integrate")
+        return run_wt
+
+    run_wt = asyncio.run(scenario())
+    assert (Path(run_wt.path) / "app.py").read_text(encoding="utf-8") == "print('run')\n"
+    clean, _ = asyncio.run(worktrees.is_clean(run_wt.path))
+    assert clean  # the failed merge was aborted, not left half-applied
+
+
+def test_branch_is_ancestor_after_integration(repo):
+    async def scenario():
+        run_wt = await worktrees.create_worktree(str(repo), "run-3", prefix="flow")
+        base = await worktrees.resolve_ref(run_wt.path, "HEAD")
+        agent_wt = await worktrees.create_worktree(
+            str(repo), "node-3", base_ref=base, prefix="node",
+            branch="node/node-3-1",
+            dest=worktrees.settings.worktrees_dir / "node-node3-1")
+        (Path(agent_wt.path) / "x.txt").write_text("x\n", encoding="utf-8")
+        await worktrees.commit_all(agent_wt.path, "agent work")
+        before = await worktrees.branch_is_ancestor(agent_wt.branch, run_wt.path)
+        await worktrees.merge_into_worktree(run_wt.path, agent_wt.branch, "integrate")
+        after = await worktrees.branch_is_ancestor(agent_wt.branch, run_wt.path)
+        return before, after
+
+    assert asyncio.run(scenario()) == (False, True)

@@ -9,8 +9,11 @@ Semantics (deliberately minimal, yet sufficient):
     flow on, and an edge *from* a note never makes its target wait for anything;
   * the state of every node lives in the database, so an app restart resumes the flow
     from the first unfinished node;
-  * all agent nodes of one flow run work in THE SAME working tree — otherwise the
-    reviewing agent would not see what the coding agent changed.
+  * agent nodes of one flow run work in THE SAME working tree — otherwise the
+    reviewing agent would not see what the coding agent changed. An isolated
+    node (run-level `isolate_agents` or a per-node setting) gets a worktree of
+    its own forked from the run's HEAD, and is merged back into the run's tree
+    before the node counts as succeeded, so downstream still sees the change.
 """
 from __future__ import annotations
 
@@ -91,6 +94,16 @@ def turn_effort(node: dict) -> str | None:
     return clean_effort(value) or None
 
 
+def node_isolated(node: dict, ctx: dict) -> bool:
+    """Does this agent node get its own worktree? An explicit node setting
+    (True/False, from the canvas) wins; otherwise the run's `isolate_agents`."""
+    if node.get("isolate") is True:
+        return True
+    if node.get("isolate") is False:
+        return False
+    return bool(ctx.get("isolate_agents", False))
+
+
 class FlowSupervisor:
     """Keeps one asyncio task per active flow run."""
 
@@ -100,6 +113,9 @@ class FlowSupervisor:
         # rerun possible: "cancel THAT node and nothing else" needs to find it.
         self._node_tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._stopping = False
+        # One integration lock per run: parallel agent nodes finishing at the
+        # same time must merge into the run's worktree one at a time.
+        self._integration_locks: dict[str, asyncio.Lock] = {}
         self._admission = asyncio.Lock()
         self._waiting: list[str] = []      # runs being let in, oldest first
         self._relaunch: set[str] = set()   # asked for while the loop was still alive
@@ -285,7 +301,11 @@ class FlowSupervisor:
             ctx = dict(flow_run.context or {})
             if not ctx.get("worktree_path") and flow_run.project_id:
                 project = await s.get(Project, flow_run.project_id)
-                isolate = bool(ctx.get("isolate", False))
+                # A run worktree is needed when the run asks for one, when any
+                # agent node is isolated, or when the run isolates its agents.
+                isolate = bool(ctx.get("isolate", False)) or bool(ctx.get("isolate_agents", False)) \
+                    or any(n.get("kind") == "agent" and n.get("isolate") is True
+                           for n in nodes)
                 if project and isolate and await worktrees.is_git_repo(project.root_path):
                     # The run forks from its target branch (default: current HEAD)
                     # and merges back into the same branch — never silently into
@@ -480,13 +500,40 @@ class FlowSupervisor:
                 return
             ctx = flow_run.context or {}
             workdir = ctx.get("worktree_path") or ctx.get("base_root") or ""
+            agent_wt = None
+            if node_isolated(node, ctx):
+                # The node gets a worktree of its own, forked from the run's
+                # current HEAD; `_follow_turn` merges it back into the run's
+                # worktree before the node counts as succeeded. No run
+                # worktree (not a git repo, creation failed) is a hard error —
+                # silently sharing the directory would defeat the isolation.
+                run_wt = ctx.get("worktree_path") or ""
+                node_run_row = await s.get(NodeRun, node_run_id)
+                attempt = node_run_row.attempt if node_run_row else 1
+                base = await worktrees.resolve_ref(run_wt, "HEAD") if run_wt else None
+                if not run_wt or not base:
+                    await self._set_node(
+                        node_run_id, flow_run_id, "failed",
+                        error="isolated node needs a run worktree, but the run has "
+                              f"none ({ctx.get('worktree_error') or 'not a git repository'})")
+                    return
+                try:
+                    agent_wt = await worktrees.create_worktree(
+                        ctx.get("base_root") or run_wt, node_run_id, base_ref=base,
+                        prefix="node", branch=f"node/{node_run_id}-{attempt}",
+                        dest=settings.worktrees_dir / f"node-{node_run_id[:8]}-{attempt}")
+                except worktrees.GitError as exc:
+                    await self._set_node(node_run_id, flow_run_id, "failed",
+                                         error=f"could not create the node's worktree: {exc}")
+                    return
+                workdir = agent_wt.path
             session = ChatSession(
                 agent_id=agent.id,
                 project_id=flow_run.project_id,
                 workspace_id=None,
                 title=f"flow {flow_run_id[:8]} / {node['key']}",
                 origin="flow",
-                isolate_worktree=False,           # we share the worktree of the whole flow
+                isolate_worktree=False,           # the runner just uses `working_dir`
                 working_dir=workdir,
             )
             # Queue time — the same rules as POST /api/sessions/{id}/turns,
@@ -526,6 +573,12 @@ class FlowSupervisor:
                         effort=turn_effort(node), agent_version_id=agent_version_id,
                         output_schema=schema, role_prompts=prepared.role)
             s.add(turn)
+            if agent_wt is not None:
+                # Remembered on the turn so `_follow_turn` can integrate the
+                # node's worktree even after a restart or a chat retry.
+                turn.worktree_path = agent_wt.path
+                turn.worktree_branch = agent_wt.branch
+                turn.output = {"base_root": ctx.get("worktree_path") or ""}
             await s.flush()
             turn_id, session_id = turn.id, session.id
             node_run = await s.get(NodeRun, node_run_id)
@@ -555,14 +608,55 @@ class FlowSupervisor:
         status = await self._await_turn(turn_id)
         async with session_scope() as s:
             turn = await s.get(Turn, turn_id)
+            flow_run = await s.get(FlowRun, flow_run_id)
             outputs = {"text": (turn.result_text if turn else "")[:20000],
                        "structured": ((turn.output or {}).get("structured") if turn else None)}
             node_run = await s.get(NodeRun, node_run_id)
             if node_run:
                 node_run.outputs = {**(node_run.outputs or {}), **outputs}
             final = {"succeeded": "succeeded", "cancelled": "cancelled"}.get(status, "failed")
+            agent_path = turn.worktree_path if turn else None
+            agent_branch = turn.worktree_branch if turn else None
+            node_key = node_run.node_key if node_run else ""
+            run_wt = (flow_run.context or {}).get("worktree_path") if flow_run else None
+            base_root = (flow_run.context or {}).get("base_root") if flow_run else None
+        # An isolated node's worktree is integrated into the run's worktree
+        # before the node counts as succeeded, so downstream nodes see the
+        # changes — in the run's tree, not in the node's private one.
+        error = f"turn: {status}"
+        if final == "succeeded" and agent_path and agent_branch \
+                and agent_branch != "(detached)" and run_wt:
+            ok, error = await self._integrate_agent(
+                flow_run_id, node_key, agent_path, agent_branch, run_wt, base_root)
+            if not ok:
+                final = "failed"
+                error = f"integration failed: {error}"
         await self._set_node(node_run_id, flow_run_id, final,
-                             error="" if final == "succeeded" else f"turn: {status}")
+                             error="" if final == "succeeded" else error)
+
+    async def _integrate_agent(self, flow_run_id: str, node_key: str,
+                               agent_path: str, agent_branch: str,
+                               run_wt: str, base_root: str | None) -> tuple[bool, str]:
+        """Commit the node's work and merge it into the run's worktree.
+
+        Serialized per run (parallel nodes merge one at a time). On conflict
+        the node's worktree and branch are kept for inspection and the node
+        fails — the run's worktree is left as it was.
+        """
+        lock = self._integration_locks.setdefault(flow_run_id, asyncio.Lock())
+        async with lock:
+            if await worktrees.branch_is_ancestor(agent_branch, run_wt):
+                return True, ""        # already integrated (restart / re-follow)
+            await worktrees.commit_all(agent_path,
+                                       f"flow {flow_run_id[:8]} / {node_key}")
+            try:
+                await worktrees.merge_into_worktree(
+                    run_wt, agent_branch, f"flow {flow_run_id[:8]} / {node_key}")
+            except worktrees.GitError as exc:
+                return False, str(exc)
+            with contextlib.suppress(Exception):
+                await worktrees.remove_worktree(base_root or run_wt, agent_path)
+            return True, ""
 
     async def _run_script_node(self, node: dict) -> None:
         flow_run_id = node["_flow_run_id"]
@@ -679,7 +773,8 @@ class FlowSupervisor:
             pctx = parent.context or {}
             child_ctx = {k: pctx[k] for k in
                          ("worktree_path", "worktree_branch", "base_root",
-                          "base_commit", "files", "vars")
+                          "base_commit", "files", "vars", "isolate", "isolate_agents",
+                          "target_branch")
                          if k in pctx}
             project_id = parent.project_id
             if not project_id:
