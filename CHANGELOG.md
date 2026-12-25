@@ -11,6 +11,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Double-click a flow node in the Planned network to open its latest
+  run.** The scheduled-network diagram reuses the run preview's
+  double-click handling: a double-click on a flow that has run navigates
+  to that run's preview (`#/runs/<id>`), and on a flow that has not run
+  yet to its editor instead. Single-click picking, pan and zoom are
+  unchanged; the `node_runs` payload now carries the run id the
+  navigation needs.
+
 - **Double-click an agent node in a run preview to open it in the flow
   editor.** The run's diagram keeps its single-click, pan and zoom behaviour;
   a double-click on an agent step navigates to the source flow and centres
