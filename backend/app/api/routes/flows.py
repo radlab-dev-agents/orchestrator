@@ -38,6 +38,8 @@ from ...models import (
     Flow,
     FlowRun,
     NodeRun,
+    PlanRun,
+    PlanStepRun,
     Project,
     Runner,
     SharedMap,
@@ -1204,7 +1206,34 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
         base_root = ctx.get("base_root")
         if not branch or branch == "(detached)" or not base_root:
             raise HTTPException(400, "this run has no worktree to merge")
+        # A step of a plan shares the plan's worktree and branch, so its merge
+        # is the plan's merge: only once the plan is done, and into the first
+        # step's target — the same branch the plan merge would use.
+        target = ""
+        if ctx.get("plan_run_id"):
+            plan = await db.get(PlanRun, ctx["plan_run_id"])
+            if plan is not None and plan.status not in ("succeeded", "failed", "cancelled"):
+                raise HTTPException(400, "the plan is still running — merge it "
+                                         "from the plan once it finishes")
+            if plan is not None:
+                first = (await db.execute(sa.select(PlanStepRun).where(
+                    PlanStepRun.plan_run_id == plan.id)
+                    .order_by(PlanStepRun.position))).scalars().first()
+                if first and first.flow_id:
+                    flow = await db.get(Flow, first.flow_id)
+                    target = (flow.target_branch or "").strip() if flow else ""
+        # Where the run merges into: the run's own target, the flow's default,
+        # and `main` when neither was ever set.
+        if not target:
+            target = (ctx.get("target_branch") or "").strip()
+            if not target and run.flow_id:
+                flow = await db.get(Flow, run.flow_id)
+                target = (flow.target_branch or "").strip() if flow else ""
+        target = target or "main"
         payload = body or MergeIn()
+        # An explicitly typed target wins over every default above.
+        if (payload.target_branch or "").strip():
+            target = payload.target_branch.strip()
         worktree_path = ctx.get("worktree_path")
     message = payload.message or f"Orchestrator: flow {flow_run_id[:8]}"
     committed = None
@@ -1213,14 +1242,14 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
     try:
         output = await worktrees.merge_branch(base_root, branch, message,
                                               squash=payload.squash,
-                                              target_branch=ctx.get("target_branch") or None)
+                                              target_branch=target)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
         _log(db, "flow_run.merged", "flow_run", flow_run_id,
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base_root, "commit": committed,
-            "output": output[:2000]}
+            "target": target, "output": output[:2000]}
 
 
 @router.post("/flow-runs/{flow_run_id}/cancel")

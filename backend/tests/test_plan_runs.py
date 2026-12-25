@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.api.routes import chains as chains_mod
+from app.api.routes import flows as flows_mod
 from app.api.routes.schemas import ChainStepIn, FlowChainIn, PlanRunIn
 from app.config import settings
 from app.db import Base
@@ -66,7 +67,7 @@ def db(tmp_path, monkeypatch):
             await conn.run_sync(Base.metadata.create_all)
 
     asyncio.run(prepare())
-    for module in (chains_mod, plans, flow_engine, triggers_svc):
+    for module in (chains_mod, plans, flow_engine, triggers_svc, flows_mod):
         monkeypatch.setattr(module, "session_scope", scope)
     monkeypatch.setattr(plans, "POLL_S", 0.1)      # the executor's tick — tests need speed
 
@@ -610,3 +611,156 @@ def test_the_plan_route_says_what_happened_step_by_step(db):
     listed = asyncio.run(chains_mod.list_plan_runs(chain_id=chain_id))
     assert [row["id"] for row in listed] == [plan["id"]]
     assert asyncio.run(chains_mod.get_plan_run(plan["id"]))["steps"][0]["flow_run_id"]
+
+
+def _set_flow_target(factory, flow_id: str, target: str) -> None:
+    async def scenario():
+        async with factory() as session:
+            flow = await session.get(Flow, flow_id)
+            flow.target_branch = target
+            await session.commit()
+    asyncio.run(scenario())
+
+
+def test_merging_a_plan_goes_to_the_first_flows_target_branch(db, tmp_path):
+    factory = db
+    repo = _git_repo(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "develop"],
+                   check=True, capture_output=True)
+    project = _project(factory, repo)
+    writer = _seed(factory, [{"name": "Write", "graph": {"nodes": [
+        {"key": "w", "kind": "script", "label": "w",
+         "command": "printf 'plan work\\n' > plan.txt"}], "edges": []}}],
+        project_id=project)[0]
+    _set_flow_target(factory, writer, "develop")
+    chain_id = _chain(factory, "Merge me", [{"flow_id": writer}])
+
+    plan = _run(factory, chain_id, isolate=True)
+    assert plan["status"] == "succeeded"
+
+    result = asyncio.run(chains_mod.merge_plan_run(plan["id"]))
+    assert result["target"] == "develop"
+    assert (repo / "plan.txt").read_text(encoding="utf-8").startswith("plan work")
+
+
+def test_merging_a_plan_refuses_when_the_repo_is_on_another_branch(db, tmp_path):
+    factory = db
+    repo = _git_repo(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "main"],
+                   check=True, capture_output=True)
+    project = _project(factory, repo)
+    writer = _seed(factory, [{"name": "Write", "graph": {"nodes": [
+        {"key": "w", "kind": "script", "label": "w",
+         "command": "printf 'plan work\\n' > plan.txt"}], "edges": []}}],
+        project_id=project)[0]
+    _set_flow_target(factory, writer, "develop")
+    chain_id = _chain(factory, "Wrong branch", [{"flow_id": writer}])
+
+    plan = _run(factory, chain_id, isolate=True)
+    assert plan["status"] == "succeeded"
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(chains_mod.merge_plan_run(plan["id"]))
+    assert exc.value.status_code == 400
+    assert "not 'develop'" in exc.value.detail
+    assert not (repo / "plan.txt").exists()
+
+
+def test_a_finished_step_run_merges_the_plan_into_the_first_flows_target(db, tmp_path):
+    """Deleting the plan drawing keeps its runs; a finished step run can still
+    merge the shared plan worktree — into the first step's target, as the plan
+    merge would."""
+    factory = db
+    repo = _git_repo(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "develop"],
+                   check=True, capture_output=True)
+    project = _project(factory, repo)
+    writer, reader = _seed(factory, [
+        {"name": "Write", "graph": {"nodes": [
+            {"key": "w", "kind": "script", "label": "w",
+             "command": "printf 'first\\n' >> shared.txt"}], "edges": []}},
+        {"name": "Read", "graph": {"nodes": [
+            {"key": "r", "kind": "script", "label": "r",
+             "command": "cat shared.txt"}], "edges": []}},
+    ], project_id=project)
+    _set_flow_target(factory, writer, "develop")
+    chain_id = _chain(factory, "Step merge", [
+        {"flow_id": writer}, {"flow_id": reader, "source_outcome": "succeeded"}])
+    plan = _run(factory, chain_id, isolate=True)
+    assert plan["status"] == "succeeded"
+
+    result = asyncio.run(flows_mod.merge_flow_run(plan["steps"][0]["flow_run_id"]))
+    assert result["target"] == "develop"
+    assert (repo / "shared.txt").read_text(encoding="utf-8").startswith("first")
+
+
+def test_a_step_run_cannot_merge_while_the_plan_is_running(db, tmp_path):
+    factory = db
+    repo = _git_repo(tmp_path / "repo")
+    project = _project(factory, repo)
+    writer = _seed(factory, [{"name": "Write", "graph": {"nodes": [], "edges": []}}],
+                   project_id=project)[0]
+
+    async def scenario():
+        async with factory() as session:
+            plan = PlanRun(chain_id=None, chain_name="Live", status="running",
+                           inputs={}, context={}, isolated=True, total=1, position=0)
+            session.add(plan)
+            await session.flush()
+            session.add(PlanStepRun(plan_run_id=plan.id, position=0, flow_id=writer,
+                                    flow_name="Write"))
+            run = FlowRun(flow_id=writer, project_id=project, status="succeeded",
+                          inputs={}, context={"plan_run_id": plan.id,
+                                              "worktree_branch": "plan/x",
+                                              "base_root": str(repo)})
+            session.add(run)
+            await session.flush()
+            await session.commit()
+            return run.id
+    run_id = asyncio.run(scenario())
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(flows_mod.merge_flow_run(run_id))
+    assert exc.value.status_code == 400
+    assert "still running" in exc.value.detail
+
+
+def test_merge_accepts_a_typed_target_over_the_run_default(db, tmp_path):
+    """The run view's target input overrides the run's stored default — the
+    merge lands where the user typed, still only when the repo is on it."""
+    from app.api.routes.schemas import MergeIn
+    from app.services import worktrees as wt_svc
+
+    factory = db
+    repo = _git_repo(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "main"],
+                   check=True, capture_output=True)
+    project = _project(factory, repo)
+    writer = _seed(factory, [{"name": "Write", "graph": {"nodes": [], "edges": []}}],
+                   project_id=project)[0]
+
+    async def scenario():
+        async with factory() as session:
+            run = FlowRun(flow_id=writer, project_id=project, status="succeeded",
+                          inputs={}, context={"target_branch": "develop",
+                                              "base_root": str(repo)})
+            session.add(run)
+            await session.flush()
+            run_id = run.id
+            await session.commit()
+        wt = await wt_svc.create_worktree(str(repo), run_id, prefix="flow",
+                                          base_ref="main")
+        (Path(wt.path) / "typed.txt").write_text("typed target\n", encoding="utf-8")
+        await wt_svc.commit_all(wt.path, "work")
+        async with factory() as session:
+            row = await session.get(FlowRun, run_id)
+            row.context = {**row.context, "worktree_path": wt.path,
+                           "worktree_branch": wt.branch}
+            await session.commit()
+        return run_id
+    run_id = asyncio.run(scenario())
+
+    result = asyncio.run(flows_mod.merge_flow_run(
+        run_id, MergeIn(target_branch="main")))
+    assert result["target"] == "main"
+    assert (repo / "typed.txt").read_text(encoding="utf-8").startswith("typed target")
