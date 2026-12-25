@@ -907,6 +907,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   card of executions is **Plan runs**, and the buttons follow (*+ New plan*, *Delete the
   plan*, *Draw the plan*). The API, the tables and the code keep `flow_chain`: same row,
   older name, so every URL, script and patch keeps working.
+- **The UI says *Helper*, everywhere the bare model helps.** The Settings card that used
+  to be *Copilot (model-side help)* is **Helper model**, and tooltips, toasts, busy
+  labels, modal titles and the not-configured errors follow (*Helper is working…*,
+  *Helper named the flow*, *Settings → Helper model*), as does the model's own system
+  prompt. The **Copilot CLI** engine card is untouched — that one really is Copilot. The
+  API, the settings key and the code keep `copilot`: same routes (`/api/copilot/*`), same
+  saved settings, so every script keeps working.
 - **A plan never fires the triggers of its own chain.** A flow run started by a plan carries
   `context.plan_run_id`, and `services/triggers.fire_flow_run_triggers` skips the triggers that
   belong to that plan's chain — the executor already knows which flow comes next. Triggers
