@@ -1,0 +1,26 @@
+{
+  "name": "Scan and gate",
+  "description": "A decision routes on the scan output, with a default edge.",
+  "scope": "global",
+  "inputs": [{"name": "target", "description": "What to scan"}],
+  "nodes": [
+    {"key": "scan", "kind": "agent", "label": "Scan target", "agent_id": "a-scan",
+     "prompt": "Scan {{ inputs.target }} and count critical findings.",
+     "output_schema": {"type": "object", "properties": {"critical": {"type": "integer"}}}},
+    {"key": "gate", "kind": "decision", "label": "Route by findings",
+     "cases": [
+       {"label": "clean", "when": "nodes.scan.output.critical == 0"},
+       {"label": "fix", "when": "nodes.scan.output.critical > 0"}
+     ]},
+    {"key": "report", "kind": "agent", "label": "Write report", "agent_id": "a-report",
+     "prompt": "Write a clean report for {{ inputs.target }}."},
+    {"key": "repair", "kind": "agent", "label": "Repair findings", "agent_id": "a-fix",
+     "prompt": "Repair the findings for {{ inputs.target }}."}
+  ],
+  "edges": [
+    {"from": "scan", "to": "gate", "condition": "always"},
+    {"from": "gate", "to": "report", "condition": "clean"},
+    {"from": "gate", "to": "repair", "condition": "fix"},
+    {"from": "gate", "to": "report", "condition": "default"}
+  ]
+}

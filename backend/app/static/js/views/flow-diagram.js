@@ -65,6 +65,43 @@ function hasPositions(nodes) {
   });
 }
 
+// One-shot handoff from a run-preview double-click to the flow editor: the
+// run view stores {flow_id, node_key, agent_id, ts} here and the editor
+// consumes (and removes) it once its canvas is drawn.
+export const FLOW_HIGHLIGHT_KEY = 'orch_flow_highlight';
+
+/**
+ * The node a run-preview double-click landed on, in the (possibly since
+ * edited) flow it opens: the exact node key wins — the same agent can sit on
+ * several nodes — and only when the key is gone does the agent_id find the
+ * first node that still carries that agent. Returns null when neither
+ * matches, so the caller can tell the user instead of highlighting nothing.
+ */
+export function findAgentNode(nodes, { key = null, agent_id = null } = {}) {
+  const list = (nodes || []).filter(Boolean);
+  if (key) {
+    const exact = list.find((node) => node.key === key);
+    if (exact) return exact;
+  }
+  if (agent_id) return list.find((node) => node.agent_id === agent_id) || null;
+  return null;
+}
+
+/**
+ * Where a double-click on a diagram node should go in a view whose nodes are
+ * flows (the Planned network): the node's latest run when one exists, else
+ * the flow itself — a flow that has not run yet has nothing to preview.
+ * Returns `{ kind: 'run' | 'flow', id }`, or null when the key names no node
+ * (or carries no valid run id and no flow), so the caller can show a hint
+ * instead of navigating nowhere.
+ */
+export function nodeDoublePickTarget(nodes, nodeRuns, key) {
+  const node = (nodes || []).filter(Boolean).find((entry) => entry.key === key);
+  if (!node) return null;
+  const run = (nodeRuns || []).find((entry) => entry.node_key === key);
+  return run?.run_id ? { kind: 'run', id: run.run_id } : { kind: 'flow', id: node.key };
+}
+
 /** How many arrows lead to each node along the longest path (a cycle stops the walk). */
 function depthOf(nodes, edges) {
   const keys = nodes.map((n) => n.key);
@@ -796,11 +833,13 @@ function pathBetween(a, sideA, b, sideB) {
 
 // `steps`     — node key -> step number (the order the run executes them in);
 // `onRerun`   — when given, every executable node gets a "run again from here" button;
+// `onDoublePick` — when given, a double-click on a node reports its key here (the two
+//               single clicks still pick as usual; only a genuine double-click fires it);
 // `view`      — what `view()` of the previous mount returned, so a live refresh keeps the
 //               zoom, the scroll position and the picked node.
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
                                         steps = {}, onRerun = null, over = false,
-                                        view = null }) {
+                                        onDoublePick = null, view = null }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -925,10 +964,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       ? `${Math.max(1, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000))} s`
       : '';
     const p = positions[node.key];
+    const dblHint = !onDoublePick ? ''
+      : node.kind === 'agent' && node.agent_id
+        ? ' — double-click to open this agent in the flow editor'
+        : node.kind === 'flow' ? ' — double-click to open its latest run' : '';
     return `<div class="fd-node st-${esc(state)}"
         data-node="${esc(node.key)}" data-kind="${esc(node.kind || 'agent')}"
         style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"
-        title="${esc(status.label)}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
+        title="${esc(status.label)}${dblHint}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
       <div class="fd-node-head">
         <span class="fd-node-icon">${meta.icon}</span>
         ${step ? `<span class="fd-node-step" title="step ${step} of the run">${step}</span>` : ''}
@@ -1088,6 +1131,13 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       pick(el.dataset.node);
       onPick?.(el.dataset.node);
     };
+    // A double-click is two ordinary clicks first (each picks as usual) and
+    // then this — so the single-click behaviour is untouched. A drag that
+    // ends on a node, and the rerun button inside it, never reach the pick.
+    el.addEventListener('dblclick', (event) => {
+      if (panned || event.target.closest('.fd-rerun')) return;
+      onDoublePick?.(el.dataset.node);
+    });
   });
 
   host.querySelectorAll('[data-rerun]').forEach((btn) => {

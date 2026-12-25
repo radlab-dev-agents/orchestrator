@@ -856,7 +856,14 @@ details.tool .tools-body {
 .draft-title-row .svg-ico { color: var(--accent-text); flex-shrink: 0; }
 .draft-title-row b { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
 .draft-desc { margin-top: 4px; line-height: 1.45; }
-.draft-head-act { flex-shrink: 0; }
+.draft-head-act { flex-shrink: 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.draft-preview-wrap { border-bottom: 1px solid var(--border-soft); background: var(--bg-card); }
+.draft-preview-head { display: flex; gap: 14px; flex-wrap: wrap; padding: 7px 14px 0; }
+.draft-preview { overflow: auto; max-height: 420px; }
+.draft-issues { display: flex; flex-direction: column; gap: 4px; padding: 9px 14px 0; }
+.draft-issue { font-size: 12px; line-height: 1.45; padding: 6px 9px; border-radius: 5px; }
+.draft-issue.err { color: var(--text); background: color-mix(in srgb, var(--st-failed) 14%, transparent); border: 1px solid color-mix(in srgb, var(--st-failed) 45%, transparent); }
+.draft-issue.warn { color: var(--text-dim); background: color-mix(in srgb, var(--st-waiting) 12%, transparent); border: 1px solid color-mix(in srgb, var(--st-waiting) 35%, transparent); }
 
 .draft-steps { list-style: none; margin: 0; padding: 8px 14px; display: flex; flex-direction: column; }
 .draft-step {
@@ -1184,6 +1191,17 @@ details.tool .tools-body {
 .fc-node.sel {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
+}
+/* The node a run-preview double-click opened the editor for: a pulsing ring
+   that fades once the user interacts or a few seconds pass (see highlightNode). */
+.fc-node.highlighted {
+  border-color: var(--accent);
+  z-index: 4;
+  animation: fcHighlightPulse 1s ease-in-out infinite;
+}
+@keyframes fcHighlightPulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px color-mix(in srgb, var(--accent) 30%, transparent); }
+  50% { box-shadow: 0 0 0 2px var(--accent), 0 0 0 11px color-mix(in srgb, var(--accent) 45%, transparent); }
 }
 .fc-node.dragging { cursor: grabbing; opacity: .94; z-index: 5; }
 /* Reorder: the card a release would act on says what it will do; the dragged one turns

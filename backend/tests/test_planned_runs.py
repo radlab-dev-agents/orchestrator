@@ -178,12 +178,13 @@ def test_disabled_trigger_waits_in_the_list_and_runs_colour_the_nodes(db):
                                 schedule="*/30 * * * *", enabled=False))
             session.add(Trigger(flow_id=gamma.id, kind="cron", name="off too",
                                 schedule="0 6 * * *", enabled=False))
-            session.add(FlowRun(flow_id=alpha.id, status="succeeded",
-                                started_at=utcnow() - timedelta(minutes=10),
-                                finished_at=utcnow() - timedelta(minutes=2)))
+            run = FlowRun(flow_id=alpha.id, status="succeeded",
+                          started_at=utcnow() - timedelta(minutes=10),
+                          finished_at=utcnow() - timedelta(minutes=2))
+            session.add(run)
             await session.commit()
-            return alpha.id, beta.id, gamma.id
-    alpha, beta, _gamma = asyncio.run(scenario())
+            return alpha.id, beta.id, gamma.id, run.id
+    alpha, beta, _gamma, alpha_run = asyncio.run(scenario())
 
     data = _call()
     disabled = [item for item in data["items"] if not item["enabled"]]
@@ -203,6 +204,10 @@ def test_disabled_trigger_waits_in_the_list_and_runs_colour_the_nodes(db):
     node_run = next(r for r in data["node_runs"] if r["node_key"] == alpha)
     assert node_run["status"] == "succeeded"
     assert node_run["finished_at"] is not None
+    # The run id rides with the colouring, so a double-click on the node can
+    # open that run; Beta has no run, so it gets no node_runs entry at all.
+    assert node_run["run_id"] == alpha_run
+    assert not [r for r in data["node_runs"] if r["node_key"] == beta]
 
 
 def test_chain_edge_carries_the_chain_id(db):

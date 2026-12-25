@@ -552,6 +552,13 @@ def test_copilot_flags_by_preset():
     assert argv[0] == "copilot" and "--allow-all-tools" in argv
     assert "--assisted-approval" in argv                # supervised preset
     argv = eng.build_command(_treq(
+        turn_id="t", prompt="go", permission_preset="safe-edit",
+        model="gpt-5"))
+    assert argv[argv.index("--model") + 1] == "gpt-5"
+    assert "-m" not in argv
+    assert "--model" not in eng.build_command(_treq(
+        turn_id="t", prompt="go", permission_preset="safe-edit"))
+    argv = eng.build_command(_treq(
         turn_id="t", prompt="go", permission_preset="autonomous",
         session_ref="cop-1"))
     assert "--assisted-approval" not in argv

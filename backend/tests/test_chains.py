@@ -27,7 +27,9 @@ from app.api.routes import triggers as triggers_mod
 from app.api.routes.planned import _planned_payload
 from app.api.routes.schemas import ChainStepIn, FlowChainIn, FlowChainPatchIn
 from app.db import Base
-from app.models import Flow, FlowChain, Project, Trigger
+from app.flows import engine as engine_mod
+from app.models import Flow, FlowChain, FlowRun, Project, Trigger
+from app.services import triggers as triggers_svc
 from app.services.triggers import verify_secret
 
 
@@ -767,3 +769,111 @@ def test_a_trigger_no_chain_names_still_draws_its_arrow(db):
     assert (edges[0]["from"], edges[0]["to"]) == (first, second)
     assert edges[0]["trigger_id"] == trigger_id
     assert edges[0]["chain"] is None
+
+
+# --------------------------------------------------------------------------- #
+#  Laying out the same line again must not double its triggers
+# --------------------------------------------------------------------------- #
+def test_redrawing_the_same_line_reuses_its_triggers(db, monkeypatch):
+    """flow1 -> flow2 -> flow3, drawn twice, is one line of three triggers — not two.
+
+    Every arrow of a drawn line ends in a trigger. When the line was laid out again
+    from scratch (a fresh editor session, the same three flows, the same arrows),
+    the save used to make three brand-new triggers — and a finished run of flow1
+    then started two runs of flow2, one per trigger, the cron head fired twice,
+    and the whole schedule ran doubly. The same arrow is the same trigger,
+    whatever chain names it.
+    """
+    factory = db
+    first, second, third = _flows(["First", "Second", "Third"])
+    steps = [
+        {"flow_id": first, "kind": "cron", "schedule": "0 3 * * *"},
+        {"flow_id": second, "source_outcome": "succeeded"},
+        {"flow_id": third, "source_outcome": "succeeded"},
+    ]
+
+    drawn = _create(factory, "Nightly", steps)
+    redrawn = _create(factory, "Nightly", steps)      # the same line, laid out again
+
+    assert [step["trigger_id"] for step in redrawn["steps"]] == \
+        [step["trigger_id"] for step in drawn["steps"]]
+    assert len(_triggers_of(factory, first)) == 1
+    assert len(_triggers_of(factory, second)) == 1
+    assert len(_triggers_of(factory, third)) == 1
+
+    # …and the schedule still starts exactly one run of each flow: the cron head
+    # fires once, and a finished run of flow1 starts flow2 exactly once.
+    launched: list[str] = []
+    monkeypatch.setattr(triggers_svc, "session_scope", chains_mod.session_scope)
+    monkeypatch.setattr(engine_mod.supervisor, "launch", lambda run_id: launched.append(run_id))
+
+    from datetime import UTC, datetime
+    fired = asyncio.run(triggers_svc.cron_tick(datetime(2026, 12, 25, 3, 0,
+                                                        tzinfo=UTC)))
+    assert len(fired) == 1, "the cron head must fire once, not once per drawing"
+
+    fired = asyncio.run(triggers_svc.fire_flow_run_triggers(first, "succeeded",
+                                                            "run-of-first"))
+    assert len(fired) == 1, "flow2 must start once, not once per trigger"
+
+    async def runs_of(flow_id: str) -> list[FlowRun]:
+        async with factory() as session:
+            return list((await session.execute(sa.select(FlowRun).where(
+                FlowRun.flow_id == flow_id))).scalars().all())
+    assert len(asyncio.run(runs_of(first))) == 1
+    assert len(asyncio.run(runs_of(second))) == 1
+    assert len(asyncio.run(runs_of(third))) == 0
+    assert len(launched) == 2
+
+
+def test_a_different_arrow_is_a_different_trigger(db):
+    """Reusing is by what makes a trigger fire — a different outcome or a different
+    schedule is a different arrow, and gets its own trigger."""
+    factory = db
+    first, second = _flows(["First", "Second"])
+
+    on_success = _create(factory, "On success", [
+        {"flow_id": first, "kind": "cron", "schedule": "0 3 * * *"},
+        {"flow_id": second, "source_outcome": "succeeded"},
+    ])
+    on_any = _create(factory, "On any", [
+        {"flow_id": first, "kind": "cron", "schedule": "0 3 * * *"},
+        {"flow_id": second, "source_outcome": "any"},
+    ])
+    # the cron head is the same arrow — reused; the tail waits for something else
+    assert on_any["steps"][0]["trigger_id"] == on_success["steps"][0]["trigger_id"]
+    assert on_any["steps"][1]["trigger_id"] != on_success["steps"][1]["trigger_id"]
+    assert len(_triggers_of(factory, first)) == 1
+    assert len(_triggers_of(factory, second)) == 2
+
+    # …and a different schedule is a different cron, too
+    other_hour = _create(factory, "Other hour", [
+        {"flow_id": first, "kind": "cron", "schedule": "0 4 * * *"},
+        {"flow_id": second, "source_outcome": "succeeded"},
+    ])
+    assert other_hour["steps"][0]["trigger_id"] != on_success["steps"][0]["trigger_id"]
+    assert len(_triggers_of(factory, first)) == 2
+
+
+def test_redrawing_a_webhook_line_keeps_its_secret(db):
+    """A webhook arrow laid out again is the same hook: no new secret, the old one
+    still opens it — a second secret would silently kill the first URL."""
+    factory = db
+    first, second = _flows(["First", "Second"])
+    steps = [
+        {"flow_id": first, "kind": "webhook"},
+        {"flow_id": second, "source_outcome": "succeeded"},
+    ]
+
+    drawn = _create(factory, "Hooked", steps)
+    head = drawn["steps"][0]["trigger_id"]
+    secret = drawn["webhook_secrets"][head]
+    stored_before = _triggers_of(factory, first)[0]["secret_hash"]
+
+    redrawn = _create(factory, "Hooked", steps)
+
+    assert redrawn["steps"][0]["trigger_id"] == head
+    assert "webhook_secrets" not in redrawn          # nothing new was generated
+    row = _triggers_of(factory, first)[0]
+    assert row["secret_hash"] == stored_before
+    assert verify_secret(secret, row["secret_hash"])

@@ -413,6 +413,13 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     you run by hand. An arrow that names no kind is a `flow_run` trigger: the flow
     after it runs when a run of the flow before it finishes with the outcome the arrow
     carries.
+
+    Making one is idempotent: an arrow already described by an existing trigger
+    (the same flow, kind, watched flow, outcome and schedule) reuses that trigger
+    instead of piling up a twin. Laying out the same line twice used to make two
+    triggers per arrow, and a finished run of flow1 then started two runs of flow2 —
+    one per trigger. Sharing is safe: orphan cleanup keeps a trigger any chain still
+    names, and `held_triggers` already lets one trigger serve switched-on plans.
     """
     # What the step says; an arrow that says nothing is a `flow_run`.
     kind = step.kind if step.kind in ("cron", "webhook") else "flow_run"
@@ -422,6 +429,24 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     watched = (_check_source(step.flow_id, source_flow_id, step.source_outcome or "any")
                if kind == "flow_run" and source_flow_id else None)
     await _check_no_cycle(db, step.flow_id, watched)
+    outcome = (step.source_outcome or "any") if kind == "flow_run" else "any"
+    schedule = step.schedule if kind == "cron" else ""
+    if existing := await _find_trigger(db, step.flow_id, kind, watched, outcome, schedule):
+        # The arrow is already written — take what the step says explicitly onto it
+        # (a name, a switch, inputs, a worktree), and nothing else: a webhook keeps
+        # its secret, a switch nobody mentioned stays as it was.
+        if step.name:
+            existing.name = step.name.strip()[:120]
+        if step.enabled is not None:
+            existing.enabled = step.enabled
+        if step.isolate is not None:
+            existing.isolate = bool(step.isolate)
+        if step.inputs:
+            existing.inputs = dict(step.inputs)
+        await db.flush()
+        _log(db, "trigger.reused", "trigger", existing.id,
+             {"kind": kind, "flow": step.flow_id, "chain": chain.id, "position": position})
+        return existing.id, ""
     secret_hash, secret_hint = "", ""
     secret = ""
     if kind == "webhook":
@@ -429,9 +454,7 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     name = step.name or _suggested_name(names, step.flow_id, kind, watched)
     trigger = Trigger(
         id=new_id(), flow_id=step.flow_id, kind=kind, name=name,
-        schedule=step.schedule if kind == "cron" else "",
-        source_flow_id=watched,
-        source_outcome=(step.source_outcome or "any") if kind == "flow_run" else "any",
+        schedule=schedule, source_flow_id=watched, source_outcome=outcome,
         secret_hash=secret_hash, secret_hint=secret_hint,
         enabled=True if step.enabled is None else step.enabled,
         inputs=step.inputs or {}, isolate=bool(step.isolate))
@@ -440,6 +463,24 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     _log(db, "trigger.created", "trigger", trigger.id,
          {"kind": kind, "flow": step.flow_id, "chain": chain.id, "position": position})
     return trigger.id, secret
+
+
+async def _find_trigger(db, flow_id: str, kind: str, watched: str | None,
+                        outcome: str, schedule: str) -> Trigger | None:
+    """The trigger already saying exactly what this arrow says, if there is one.
+
+    Identity is what makes a trigger fire: the flow it starts, its kind, the flow it
+    watches, the outcome it waits for and (for a cron) its schedule. Two triggers
+    with the same identity are twins — firing both starts the flow twice for one
+    event — so a new arrow takes the one that is there. Configuration (name, switch,
+    inputs, worktree) is not identity and is left to the step that names it.
+    """
+    watched_cond = (Trigger.source_flow_id.is_(None) if watched is None
+                    else Trigger.source_flow_id == watched)
+    return (await db.execute(sa.select(Trigger).where(
+        Trigger.flow_id == flow_id, Trigger.kind == kind,
+        watched_cond, Trigger.source_outcome == outcome,
+        Trigger.schedule == schedule))).scalars().first()
 
 
 def _suggested_name(names: dict[str, str], flow_id: str, kind: str,

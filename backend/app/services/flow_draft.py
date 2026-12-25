@@ -53,34 +53,43 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
     if scope == "project" and not project_id:
         raise ValueError("a project draft needs a project — use the session's "
                          "project or the global library")
-    agents = (await db.execute(
+    # One extra row per kind tells whether the cap cut the listing short, so
+    # the prompt can say the catalog is incomplete instead of letting the
+    # model invent a definition for a member that already exists.
+    truncated: dict[str, bool] = {}
+
+    def _capped(rows, kind: str):
+        truncated[kind] = len(rows) > MAX_CATALOG_ITEMS
+        return rows[:MAX_CATALOG_ITEMS]
+
+    agents = _capped((await db.execute(
         sa.select(Agent)
         .where(Agent.is_archived.is_(False), _in_scope(Agent.project_id, scope, project_id))
         .order_by(Agent.name)
-        .limit(MAX_CATALOG_ITEMS))).scalars().all()
-    commands = (await db.execute(
+        .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "agents")
+    commands = _capped((await db.execute(
         sa.select(CommandDef)
         .where(_in_scope(CommandDef.project_id, scope, project_id))
         .order_by(CommandDef.name)
-        .limit(MAX_CATALOG_ITEMS))).scalars().all()
-    flows = (await db.execute(
+        .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "commands")
+    flows = _capped((await db.execute(
         sa.select(Flow)
         .where(_in_scope(Flow.project_id, scope, project_id))
         .order_by(Flow.name)
-        .limit(MAX_CATALOG_ITEMS))).scalars().all()
+        .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "flows")
     # Revoked machines are not catalog material: their secret is destroyed
     # and they can never connect again (the Machines tab shelves them apart,
     # and the agent/command forms never offer them). Offline machines stay
     # listed — a draft may legitimately target a machine that comes back —
     # but with their status attached so the model prefers online ones.
-    runners = (await db.execute(
+    runners = _capped((await db.execute(
         sa.select(Runner).where(Runner.revoked_at.is_(None))
         .order_by(Runner.name)
-        .limit(MAX_CATALOG_ITEMS))).scalars().all()
+        .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "runners")
     live_runners = hub.snapshot()
-    env_sets = (await db.execute(
+    env_sets = _capped((await db.execute(
         sa.select(EnvSet).order_by(EnvSet.name)
-        .limit(MAX_CATALOG_ITEMS))).scalars().all()
+        .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "env_sets")
     env_keys: dict[str, list[str]] = {}
     if env_sets:
         for var in (await db.execute(
@@ -88,14 +97,15 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
                 .where(EnvVar.env_set_id.in_([s.id for s in env_sets]))
                 .order_by(EnvVar.key))).scalars().all():
             env_keys.setdefault(var.env_set_id, []).append(var.key)
-    maps = (await db.execute(
+    maps = _capped((await db.execute(
         sa.select(SharedMap)
         .where(_in_scope(SharedMap.project_id, scope, project_id))
         .order_by(SharedMap.key)
-        .limit(MAX_CATALOG_ITEMS))).scalars().all()
+        .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "maps")
     return {
         "scope": scope,
         "project_id": project_id if scope == "project" else None,
+        "truncated": truncated,
         "maps": [{"id": m.id, "key": m.key, "path": m.path,
                   "entries": m.entries or {}, "project_id": m.project_id}
                  for m in maps],
@@ -166,6 +176,7 @@ def catalog_section(cat: dict) -> str:
             "directory/repository to tailor the steps (real files, test scripts), but "
             "every agent and command you use must come from the catalog below"
         )
+    truncated_kinds = [kind for kind, cut in (cat.get("truncated") or {}).items() if cut]
     lines = [
         f'<flow-draft target="{scope}"'
         + (f' project-id="{cat["project_id"]}"' if scope == "project" and cat["project_id"] else "")
@@ -175,25 +186,52 @@ def catalog_section(cat: dict) -> str:
         "the complete block is a failed turn: do not ask clarifying questions, do "
         "not promise the draft later, and do not write it to a file instead.",
         scope_policy + ".",
+        *([
+            f"NOTE: the catalog below is TRUNCATED at {MAX_CATALOG_ITEMS} entries "
+            f"per kind ({', '.join(truncated_kinds)} may have more members than "
+            "listed). Propose a definition under \"definitions\" only for a real "
+            "gap — a member beyond the cut may already exist, and the save will "
+            "reuse it by name instead of creating a duplicate."
+        ] if truncated_kinds else []),
         "",
-        "Reply shape: ONE short plan line — \"Plan: step1 -> step2 -> step3\" with "
-        "the steps numbered — then exactly one fenced block tagged `flow-draft` "
-        "holding the complete JSON draft (every time — never a diff against an "
-        "earlier draft), then at most 2-3 sentences of assumptions. Example shape "
-        "(copy the structure, fill your content):",
+        "Reply shape: ONE short plan line — \"Plan: <shape> — step1 -> step2 -> "
+        "step3\" with the steps numbered and the shape named (see the shape tree "
+        "below) — then exactly one fenced block tagged `flow-draft` holding the "
+        "complete JSON draft (every time — never a diff against an earlier "
+        "draft), then at most 2-3 sentences of assumptions, justifying the "
+        "chosen shape. Example shape (copy the structure, fill your content):",
         "",
         "```flow-draft",
         '{"name": "...", "description": "...", "scope": "' + scope + '",',
-        ' "nodes": [{"key": "s1", "kind": "agent", "label": "Scan", '
-        '"agent_key": "scanner", "prompt": "Scan {{ inputs.target }}"}, '
-        '{"key": "s2", "kind": "script", "label": "Probe", '
+        ' "inputs": [{"name": "target", "description": "What to scan"}],',
+        ' "nodes": [{"key": "scan_ports", "kind": "agent", "label": "Scan ports", '
+        '"agent_key": "scanner", "prompt": "Scan {{ inputs.target }}", '
+        '"output_schema": {"type": "object", "properties": {"findings": '
+        '{"type": "array"}}}}, '
+        '{"key": "probe_target", "kind": "script", "label": "Probe target", '
         '"command": "curl -I {{ inputs.target }}"}],',
-        ' "edges": [{"from": "s1", "to": "s2", "condition": "on_success"}],',
+        ' "edges": [{"from": "scan_ports", "to": "probe_target", '
+        '"condition": "on_success"}],',
         ' "definitions": {"agents": [{"key": "scanner", "name": "Scanner", '
         '"engine": "claude", "map_keys": ["files"]}], "commands": [],',
         '  "maps": [{"key": "files", "path": "maps/files.md", '
         '"entries": {"STATUS": "status.md"}}]}}',
         "```",
+        "",
+        "Pick the shape first — the plan line names it, the JSON follows it:",
+        "- chain: steps depend on each other one after another; every step "
+        "edges to the next.",
+        "- branching: independent subtasks run in parallel — NO edge between "
+        "them; a later step that needs several branches waits on all of them.",
+        "- decision: an earlier node's output picks the route — a \"decision\" "
+        "node with exhaustive cases + a \"default\" edge (below).",
+        "- repair loop: a conditional way back through a decision "
+        "(fix -> re-test -> decision -> back to fix); every node in the loop "
+        "carries \"max_iterations\".",
+        "- fan-out: the same sub-flow once per list item — a \"foreach\" node.",
+        "- note: context for a human only, never a runnable step.",
+        "Do not default to a chain when the work is independent or routed by "
+        "data — name the real shape and draw it.",
         "",
         "Rules for the JSON:",
         "- Use ONLY ids copied from the catalog below, or keys from your own "
@@ -203,28 +241,59 @@ def catalog_section(cat: dict) -> str:
         '- Node kinds: "agent" (agent_id + a concrete prompt template), "script" '
         "(command_id, or an explicit command), \"approval\" (message), \"subflow\" "
         "(flow_id), \"decision\" (cases [{label, when}] — routes by an earlier node's "
-        "output). One node = one responsibility; prompts name the exact work.",
-        "- Templates: run data as `{{ inputs.<name> }}`; an earlier node's result as "
-        "`{{ nodes.<key>.output.<field> }}`. Give an agent node an `output_schema` "
-        "whenever a later node consumes its result.",
+        "output), \"foreach\" (flow_id + items expression + optional max_parallel "
+        "1-10 — runs the sub-flow once per item), \"note\" (note text; annotation "
+        "only, never executed, no edges needed). One node = one responsibility; "
+        "prompts name the exact work. A bad split merges two jobs into one step; "
+        "a good split gives each step one verifiable outcome.",
+        "- Labels: 2-5 words, verb + object (\"Scan ports\", \"Fix failures\"); "
+        "the key is snake_case verb_object (\"scan_ports\"); the label is not "
+        "the key. Keep labels inside the 210px card — no truncation in the "
+        "preview.",
+        "- Agent prompt structure, every time: goal -> inputs it may use "
+        "(`{{ inputs.* }}`, `{{ nodes.<key>.output.* }}`) -> a verifiable "
+        "done-criterion -> output format. Declare the draft's run data up "
+        "front in top-level \"inputs\" ([{name, description}]) — every "
+        "`{{ inputs.* }}` used in a prompt must be declared there.",
+        "- Templates: run data as `{{ inputs.<name> }}`; an earlier node's result "
+        "as `{{ nodes.<key>.output.<field> }}`. `output_schema` is REQUIRED on "
+        "an agent node whenever a later node consumes its result — the consumer "
+        "names fields the schema must declare.",
         '- Edges are {"from": key, "to": key, "condition": ...} with condition one of '
         '"always", "on_success", "on_failure" — set it explicitly on every edge.',
         "- Branching: a \"decision\" node routes by output — {\"key\": \"gate\", \"kind\": "
         "\"decision\", \"cases\": [{\"label\": \"clean\", \"when\": \"nodes.scan.output.critical "
         "== 0\"}, {\"label\": \"fix\", \"when\": \"nodes.scan.output.critical > 0\"}]}. Its "
         "outgoing edges carry \"condition\": \"clean\" / \"fix\" (or \"default\" when no "
-        "case matches). Plain edges may also carry a custom condition expression "
-        "over nodes.<key>.output / inputs instead of always/on_success/on_failure.",
+        "case matches) and every decision needs a \"default\" edge. `when` may only "
+        "test fields declared in the predecessor's output_schema. Plain edges may "
+        "also carry a custom condition expression over nodes.<key>.output / inputs "
+        "instead of always/on_success/on_failure.",
+        "- \"approval\" gates destructive, external or costly steps before they "
+        "run; \"decision\" only routes on data. Never use an approval where a "
+        "decision belongs, or a decision to ask a human.",
         "- The graph is a DAG by default: number steps in your plan line (1..N); "
         "edges go from lower to higher numbers. A cycle is allowed ONLY through a "
-        "conditional edge or a decision branch (fix -> re-test -> decision -> back "
-        "to fix), and every node in the cycle needs \"max_iterations\" (default 10) "
-        "so the loop is guaranteed to stop.",
+        "conditional edge or a decision branch, and every node in the cycle needs "
+        "\"max_iterations\" (default 10) so the loop is guaranteed to stop.",
+        "- Group related steps with top-level \"groups\" ([{id, name, nodes: "
+        "[keys]}]) when the flow has several themes — the card and the editor "
+        "draw them as frames.",
+        "More shapes, same rules (structure only):",
+        '- decision: scan -> gate(decision: clean/fix) -> clean: report; fix: '
+        "repair -> gate (the repair loop, max_iterations on scan/gate/repair).",
+        '- parallel branches: fetch -> [lint, test] (no edge lint<->test) -> merge '
+        "waits on both.",
+        '- fan-out: collect -> each(foreach, flow_id of the per-item flow, '
+        '"items": "{{ inputs.items }}") -> summarise.',
         "Self-check before sending: every edge endpoint is an existing node key; "
         "every cycle passes a conditional/decision edge and its nodes have "
         "max_iterations; every agent step has agent_id from the catalog or "
-        "agent_key from definitions; every script step has command_id/command_key "
-        "or an inline command; prompts are non-empty.",
+        "agent_key from definitions and a non-empty prompt; every script step has "
+        "command_id/command_key or an inline command; every decision has cases "
+        "and a \"default\" edge; every consumed result has an output_schema on "
+        "its producer; every `{{ inputs.* }}` is declared in \"inputs\"; labels "
+        "are 2-5 words.",
         f'- "scope" must be exactly "{scope}". Node positions are optional.',
         "",
         "Available agents (use these ids):",
@@ -293,6 +362,28 @@ def catalog_section(cat: dict) -> str:
         "</flow-draft>",
     ]
     return "\n".join(lines)
+
+
+def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 3) -> str:
+    """The repair-loop prompt: structured problems back to the model.
+
+    Sent as a follow-up draft turn after a draft fails validation. The model
+    must return the complete corrected draft (never a diff), keeping every
+    part that was already right.
+    """
+    listed = "\n".join(f"- {p}" for p in problems) or "- (no details)"
+    return (
+        "<flow-draft-repair>\n"
+        f"This is repair round {round_no} of {max_rounds} for the flow draft "
+        "above. The draft failed validation with these blocking problems:\n"
+        f"{listed}\n"
+        "Return the COMPLETE corrected draft in exactly the same shape as "
+        "before (one \"Plan:\" line naming the shape, then one ```flow-draft "
+        "JSON block, then at most 2-3 sentences of assumptions) — never a "
+        "diff, never a partial block. Fix every problem listed; keep every "
+        "step, prompt and definition that was already valid.\n"
+        "</flow-draft-repair>"
+    )
 
 
 async def section_for_session(db, session, scope: str,

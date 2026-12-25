@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
-import { autolayoutGraph, layoutFlowGraph } from './flow-diagram.js';
+import { autolayoutGraph, findAgentNode, layoutFlowGraph } from './flow-diagram.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
@@ -1569,6 +1569,46 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     group.collapsed = !group.collapsed;
     chainChange?.();
     render();
+  }
+
+  let highlightTimer = null;
+
+  function clearNodeHighlight() {
+    if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null; }
+    canvas.querySelectorAll('.fc-node.highlighted')
+      .forEach((el) => el.classList.remove('highlighted'));
+  }
+
+  /**
+   * Centre a node — the one a run-preview double-click landed on — and pulse
+   * it until the user interacts with the stage or four seconds pass.
+   * Returns false when neither the key nor the agent is on this canvas any
+   * more, so the caller can tell the user instead of highlighting nothing.
+   */
+  function highlightNode(target) {
+    const node = findAgentNode(graph.nodes, {
+      key: typeof target === 'string' ? target : target?.key,
+      agent_id: typeof target === 'string' ? null : target?.agent_id,
+    });
+    if (!node) return false;
+    // A node inside a collapsed group is not drawn — open the group so the
+    // card exists to centre on.
+    const group = hiddenByCollapse(node.key);
+    if (group) { group.collapsed = false; render(); }
+    select({ type: 'node', key: node.key });
+    const el = canvas.querySelector(`.fc-node[data-key="${CSS.escape(node.key)}"]`);
+    if (!el) return false;
+    clearNodeHighlight();
+    el.classList.add('highlighted');
+    const { w, h } = nodeSize(node);
+    const p = pos(node);
+    stage.scrollLeft = Math.max(0, (p.x + w / 2) * zoom - stage.clientWidth / 2);
+    stage.scrollTop = Math.max(0, (p.y + h / 2) * zoom - stage.clientHeight / 2);
+    const dismiss = () => clearNodeHighlight();
+    stage.addEventListener('pointerdown', dismiss, { once: true });
+    stage.addEventListener('wheel', dismiss, { once: true });
+    highlightTimer = setTimeout(clearNodeHighlight, 4000);
+    return true;
   }
 
   function startGroupDrag(event, id) {
@@ -6422,6 +6462,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     chainsHtml,
     /** Pick a line on the canvas — the inspector opens on it. */
     selectChain: (id) => select({ type: 'chain', id }),
+    /** Centre and pulse a node by key (or agent_id) — the run-preview double-click target. */
+    highlightNode,
     /** Save every drawn line (the view wires `onSaveChain` to the API). */
     saveChains,
     renameChain,
@@ -6450,6 +6492,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     selectAll,
     getSelection: () => ({ nodes: [...selNodes], edges: [...selEdges] }),
     destroy: () => {
+      clearNodeHighlight();
       document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pointerdown', holdPointer, true);
       window.removeEventListener('pointerup', releasePointer, true);

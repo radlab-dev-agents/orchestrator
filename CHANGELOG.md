@@ -11,6 +11,22 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Double-click a flow node in the Planned network to open its latest
+  run.** The scheduled-network diagram reuses the run preview's
+  double-click handling: a double-click on a flow that has run navigates
+  to that run's preview (`#/runs/<id>`), and on a flow that has not run
+  yet to its editor instead. Single-click picking, pan and zoom are
+  unchanged; the `node_runs` payload now carries the run id the
+  navigation needs.
+
+- **Double-click an agent node in a run preview to open it in the flow
+  editor.** The run's diagram keeps its single-click, pan and zoom behaviour;
+  a double-click on an agent step navigates to the source flow and centres
+  and pulses that agent's node (matched by node key, falling back to
+  `agent_id`), clearing the highlight after a few seconds or the next
+  interaction. Double-clicking a non-agent node, or a node whose flow is
+  gone, shows a hint instead of navigating away.
+
 - **Add-step-by-description understands every canvas kind.** Right-clicking
   the canvas, a node ("after/before this…") or an arrow ("insert here…")
   now opens one copilot modal that can propose any step — an existing or a
@@ -711,6 +727,23 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   was waiting for, and the plan simply keeps waiting for it.
 
 ### Fixed
+
+- **Laying out a plan twice no longer doubles its triggers — and a scheduled
+  line no longer runs every flow twice.** Saving a chain used to create a
+  brand-new trigger for every arrow that did not name one, so drawing the
+  same line (flow1 → flow2 → flow3) again piled up a second trigger per
+  arrow: the cron head fired two runs, and each finished run started the
+  next flow once per trigger. Making a trigger for a step is now
+  idempotent: an arrow already described by an existing trigger (same flow,
+  kind, watched flow, outcome and schedule) reuses it, applying only what
+  the step says explicitly — a webhook keeps its secret, a switch nobody
+  mentioned stays as it was. A different outcome or schedule is still a
+  different arrow with its own trigger.
+
+- **The Copilot model pick now reaches the CLI.** The adapter passed the
+  chosen model as `-m`, which the CLI does not accept as the model flag, so
+  a model selected for a Copilot agent never took effect. The adapter now
+  passes `--model <model>` (and no flag at all when no model is set).
 
 - **Copilot reasoning rendered as one block per token.** The CLI streams
   `assistant.reasoning_delta` per token, and the adapter forwarded each

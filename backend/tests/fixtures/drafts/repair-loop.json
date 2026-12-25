@@ -1,0 +1,26 @@
+{
+  "name": "Fix until tests pass",
+  "description": "Repair loop: fix -> re-test -> decision -> back to fix, all bounded.",
+  "scope": "global",
+  "inputs": [{"name": "change", "description": "Change under test"}],
+  "nodes": [
+    {"key": "fix", "kind": "agent", "label": "Fix failures", "agent_id": "a-fix",
+     "prompt": "Fix the failing tests for {{ inputs.change }}.", "max_iterations": 5},
+    {"key": "retest", "kind": "script", "label": "Re-run tests", "command_id": "c-test",
+     "command": "run-tests", "max_iterations": 5},
+    {"key": "gate", "kind": "decision", "label": "Tests green?",
+     "cases": [
+       {"label": "green", "when": "nodes.retest.output.failed == 0"},
+       {"label": "red", "when": "nodes.retest.output.failed > 0"}
+     ], "max_iterations": 5},
+    {"key": "ship", "kind": "agent", "label": "Ship change", "agent_id": "a-ship",
+     "prompt": "Ship {{ inputs.change }}."}
+  ],
+  "edges": [
+    {"from": "fix", "to": "retest", "condition": "always"},
+    {"from": "retest", "to": "gate", "condition": "always"},
+    {"from": "gate", "to": "fix", "condition": "red"},
+    {"from": "gate", "to": "ship", "condition": "green"},
+    {"from": "gate", "to": "ship", "condition": "default"}
+  ]
+}
