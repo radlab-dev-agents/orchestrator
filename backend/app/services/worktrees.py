@@ -69,13 +69,19 @@ class Worktree:
 
 
 async def create_worktree(repo: str, run_id: str, base_ref: str = "HEAD",
-                          prefix: str = "agent") -> Worktree:
-    """Creates a working tree outside the repo (in DATA_DIR/worktrees), on a separate branch."""
+                          prefix: str = "agent", *, branch: str | None = None,
+                          dest: str | Path | None = None) -> Worktree:
+    """Creates a working tree outside the repo (in DATA_DIR/worktrees), on a separate branch.
+
+    `branch`/`dest` override the defaults derived from `run_id` — needed when
+    several worktrees belong to one run (one per agent node), where the slug
+    of the run id alone would collide.
+    """
     root = await repo_root(repo)
     if not root:
         raise GitError(f"{repo} is not a git repository")
-    branch = f"{prefix}/{_slug(run_id)}"
-    dest = settings.worktrees_dir / _slug(run_id)
+    branch = branch or f"{prefix}/{_slug(run_id)}"
+    dest = Path(dest) if dest else settings.worktrees_dir / _slug(run_id)
     if dest.exists():
         shutil.rmtree(dest, ignore_errors=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -139,6 +145,35 @@ async def remove_worktree(repo: str, path: str) -> None:
         await _git("worktree", "remove", "--force", path, cwd=root, check=False)
         await _git("worktree", "prune", cwd=root, check=False)
     shutil.rmtree(path, ignore_errors=True)
+
+
+async def branch_is_ancestor(branch: str, worktree: str) -> bool:
+    """True when `branch`'s tip is already contained in the worktree's HEAD —
+    the idempotency check for integrating an agent's worktree into the run's."""
+    code, _, _ = await _git("merge-base", "--is-ancestor", branch, "HEAD",
+                            cwd=worktree, check=False)
+    return code == 0
+
+
+async def merge_into_worktree(target_worktree: str, branch: str, message: str) -> str:
+    """Merges `branch` into another worktree (e.g. an agent's worktree into the
+    run's). The target must be clean; on conflict the merge is aborted and a
+    GitError is raised, leaving the target untouched."""
+    clean, dirty = await is_clean(target_worktree)
+    if not clean:
+        raise GitError(f"the target worktree has uncommitted changes:\n{dirty[:400]}")
+    code, _, err = await _git("rev-parse", "--verify", branch,
+                              cwd=target_worktree, check=False)
+    if code != 0:
+        raise GitError(f"no branch {branch} in the repository: {err.strip()}")
+    identity = ["-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local"]
+    code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
+                                cwd=target_worktree, check=False)
+    if code != 0:
+        with contextlib.suppress(Exception):
+            await _git("merge", "--abort", cwd=target_worktree, check=False)
+        raise GitError(f"git merge failed (conflicts?): {err.strip()[:600]}")
+    return out.strip()
 
 
 async def is_clean(path: str) -> tuple[bool, str]:

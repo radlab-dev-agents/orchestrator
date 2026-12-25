@@ -161,7 +161,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
         for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
-                      "cases", "max_iterations"):
+                      "cases", "max_iterations", "isolate"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -982,9 +982,12 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         # A run-level target branch wins; otherwise the flow's default applies.
         target_branch = (body.target_branch or "").strip() or \
             (flow.target_branch or "").strip()
+        # Per-agent isolation needs a run worktree to integrate into, so it
+        # implies whole-run isolation — enforced here, not only in the dialog.
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs,
-                           context={"isolate": body.isolate}
+                           context={"isolate": bool(body.isolate or body.isolate_agents)}
+                           | ({"isolate_agents": True} if body.isolate_agents else {})
                            | ({"target_branch": target_branch} if target_branch else {})
                            | ({"files": files} if files else {})
                            | ({"vars": typed} if typed else {}),
