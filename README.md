@@ -285,6 +285,24 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   Groups live in the flow graph (`graph.groups`), so they travel with the flow, its export
   and the backup.
 
+### Draft flow: a flow drawn in chat
+
+Turn on **Draft flow** in the chat composer (global or a chosen project):
+the turn carries the catalog for that scope, and the agent answers with a
+`flow-draft` JSON block. The card shows a diagram preview of the exact
+layout that will be saved (layered left-to-right, serpentine bands for
+deep chains, or autolayout for wide/looping shapes), the steps in
+execution order, declared inputs, and validation: blocking problems
+(schema, references, cycles, decision cases, condition syntax) disable
+the save, warnings (long labels, a consumed result without
+`output_schema`, a decision without a `default` edge) do not. Dropped
+nodes/edges are reported, never hidden. **Ask model to fix** sends the
+blocking problems back as a structured repair round (max 3 — the best
+draft so far is marked, all cards stay visible); **Tidy** transforms are
+validated before they apply and can be undone. Saving always goes
+through `POST /api/flow-draft/apply`, even without new definitions, and
+is followed by a post-save `validate` report on the card.
+
 ### The group library: one group, many flows
 
 Right-click a group → **Save “…” to the group library** (or right-click a selection →
