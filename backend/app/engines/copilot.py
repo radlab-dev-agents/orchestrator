@@ -90,7 +90,7 @@ class CopilotEngine:
         argv: list[str] = [opts.get("binary", "copilot"), "-p", req.prompt,
                            "--output-format", "json", "-s", "--no-auto-update"]
         if req.model:
-            argv += ["-m", req.model]
+            argv += ["--model", req.model]
         if req.session_ref:
             argv += ["--resume", req.session_ref]
         # Permission preset -> allow/deny flags (see the module docstring).
