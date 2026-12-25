@@ -194,14 +194,27 @@ def _branch_exists(repo: Path, name: str) -> bool:
                           cwd=repo, capture_output=True).returncode == 0
 
 
-def test_merge_with_switch_refuses_unknown_branch(repo):
+def test_merge_with_switch_creates_a_missing_target_branch(repo):
     async def scenario():
         wt = await worktrees.create_worktree(str(repo), "turn-ghost")
         (Path(wt.path) / "g.txt").write_text("g\n", encoding="utf-8")
         await worktrees.commit_all(wt.path, "change")
+        await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                     target_branch="feat/f1", switch=True)
+        return await worktrees.current_branch(repo)
+
+    assert asyncio.run(scenario()) == "feat/f1"
+    assert (repo / "g.txt").read_text(encoding="utf-8").startswith("g")
+
+
+def test_merge_with_switch_reports_unusable_names_in_polish(repo):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-badname")
+        (Path(wt.path) / "b.txt").write_text("b\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "change")
         with pytest.raises(worktrees.GitError) as exc:
             await worktrees.merge_branch(str(repo), wt.branch, "merge",
-                                         target_branch="no-such-branch", switch=True)
+                                         target_branch="bad name", switch=True)
         return str(exc.value)
 
-    assert "cannot switch to 'no-such-branch'" in asyncio.run(scenario())
+    assert "nie można przełączyć na gałąź 'bad name'" in asyncio.run(scenario())

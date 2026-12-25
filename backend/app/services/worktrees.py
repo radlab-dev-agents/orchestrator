@@ -213,9 +213,17 @@ async def merge_branch(repo: str, branch: str, message: str,
             if not switch:
                 raise GitError(f"the repository is on '{current}', not '{target_branch}' "
                                f"— switch branches first")
-            code, _, err = await _git("checkout", target_branch, cwd=root, check=False)
+            # A target that does not exist yet is created from the current
+            # HEAD — a new feature branch is the common case, not an error.
+            exists = (await _git("rev-parse", "--verify", f"refs/heads/{target_branch}",
+                                 cwd=root, check=False))[0] == 0
+            if exists:
+                code, _, err = await _git("checkout", target_branch, cwd=root, check=False)
+            else:
+                code, _, err = await _git("checkout", "-b", target_branch,
+                                          cwd=root, check=False)
             if code != 0:
-                raise GitError(f"cannot switch to '{target_branch}': "
+                raise GitError(f"nie można przełączyć na gałąź '{target_branch}': "
                                f"{err.strip()[:300]}")
     code, out, err = await _git("rev-parse", "--verify", branch, cwd=root, check=False)
     if code != 0:
