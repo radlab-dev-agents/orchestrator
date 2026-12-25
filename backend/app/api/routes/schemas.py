@@ -344,6 +344,8 @@ class FlowIn(BaseModel):
     groups: list[dict] = Field(default_factory=list)
     # Files of the flow (from /api/agent-files); left out = keep what it has.
     files: list[dict] | None = None
+    # Default branch an isolated run forks from and merges back into; "" = current HEAD.
+    target_branch: str = Field(default="", max_length=200)
 
     @field_validator("files")
     @classmethod
@@ -523,6 +525,16 @@ class FlowRunIn(BaseModel):
     own tree, so a chain of runs never piles up worktrees."""
     inputs: dict = Field(default_factory=dict)
     isolate: bool = False
+    # Give every agent node its own worktree, merged back into the run's
+    # worktree before the next node starts. Implies `isolate`.
+    isolate_agents: bool = False
+    # Merge the run's worktree into `target_branch` automatically when the run
+    # succeeds (gated: clean repo on the target, target tip unchanged). Implies
+    # `isolate`; requires a target branch.
+    merge_on_finish: bool = False
+    # Branch the run's worktree forks from and merges back into; empty = the
+    # flow's default target_branch, and empty there too = current HEAD.
+    target_branch: str = Field(default="", max_length=200)
     # Where a global flow (one without a project) should work; ignored otherwise.
     project_id: str | None = None
     files: RunFilesIn | None = None

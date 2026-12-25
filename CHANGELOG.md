@@ -11,6 +11,34 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Auto-merge of a finished run into its target branch.** The Run dialog
+  gains *Merge into the target branch when the run succeeds* (implies
+  isolation, requires a target branch). A succeeded run then commits its
+  worktree and merges into the target — but only under strict gates: the
+  repository must be on the target branch and clean, and the target tip must
+  not have moved since the run forked. Refusals land as `merge_error` in the
+  run context and the worktree is kept for a manual merge; merges are
+  serialized per repository.
+
+- **Per-agent worktree isolation in flow runs.** The Run dialog gains
+  *Isolate each agent node in its own worktree* (which forces whole-run
+  isolation), and every agent node in the canvas gains a *Worktree* setting
+  — Inherit / Own worktree / Share the run's worktree. An isolated node forks
+  from the run worktree's current HEAD, and its changes are merged back into
+  the run's worktree before the node counts as succeeded, so downstream nodes
+  still see them. Integrations are serialized per run; a conflict fails the
+  node and keeps its worktree for inspection instead of silently sharing the
+  directory.
+
+- **Target branch for a flow run.** A flow now has a default *target branch*
+  (Flow details), and the Run dialog may override it per run. An isolated run
+  forks its worktree from that branch's tip (recorded as `base_commit` in the
+  run context) instead of whatever `HEAD` happens to be, and the one-click
+  merge refuses to run unless the repository is checked out on the target
+  branch — changes can no longer land on the wrong branch by accident. A
+  non-existent target branch is reported in the run context instead of
+  silently falling back to the shared directory.
+
 - **Double-click a flow node in the Planned network to open its latest
   run.** The scheduled-network diagram reuses the run preview's
   double-click handling: a double-click on a flow that has run navigates

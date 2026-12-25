@@ -1,6 +1,6 @@
 # Planning — the roadmap
 
-The README's [Known gaps](README.md#known-gaps-next-steps) is the short version; this is
+The README's [Known gaps](../README.md#known-gaps-next-steps) is the short version; this is
 the full one, in the order the work should happen. Nothing here is scheduled — it is the
 honest list of what the app does not do yet.
 

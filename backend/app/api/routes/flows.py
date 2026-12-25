@@ -26,8 +26,8 @@ from ...flows.order import (
     max_iterations_problems,
 )
 from ...flows.order import steps as node_steps
-from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
 from ...flows.templates import build_context, referenced_nodes, render
+from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
 from ...models import (
     Agent,
     AgentEnvSet,
@@ -161,7 +161,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
         for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
-                      "cases", "max_iterations"):
+                      "cases", "max_iterations", "isolate"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -218,7 +218,8 @@ async def _insert_flow(db, body: FlowIn) -> dict:
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
-                graph=_graph(nodes, body.edges, body.groups), files=files)
+                graph=_graph(nodes, body.edges, body.groups), files=files,
+                target_branch=(body.target_branch or "").strip()[:200])
     db.add(flow)
     await db.flush()
     _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
@@ -641,9 +642,9 @@ async def flow_draft_apply(body: DraftApplyIn):
                         problems.append(f"node '{n['key']}': the referenced command does not exist")
                     elif target_pid and cmd.project_id and cmd.project_id != target_pid:
                         problems.append(f"node '{n['key']}': the command belongs to another project")
-            elif kind in ("subflow", "foreach"):
-                if n.get("flow_id") and await db.get(Flow, n["flow_id"]) is None:
-                    problems.append(f"node '{n['key']}': the referenced flow does not exist")
+            elif kind in ("subflow", "foreach") and n.get("flow_id") \
+                    and await db.get(Flow, n["flow_id"]) is None:
+                problems.append(f"node '{n['key']}': the referenced flow does not exist")
         if not target_pid and len(owners) > 1:
             problems.append("this global flow uses agents of different projects — "
                             "one run works in one project; use global agents")
@@ -745,6 +746,7 @@ async def update_flow(flow_id: str, body: FlowIn):
             raise HTTPException(404, "flow does not exist")
         flow.name = body.name
         flow.description = body.description
+        flow.target_branch = (body.target_branch or "").strip()[:200]
         # An explicit null makes the flow global; a body without the key keeps it.
         if "project_id" in body.model_fields_set:
             flow.project_id = await _checked_project(db, body.project_id)
@@ -977,9 +979,21 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         typed = run_check.clean_vars(body.vars)
         if problem := await run_check.refusal(db, flow, body.inputs, typed):
             raise HTTPException(400, problem)
+        # A run-level target branch wins; otherwise the flow's default applies.
+        target_branch = (body.target_branch or "").strip() or \
+            (flow.target_branch or "").strip()
+        if body.merge_on_finish and not target_branch:
+            raise HTTPException(400, "merge_on_finish needs a target branch "
+                                     "(set one on the flow or in the Run dialog)")
+        # Per-agent isolation and auto-merge both need a run worktree, so they
+        # imply whole-run isolation — enforced here, not only in the dialog.
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs,
-                           context={"isolate": body.isolate}
+                           context={"isolate": bool(body.isolate or body.isolate_agents
+                                                    or body.merge_on_finish)}
+                           | ({"isolate_agents": True} if body.isolate_agents else {})
+                           | ({"merge_on_finish": True} if body.merge_on_finish else {})
+                           | ({"target_branch": target_branch} if target_branch else {})
                            | ({"files": files} if files else {})
                            | ({"vars": typed} if typed else {}),
                            started_at=utcnow())
@@ -1198,7 +1212,8 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
         committed = await worktrees.commit_all(worktree_path, message)
     try:
         output = await worktrees.merge_branch(base_root, branch, message,
-                                              squash=payload.squash)
+                                              squash=payload.squash,
+                                              target_branch=ctx.get("target_branch") or None)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:

@@ -1193,7 +1193,7 @@ regressions.
 
 ## Known gaps (next steps)
 
-The full, prioritized roadmap lives in **[PLANNING.md](PLANNING.md)**. In short:
+The full, prioritized roadmap lives in **[plans/roadmap.md](plans/roadmap.md)**. In short:
 
 - **Remote machines**: no tunneling (the worker connects over `ws://`/`wss://` — on a public
   network use HTTPS behind a reverse proxy), no file transfer other than the diff, no
@@ -1206,5 +1206,5 @@ The full, prioritized roadmap lives in **[PLANNING.md](PLANNING.md)**. In short:
   the schema only grows).
 - No loops inside a flow (a sub-flow that would lead back to its caller is refused), and a
   completed turn's prompt cannot be edited — the engine-side transcript is already built
-  around it (see PLANNING.md). Full-text search, sub-flows, fan-out and approval-rule
+  around it (see plans/roadmap.md). Full-text search, sub-flows, fan-out and approval-rule
   management are in — see the sections above.

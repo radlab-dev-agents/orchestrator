@@ -251,6 +251,17 @@ async function runFlowModal(flowId, allFlows, ctx) {
         <input type="checkbox" id="r-isolate" style="width:auto">
         <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
           default — a chain of runs then never piles up worktrees)</span></span></label>
+      <label class="field" style="display:flex;gap:9px;align-items:center">
+        <input type="checkbox" id="r-isolate-agents" style="width:auto">
+        <span>Isolate each agent node in its own worktree <span class="muted tiny">(implies
+          whole-run isolation — each agent merges back into the run's worktree)</span></span></label>
+      <label class="field" id="r-target-row">
+        <span class="lbl">Target branch — fork from and merge back into</span>
+        <input type="text" id="r-target-branch" placeholder="empty = flow default / current HEAD"></label>
+      <label class="field" style="display:flex;gap:9px;align-items:center">
+        <input type="checkbox" id="r-merge-on-finish" style="width:auto">
+        <span>Merge into the target branch when the run succeeds <span class="muted tiny">(implies
+          isolation; refused if the target moved or the repo is not on it — merge by hand then)</span></span></label>
       <div class="field">
         <span class="lbl">When should this flow start?</span>
         <select id="r-when">
@@ -297,6 +308,9 @@ async function runFlowModal(flowId, allFlows, ctx) {
           }
           const body = {
             inputs, isolate: overlay.querySelector('#r-isolate').checked,
+            isolate_agents: overlay.querySelector('#r-isolate-agents')?.checked || false,
+            merge_on_finish: overlay.querySelector('#r-merge-on-finish')?.checked || false,
+            target_branch: overlay.querySelector('#r-target-branch')?.value.trim() || '',
             project_id: overlay.querySelector('#r-project')?.value || null,
             files: files.payload(inputs), vars: typedVars(overlay),
           };
@@ -316,6 +330,16 @@ async function runFlowModal(flowId, allFlows, ctx) {
     onClose: () => { if (!sending) files?.discard(); },
     onMount: (overlay) => {
       files = wireRunFiles(overlay);
+      // Per-agent isolation needs a run worktree to merge into, so it forces
+      // whole-run isolation; unchecking it hands the decision back.
+      const runIsolate = overlay.querySelector('#r-isolate');
+      const agentIsolate = overlay.querySelector('#r-isolate-agents');
+      if (runIsolate && agentIsolate) {
+        agentIsolate.onchange = () => {
+          runIsolate.checked = agentIsolate.checked || runIsolate.checked;
+          runIsolate.disabled = agentIsolate.checked;
+        };
+      }
       const whenEl = overlay.querySelector('#r-when');
       const afterEl = overlay.querySelector('#r-after');
       const srcEl = overlay.querySelector('#r-src');
@@ -607,6 +631,9 @@ async function editor(flowId, ctx) {
           <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
+      <label class="field"><span class="lbl">Target branch</span>
+        <input type="text" id="f-target-branch" style="flex:1" value="${esc(flow.target_branch || '')}" placeholder="e.g. main — empty = current HEAD">
+        <span class="hint">Default branch an isolated run forks from and merges back into; a run may override it.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
         <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Copilot: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
@@ -824,6 +851,7 @@ async function editor(flowId, ctx) {
     const data = canvas.getGraph();
     return {
       name: ctx.view.querySelector('#f-name').value.trim() || 'Flow',
+      target_branch: ctx.view.querySelector('#f-target-branch')?.value.trim() || '',
       description: ctx.view.querySelector('#f-desc').value.trim(),
       project_id: ctx.view.querySelector('#f-project').value || null,   // null = global
       nodes: data.nodes,

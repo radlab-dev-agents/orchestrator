@@ -36,6 +36,13 @@ async def _git(*args: str, cwd: str | Path, check: bool = True) -> tuple[int, st
     return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
+async def resolve_ref(repo: str | Path, ref: str) -> str | None:
+    """The commit a ref (branch, tag, SHA) points at, or None when it does not exist."""
+    code, out, _ = await _git("rev-parse", "--verify", f"{ref}^{{commit}}",
+                              cwd=repo, check=False)
+    return out.strip() if code == 0 and out.strip() else None
+
+
 async def is_git_repo(path: str | Path) -> bool:
     p = Path(path)
     if not (p / ".git").exists():
@@ -62,13 +69,19 @@ class Worktree:
 
 
 async def create_worktree(repo: str, run_id: str, base_ref: str = "HEAD",
-                          prefix: str = "agent") -> Worktree:
-    """Creates a working tree outside the repo (in DATA_DIR/worktrees), on a separate branch."""
+                          prefix: str = "agent", *, branch: str | None = None,
+                          dest: str | Path | None = None) -> Worktree:
+    """Creates a working tree outside the repo (in DATA_DIR/worktrees), on a separate branch.
+
+    `branch`/`dest` override the defaults derived from `run_id` — needed when
+    several worktrees belong to one run (one per agent node), where the slug
+    of the run id alone would collide.
+    """
     root = await repo_root(repo)
     if not root:
         raise GitError(f"{repo} is not a git repository")
-    branch = f"{prefix}/{_slug(run_id)}"
-    dest = settings.worktrees_dir / _slug(run_id)
+    branch = branch or f"{prefix}/{_slug(run_id)}"
+    dest = Path(dest) if dest else settings.worktrees_dir / _slug(run_id)
     if dest.exists():
         shutil.rmtree(dest, ignore_errors=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +147,35 @@ async def remove_worktree(repo: str, path: str) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+async def branch_is_ancestor(branch: str, worktree: str) -> bool:
+    """True when `branch`'s tip is already contained in the worktree's HEAD —
+    the idempotency check for integrating an agent's worktree into the run's."""
+    code, _, _ = await _git("merge-base", "--is-ancestor", branch, "HEAD",
+                            cwd=worktree, check=False)
+    return code == 0
+
+
+async def merge_into_worktree(target_worktree: str, branch: str, message: str) -> str:
+    """Merges `branch` into another worktree (e.g. an agent's worktree into the
+    run's). The target must be clean; on conflict the merge is aborted and a
+    GitError is raised, leaving the target untouched."""
+    clean, dirty = await is_clean(target_worktree)
+    if not clean:
+        raise GitError(f"the target worktree has uncommitted changes:\n{dirty[:400]}")
+    code, _, err = await _git("rev-parse", "--verify", branch,
+                              cwd=target_worktree, check=False)
+    if code != 0:
+        raise GitError(f"no branch {branch} in the repository: {err.strip()}")
+    identity = ["-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local"]
+    code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
+                                cwd=target_worktree, check=False)
+    if code != 0:
+        with contextlib.suppress(Exception):
+            await _git("merge", "--abort", cwd=target_worktree, check=False)
+        raise GitError(f"git merge failed (conflicts?): {err.strip()[:600]}")
+    return out.strip()
+
+
 async def is_clean(path: str) -> tuple[bool, str]:
     """Is the working tree clean (no uncommitted changes)?"""
     code, out, _ = await _git("status", "--porcelain", cwd=path, check=False)
@@ -146,11 +188,22 @@ async def current_branch(path: str) -> str:
 
 
 async def merge_branch(repo: str, branch: str, message: str,
-                       squash: bool = False) -> str:
-    """Merges the worktree branch into the base repository (fast, with safeguards)."""
+                       squash: bool = False,
+                       target_branch: str | None = None) -> str:
+    """Merges the worktree branch into the base repository (fast, with safeguards).
+
+    With `target_branch` the repository must be checked out on that branch:
+    merging into whatever happens to be checked out would land the run's
+    changes on the wrong branch, so we refuse instead of switching for the user.
+    """
     root = await repo_root(repo)
     if not root:
         raise GitError(f"{repo} is not a git repository")
+    if target_branch:
+        current = await current_branch(root)
+        if current != target_branch:
+            raise GitError(f"the repository is on '{current}', not '{target_branch}' "
+                           f"— switch branches first")
     clean, dirty = await is_clean(root)
     if not clean:
         raise GitError("The repository has uncommitted changes — save them first "
