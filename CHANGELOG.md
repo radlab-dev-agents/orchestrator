@@ -11,6 +11,20 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **How to: running the agent engines locally** (`plans/howto-local-engines.md`).
+  A new **System → Help** view renders the recipes in `docs/howto/` — one
+  page per engine (Claude Code, Codex, Copilot, Qwen Code, OpenCode,
+  Gemini CLI), plus principles and an LLM Router gateway setup — each with
+  a verdict ("Local", "Local via gateway", "Hybrid only") and a "prove it"
+  checklist. The docs are the single source of truth: the front-end fetches
+  them through new allowlisted `GET /api/howto` endpoints and renders them
+  with the existing Markdown renderer, so editing a `.md` file changes the
+  UI without a code change. The nav gains a **System** group (Help, Backup,
+  Settings); Runtime keeps Machines, Environments, Providers. Every recipe
+  was verified against the vendor's docs (and the installed CLIs where
+  present) on 2026-12-25 — the verification matrix is kept as
+  `docs/howto/VERIFICATION.md`.
+
 - **Draft-flow quality pass** (`plans/draft-flow-improvement.md`). The draft
   card now previews the exact diagram layout that will be saved (layered,
   serpentine or autolayout, chosen by shape) with L4 metrics, blocks the
