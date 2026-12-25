@@ -1,6 +1,6 @@
 // Draft-flow validation, layout choice and layout metrics — the client
 // mirror of `backend/app/flows/validate.py` plus the layout strategy rules
-// from PLAN_DRAFT_FLOW_IMPROVEMENT.md §4.1/§4.3. Pure functions only (no DOM),
+// from plans/draft-flow-improvement.md §4.1/§4.3. Pure functions only (no DOM),
 // so `backend/tests/test_diagram_js.py` can run them through node.
 //
 // `validateDraft` returns { errors, warnings }: errors block the save,

@@ -5,7 +5,7 @@ draft card can show blocking errors before anything is saved; this module is
 the source of truth for what `POST /flow-draft/apply` (and the read-only
 `POST /flow-draft/validate`) refuse.
 
-Two tiers, matching the plan in `PLAN_DRAFT_FLOW_IMPROVEMENT.md` §4.3:
+Two tiers, matching the plan in `plans/draft-flow-improvement.md` §4.3:
 
 * **blocking** (`validate_graph_structure` / `validate_draft`) — schema,
   references that can be decided from the graph alone, and the graph rules
