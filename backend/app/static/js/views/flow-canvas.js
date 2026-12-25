@@ -5836,6 +5836,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <div id="fc-cap-keys">${keyFields(shownKeys)}</div>
         ${field('Reasoning effort', effortSelect('fc-effort', nodeEffortValue(node), node.agent_id),
           nodeEffortHint(node, agentsById[node.agent_id]))}
+        ${field('Worktree', `<select id="fc-isolate">
+          <option value="" ${node.isolate === undefined || node.isolate === null ? 'selected' : ''}>Inherit (run setting)</option>
+          <option value="true" ${node.isolate === true ? 'selected' : ''}>Own worktree</option>
+          <option value="false" ${node.isolate === false ? 'selected' : ''}>Share the run's worktree</option>
+        </select>`,
+          'Own worktree: this node forks from the run\'s worktree and merges back '
+          + 'into it before the next node starts. An isolated node implies '
+          + 'whole-run isolation.')}
         ${field('Structured output (JSON Schema, optional)',
           `<textarea id="fc-schema" class="mono" style="min-height:90px">${esc(
             node.output_schema ? JSON.stringify(node.output_schema, null, 2) : '')}</textarea>`,
@@ -6238,6 +6246,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (effortSelectEl) {
       effortSelectEl.onchange = () => {
         node.effort = effortSelectEl.value;   // "__agent__", a level, or "" (the CLI default)
+        chainChange?.();
+        render();
+      };
+    }
+
+    const isolateSelect = inspector.querySelector('#fc-isolate');
+    if (isolateSelect) {
+      isolateSelect.onchange = () => {
+        if (isolateSelect.value === '') delete node.isolate;   // inherit the run setting
+        else node.isolate = isolateSelect.value === 'true';
         chainChange?.();
         render();
       };
