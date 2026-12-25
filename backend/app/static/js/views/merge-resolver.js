@@ -50,10 +50,17 @@ function lineDiff(base, side) {
   return { added, removed };
 }
 
-const pane = (title, text, stat) => `<div class="mr-pane">
-  <div class="mr-pane-head">${esc(title)}${stat ? ` <span class="tiny faint">${esc(stat)}</span>` : ''}</div>
-  <pre class="mr-scroll">${esc(text || '(empty)')}</pre>
-</div>`;
+/** Render one version pane, marking `marked` lines (added/removed vs base). */
+function pane(title, text, mark) {
+  const lines = String(text || '').split('\n').map((line) => {
+    const cls = mark && mark.has(line) ? ` class="${mark.cls}"` : '';
+    return `<div${cls}>${esc(line) || ' '}</div>`;
+  }).join('');
+  return `<div class="mr-pane">
+    <div class="mr-pane-head">${esc(title)}${mark?.stat ? ` <span class="tiny faint">${esc(mark.stat)}</span>` : ''}</div>
+    <pre class="mr-scroll">${lines}</pre>
+  </div>`;
+}
 
 function syncScroll(panes) {
   let syncing = false;
@@ -118,9 +125,15 @@ export async function openMergeResolver({ kind, id, onDone }) {
           data-file="${esc(name)}">${remaining.includes(name) ? icon('warning', 12) : icon('check', 12)}${esc(name)}</button>`).join('')}
       </div>
       <div class="row" style="gap:10px;align-items:flex-start">
-        ${pane('Base (common ancestor)', versions.base)}
-        ${pane('Ours (target branch)', versions.ours)}
-        ${pane('Theirs (run branch)', versions.theirs)}
+        ${pane('Base (common ancestor)', versions.base,
+          { cls: 'mr-del', has: new Set([...lineDiff(versions.base, versions.ours).removed,
+                                        ...lineDiff(versions.base, versions.theirs).removed]) })}
+        ${pane('Ours (target branch)', versions.ours,
+          { cls: 'mr-add', has: lineDiff(versions.base, versions.ours).added,
+            stat: `+${lineDiff(versions.base, versions.ours).added.size} −${lineDiff(versions.base, versions.ours).removed.size}` })}
+        ${pane('Theirs (run branch)', versions.theirs,
+          { cls: 'mr-add', has: lineDiff(versions.base, versions.theirs).added,
+            stat: `+${lineDiff(versions.base, versions.theirs).added.size} −${lineDiff(versions.base, versions.theirs).removed.size}` })}
       </div>
       <div style="margin-top:12px">
         ${hunks.length ? hunks.map((hunk) => `
@@ -134,8 +147,16 @@ export async function openMergeResolver({ kind, id, onDone }) {
                   ${choice === 'ours' ? '← Ours' : choice === 'theirs' ? 'Theirs →' : 'Both'}</button>`).join('')}
             </div>
             <div class="row" style="gap:10px;margin-top:6px">
-              <pre class="mr-hunk-side">${esc(hunk.ours.join('\n') || '(nothing)')}</pre>
-              <pre class="mr-hunk-side">${esc(hunk.theirs.join('\n') || '(nothing)')}</pre>
+              ${(() => {
+                const pick = (lines, other, chosen) => lines.map((line) => {
+                  const unique = !other.includes(line);
+                  const cls = unique ? ' class="mr-add"' : '';
+                  return `<div${cls}>${esc(line) || ' '}</div>`;
+                }).join('');
+                const choice = choices[hunk.index] || 'both';
+                return `<pre class="mr-hunk-side${choice === 'ours' || choice === 'both' ? ' mr-chosen' : ''}">${pick(hunk.ours, hunk.theirs) || '(nothing)'}</pre>
+                <pre class="mr-hunk-side${choice === 'theirs' || choice === 'both' ? ' mr-chosen' : ''}">${pick(hunk.theirs, hunk.ours) || '(nothing)'}</pre>`;
+              })()}
             </div>
           </div>`).join('') : '<p class="tiny faint">No conflict markers in this file — it can be saved as-is.</p>'}
       </div>
@@ -195,9 +216,11 @@ export async function openMergeResolver({ kind, id, onDone }) {
         const result = await api.post(`${base}/file`, { path: selected, content: editor.value });
         remaining = result.remaining || [];
         toast(remaining.length ? `Saved — ${remaining.length} file(s) left` : 'All files resolved', 'ok');
-        // Jump straight to the next unresolved file.
+        // Re-fetch so every file's versions are fresh, then jump to the next
+        // unresolved one.
+        state = await api.get(base);
         const next = remaining[0];
-        if (next && next !== selected) selected = next;
+        if (next) selected = next;
         render(overlay);
       } catch (err) {
         toast(err.message || 'Could not save the file', 'err');

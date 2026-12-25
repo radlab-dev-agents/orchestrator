@@ -2164,3 +2164,4 @@ div.kv { display: flex; flex-direction: column; gap: 6px; align-items: flex-star
 .mr-file { display: inline-flex; gap: 6px; align-items: center; }
 .mr-hunk { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
 .mr-hunk-side { flex: 1; min-width: 200px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 11.5px; white-space: pre-wrap; max-height: 180px; overflow: auto; }
+.mr-hunk-side.mr-chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
