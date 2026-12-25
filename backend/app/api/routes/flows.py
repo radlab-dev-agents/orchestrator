@@ -411,8 +411,10 @@ async def flow_draft_apply(body: DraftApplyIn):
                 created_commands.append({"key": c.key, "id": existing.id,
                                          "name": existing.name, "reused": True})
                 continue
-            if c.runner_id and await db.get(Runner, c.runner_id) is None:
-                raise HTTPException(400, f"command '{c.key}': the selected machine does not exist")
+            _runner = await db.get(Runner, c.runner_id) if c.runner_id else None
+            if c.runner_id and (_runner is None or _runner.revoked_at is not None
+                                or _runner.status == "revoked"):
+                raise HTTPException(400, f"command '{c.key}': the selected machine does not exist or is revoked")
             row = CommandDef(name=c.name.strip(), description=c.description, command=c.command,
                              timeout_s=c.timeout_s, runner_id=c.runner_id, project_id=target_pid)
             db.add(row)
@@ -477,8 +479,10 @@ async def flow_draft_apply(body: DraftApplyIn):
                 raise HTTPException(400, f"agent '{a.key}': unknown engine: {a.engine}")
             if a.engine == "custom" and not str((a.engine_opts or {}).get("command") or "").strip():
                 raise HTTPException(422, f"agent '{a.key}': the custom engine needs a command")
-            if a.runner_id and await db.get(Runner, a.runner_id) is None:
-                raise HTTPException(400, f"agent '{a.key}': the selected machine does not exist")
+            _runner = await db.get(Runner, a.runner_id) if a.runner_id else None
+            if a.runner_id and (_runner is None or _runner.revoked_at is not None
+                                or _runner.status == "revoked"):
+                raise HTTPException(400, f"agent '{a.key}': the selected machine does not exist or is revoked")
             preset = a.permission_preset
             if preset == "autonomous" and not settings.allow_yolo:
                 preset = "safe-edit"

@@ -11,6 +11,29 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Add-step-by-description understands every canvas kind.** Right-clicking
+  the canvas, a node ("after/before this…") or an arrow ("insert here…")
+  now opens one copilot modal that can propose any step — an existing or a
+  new specialized agent, a catalog/inline/new script command, a decision
+  (with cases), an approval, a note, a sub-flow or a fan-out — instead of
+  only agent/script. The kind can be locked in the modal (Auto infers it
+  from Polish/English wording), catalog entries are referenced by ID, and
+  the flow's nodes, edges, inputs and the insertion point travel with the
+  request so prompts and decision cases cite real node keys. Nothing is
+  written while the model streams: the proposal is previewed with its
+  rationale, warnings and alternatives, every field stays editable, and
+  only the confirmed step reaches the new transactional
+  `POST /api/copilot/add-step/apply`, which resolves or creates (deduped by
+  name in scope) the agent/command definition behind it — no more orphan
+  definitions, first-agent/demo-engine fallbacks or `git status` stand-ins.
+  The canvas menu also gained the missing **Add decision** entry.
+  Copilot never proposes a revoked runner: the draft/add-step catalogs no
+  longer list revoked machines at all, offline ones are labelled (and used
+  only when named), the proposal normalizer drops revoked/unknown runner
+  picks to the local machine with a warning, and the apply endpoints refuse
+  or downgrade them — the preview also gained a Machine field offering only
+  machines that can still run.
+
 - **Four more CLI engines: Copilot CLI, Qwen Code, OpenCode and Gemini CLI.**
   Agents can now pick these engines next to Claude Code, Codex, Custom and
   Demo — they appear in the engine dropdown, the Settings → CLI engines card

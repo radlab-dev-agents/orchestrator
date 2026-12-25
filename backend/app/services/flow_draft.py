@@ -25,6 +25,7 @@ import sqlalchemy as sa
 from ..engines.base import PERMISSION_PRESETS
 from ..engines.registry import engine_names
 from ..models import Agent, CommandDef, EnvSet, EnvVar, Flow, Project, Runner, SharedMap
+from ..runners.hub import hub
 
 MAX_CATALOG_ITEMS = 80        # per kind; the section rides in every draft turn
 _MAX_DESCRIPTION = 200
@@ -67,9 +68,16 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
         .where(_in_scope(Flow.project_id, scope, project_id))
         .order_by(Flow.name)
         .limit(MAX_CATALOG_ITEMS))).scalars().all()
+    # Revoked machines are not catalog material: their secret is destroyed
+    # and they can never connect again (the Machines tab shelves them apart,
+    # and the agent/command forms never offer them). Offline machines stay
+    # listed — a draft may legitimately target a machine that comes back —
+    # but with their status attached so the model prefers online ones.
     runners = (await db.execute(
-        sa.select(Runner).order_by(Runner.name)
+        sa.select(Runner).where(Runner.revoked_at.is_(None))
+        .order_by(Runner.name)
         .limit(MAX_CATALOG_ITEMS))).scalars().all()
+    live_runners = hub.snapshot()
     env_sets = (await db.execute(
         sa.select(EnvSet).order_by(EnvSet.name)
         .limit(MAX_CATALOG_ITEMS))).scalars().all()
@@ -95,19 +103,27 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
             "id": a.id, "name": a.name, "description": _short(a.description, _MAX_DESCRIPTION),
             "engine": a.engine, "model": a.model or "",
             "capabilities": sorted((a.capabilities or {}).keys()),
+            "runner_id": a.runner_id,
             "project_id": a.project_id,
         } for a in agents],
         "commands": [{
             "id": c.id, "name": c.name, "description": _short(c.description, _MAX_DESCRIPTION),
             "command": _short(c.command, _MAX_COMMAND), "project_id": c.project_id,
+            "timeout_s": c.timeout_s, "runner_id": c.runner_id,
         } for c in commands],
-        "flows": [{"id": f.id, "name": f.name, "project_id": f.project_id} for f in flows],
+        "flows": [{"id": f.id, "name": f.name, "project_id": f.project_id,
+                   "description": _short(f.description, _MAX_DESCRIPTION)}
+                  for f in flows],
         "engines": sorted(engine_names()),
         "runners": [{
             "id": r.id, "name": r.name,
-            "engines": (r.capabilities or {}).get("engines") or [],
-            "platform": (r.capabilities or {}).get("platform", ""),
-        } for r in runners],
+            "status": "online" if r.id in live_runners else "offline",
+            "online": r.id in live_runners,
+            "engines": ((live_runners.get(r.id) or {}).get("capabilities")
+                        or r.capabilities or {}).get("engines") or [],
+            "platform": ((live_runners.get(r.id) or {}).get("capabilities")
+                         or r.capabilities or {}).get("platform", ""),
+        } for r in runners if r.status != "revoked"],
         "env_sets": [{"id": s.id, "name": s.name, "vars": env_keys.get(s.id, [])}
                      for s in env_sets],
         "permission_presets": sorted(PERMISSION_PRESETS),
@@ -230,8 +246,11 @@ def catalog_section(cat: dict) -> str:
         "catalog, propose it under \"definitions\" instead of substituting a worse fit:",
         f"- Engines for new agents: {', '.join(cat.get('engines') or [])} "
         "(custom requires engine_opts.command)",
-        "- Machines for runner_id: "
-        + ("; ".join(f"`{r['id']}` — {r['name']}" for r in cat.get("runners") or [])
+        "- Machines for runner_id (revoked machines are never listed — "
+        "never invent one; prefer an online machine, use an offline one "
+        "only when the user named it, else null = the local machine): "
+        + ("; ".join(f"`{r['id']}` — {r['name']} ({r.get('status') or 'offline'})"
+                     for r in cat.get("runners") or [])
            or "(none — the local machine)"),
         "- Existing env sets for env_set_ids (values are never shown): "
         + ("; ".join(f"`{s['id']}` — {s['name']} (vars: {', '.join(s['vars']) or 'none'})"

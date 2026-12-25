@@ -298,6 +298,27 @@ class CopilotCompleteIn(BaseModel):
     scope: str = "global"
     project_id: str | None = None
     nodes: list | None = None
+    # add_step context: the locked kind ("auto" = infer), whether a new
+    # definition may be proposed, and where the step will land / what the
+    # flow around it looks like (validated per-kind in the service).
+    kind_hint: str | None = None
+    preference: str | None = None
+    flow: dict | None = None
+    edges: list | None = None
+    insertion: dict | None = None
+    current_flow_id: str | None = None
+
+
+class CopilotApplyStepIn(BaseModel):
+    """A previewed add-step proposal, confirmed by the user: resolve or
+    create its agent/command definition in one transaction and hand back
+    the real ids (the canvas then places the node)."""
+
+    step: dict
+    scope: str = "global"                    # "global" | "project"
+    project_id: str | None = None            # target project when scope is "project"
+    nodes: list | None = None                # current graph nodes (for warnings)
+    current_flow_id: str | None = None
 
 
 class ProviderMessageIn(BaseModel):

@@ -761,7 +761,22 @@ export async function chatView(args, ctx) {
           <div id="copilot-busy" class="copilot-busy" hidden>
             <span class="spinner"></span><span class="tiny faint" id="copilot-busy-label">Copilot is working…</span>
           </div>
-          <textarea id="prompt" placeholder="Task for the agent… (Enter sends, Shift+Enter adds a line)"></textarea>
+          ${state.draftMode ? `<div class="draft-bar">
+            <button class="btn small primary" id="btn-draft"
+              title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
+            <button class="btn small draft-scope-btn" id="draft-scope-btn"
+              title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)"
+              aria-label="Draft target">
+              <span class="draft-scope-ico" id="draft-scope-ico">${icon(state.draftScope === 'project' ? 'folder' : 'globe', 12)}</span>
+              <span class="draft-scope-lbl" id="draft-scope-lbl">${esc(draftScopeLabel())}</span>
+              ${icon('chevronDown', 12)}
+            </button>
+            ${copilotFeature('draft_flow') ? `<button class="btn small ghost" id="btn-draft-copilot"
+              title="Copilot: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
+            <button class="btn small ghost" id="btn-draft-prompts"
+              title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>
+          </div>` : ''}
+          <textarea id="prompt" placeholder="${state.draftMode ? 'Describe the flow you want… (Enter sends, Shift+Enter adds a line)' : 'Task for the agent… (Enter sends, Shift+Enter adds a line)'}"></textarea>
           <div class="row composer-foot">
             <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
             <div class="right row">
@@ -779,20 +794,8 @@ export async function chatView(args, ctx) {
                 title="Copilot: expand into a task brief">${icon('list', 13)}</button>` : ''}
               ${copilotFeature('translate') ? `<button class="btn small ghost ico-only" id="btn-copilot-translate"
                 title="Copilot: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
-              <button class="btn small ${state.draftMode ? 'primary' : 'ghost'}" id="btn-draft"
-                title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>
-              <button class="btn small ghost draft-scope-btn" id="draft-scope-btn"
-                ${state.draftMode ? '' : 'disabled'}
-                title="Where the drafted flow belongs: the global library, or a project (a project draft may be tailored to that project's repository)"
-                aria-label="Draft target">
-                <span class="draft-scope-ico" id="draft-scope-ico">${icon(state.draftScope === 'project' ? 'folder' : 'globe', 12)}</span>
-                <span class="draft-scope-lbl" id="draft-scope-lbl">${esc(draftScopeLabel())}</span>
-                ${icon('chevronDown', 12)}
-              </button>
-              ${copilotFeature('draft_flow') && state.draftMode ? `<button class="btn small ghost" id="btn-draft-copilot"
-                title="Copilot: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
-              ${state.draftMode ? `<button class="btn small ghost" id="btn-draft-prompts"
-                title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>` : ''}
+              ${state.draftMode ? '' : `<button class="btn small ghost" id="btn-draft"
+                title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>`}
               <button class="btn small ghost" id="btn-queue-test" ${state.turns.length ? 'style="display:none"' : ''}>Sample task</button>
               <button class="btn primary small" id="btn-send">Send ↵</button>
             </div>
@@ -881,12 +884,16 @@ export async function chatView(args, ctx) {
         if (!defMaps.has(mk) && !regMaps.has(mk)) { mark = '✗'; note = `unknown map “${mk}”`; }
       }
       if (mark === '✗') bad++; else ok++;
-      lines.push(`<div class="side-row"><span>${mark} ${esc(n.label || n.key)}</span><span class="faint">${esc(note)}</span></div>`);
+      const markHtml = mark === '✗'
+        ? `<span class="side-bad" title="Unresolved">${icon('x', 12)}</span>`
+        : `<span class="side-ok" title="Resolved">${icon('check', 12)}</span>`;
+      lines.push(`<div class="side-row"><span class="side-row-lbl">${markHtml}<span>${esc(n.label || n.key)}</span></span>`
+        + `${note ? `<span class="tiny faint side-row-status">${esc(note)}</span>` : ''}</div>`);
     }
     const total = (draft.nodes || []).length;
     return `<div class="side-sec"><h4>Draft state</h4>`
-      + `<div class="side-row"><span><b>${esc(draft.name || 'Draft')}</b></span>`
-      + `<span class="faint">${ok}/${total} resolved</span></div>`
+      + `<div class="side-row side-draft-head"><span class="side-row-lbl"><b>${esc(draft.name || 'Draft')}</b></span>`
+      + `<span class="badge ${bad ? 'warn' : 'ok'}">${ok}/${total}</span></div>`
       + lines.join('')
       + `<div class="tiny faint" style="margin-top:4px">Definitions: ${(defs.agents || []).length} agent(s), `
       + `${(defs.commands || []).length} command(s), ${(defs.maps || []).length} map(s)`
@@ -978,9 +985,12 @@ export async function chatView(args, ctx) {
   }
 
   function sideMemorySection() {
-    const rows = (state.turns || []).slice(-6).reverse().map((t) => `<div class="side-row">`
-      + `<span class="faint">${esc((t.prompt || '').slice(0, 42))}</span>`
-      + `<span>${esc(t.status || '')}</span></div>`).join('');
+    const rows = (state.turns || []).slice(-6).reverse().map((t) => {
+      const text = userTextOf(t.prompt) || '(empty prompt)';
+      return `<div class="side-row">`
+        + `<span class="side-row-lbl faint" title="${esc(text)}"><span class="side-row-text">${esc(text)}</span></span>`
+        + `<span class="tiny faint side-row-status">${esc(t.status || '')}</span></div>`;
+    }).join('');
     const failed = (state.turns || []).filter((t) => /fail|error/i.test(t.status || '')).length;
     const applied = [...state.appliedDrafts.values()].slice(-3)
       .flatMap((a) => (a.agents || []).map((x) => x.name));
@@ -1733,29 +1743,56 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     return match ? match[1] : null;
   }
 
-  function draftParse(text, turn) {
+  function extractDraftBlocks(text, turn) {
+    const source = String(text || '');
     const drafts = [];
-    const push = (raw) => {
+    const spans = [];
+    const inDraftTurn = !!draftTargetOf(turn);
+    const tryParse = (raw) => {
       try {
         const draft = JSON.parse(String(raw).trim());
-        if (draft && Array.isArray(draft.nodes) && draft.nodes.length) drafts.push(draft);
-      } catch { /* not a draft — the text renders as before */ }
+        return draft && Array.isArray(draft.nodes) && draft.nodes.length ? draft : null;
+      } catch { return null; }
     };
-    const inDraftTurn = !!draftTargetOf(turn);
-    for (const match of String(text || '').matchAll(/```([A-Za-z-]*)\s*([\s\S]*?)```/g)) {
+    for (const match of source.matchAll(/```([A-Za-z-]*)\s*([\s\S]*?)```/g)) {
       const tag = (match[1] || '').toLowerCase();
       // The explicit tag always counts; looser fences only inside a turn that
       // was queued in draft mode (real agents drift — ```json is common).
-      if (tag === 'flow-draft' || tag === 'flow' || tag === 'draft') push(match[2]);
-      else if (inDraftTurn && (tag === 'json' || tag === '')) push(match[2]);
+      // Only strip fenced blocks that actually parsed as a flow draft, so
+      // unrelated code blocks (bash, python, example json) stay visible.
+      if (tag === 'flow-draft' || tag === 'flow' || tag === 'draft'
+          || (inDraftTurn && (tag === 'json' || tag === ''))) {
+        const parsed = tryParse(match[2]);
+        if (parsed) {
+          drafts.push(parsed);
+          spans.push([match.index, match.index + match[0].length]);
+        }
+      }
     }
     if (!drafts.length && inDraftTurn) {
-      const body = String(text || '');
-      const start = body.indexOf('{');
-      const end = body.lastIndexOf('}');
-      if (start >= 0 && end > start) push(body.slice(start, end + 1));
+      const start = source.indexOf('{');
+      const end = source.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        const parsed = tryParse(source.slice(start, end + 1));
+        if (parsed) {
+          drafts.push(parsed);
+          spans.push([start, end + 1]);
+        }
+      }
     }
-    return drafts;
+    if (!spans.length) return { drafts, prose: source.trim() };
+    let prose = '';
+    let cursor = 0;
+    for (const [s, e] of spans) {
+      prose += source.slice(cursor, s);
+      cursor = e;
+    }
+    prose += source.slice(cursor);
+    return { drafts, prose: prose.replace(/\n{3,}/g, '\n\n').trim() };
+  }
+
+  function draftParse(text, turn) {
+    return extractDraftBlocks(text, turn).drafts;
   }
 
   /** Topological levels of a draft graph: {order: [keys], level: Map, edges}. */
@@ -1817,15 +1854,48 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     return '';
   }
 
-  function draftStreamingHtml(text) {
-    const open = /```(?:flow-draft|flow|draft|json)?[ \t]*\n([\s\S]*)$/.exec(String(text || ''));
-    if (!open || open[1].includes('```')) return '';
-    const labels = [...open[1].matchAll(/"label"\s*:\s*"([^"]{1,60})"/g)].map((m) => m[1]).slice(0, 10);
-    const keys = [...open[1].matchAll(/"(?:agent_key|command_key)"\s*:\s*"([^"]{1,60})"/g)]
-      .map((m) => m[1]).slice(0, 10);
-    const bits = [...labels, ...keys.map((k) => `new: ${k}`)];
-    return `<div class="draft-streaming tiny"><span class="draft-pulse">✎</span> Draft composing…`
-      + `${bits.length ? ` ${esc(bits.join(' → '))}` : ''}</div>`;
+  const DRAFT_KIND_META = {
+    agent: { icon: 'agent', color: 'var(--kind-agent)' },
+    script: { icon: 'script', color: 'var(--kind-script)' },
+    decision: { icon: 'decision', color: 'var(--kind-decision)' },
+    approval: { icon: 'approval', color: 'var(--kind-approval)' },
+    note: { icon: 'note', color: 'var(--kind-note)' },
+    subflow: { icon: 'subflow', color: 'var(--kind-subflow)' },
+    foreach: { icon: 'repeat', color: 'var(--kind-foreach)' },
+  };
+
+  function draftStreamingSplit(text, inDraftTurn) {
+    const source = String(text || '');
+    const re = inDraftTurn
+      ? /```(?:flow-draft|flow|draft|json)[ \t]*\n([\s\S]*)$/
+      : /```(?:flow-draft|flow|draft)[ \t]*\n([\s\S]*)$/;
+    const match = re.exec(source);
+    if (!match) return null;
+    const rawBlock = match[1] || '';
+    // Keep non-draft ```json fences visible during streaming until `"nodes"` shows up.
+    const isGenericJson = /```json\b/.test(match[0].slice(0, 10));
+    if (isGenericJson && !/"nodes"\s*:/.test(rawBlock)) return null;
+    const closeIdx = rawBlock.indexOf('```');
+    const jsonPart = closeIdx >= 0 ? rawBlock.slice(0, closeIdx) : rawBlock;
+    const afterFence = closeIdx >= 0 ? rawBlock.slice(closeIdx + 3).trim() : '';
+    const before = source.slice(0, match.index).trim();
+    const labels = [...jsonPart.matchAll(/"label"\s*:\s*"([^"]{1,60})"/g)].map((m) => m[1]).slice(0, 12);
+    const keys = [...jsonPart.matchAll(/"(?:agent_key|command_key)"\s*:\s*"([^"]{1,60})"/g)]
+      .map((m) => m[1]).slice(0, 12);
+    const stepPills = labels.map((l) => `<span class="chip">${esc(l)}</span>`);
+    const defPills = keys.map((k) => `<span class="chip proj">new: ${esc(k)}</span>`);
+    const card = `<div class="draft-streaming">
+      <div class="draft-stream-head">
+        <span class="spinner"></span>
+        ${icon('flow', 14)}
+        <b>${closeIdx >= 0 ? 'Finalizing flow draft…' : 'Drafting flow…'}</b>
+        ${labels.length ? `<span class="tiny faint">${labels.length} step${labels.length === 1 ? '' : 's'}</span>` : ''}
+      </div>
+      ${stepPills.length ? `<div class="draft-stream-pills">${stepPills.join('<span class="draft-stream-arrow">→</span>')}</div>` : ''}
+      ${defPills.length ? `<div class="draft-stream-defs">${defPills.join('')}</div>` : ''}
+      <details class="draft-stream-raw"><summary class="tiny faint">Raw JSON</summary><pre>${esc(jsonPart.trim())}</pre></details>
+    </div>`;
+    return { before, afterFence, card };
   }
 
   function draftTransform(draft, kind) {
@@ -1907,8 +1977,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const savedId = state.savedDrafts.get(uid);
     const targetProject = (projects || []).find((p) => p.id === draftProjectIdOf(turn));
     const scopeChip = scope === 'project'
-      ? `Project: ${esc(targetProject?.name || state.session?.project_name || 'this project')}`
-      : 'Global library';
+      ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(targetProject?.name || state.session?.project_name || 'Project')}</span></span>`
+      : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">Global library</span></span>`;
     const catalogAgentNames = new Set(catalogAgentNameList(state.draftCatalog));
     const nodeMapPreview = (node) => {
       const keys = node.map_keys || [];
@@ -1921,20 +1991,49 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const m = (draft.definitions?.maps || []).find((x) => x.key === k);
         return m ? draftMapSectionJs(m) : `Shared map "${k}" (from the registry)`;
       }).join('\n\n');
-      return `<div class="tiny faint">Server appends to this step's prompt:<pre class="draft-prompt">${esc(text)}</pre></div>`;
+      return `<details class="draft-step-detail draft-map-preview"><summary>appended map context</summary><pre class="draft-prompt">${esc(text)}</pre></details>`;
     };
-    const steps = order.map((keyName) => {
+    const stepDetailHtml = (node, kind) => {
+      if (kind === 'decision' && Array.isArray(node.cases) && node.cases.length) {
+        const rows = node.cases.map((c) => `${esc(c.label || 'case')}: ${esc(c.when || '')}`).join('\n');
+        return `<details class="draft-step-detail"><summary>cases (${node.cases.length})</summary><pre class="draft-prompt">${rows}</pre></details>`;
+      }
+      if (kind === 'note' && node.note) {
+        return `<details class="draft-step-detail"><summary>note</summary><pre class="draft-prompt prose">${esc(node.note)}</pre></details>`;
+      }
+      if (kind === 'approval' && node.message) {
+        return `<details class="draft-step-detail"><summary>approval message</summary><pre class="draft-prompt prose">${esc(node.message)}</pre></details>`;
+      }
+      if (kind === 'script' && node.command) {
+        return `<details class="draft-step-detail"><summary>command</summary><pre class="draft-prompt">${esc(node.command)}</pre></details>`;
+      }
+      const detail = node.prompt || node.command || node.message || node.note || '';
+      if (!detail) return '';
+      const label = kind === 'agent' ? 'prompt' : 'details';
+      return `<details class="draft-step-detail"><summary>${label}</summary><pre class="draft-prompt prose">${esc(detail)}</pre></details>`;
+    };
+    const steps = order.map((keyName, stepIdx) => {
       const node = byKey[keyName];
-      const outs = edges.filter((e) => String(e.from) === keyName)
-        .map((e) => `→ ${esc(byKey[String(e.to)]?.label || e.to)}${e.condition ? ` (${esc(e.condition)})` : ''}`)
-        .join(' ');
-      const detail = node.prompt || node.command || node.message || '';
+      const kind = node.kind || 'agent';
+      const meta = DRAFT_KIND_META[kind] || DRAFT_KIND_META.agent;
+      const outEdges = edges.filter((e) => String(e.from) === keyName)
+        .map((e) => `<span class="chip draft-edge-chip">→ ${esc(byKey[String(e.to)]?.label || e.to)}${e.condition && e.condition !== 'always' ? ` · ${esc(e.condition)}` : ''}</span>`)
+        .join('');
       const ref = draftRefName(node, draft);
-      return `<li><b>${esc(node.label || keyName)}</b>`
-        + `<span class="faint"> · ${esc(node.kind || 'agent')}${ref ? ` · ${esc(ref)}` : ''}</span>`
-        + `${outs ? `<span class="faint"> ${outs}</span>` : ''}`
-        + `${detail ? `<details><summary class="faint">prompt</summary><pre class="draft-prompt">${esc(detail)}</pre></details>` : ''}`
-        + `${nodeMapPreview(node)}</li>`;
+      return `<li class="draft-step">
+        <span class="draft-step-n">${stepIdx + 1}</span>
+        <div class="draft-step-body">
+          <div class="draft-step-head">
+            <span class="draft-step-kind" style="color:${meta.color}" title="${esc(kind)}">${icon(meta.icon, 13)}</span>
+            <b>${esc(node.label || keyName)}</b>
+            <span class="chip">${esc(kind)}</span>
+            ${ref ? `<span class="chip dim">${esc(ref)}</span>` : ''}
+          </div>
+          ${outEdges ? `<div class="draft-step-edges">${outEdges}</div>` : ''}
+          ${stepDetailHtml(node, kind)}
+          ${nodeMapPreview(node)}
+        </div>
+      </li>`;
     }).join('');
     const defs = draft.definitions || {};
     const defAgents = defs.agents || [];
@@ -1977,8 +2076,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       }
     }
     const litWarningsHtml = litWarnings.length
-      ? `<div class="draft-lit-warn">${litWarnings
-        .map((w) => `<div class="tiny">${esc(w)}</div>`).join('')}</div>` : '';
+      ? `<div class="notice warn tiny draft-lit-warn">${litWarnings
+        .map((w) => `<div>${esc(w)}</div>`).join('')}</div>` : '';
     const diffHtml = (() => {
       let prev = null;
       for (const [k2, v2] of state.draftCards) {
@@ -2009,14 +2108,18 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       }
       return lines.length
         ? `<details class="draft-diff"><summary class="tiny faint">Changes vs previous draft (${lines.length})</summary>`
-          + `<div class="tiny">${lines.map((l) => `<div>${esc(l)}</div>`).join('')}</div></details>` : '';
+          + `<div class="draft-diff-list">${lines.map((l) => {
+            const cls = l.startsWith('+') ? 'draft-diff-add' : l.startsWith('−') ? 'draft-diff-del' : 'draft-diff-mod';
+            return `<div class="${cls}">${esc(l)}</div>`;
+          }).join('')}</div></details>` : '';
     })();
     const defCheck = (kind, d, sub) => `<label class="draft-def">`
       + `<input type="checkbox" data-def-check="${kind}:${esc(d.key)}" checked>`
-      + `<span><b>${esc(d.name || d.key)}</b> <span class="faint">${sub}</span></span></label>`;
+      + `<span class="draft-def-body"><span class="draft-def-title"><b>${esc(d.name || d.key)}</b><span class="chip">${esc(kind)}</span></span>`
+      + `<span class="draft-def-meta">${sub}</span></span></label>`;
     const attachRow = (a) => (a.map_keys?.length && existingAgentNames.has(a.name))
       ? `<label class="draft-def draft-attach"><input type="checkbox" data-attach-map="${esc(a.key)}">`
-        + `<span class="faint">also append the map(s) to the existing agent “${esc(a.name)}”</span></label>` : '';
+        + `<span class="tiny faint">also append the map(s) to the existing agent “${esc(a.name)}”</span></label>` : '';
     const mapSectionFor = (keyName) => {
       const m = defMaps.find((x) => x.key === keyName);
       return m ? draftMapSectionJs(m) : `Shared map "${keyName}" (from the registry)`;
@@ -2028,47 +2131,62 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         text = text.trim() ? `${text.replace(/\s+$/, '')}\n\n${section}` : section;
       }
       return text.trim()
-        ? `<details><summary class="tiny faint">final skill_prompt preview</summary><pre class="draft-prompt">${esc(text)}</pre></details>` : '';
+        ? `<details class="draft-step-detail" style="margin-left:22px"><summary>final skill_prompt preview</summary><pre class="draft-prompt prose">${esc(text)}</pre></details>` : '';
     };
     const defsHtml = hasDefs ? `<div class="draft-defs">
-      <div class="tiny faint">Missing definitions — ${scope === 'project' ? 'created in the chosen project' : 'created in the global library'} on save:</div>
-      ${defMaps.map((m) => `<div class="draft-def">Shared map <b>${esc(m.key)}</b> <span class="faint">· ${esc(m.path || '')} · ${Object.keys(m.entries || {}).length} entries · used by ${mapUsers(m.key).map(esc).join(', ') || '—'}${existingMapKeys.has(m.key) ? ' · existing — the stored version will be used' : ''}</span></div>`).join('')}
+      <div class="draft-sec-title">Missing definitions · ${scope === 'project' ? 'created in the chosen project' : 'created in the global library'} on save</div>
+      ${defMaps.map((m) => `<div class="draft-def">
+        <span class="draft-step-kind" style="color:var(--text-faint);margin-top:2px">${icon('link', 13)}</span>
+        <span class="draft-def-body">
+          <span class="draft-def-title"><b>${esc(m.key)}</b><span class="chip">shared map</span>${existingMapKeys.has(m.key) ? '<span class="chip ok">existing</span>' : ''}</span>
+          <span class="draft-def-meta">${esc(m.path || '—')} · ${Object.keys(m.entries || {}).length} entries · used by ${mapUsers(m.key).map(esc).join(', ') || '—'}${existingMapKeys.has(m.key) ? ' · stored version will be reused' : ''}</span>
+        </span>
+      </div>`).join('')}
       ${defAgents.map((a) => defCheck('agent', a,
-        `${esc(a.engine || '')}${a.model ? `/${esc(a.model)}` : ''}`
+        `${esc(a.engine || '')}${a.model ? ` / ${esc(a.model)}` : ''}`
         + `${a.files?.length ? ` · ${a.files.length} file(s)` : ''}`
-        + `${a.map_keys?.length ? ` · maps: ${a.map_keys.join(', ')}` : ''}`
-        + `${envCarriesValues(a) ? ' · <span class="chip">contains env values</span>' : ''}`) + attachRow(a) + skillPreview(a)).join('')}
+        + `${a.map_keys?.length ? ` · maps: ${esc(a.map_keys.join(', '))}` : ''}`
+        + `${envCarriesValues(a) ? ' <span class="chip warn">contains env values</span>' : ''}`) + attachRow(a) + skillPreview(a)).join('')}
       ${defCommands.map((c) => defCheck('command', c,
-        `<span class="mono">${esc((c.command || '').slice(0, 80))}</span>`)).join('')}
+        `<span class="mono">${esc((c.command || '').slice(0, 90))}</span>`)).join('')}
     </div>` : '';
     const applied = state.appliedDrafts.get(uid);
-    const appliedHtml = applied ? `<div class="tiny faint" style="margin-top:6px">${[
+    const appliedHtml = applied ? `<div class="tiny faint">${[
       applied.agents?.length ? `Agents: ${applied.agents.map((a) => `${esc(a.name)}${a.reused ? ' (reused)' : ' (new)'}`).join(', ')}` : '',
       applied.commands?.length ? `Commands: ${applied.commands.map((c) => `${esc(c.name)}${c.reused ? ' (reused)' : ' (new)'}`).join(', ')}` : '',
       applied.maps?.length ? `Maps: ${applied.maps.map((m) => `${esc(m.key)}${m.reused ? ' (existing)' : ''} → ${esc(m.used_by.join(', ') || '—')}`).join(', ')}` : '',
     ].filter(Boolean).join(' · ')}</div>`
       + (applied.warnings || []).map((w) => `<div class="tiny faint">Warning: ${esc(w)}</div>`).join('') : '';
+    const hasFoot = !!(inputs.length || appliedHtml || !savedId);
     return `<div class="draft-card" data-draft-card="${esc(uid)}">
-      <div class="row draft-head">
-        <b>${esc(draft.name || 'Untitled flow')}</b>
-        <span class="chip on">${scopeChip}</span>
-        <span class="right">${savedId
-          ? `<a class="btn small ghost" href="#/flows/${esc(savedId)}">Open in editor</a>`
+      <div class="draft-head">
+        <div class="draft-head-main">
+          <div class="draft-title-row">
+            ${icon('flow', 15)}
+            <b>${esc(draft.name || 'Untitled flow')}</b>
+            ${scopeChip}
+            <span class="badge">${order.length} step${order.length === 1 ? '' : 's'}</span>
+          </div>
+          ${draft.description ? `<div class="tiny muted draft-desc">${esc(draft.description)}</div>` : ''}
+        </div>
+        <span class="draft-head-act">${savedId
+          ? `<a class="btn small" href="#/flows/${esc(savedId)}">Open in editor</a>`
           : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}">${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}</span>
       </div>
-      ${draft.description ? `<div class="tiny faint">${esc(draft.description)}</div>` : ''}
       <ol class="draft-steps">${steps}</ol>
       ${defsHtml}
       ${litWarningsHtml}
       ${diffHtml}
-      ${savedId ? '' : `<div class="row draft-transforms"><span class="tiny faint">Tidy:</span>
-        <button class="btn tiny ghost" data-transform="parallel">Parallelize independent steps</button>
-        <button class="btn tiny ghost" data-transform="gate">Approval before scripts</button>
-        <button class="btn tiny ghost" data-transform="literals">Literals → map keys</button>
-        <button class="btn tiny ghost" data-transform="unmap">Detach maps</button></div>`}
-      ${appliedHtml}
-      ${inputs.length ? `<div class="tiny faint">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : ''}
-      ${savedId ? '' : '<div class="tiny faint">Not saved yet — Save as flow adds it to the Flows list.</div>'}
+      ${savedId ? '' : `<div class="row draft-transforms"><span class="tiny faint draft-transforms-lbl">Tidy:</span>
+        <button class="btn tiny" data-transform="parallel">Parallelize independent steps</button>
+        <button class="btn tiny" data-transform="gate">Approval before scripts</button>
+        <button class="btn tiny" data-transform="literals">Literals → map keys</button>
+        <button class="btn tiny" data-transform="unmap">Detach maps</button></div>`}
+      ${hasFoot ? `<div class="draft-foot">
+        ${inputs.length ? `<div class="tiny faint draft-inputs">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : ''}
+        ${appliedHtml}
+        ${savedId ? '' : '<div class="tiny faint">Not saved yet — saving adds it to the Flows list.</div>'}
+      </div>` : ''}
       <div class="draft-err tiny"></div>
     </div>`;
   }
@@ -2156,13 +2274,16 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       if (item.kind === 'text') {
         // Only the segment that is still receiving deltas gets the blinking cursor.
         if (isActive) {
-          return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`
-            + draftStreamingHtml(item.text);
+          const split = draftStreamingSplit(item.text, isDraftTurn);
+          if (split) {
+            return `${split.before ? `<div class="body-text">${md(split.before)}</div>` : ''}`
+              + split.card
+              + `${split.afterFence ? `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(split.afterFence)}</div>` : ''}`;
+          }
+          return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`;
         }
-        const drafts = draftParse(item.text, turn);
+        const { drafts, prose } = extractDraftBlocks(item.text, turn);
         if (drafts.length) {
-          const prose = item.text
-            .replace(/```(flow-draft|flow|draft|json)?\s*[\s\S]*?```/g, '').trim();
           return `${prose ? `<div class="body-text">${md(prose)}</div>` : ''}`
             + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('');
         }
@@ -2197,6 +2318,20 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const waitingHtml = thinkingNow
       ? '<div class="thinking">the agent is thinking…</div>' : '';
 
+    const userChips = (opts) => {
+      const chips = [
+        ...(opts.withDraft && isDraftTurn ? [(() => {
+          const tgt = draftTargetOf(turn);
+          return `<span class="chip ${tgt === 'project' ? 'proj' : 'glob'}">${icon(tgt === 'project' ? 'folder' : 'globe', 10)} draft flow · ${esc(tgt)}</span>`;
+        })()] : []),
+        ...(turn.checkpoint ? ['<span class="chip on">checkpoint</span>'] : []),
+        ...(turn.pinned ? [`<span class="chip">${icon('pin', 11)} pinned</span>`] : []),
+        ...(opts.withFork && turn.fork_of_id ? ['<span class="chip">regenerated · branch</span>'] : []),
+        ...((turn.prompt || '').startsWith('<branch-context>') ? ['<span class="chip">branched · context seeded</span>'] : []),
+      ];
+      return chips.length ? `<div class="msg-chips row wrap">${chips.join('')}</div>` : '';
+    };
+
     if (isCollapsed) {
       const lastText = [...flow].reverse().find((i) => i.kind === 'text');
       const lastThinkItem = [...flow].reverse().find((i) => i.kind === 'think');
@@ -2210,9 +2345,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       <div class="msg user">
         <div class="who">${icon('user', 14)}</div>
         <div class="bubble"><div class="body-text">${shownPrompt}</div>
-          ${turn.checkpoint ? `<span class="chip on">checkpoint</span>` : ''}
-          ${turn.pinned ? `<span class="chip">${icon('pin', 11)} pinned</span>` : ''}
-          ${(turn.prompt || '').startsWith('<branch-context>') ? `<span class="chip">branched · context seeded</span>` : ''}
+          ${userChips({ withDraft: false, withFork: false })}
           ${attachChipsForTurn(turn)}
           ${branchpointsHtml(turn)}
         </div>
@@ -2237,11 +2370,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       <div class="msg user">
         <div class="who">${icon('user', 14)}</div>
         <div class="bubble"><div class="body-text">${shownPrompt}</div>
-          ${isDraftTurn ? `<span class="chip on">draft flow · ${draftTargetOf(turn)}</span>` : ''}
-          ${turn.checkpoint ? `<span class="chip on">checkpoint</span>` : ''}
-          ${turn.pinned ? `<span class="chip">${icon('pin', 11)} pinned</span>` : ''}
-          ${turn.fork_of_id ? `<span class="chip">regenerated · branch</span>` : ''}
-          ${(turn.prompt || '').startsWith('<branch-context>') ? `<span class="chip">branched · context seeded</span>` : ''}
+          ${userChips({ withDraft: true, withFork: true })}
           ${branchpointsHtml(turn)}
           ${attachChipsForTurn(turn)}
           ${turn.status === 'queued' ? `<div class="msg-foot row">

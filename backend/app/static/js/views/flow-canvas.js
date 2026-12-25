@@ -94,7 +94,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    onDeleteChain = null, onRenameChain = null,
                                    onRunChain = null, singleChain = false,
                                    onNewPlan = null, onAgentFiles = null, onStepFiles = null,
-                                   onOpenFlow = null }) {
+                                   onOpenFlow = null, flowId = null, flowName = '', flowDescription = '',
+                                   runners = [] }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -2518,122 +2519,965 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }));
   }
 
-  // Copilot: describe a step in words (canvas right-click); the model picks
-  // an agent/command from the catalog — or proposes a new definition — and
-  // the node lands where the canvas was right-clicked.
-  function copilotAddStep(point) {
+  // Copilot: describe a step in words (canvas / node / edge right-click).
+  // The model returns ONE structured proposal for any canvas kind —
+  // agent (existing catalog entry or a new specialized definition),
+  // script (catalog / inline / new definition), decision, approval,
+  // note, subflow or fan-out — resolved by ID against the catalogs.
+  // Nothing is created while streaming: the proposal is previewed and
+  // edited first, and only the confirmed "Add step" calls the
+  // transactional /copilot/add-step/apply endpoint, which resolves or
+  // creates the definition behind it.
+  function copilotAddStep(point, insertion = { type: 'canvas' }) {
     const wrap = document.createElement('div');
+    wrap.className = 'fc-addstep';
+    const statusBar = document.createElement('div');
+    statusBar.className = 'fc-addstep-status';
+    statusBar.hidden = true;
     const prog = document.createElement('div');
     prog.className = 'copilot-progress';
-    prog.hidden = true;
     prog.innerHTML = '<span></span>';
     const busy = document.createElement('div');
-    busy.className = 'row';
-    busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
-    busy.hidden = true;
-    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is picking a step…</span>';
+    busy.className = 'row fc-addstep-busy';
+    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is suggesting a step…</span>';
+    statusBar.append(prog, busy);
+
+    const formSection = document.createElement('div');
+    formSection.className = 'fc-addstep-form';
+
+    const where = document.createElement('div');
+    where.className = 'fc-addstep-where';
+    const insertionText = () => {
+      if (insertion.type === 'on_edge') return `Insert between “${labelOf(insertion.from)}” and “${labelOf(insertion.to)}”`;
+      if (insertion.type === 'after_node') return `Insert after “${labelOf(insertion.node_key)}”`;
+      if (insertion.type === 'before_node') return `Insert before “${labelOf(insertion.node_key)}”`;
+      return 'New step at the clicked position';
+    };
+    where.innerHTML = `${icon('pin', 13)}<span class="tiny faint">Placement</span><span class="tiny">${esc(insertionText())}</span>`;
+
+    const controls = document.createElement('div');
+    controls.className = 'two fc-addstep-controls';
+    const kindLabel = document.createElement('label');
+    kindLabel.className = 'field';
+    const kindTitle = document.createElement('span');
+    kindTitle.className = 'lbl';
+    kindTitle.textContent = 'Step kind';
+    const kindSelect = document.createElement('select');
+    kindSelect.id = 'fc-addstep-kind';
+    kindSelect.innerHTML = '<option value="auto">Auto — infer from description</option>'
+      + Object.entries(KINDS).map(([k, m]) => `<option value="${k}">${esc(m.label)}</option>`).join('');
+    kindLabel.append(kindTitle, kindSelect);
+
+    const prefLabel = document.createElement('label');
+    prefLabel.className = 'field';
+    const prefTitle = document.createElement('span');
+    prefTitle.className = 'lbl';
+    prefTitle.textContent = 'Catalog preference';
+    const prefSelect = document.createElement('select');
+    prefSelect.id = 'fc-addstep-pref';
+    prefSelect.innerHTML = '<option value="auto">Prefer existing, create if needed</option>'
+      + '<option value="existing">Only existing catalog entries</option>'
+      + '<option value="new">Allow a new specialized definition</option>';
+    prefLabel.append(prefTitle, prefSelect);
+    controls.append(kindLabel, prefLabel);
+
+    const areaField = document.createElement('label');
+    areaField.className = 'field fc-addstep-desc-field';
+    const areaTitle = document.createElement('span');
+    areaTitle.className = 'lbl';
+    areaTitle.textContent = 'Step description';
     const area = document.createElement('textarea');
     area.id = 'fc-addstep-text';
-    area.rows = 3;
-    area.style.cssText = 'width:100%';
-    area.placeholder = 'What should this step do? e.g. "scan the target ports and fail if any is open"';
+    area.rows = 4;
+    area.placeholder = 'e.g. "Create a specialized agent for security audits", '
+      + '"If critical issues > 0, route to fix", "Run pytest -q", or "Note: temporary until #123"';
+    const areaHint = document.createElement('span');
+    areaHint.className = 'hint';
+    areaHint.textContent = 'You can write in English or Polish — Copilot picks the step kind, references existing nodes, and shows an editable preview before adding anything.';
+    areaField.append(areaTitle, area, areaHint);
+
+    const examplesWrap = document.createElement('div');
+    examplesWrap.className = 'fc-addstep-examples';
+    const examplesLbl = document.createElement('span');
+    examplesLbl.className = 'fc-addstep-examples-lbl';
+    examplesLbl.textContent = 'Examples';
+    const chips = document.createElement('div');
+    chips.className = 'copilot-chips fc-addstep-chips';
+    [['Specialized agent', 'Create a specialized agent to perform a security audit of the repository', 'agent'],
+     ['Command', 'Run command: pytest -q', 'script'],
+     ['Decision', 'If the previous step found critical issues, route to fix; otherwise continue', 'decision'],
+     ['Approval', 'Require human approval before publishing the result', 'approval'],
+     ['Note', 'Note: this step is temporary until issue #123 is fixed', 'note'],
+    ].forEach(([label, text, kind]) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'fc-addstep-chip';
+      chip.innerHTML = `<span class="fc-addstep-chip-ico" style="color:${KINDS[kind].color}">${KINDS[kind].icon}</span><span>${esc(label)}</span>`;
+      chip.onclick = () => { area.value = text; kindSelect.value = kind; area.focus(); };
+      chips.appendChild(chip);
+    });
+    examplesWrap.append(examplesLbl, chips);
+
+    const questionBox = document.createElement('div');
+    questionBox.className = 'copilot-card fc-addstep-question';
+    questionBox.hidden = true;
+    formSection.append(where, controls, areaField, examplesWrap, questionBox);
+
+    const preview = document.createElement('div');
+    preview.className = 'fc-addstep-preview';
+    preview.hidden = true;
+    const rawDetails = document.createElement('details');
+    rawDetails.className = 'fc-addstep-raw';
+    rawDetails.hidden = true;
+    const rawSummary = document.createElement('summary');
+    rawSummary.className = 'tiny faint';
+    rawSummary.textContent = 'Raw model reply';
     const pre = document.createElement('pre');
     pre.className = 'copilot-stream';
-    pre.hidden = true;
-    wrap.append(prog, busy, area, pre);
+    rawDetails.append(rawSummary, pre);
+    wrap.append(statusBar, formSection, preview, rawDetails);
+
+    let previewStep = null;
+    let pendingQuestion = '';
+    const ENGINES = [...new Set(['claude', 'codex', 'copilot', 'qwen', 'opencode',
+      'gemini', 'custom', 'demo', ...(agents || []).map((a) => a.engine).filter(Boolean)])];
+    const ALIASES = { command: 'script', cmd: 'script', shell: 'script', skrypt: 'script', komenda: 'script',
+      condition: 'decision', branch: 'decision', gate: 'decision', warunek: 'decision', decyzja: 'decision',
+      human: 'approval', approve: 'approval', zatwierdzenie: 'approval',
+      comment: 'note', notatka: 'note', komentarz: 'note',
+      'sub-flow': 'subflow', sub_flow: 'subflow', loop_each: 'foreach', fan_out: 'foreach', 'fan-out': 'foreach', loop: 'foreach' };
     const parseStep = (text) => {
       try {
         const cleaned = text.replace(/```(?:json)?/g, '').trim();
         return JSON.parse(cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1));
       } catch { return null; }
     };
-    const insertStep = async (step) => {
-      if (step.kind === 'agent') {
-        let agentId = (agents || []).find((a) => a.name === step.agent_key)?.id || null;
-        if (!agentId && step.definition?.type === 'agent') {
-          const created = await api.post('/api/agents', {
-            name: step.definition.name || step.label || 'Agent',
-            engine: step.definition.engine || 'demo',
-            system_prompt: step.definition.system_prompt || step.definition.prompt || '',
-            description: step.definition.description || '',
-            project_id: projectId || null,
-          });
-          if (Array.isArray(agents)) agents.push(created);
-          agentsById[created.id] = created;
-          agentId = created.id;
-        }
-        const node = addNodeAt('agent', point, agentId);
-        if (step.label) node.label = step.label;
-        if (step.prompt) node.prompt = step.prompt;
-        chainChange?.();
-        render();
-        renderInspector();
-        return node;
-      }
-      if (step.kind === 'script') {
-        let commandId = (commands || []).find((c) => c.name === step.command_key)?.id || null;
-        if (!commandId && step.definition?.type === 'command') {
-          const created = await api.post('/api/commands', {
-            name: step.definition.name || step.label || 'Command',
-            command: step.definition.command || 'true',
-            timeout_s: step.definition.timeout_s || 900,
-            description: step.definition.description || '',
-            project_id: projectId || null,
-          });
-          if (Array.isArray(commands)) commands.push(created);
-          commandsById[created.id] = created;
-          commandId = created.id;
-        }
-        const node = addNodeAt('script', point, null, commandId);
-        if (step.label) node.label = step.label;
-        chainChange?.();
-        render();
-        renderInspector();
-        return node;
-      }
-      return null;
+    const resolveRef = (rows, idVal, nameVal) => {
+      const list = rows || [];
+      const id = String(idVal || '').trim();
+      if (id && list.some((r) => r.id === id)) return id;
+      const name = String(nameVal || id || '').trim();
+      if (!name) return id || null;
+      const hits = list.filter((r) => r.name === name);
+      const ci = hits.length ? hits : list.filter((r) => (r.name || '').toLowerCase() === name.toLowerCase());
+      if (!ci.length) return null;
+      ci.sort((a, b) => {
+        const rank = (r) => projectId && r.project_id === projectId ? 0 : !r.project_id ? 1 : 2;
+        return rank(a) - rank(b);
+      });
+      return ci[0].id;
     };
+    const nodeKeys = () => new Set((graph.nodes || []).map((n) => n.key));
+    // A proposed runner → a usable machine or null (this machine): revoked
+    // and unknown machines are dropped with a warning (the server catalog
+    // never lists revoked ones, and its apply endpoint re-checks), offline
+    // ones are kept with a warning — the preview shows their state.
+    const cleanRunnerId = (value, warnings) => {
+      const rid = String(value || '').trim();
+      if (!rid) return null;
+      const rows = runners || [];
+      if (!rows.length) return rid;
+      const row = rows.find((r) => r.id === rid)
+        || rows.find((r) => (r.name || '').toLowerCase() === rid.toLowerCase());
+      if (!row || row.status === 'revoked') {
+        warnings.push(`Runner ‘${rid}’ is revoked or unavailable — using this machine instead`);
+        return null;
+      }
+      if (row.status === 'offline' || row.online === false) {
+        warnings.push(`Runner ‘${row.name}’ is offline — the step will run there only once it reconnects`);
+      }
+      return row.id;
+    };
+    const warnDeadRunner = (label, row, warnings) => {
+      if (!row?.runner_id || !(runners || []).length) return;
+      const live = runners.find((r) => r.id === row.runner_id);
+      if (!live || live.status === 'revoked') {
+        warnings.push(`${label} ‘${row.name}’ runs on a machine that is revoked or unavailable`);
+      }
+    };
+    // Client mirror of the server normalizer (services/copilot.py): aliases,
+    // ID resolution, decision-label hygiene and unknown-node warnings. The
+    // apply endpoint re-validates everything against the DB regardless.
+    const normalizeStep = (raw) => {
+      if (!raw || typeof raw !== 'object') return null;
+      const warnings = (raw.warnings || []).filter((w) => typeof w === 'string');
+      let kind = String(raw.kind || raw.type || '').trim().toLowerCase();
+      kind = ALIASES[kind] || kind;
+      const hint = kindSelect.value;
+      if (hint !== 'auto') {
+        if (kind && kind !== hint) warnings.push(`The requested kind ${KINDS[hint].label} replaced the model's ${kind}`);
+        kind = hint;
+      }
+      if (!KINDS[kind]) {
+        if (Array.isArray(raw.cases)) kind = 'decision';
+        else if (raw.message) kind = 'approval';
+        else if (raw.note || raw.text || raw.content) kind = 'note';
+        else if (raw.items != null) kind = 'foreach';
+        else if (raw.flow_id || raw.flow_key || raw.flow_name) kind = 'subflow';
+        else if (raw.inline_command || raw.command || raw.command_definition) kind = 'script';
+        else if (raw.agent_id || raw.agent_key || raw.definition) kind = 'agent';
+        else return null;
+      }
+      const pref = prefSelect.value;
+      const step = {
+        action: raw.action === 'clarification_needed' ? 'clarification_needed' : 'create_step',
+        kind, label: String(raw.label || raw.name || KINDS[kind].label).trim(),
+        confidence: Math.max(0, Math.min(1, Number(raw.confidence) || 0)),
+        rationale: String(raw.rationale || '').trim(),
+        question: String(raw.question || '').trim() || null,
+        warnings, alternatives: [],
+      };
+      const keys = nodeKeys();
+      (raw.alternatives || []).forEach((alt) => {
+        if (!alt || typeof alt !== 'object') return;
+        const ak = ALIASES[String(alt.kind || '').toLowerCase()] || String(alt.kind || '').toLowerCase();
+        if (!KINDS[ak]) return;
+        step.alternatives.push({
+          kind: ak,
+          agent_id: resolveRef(agents, alt.agent_id, alt.agent_key || alt.agent_name),
+          command_id: resolveRef(commands, alt.command_id, alt.command_key || alt.command_name),
+          flow_id: resolveRef(flowsList, alt.flow_id, alt.flow_key || alt.flow_name),
+          why: String(alt.why || alt.rationale || '').trim(),
+        });
+      });
+      if (raw.connect && typeof raw.connect === 'object') {
+        const clean = (arr) => (arr || []).map((x) => String(x).trim()).filter((k) => {
+          if (k && !keys.has(k)) warnings.push(`connect references unknown node ‘${k}’`);
+          return k && keys.has(k);
+        });
+        step.connect = { from: clean(raw.connect.from), to: clean(raw.connect.to),
+                         condition: String(raw.connect.condition || 'on_success').trim() };
+      }
+      if (kind === 'agent') {
+        const defn0 = raw.definition && typeof raw.definition === 'object' ? raw.definition : null;
+        let agentId = resolveRef(agents, raw.agent_id, raw.agent_key || raw.agent_name);
+        if (!agentId && (raw.agent_id || raw.agent_key)) {
+          warnings.push(`No catalog agent matches ‘${raw.agent_key || raw.agent_id}’ — pick one in the preview`);
+        }
+        step.prompt = String(raw.prompt || '').trim();
+        if (raw.output_schema && typeof raw.output_schema === 'object') step.output_schema = raw.output_schema;
+        const wantsNew = defn0 && defn0.type !== 'command' && (pref === 'new' || !agentId);
+        if (wantsNew && pref !== 'existing') {
+          if (agentId && pref !== 'new') warnings.push('A catalog agent matched — the proposed new definition was not used');
+          step.mode = 'new_definition';
+          step.agent_id = null;
+          step.create_reason = String(raw.create_reason || '').trim() || null;
+          step.definition = {
+            type: 'agent',
+            name: String(defn0.name || step.label || 'Agent').trim(),
+            description: String(defn0.description || '').trim(),
+            emoji: String(defn0.emoji || '🤖').trim(),
+            color: String(defn0.color || '#6366f1').trim(),
+            engine: ENGINES.includes(defn0.engine) ? defn0.engine : 'claude',
+            model: String(defn0.model || '').trim(),
+            effort: String(defn0.effort || '').trim(),
+            system_prompt: String(defn0.system_prompt || defn0.prompt || '').trim(),
+            skill_prompt: String(defn0.skill_prompt || '').trim(),
+            permission_preset: String(defn0.permission_preset || 'safe-edit').trim(),
+            working_dir: String(defn0.working_dir || '').trim(),
+            runner_id: cleanRunnerId(defn0.runner_id, warnings),
+            engine_opts: defn0.engine_opts && typeof defn0.engine_opts === 'object' ? defn0.engine_opts : {},
+            capabilities: defn0.capabilities && typeof defn0.capabilities === 'object' ? defn0.capabilities : {},
+            env_set_ids: Array.isArray(defn0.env_set_ids) ? defn0.env_set_ids.map(String).filter(Boolean) : [],
+            map_keys: Array.isArray(defn0.map_keys) ? defn0.map_keys.map(String).filter(Boolean) : [],
+            approval_bridge: !!defn0.approval_bridge,
+            isolate_worktree: defn0.isolate_worktree !== false,
+            max_turns: defn0.max_turns ?? 40,
+            turn_timeout_s: defn0.turn_timeout_s ?? 1800,
+            concurrency_limit: defn0.concurrency_limit ?? 1,
+            ...(defn0.max_budget_usd != null ? { max_budget_usd: defn0.max_budget_usd } : {}),
+          };
+        } else {
+          step.mode = 'existing';
+          step.agent_id = agentId;
+          warnDeadRunner('Agent', (agents || []).find((a) => a.id === agentId), warnings);
+          if (defn0 && pref === 'existing') warnings.push('Only existing catalog entries was requested — the proposed new agent was dropped');
+        }
+        if (!step.prompt) warnings.push('The agent step has no prompt yet — write one in the preview');
+      } else if (kind === 'script') {
+        const defn0 = raw.command_definition && typeof raw.command_definition === 'object'
+          ? raw.command_definition
+          : raw.definition && typeof raw.definition === 'object' && raw.definition.type !== 'agent'
+            ? raw.definition : null;
+        const inline = String(raw.inline_command || raw.command || '').trim();
+        let commandId = resolveRef(commands, raw.command_id, raw.command_key || raw.command_name);
+        if (!commandId && (raw.command_id || raw.command_key)) {
+          warnings.push(`No catalog command matches ‘${raw.command_key || raw.command_id}’ — pick one in the preview`);
+        }
+        if (defn0 && !commandId && pref !== 'existing') {
+          step.mode = 'new_definition';
+          step.command_id = null;
+          step.inline_command = '';
+          step.create_reason = String(raw.create_reason || '').trim() || null;
+          step.definition = {
+            type: 'command',
+            name: String(defn0.name || step.label || 'Command').trim(),
+            description: String(defn0.description || '').trim(),
+            command: String(defn0.command || inline).trim(),
+            timeout_s: Math.max(1, Math.min(86400, Number(defn0.timeout_s) || 900)),
+            runner_id: cleanRunnerId(defn0.runner_id, warnings),
+          };
+        } else if (commandId && pref !== 'new') {
+          step.mode = 'existing';
+          step.command_id = commandId;
+          step.inline_command = '';
+          warnDeadRunner('Command', (commands || []).find((c) => c.id === commandId), warnings);
+          if (defn0) warnings.push('A catalog command matched — the proposed new definition was not used');
+        } else if (inline) {
+          step.mode = 'inline';
+          step.command_id = null;
+          step.inline_command = inline;
+        } else {
+          step.mode = 'existing';
+          step.command_id = commandId;
+          step.inline_command = '';
+          warnDeadRunner('Command', (commands || []).find((c) => c.id === commandId), warnings);
+        }
+      } else if (kind === 'decision') {
+        const reserved = new Set(['always', 'on_success', 'on_failure', 'true', 'false', 'never', 'default']);
+        const seen = new Set();
+        step.cases = [];
+        (raw.cases || []).forEach((c, i) => {
+          if (!c || typeof c !== 'object') return;
+          let label = String(c.label || `case${i + 1}`).trim();
+          const when = String(c.when || c.condition || '').trim();
+          if (reserved.has(label)) { warnings.push(`Decision case label ‘${label}’ is reserved — renamed to ‘${label}_case’`); label = `${label}_case`; }
+          const base = label;
+          let suffix = 2;
+          while (seen.has(label)) { label = `${base}_${suffix++}`; warnings.push(`Duplicate decision case label ‘${base}’ — renamed to ‘${label}’`); }
+          seen.add(label);
+          [...when.matchAll(/nodes\.([A-Za-z_][A-Za-z0-9_]*)/g)].forEach((m) => {
+            if (!keys.has(m[1])) warnings.push(`Case ‘${label}’ references unknown node ‘${m[1]}’`);
+          });
+          step.cases.push({ label, when });
+        });
+        if (!step.cases.length) {
+          step.cases = [{ label: 'matches', when: 'true' }];
+          warnings.push('No decision cases were proposed — a starter case was added; edit it in the preview');
+        }
+      } else if (kind === 'approval') {
+        step.message = String(raw.message || raw.prompt || step.label).trim();
+      } else if (kind === 'note') {
+        step.note = String(raw.note || raw.text || raw.content || '').trim()
+          || 'A sticky note for humans — it is never executed.';
+      } else if (kind === 'subflow' || kind === 'foreach') {
+        let flowId = resolveRef(flowsList, raw.flow_id, raw.flow_key || raw.flow_name);
+        if (flowId && flowId === flowIdParam()) { warnings.push('A flow cannot call itself — pick another flow in the preview'); flowId = null; }
+        if (!flowId && (raw.flow_id || raw.flow_key || raw.flow_name)) warnings.push('No catalog flow matches — pick one in the preview');
+        step.flow_id = flowId;
+        if (raw.inputs && typeof raw.inputs === 'object') step.inputs = raw.inputs;
+        if (kind === 'foreach') {
+          step.items = Array.isArray(raw.items) ? raw.items : String(raw.items || '').trim();
+          step.max_parallel = Math.max(1, Math.min(10, Number(raw.max_parallel) || 1));
+          if (!step.items) warnings.push('No items expression for the fan-out — fill it in the preview');
+        }
+      }
+      if (step.action !== 'clarification_needed' && step.confidence > 0 && step.confidence < 0.35) {
+        step.action = 'clarification_needed';
+        step.question = step.question || 'This could be a few different steps — describe it a bit more precisely, or pick the kind above and try again.';
+      }
+      return step;
+    };
+    const flowIdParam = () => flowId || null;
+    const enrichedNodes = () => (graph.nodes || []).map((n) => ({
+      key: n.key, kind: n.kind, label: n.label || n.key,
+      agent_id: n.agent_id || null, command_id: n.command_id || null,
+      flow_id: n.flow_id || null, prompt: (n.prompt || '').slice(0, 400),
+      output_schema: n.output_schema || null,
+      cases: (n.cases || []).map((c) => ({ label: c.label || '' })),
+    }));
+    const primaryBtn = () => wrap.closest('.modal')?.querySelector('footer .btn.primary');
+    const setPrimary = (text) => { const b = primaryBtn(); if (b) b.textContent = text; };
+
+    // ------------------------------------------------------------ preview UI
+    const el = (tag, cls, text) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    };
+    const field = (labelText, control, hint) => {
+      const box = el('label', 'field fc-addstep-field');
+      box.appendChild(el('span', 'lbl', labelText));
+      box.appendChild(control);
+      if (hint) box.appendChild(el('span', 'hint', hint));
+      return box;
+    };
+    const fieldGroup = (labelText, control, hint) => {
+      const box = el('div', 'field fc-addstep-field');
+      box.appendChild(el('span', 'lbl', labelText));
+      box.appendChild(control);
+      if (hint) box.appendChild(el('span', 'hint', hint));
+      return box;
+    };
+    const pair = (...nodes) => {
+      const grid = el('div', 'two');
+      nodes.forEach((n) => grid.appendChild(n));
+      return grid;
+    };
+    const textControl = (value, oninput, { mono = false, rows = 0, placeholder = '', type = 'text', min, max } = {}) => {
+      const ctrl = document.createElement(rows ? 'textarea' : 'input');
+      if (!rows) ctrl.type = type;
+      if (min != null) ctrl.min = String(min);
+      if (max != null) ctrl.max = String(max);
+      if (mono) ctrl.className = 'mono';
+      if (rows) ctrl.rows = rows;
+      ctrl.value = value ?? '';
+      if (placeholder) ctrl.placeholder = placeholder;
+      ctrl.addEventListener('input', () => oninput(ctrl.value));
+      return ctrl;
+    };
+    const selectOptions = (ctrl, options, value, oninput) => {
+      options.forEach(([v, text]) => {
+        const opt = document.createElement('option');
+        opt.value = v ?? '';
+        opt.textContent = text;
+        if (String(v ?? '') === String(value ?? '')) opt.selected = true;
+        ctrl.appendChild(opt);
+      });
+      ctrl.addEventListener('change', () => oninput(ctrl.value));
+      return ctrl;
+    };
+
+    // The machine a NEW definition will run on: this machine, or a runner
+    // that can still run — revoked machines are never offered (the agent
+    // and command forms filter the same way), offline ones are labelled.
+    const machineField = (defn) => {
+      const sel = document.createElement('select');
+      const options = [['', 'This machine (local)'],
+        ...(runners || []).filter((r) => r.status !== 'revoked').map((r) => [
+          r.id, `${r.name}${r.online || r.status === 'online' ? ' — online' : ' — offline'}`])];
+      selectOptions(sel, options, defn.runner_id, (v) => { defn.runner_id = v || null; });
+      return field('Machine', sel,
+        'Revoked machines are never offered. An offline machine runs only once it reconnects.');
+    };
+
+    function renderPreview() {
+      const step = previewStep;
+      preview.replaceChildren();
+
+      const head = el('div', 'fc-addstep-preview-head');
+      const badges = el('div', 'row wrap fc-addstep-badges');
+      const kindBadge = el('span', 'badge fc-addstep-kind-badge');
+      kindBadge.innerHTML = `<span style="color:${KINDS[step.kind].color};display:inline-flex">${KINDS[step.kind].icon}</span><span>${esc(KINDS[step.kind].label)}</span>`;
+      badges.appendChild(kindBadge);
+      if (step.kind === 'agent' || step.kind === 'script') {
+        const isNew = step.mode === 'new_definition';
+        const modeBadge = el('span', `badge ${isNew ? 'run' : ''}`,
+          isNew ? `New ${step.kind === 'agent' ? 'agent' : 'command'} definition`
+            : step.mode === 'inline' ? 'Inline command' : 'Existing catalog entry');
+        badges.appendChild(modeBadge);
+      }
+      if (step.confidence > 0) badges.appendChild(el('span', 'chip', `${Math.round(step.confidence * 100)}% confidence`));
+      badges.appendChild(el('span', 'tiny faint', insertionText()));
+
+      const backBtn = el('button', 'btn small ghost', '← Edit description');
+      backBtn.type = 'button';
+      backBtn.onclick = () => {
+        preview.hidden = true;
+        formSection.hidden = false;
+        setPrimary('Suggest step');
+        previewStep = null;
+        area.focus();
+      };
+      head.append(badges, backBtn);
+      preview.appendChild(head);
+
+      if (step.rationale || step.create_reason) {
+        const meta = el('div', 'fc-addstep-meta');
+        if (step.rationale) meta.appendChild(el('p', 'tiny muted', step.rationale));
+        if (step.create_reason) {
+          const reason = el('p', 'tiny faint');
+          const strong = el('b', null, 'Why a new definition: ');
+          reason.append(strong, document.createTextNode(step.create_reason));
+          meta.appendChild(reason);
+        }
+        preview.appendChild(meta);
+      }
+
+      const warns = [...new Set(step.warnings || [])].filter(Boolean);
+      if (warns.length) {
+        const warnBox = el('div', 'notice warn tiny fc-addstep-warnings');
+        if (warns.length === 1) {
+          warnBox.textContent = warns[0];
+        } else {
+          const ul = el('ul', null);
+          warns.forEach((w) => ul.appendChild(el('li', null, w)));
+          warnBox.appendChild(ul);
+        }
+        preview.appendChild(warnBox);
+      }
+
+      const fields = el('div', 'fc-addstep-fields');
+      const labelField = field('Step label',
+        textControl(step.label, (v) => { step.label = v; }));
+
+      if (step.kind === 'agent') {
+        const modeSel = document.createElement('select');
+        selectOptions(modeSel, [['existing', 'Existing agent'], ['new_definition', 'New specialized agent']], step.mode,
+          (v) => {
+            step.mode = v;
+            if (v === 'new_definition' && !step.definition) {
+              step.definition = { type: 'agent', name: step.label || 'Agent', description: '',
+                emoji: '🤖', color: '#6366f1', engine: 'claude', model: '', effort: '',
+                system_prompt: '', skill_prompt: '', permission_preset: 'safe-edit',
+                working_dir: '', runner_id: null, engine_opts: {}, capabilities: {},
+                approval_bridge: false, isolate_worktree: true, max_turns: 40,
+                turn_timeout_s: 1800, concurrency_limit: 1 };
+            }
+            if (v === 'existing' && !step.agent_id) step.agent_id = (agents || [])[0]?.id || null;
+            renderPreview();
+          });
+        fields.appendChild(pair(labelField, field('Agent source', modeSel)));
+        if (step.mode === 'new_definition') {
+          const defn = step.definition;
+          const engineSel = document.createElement('select');
+          selectOptions(engineSel, ENGINES.map((e) => [e, e]), defn.engine, (v) => { defn.engine = v; });
+          fields.appendChild(pair(
+            field('New agent name', textControl(defn.name, (v) => { defn.name = v; })),
+            field('Engine', engineSel),
+          ));
+          fields.appendChild(machineField(defn));
+          fields.appendChild(field('Description — when to use this agent',
+            textControl(defn.description, (v) => { defn.description = v; })));
+          fields.appendChild(field('Agent system prompt (reusable role — no one-off inputs here)',
+            textControl(defn.system_prompt, (v) => { defn.system_prompt = v; }, { rows: 3 })));
+          fields.appendChild(field('Extra context (skill prompt, optional)',
+            textControl(defn.skill_prompt, (v) => { defn.skill_prompt = v; }, { rows: 2 })));
+          if ((defn.map_keys || []).length || (defn.env_set_ids || []).length) {
+            fields.appendChild(el('p', 'tiny faint fc-addstep-note',
+              `Attached on create: ${defn.map_keys?.length ? `shared map(s) ${defn.map_keys.join(', ')}` : ''}`
+              + `${defn.map_keys?.length && defn.env_set_ids?.length ? ' · ' : ''}`
+              + `${defn.env_set_ids?.length ? `${defn.env_set_ids.length} existing env set(s)` : ''}`));
+          }
+        } else {
+          const agentSel = document.createElement('select');
+          selectOptions(agentSel,
+            [['', '— select an agent —'], ...(agents || []).map((a) => [a.id, `${a.emoji || ''} ${a.name}`.trim()])],
+            step.agent_id, (v) => { step.agent_id = v || null; });
+          fields.appendChild(field('Agent', agentSel,
+            'Picking another agent here overrides the model’s choice.'));
+        }
+        fields.appendChild(field('Step prompt',
+          textControl(step.prompt, (v) => { step.prompt = v; }, { rows: 4 }),
+          'Variables: {{ inputs.task }}, {{ nodes.<key>.output }} — unknown node references are caught on save/validate.'));
+      } else if (step.kind === 'script') {
+        const modeSel = document.createElement('select');
+        selectOptions(modeSel,
+          [['existing', 'Existing command'], ['inline', 'Inline (one-off)'], ['new_definition', 'New command definition']],
+          step.mode, (v) => {
+            step.mode = v;
+            if (v === 'new_definition' && !step.definition) {
+              step.definition = { type: 'command', name: step.label || 'Command', description: '',
+                command: step.inline_command || '', timeout_s: 900, runner_id: null };
+            }
+            if (v === 'existing' && !step.command_id) step.command_id = (commands || [])[0]?.id || null;
+            renderPreview();
+          });
+        fields.appendChild(pair(labelField, field('Command source', modeSel)));
+        if (step.mode === 'existing') {
+          const cmdSel = document.createElement('select');
+          selectOptions(cmdSel,
+            [['', '— select a command —'], ...(commands || []).map((c) => [c.id, c.name])],
+            step.command_id, (v) => { step.command_id = v || null; });
+          fields.appendChild(field('Predefined command', cmdSel));
+        } else if (step.mode === 'inline') {
+          fields.appendChild(field('Command (runs in the flow run’s working tree)',
+            textControl(step.inline_command, (v) => { step.inline_command = v; }, { mono: true, rows: 2 })));
+        } else {
+          const defn = step.definition;
+          fields.appendChild(pair(
+            field('New command name', textControl(defn.name, (v) => { defn.name = v; })),
+            field('Timeout (seconds)', textControl(String(defn.timeout_s ?? 900),
+              (v) => { defn.timeout_s = Number(v) || 900; }, { type: 'number', min: 1, max: 86400 })),
+          ));
+          fields.appendChild(field('Command',
+            textControl(defn.command, (v) => { defn.command = v; }, { mono: true, rows: 3 })));
+          fields.appendChild(field('Description',
+            textControl(defn.description, (v) => { defn.description = v; })));
+          fields.appendChild(machineField(defn));
+        }
+      } else if (step.kind === 'decision') {
+        fields.appendChild(labelField);
+        const casesWrap = el('div', 'fc-addstep-cases-wrap');
+        const casesBox = el('div', 'fc-cases');
+        (step.cases || []).forEach((c, i) => {
+          const row = el('div', 'fc-case');
+          const labelIn = document.createElement('input');
+          labelIn.type = 'text';
+          labelIn.className = 'mono fc-case-label';
+          labelIn.value = c.label || '';
+          labelIn.placeholder = 'label';
+          labelIn.addEventListener('input', () => { c.label = labelIn.value; });
+          const whenIn = document.createElement('input');
+          whenIn.type = 'text';
+          whenIn.className = 'mono fc-case-when';
+          whenIn.value = c.when || '';
+          whenIn.placeholder = 'nodes.<key>.output.… == …';
+          whenIn.addEventListener('input', () => { c.when = whenIn.value; });
+          const del = el('button', 'btn ghost sm ico-only');
+          del.type = 'button';
+          del.title = 'Remove this case';
+          del.innerHTML = icon('x', 13);
+          del.onclick = () => { step.cases.splice(i, 1); renderPreview(); };
+          row.append(labelIn, whenIn, del);
+          casesBox.appendChild(row);
+        });
+        const add = el('button', 'btn small', '+ Add case');
+        add.type = 'button';
+        add.onclick = () => {
+          step.cases.push({ label: `case${step.cases.length + 1}`, when: 'true' });
+          renderPreview();
+        };
+        casesWrap.append(casesBox, add);
+        fields.appendChild(fieldGroup('Cases — first match wins; outgoing edges carry the label (or default)',
+          casesWrap, 'No agent runs — this is pure routing over an earlier step’s output.'));
+      } else if (step.kind === 'approval') {
+        fields.appendChild(labelField);
+        fields.appendChild(field('Approval message — the flow pauses until a human clicks “Approve”',
+          textControl(step.message, (v) => { step.message = v; }, { rows: 3 })));
+      } else if (step.kind === 'note') {
+        fields.appendChild(labelField);
+        fields.appendChild(field('Note text — never executed, carries no flow',
+          textControl(step.note, (v) => { step.note = v; }, { rows: 3 })));
+      } else if (step.kind === 'subflow' || step.kind === 'foreach') {
+        const flowSel = document.createElement('select');
+        selectOptions(flowSel,
+          [['', '— select a flow —'], ...(flowsList || []).map((f) => [f.id, f.name])],
+          step.flow_id, (v) => { step.flow_id = v || null; });
+        fields.appendChild(pair(
+          labelField,
+          field(step.kind === 'foreach' ? 'Flow per item' : 'Flow to run', flowSel),
+        ));
+        if (step.kind === 'foreach') {
+          fields.appendChild(pair(
+            field('Items — a list or an expression producing one',
+              textControl(Array.isArray(step.items) ? JSON.stringify(step.items) : step.items,
+                (v) => { step.items = v; }, { mono: true, placeholder: '{{ inputs.orders }}' })),
+            field('Max parallel runs (1–10)',
+              textControl(String(step.max_parallel || 1),
+                (v) => { step.max_parallel = Math.max(1, Math.min(10, Number(v) || 1)); },
+                { type: 'number', min: 1, max: 10 })),
+          ));
+        }
+      }
+      preview.appendChild(fields);
+
+      if (step.connect && ((step.connect.from || []).length || (step.connect.to || []).length)) {
+        const names = (arr) => arr.map((k) => `“${labelOf(k)}”`).join(', ');
+        const wire = el('div', 'fc-addstep-wire tiny faint');
+        wire.innerHTML = `${icon('link', 12)}<span>Proposed wiring: ${esc(
+          `${step.connect.from?.length ? `${names(step.connect.from)} → this step` : ''}`
+          + `${step.connect.from?.length && step.connect.to?.length ? ' · ' : ''}`
+          + `${step.connect.to?.length ? `this step → ${names(step.connect.to)}` : ''}`
+          + ` (${step.connect.condition || 'on_success'})`
+        )}</span>`;
+        preview.appendChild(wire);
+      }
+
+      if ((step.alternatives || []).length) {
+        const altBox = el('div', 'fc-addstep-alts');
+        altBox.appendChild(el('span', 'fc-addstep-examples-lbl', 'Alternatives'));
+        const row = el('div', 'copilot-chips fc-addstep-chips');
+        step.alternatives.forEach((alt) => {
+          const btn = el('button', 'fc-addstep-chip');
+          btn.type = 'button';
+          btn.innerHTML = `<span class="fc-addstep-chip-ico" style="color:${KINDS[alt.kind].color}">${KINDS[alt.kind].icon}</span><span>${esc(KINDS[alt.kind].label)}${alt.why ? ` — ${esc(alt.why)}` : ''}</span>`;
+          btn.onclick = () => {
+            const merged = normalizeStep({
+              ...step, kind: alt.kind,
+              agent_id: alt.agent_id || step.agent_id,
+              command_id: alt.command_id || step.command_id,
+              flow_id: alt.flow_id || step.flow_id,
+              definition: alt.kind === step.kind ? step.definition : undefined,
+              mode: undefined,
+            });
+            if (merged) { previewStep = merged; renderPreview(); }
+          };
+          row.appendChild(btn);
+        });
+        altBox.appendChild(row);
+        preview.appendChild(altBox);
+      }
+
+      const fbWrap = el('div', 'fc-addstep-feedback');
+      const fbLbl = el('span', 'lbl', 'Revise instead of adding');
+      const fbRow = el('div', 'row fc-addstep-feedback-row');
+      const feedback = textControl('', () => {}, { placeholder: 'e.g. "use the cheaper agent", "keep only one case"' });
+      const regen = el('button', 'btn', 'Regenerate');
+      regen.type = 'button';
+      regen.onclick = async () => {
+        const note = feedback.value.trim();
+        if (note) area.value = `${area.value.trim()}\n\nPlease revise the previous ${KINDS[step.kind].label} proposal: ${note}`;
+        previewStep = null;
+        preview.hidden = true;
+        formSection.hidden = false;
+        setPrimary('Suggest step');
+        await generate();
+      };
+      fbRow.append(feedback, regen);
+      fbWrap.append(fbLbl, fbRow);
+      preview.appendChild(fbWrap);
+    }
+
+    const addEdge = (from, to, condition) => {
+      const keys = nodeKeys();
+      if (!keys.has(from) || !keys.has(to) || from === to) return false;
+      if (graph.edges.some((e) => e.from === from && e.to === to)) return false;
+      graph.edges.push({ from, to, condition: condition || 'on_success', from_port: null, to_port: null });
+      return true;
+    };
+    const edgeConditionFrom = (srcNode, want) => {
+      if (srcNode?.kind === 'decision') {
+        const labels = (srcNode.cases || []).map((c) => c.label);
+        return want && labels.includes(want) ? want : 'default';
+      }
+      // Past an approval only a success runs on — the palette insert's rule.
+      if (srcNode?.kind === 'approval') return 'on_success';
+      return want && ['always', 'on_success', 'on_failure'].includes(want) ? want : 'on_success';
+    };
+
+    function createNodeFromStep(step) {
+      let createPoint = point;
+      if (insertion.type === 'after_node' || insertion.type === 'before_node') {
+        const anchor = graph.nodes.find((n) => n.key === insertion.node_key);
+        if (anchor) {
+          const p = pos(anchor);
+          createPoint = insertion.type === 'after_node'
+            ? { x: p.x + NODE_W + 50, y: p.y }
+            : { x: Math.max(0, p.x - NODE_W - 50), y: p.y };
+        }
+      }
+      if (insertion.type === 'on_edge') {
+        const a = graph.nodes.find((n) => n.key === insertion.from);
+        const b = graph.nodes.find((n) => n.key === insertion.to);
+        if (a && b) {
+          const pa = pos(a), pb = pos(b);
+          createPoint = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
+        }
+      }
+      let node = null;
+      if (step.kind === 'agent') {
+        node = addNodeAt('agent', createPoint, step.agent_id || null);
+        node.prompt = step.prompt || node.prompt || '';
+        if (step.output_schema) node.output_schema = step.output_schema;
+      } else if (step.kind === 'script') {
+        if (step.mode === 'inline') {
+          node = addNodeAt('script', createPoint, null, null);
+          node.command = step.inline_command || '';
+          delete node.command_id;
+        } else {
+          node = addNodeAt('script', createPoint, null, step.command_id || null);
+        }
+      } else if (step.kind === 'decision') {
+        node = addNodeAt('decision', createPoint);
+        node.cases = (step.cases || []).map((c) => ({ label: c.label, when: c.when }));
+      } else if (step.kind === 'approval') {
+        node = addNodeAt('approval', createPoint);
+        node.message = step.message || node.message;
+      } else if (step.kind === 'note') {
+        node = addNodeAt('note', createPoint);
+        node.note = step.note || node.note;
+      } else if (step.kind === 'subflow') {
+        node = addNodeAt('subflow', createPoint);
+        node.flow_id = step.flow_id || null;
+        node.inputs = step.inputs || {};
+      } else if (step.kind === 'foreach') {
+        node = addNodeAt('foreach', createPoint);
+        node.flow_id = step.flow_id || null;
+        node.items = step.items ?? '';
+        node.max_parallel = Math.max(1, Math.min(10, Number(step.max_parallel) || 1));
+        node.inputs = step.inputs || {};
+      }
+      if (!node) return null;
+      const desired = String(step.label || '').trim();
+      if (desired && desired !== node.label) {
+        node.label = desired;
+        const newKey = uniqueKey(desired);
+        if (newKey !== node.key) {
+          const oldKey = node.key;
+          if (selNodes.has(oldKey)) { selNodes.delete(oldKey); selNodes.add(newKey); }
+          if (selected?.type === 'node' && selected.key === oldKey) selected = { type: 'node', key: newKey };
+          node.key = newKey;
+        }
+      }
+      let wired = false;
+      if (insertion.type === 'on_edge' && step.kind !== 'note'
+          && Number.isInteger(insertion.edge_index)) {
+        wired = insertNodeOnEdge(insertion.edge_index, node) !== false;
+        if (wired && step.kind === 'decision') {
+          // The palette insert leaves an on_success tail; a decision routes
+          // by case label, so its outgoing edge starts as 'default'.
+          const tail = graph.edges.find((e) => e.from === node.key && e.to === insertion.to);
+          if (tail) tail.condition = 'default';
+        }
+      }
+      if (!wired && step.kind !== 'note') {
+        if (insertion.type === 'after_node' && insertion.node_key) {
+          const src = graph.nodes.find((n) => n.key === insertion.node_key);
+          if (src && src.kind !== 'note') {
+            addEdge(src.key, node.key, edgeConditionFrom(src, step.connect?.condition));
+            wired = true;
+          }
+        } else if (insertion.type === 'before_node' && insertion.node_key) {
+          const dst = graph.nodes.find((n) => n.key === insertion.node_key);
+          if (dst && dst.kind !== 'note') {
+            addEdge(node.key, dst.key, edgeConditionFrom(node, step.connect?.condition));
+            wired = true;
+          }
+        }
+      }
+      if (!wired && step.connect && step.kind !== 'note') {
+        (step.connect.from || []).forEach((fromKey) => {
+          const src = graph.nodes.find((n) => n.key === fromKey);
+          if (src && src.kind !== 'note') addEdge(fromKey, node.key, edgeConditionFrom(src, step.connect.condition));
+        });
+        (step.connect.to || []).forEach((toKey) => {
+          const dst = graph.nodes.find((n) => n.key === toKey);
+          if (dst && dst.kind !== 'note') addEdge(node.key, toKey, edgeConditionFrom(node, step.connect.condition));
+        });
+      }
+      chainChange?.();
+      render();
+      renderInspector();
+      canvas.querySelector(`.fc-node[data-key="${CSS.escape(node.key)}"]`)
+        ?.scrollIntoView({ block: 'center', inline: 'center' });
+      return node;
+    }
+
+    const validatePreview = (step) => {
+      if (step.kind === 'agent') {
+        if (step.mode === 'new_definition') {
+          if (!String(step.definition?.name || '').trim()) return 'Give the new agent a name first';
+        } else if (!step.agent_id) return 'Pick an agent for this step first';
+        if (!String(step.prompt || '').trim()) return 'Write the step prompt first';
+      } else if (step.kind === 'script') {
+        if (step.mode === 'new_definition' && !String(step.definition?.command || '').trim()) return 'Write the new command’s text first';
+        if (step.mode === 'inline' && !String(step.inline_command || '').trim()) return 'Write the inline command first';
+        if (step.mode === 'existing' && !step.command_id) return 'Pick a command first';
+      } else if (step.kind === 'decision') {
+        if (!(step.cases || []).some((c) => String(c.label || '').trim())) return 'Give the decision at least one case';
+      } else if (step.kind === 'approval') {
+        if (!String(step.message || '').trim()) return 'Write the approval message first';
+      } else if (step.kind === 'note') {
+        if (!String(step.note || '').trim()) return 'Write the note text first';
+      } else if (step.kind === 'subflow' || step.kind === 'foreach') {
+        if (!step.flow_id) return 'Pick a flow first';
+        if (step.kind === 'foreach' && !step.items) return 'Give the fan-out an items expression first';
+      }
+      return '';
+    };
+
+    async function generate() {
+      const text = area.value.trim();
+      if (!text) { toast('Describe what the step should do first', 'err'); return false; }
+      statusBar.hidden = false;
+      rawDetails.hidden = false;
+      rawDetails.open = false;
+      pre.textContent = '';
+      const fullText = pendingQuestion
+        ? `${text}\n\n(Answering Copilot’s question “${pendingQuestion}”: ${text})`
+        : text;
+      let acc = '';
+      try {
+        await copilotStream('add_step', {
+          text: fullText,
+          kind_hint: kindSelect.value,
+          preference: prefSelect.value,
+          scope: projectId ? 'project' : 'global',
+          project_id: projectId || undefined,
+          current_flow_id: flowId || undefined,
+          flow: { name: flowName || '', description: flowDescription || '',
+                  inputs: inputKeys(graph, commands || []) },
+          nodes: enrichedNodes(),
+          edges: (graph.edges || []).map((e) => ({ from: e.from, to: e.to, condition: e.condition || 'always' })),
+          insertion,
+        }, (d) => { acc += d; pre.textContent = acc; });
+      } catch (err) {
+        statusBar.hidden = true;
+        toast(err.message || 'Copilot failed', 'err');
+        return false;
+      }
+      statusBar.hidden = true;
+      const raw = parseStep(acc);
+      const step = raw ? normalizeStep(raw) : null;
+      if (!step) {
+        rawDetails.open = true;
+        toast('The model did not return a readable step — see the raw reply', 'err');
+        return false;
+      }
+      if (step.action === 'clarification_needed' || step.question) {
+        pendingQuestion = step.question || 'Which kind of step did you mean?';
+        questionBox.replaceChildren();
+        const qHead = el('div', 'row fc-addstep-question-head');
+        qHead.innerHTML = `${icon('sparkles', 13)}<b>Copilot needs a bit more detail</b>`;
+        const q = el('div', 'fc-addstep-question-body', pendingQuestion);
+        const hint = el('div', 'tiny faint', 'Answer in the description box above (or pick a step kind and resend) — nothing has been created.');
+        questionBox.append(qHead, q, hint);
+        questionBox.hidden = false;
+        formSection.hidden = false;
+        preview.hidden = true;
+        previewStep = null;
+        setPrimary('Suggest step');
+        area.focus();
+        return false;
+      }
+      pendingQuestion = '';
+      questionBox.hidden = true;
+      previewStep = step;
+      renderPreview();
+      formSection.hidden = true;
+      preview.hidden = false;
+      setPrimary('Add step');
+      return false;
+    }
+
+    async function applyPreview() {
+      const step = previewStep;
+      const problem = validatePreview(step);
+      if (problem) { toast(problem, 'err'); return false; }
+      let applied;
+      try {
+        applied = await api.post('/api/copilot/add-step/apply', {
+          step,
+          scope: projectId ? 'project' : 'global',
+          project_id: projectId || null,
+          nodes: enrichedNodes(),
+          current_flow_id: flowId || null,
+        });
+      } catch (err) {
+        toast(err.message || 'Could not add the step', 'err');
+        return false;
+      }
+      const resolved = applied.step || step;
+      if (applied.agent) {
+        const known = (agents || []).some((a) => a.id === applied.agent.id);
+        if (!known && Array.isArray(agents)) agents.push(applied.agent);
+        agentsById[applied.agent.id] = applied.agent;
+      }
+      if (applied.command) {
+        const known = (commands || []).some((c) => c.id === applied.command.id);
+        if (!known && Array.isArray(commands)) commands.push(applied.command);
+        commandsById[applied.command.id] = applied.command;
+      }
+      const node = createNodeFromStep(resolved);
+      if (!node) { toast('Could not place that step', 'err'); return false; }
+      const extra = applied.created ? ' — a new definition was created in the library'
+        : applied.reused ? ' — the existing definition was reused' : '';
+      toast(`Step added: ${node.label}${extra}`, 'ok');
+      const firstWarning = (applied.warnings || resolved.warnings || [])[0];
+      if (firstWarning) toast(firstWarning, '');
+      return true;
+    }
+
     modal({
-      title: 'Add step by description (copilot)', body: wrap,
+      title: 'Add step by description (copilot)', body: wrap, wide: true,
       actions: [
-        { label: 'Add step', kind: 'primary', onClick: async () => {
-            const text = area.value.trim();
-            if (!text) { toast('Describe what the step should do first', 'err'); return false; }
-            prog.hidden = false;
-            busy.hidden = false;
-            pre.hidden = false;
-            pre.textContent = '';
-            let acc = '';
-            try {
-              await copilotStream('add_step', {
-                text,
-                scope: projectId ? 'project' : 'global',
-                project_id: projectId || undefined,
-                nodes: (graph.nodes || []).map((n) => ({ key: n.key, kind: n.kind, label: n.label || n.key })),
-              }, (d) => { acc += d; pre.textContent = acc; pre.scrollTop = pre.scrollHeight; });
-            } catch (err) {
-              prog.hidden = true;
-              busy.hidden = true;
-              toast(err.message || 'Copilot failed', 'err');
-              return false;
-            }
-            prog.hidden = true;
-            busy.hidden = true;
-            const step = parseStep(acc);
-            if (!step || !step.kind) {
-              toast('The model did not return a readable step — see the raw reply', 'err');
-              return false;
-            }
-            try {
-              const node = await insertStep(step);
-              if (!node) { toast('Could not place that step', 'err'); return false; }
-              toast(`Step added: ${node.label}`, 'ok');
-            } catch (err) {
-              toast(err.message || 'Could not add the step', 'err');
-              return false;
-            }
+        { label: 'Cancel', kind: 'ghost' },
+        { label: 'Suggest step', kind: 'primary', onClick: async () => {
+            if (!previewStep) return generate();
+            return applyPreview();
           } },
-        { label: 'Cancel' },
       ],
       onMount: () => area.focus(),
     });
@@ -2652,6 +3496,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
       { label: 'Add sub-flow', icon: KINDS.subflow.icon, onClick: () => addNodeAt('subflow', point) },
       { label: 'Add fan-out', icon: KINDS.foreach.icon, onClick: () => addNodeAt('foreach', point) },
+      { label: 'Add decision', icon: KINDS.decision.icon, onClick: () => addNodeAt('decision', point) },
       { label: 'Add note', icon: KINDS.note.icon, onClick: () => addNodeAt('note', point) },
       '-',
       { label: groups ? 'Insert a group from the library' : 'The group library is empty',
@@ -2759,6 +3604,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const count = selNodes.size;
     openMenu(event.clientX, event.clientY, [
       { header: node.label || key },
+      ...(copilotFeature('add_step') ? [
+        { label: 'Add step by description after this…', icon: icon('sparkles', 14), hint: 'copilot',
+          onClick: () => copilotAddStep(null, { type: 'after_node', node_key: key }) },
+        { label: 'Add step by description before this…', icon: icon('sparkles', 14), hint: 'copilot',
+          onClick: () => copilotAddStep(null, { type: 'before_node', node_key: key }) },
+        '-',
+      ] : []),
       ...moveEntries(key),
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group this node…',
         hint: 'Ctrl+G', onClick: groupSelectionInteractive },
@@ -2860,6 +3712,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     ];
     openMenu(event.clientX, event.clientY, [
       { header: `${edge.from} → ${edge.to}` },
+      ...(copilotFeature('add_step') ? [
+        { label: 'Insert step by description here…', icon: icon('sparkles', 14), hint: 'copilot',
+          onClick: () => copilotAddStep(null, { type: 'on_edge', edge_index: index, from: edge.from, to: edge.to }) },
+        '-',
+      ] : []),
       ...condItems,
       { label: 'expression…', icon: custom ? icon('check', 12) : '',
         onClick: async () => {

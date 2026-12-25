@@ -13,6 +13,7 @@ import json
 import re
 from types import SimpleNamespace
 
+from ..flows.templates import RESERVED_CONDITIONS, validate_condition
 from ..models import AppSetting, ModelProvider
 from . import flow_draft
 from .model_providers import EFFORTS, stream_chat_events
@@ -101,22 +102,578 @@ INSTRUCTIONS = {
         "<the original instruction rewritten so the failure is avoided>"),
     "add_step": (
         "You add ONE step to a flow in Agent Orchestrator. The user "
-        "describes what the step should do; you pick the agent or command "
-        "for it from the catalog (reference it by exact NAME via agent_key "
-        "/ command_key), or propose a new definition only when nothing in "
-        "the catalog fits. Reply with ONLY one JSON object (no fences): "
-        '{"kind": "agent"|"script", "label": short step label, '
-        '"agent_key": exact catalog agent name or null, '
-        '"command_key": exact catalog command name or null, '
-        '"prompt": the step instruction for the agent (goal, inputs as '
-        "{{ inputs.x }} when relevant, a verifiable done criterion; empty "
-        'for script steps), "definition": null or '
-        '{"type": "agent", "name": str, "engine": one catalog engine, '
-        '"system_prompt": str, "description": str} or '
-        '{"type": "command", "name": str, "command": str, '
-        '"timeout_s": int, "description": str}}. '
-        "Prefer catalog entries over definitions."),
+        "describes what the step should do, in Polish or English. Choose "
+        "the ONE kind that matches the intent: \"agent\" (an existing "
+        "catalog agent, or a NEW specialized agent definition only when "
+        "the user explicitly asks for a dedicated/specialist agent or no "
+        "catalog agent fits — say why in create_reason), \"script\" (a "
+        "deterministic shell operation: a catalog command_id, a new "
+        "command definition for a named/reusable command, or an inline "
+        "command for a one-off), \"decision\" (routing by an earlier "
+        "node's output: cases [{label, when}] — labels are short slugs, "
+        "never default/always/on_success/on_failure; when references "
+        "only existing node keys), \"approval\" (a human must approve — "
+        "NOT a decision), \"note\" (documentation for humans, verbatim "
+        "text, never executed), \"subflow\" (run a catalog flow as this "
+        "step) or \"foreach\" (run a catalog flow once per item of "
+        "items, with max_parallel 1-10). If a kind hint is given it is "
+        "locked: obey it even if another kind seems plausible. Respect "
+        "the preference: \"existing\" never proposes a definition, "
+        "\"new\" may propose a specialized agent/command definition, "
+        "\"auto\" reuses the catalog first. Reference catalog entries by "
+        "their exact ID (agent_id / command_id / flow_id copied from "
+        "the catalog below) — never invent an ID. runner_id must be a "
+        "catalog runner ID or null (the local machine): revoked machines "
+        "are never listed and must never be chosen; pick an ONLINE runner "
+        "unless the user explicitly named that machine. For an agent step "
+        "write prompt as THIS step's task (goal, {{ inputs.x }} and "
+        "{{ nodes.<key>.output... }} from the context, a verifiable done "
+        "criterion); a new agent's definition.system_prompt is its "
+        "enduring role/specialty WITHOUT this step's inputs, its "
+        "definition.name names the specialty and definition.description "
+        "says when to use it. If something essential is missing (which "
+        "flow, which list, which condition) or agent-vs-script is "
+        "genuinely ambiguous, reply action=\"clarification_needed\" with "
+        "one question instead of guessing. Reply with ONLY one JSON "
+        "object (no fences): "
+        '{"action": "create_step"|"clarification_needed", '
+        '"kind": "agent"|"script"|"decision"|"approval"|"note"|'
+        '"subflow"|"foreach", "label": str, "confidence": 0..1, '
+        '"rationale": str, "question": str|null, '
+        '"agent_id": str|null, "command_id": str|null, '
+        '"flow_id": str|null, "prompt": str, '
+        '"inline_command": str|null, '
+        '"definition": null|{"type":"agent","name":str,'
+        '"description":str,"engine":one catalog engine,"model":str,'
+        '"effort":str,"system_prompt":str,"skill_prompt":str,'
+        '"permission_preset":str,"capabilities":obj,'
+        '"map_keys":[existing catalog map keys],'
+        '"env_set_ids":[existing env set ids]} or '
+        '{"type":"command","name":str,"description":str,'
+        '"command":str,"timeout_s":int,"runner_id":str|null}, '
+        '"cases": [{"label":str,"when":str}], "message": str, '
+        '"note": str, "items": str, "max_parallel": int, '
+        '"inputs": obj, "output_schema": obj|null, '
+        '"connect": {"from":[node keys],"to":[node keys],'
+        '"condition":str}|null, '
+        '"alternatives": [{"kind":str,"agent_id":str|null,'
+        '"command_id":str|null,"flow_id":str|null,"why":str}], '
+        '"create_reason": str|null, "warnings": [str]}. '
+        "Fill only the fields your kind needs; null the rest."),
 }
+
+
+# --------------------------------------------------------------------------- #
+#  Add-step-by-description: the structured proposal contract.
+#
+#  The model replies with one JSON object; `normalize_step_proposal` is the
+#  single place that turns it into a step the canvas can preview and apply:
+#  kind aliases (PL/EN vocabulary included), catalog references resolved to
+#  IDs, per-kind shells for empty fields, and warnings instead of the old
+#  silent fallbacks (first agent / demo engine / `git status`). It is pure —
+#  no DB — so the transactional apply endpoint re-runs it against the real
+#  catalog and the route for `/copilot/complete` can shape replies with it.
+STEP_KINDS = ("agent", "script", "decision", "approval", "note", "subflow",
+              "foreach")
+
+STEP_KIND_ALIASES = {
+    "command": "script", "cmd": "script", "shell": "script",
+    "skrypt": "script", "komenda": "script",
+    "condition": "decision", "branch": "decision", "gate": "decision",
+    "warunek": "decision", "decyzja": "decision",
+    "human": "approval", "approve": "approval", "zatwierdzenie": "approval",
+    "comment": "note", "notatka": "note", "komentarz": "note",
+    "sub-flow": "subflow", "sub_flow": "subflow", "podflow": "subflow",
+    "loop_each": "foreach", "fan_out": "foreach", "fan-out": "foreach",
+    "foreach": "foreach", "loop": "foreach",
+}
+
+_STEP_LABELS = {"agent": "Agent", "script": "Script", "decision": "Decision",
+                "approval": "Approval", "note": "Note",
+                "subflow": "Sub-flow", "foreach": "Fan-out"}
+
+
+def parse_step_json(text: str) -> dict | None:
+    """The first {...} JSON object in a reply, or None (fences tolerated)."""
+    try:
+        cleaned = text.replace("```json", "").replace("```", "").strip()
+        parsed = json.loads(cleaned[cleaned.index("{"):cleaned.rindex("}") + 1])
+    except (ValueError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _s(value: object) -> str:
+    return str(value or "").strip()
+
+
+def _step_int(value: object, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(value)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _default_engine(engines: list) -> str:
+    names = [str(e) for e in engines or []]
+    for preferred in ("claude", "codex", "copilot", "gemini", "opencode",
+                      "qwen"):
+        if preferred in names:
+            return preferred
+    for name in names:
+        if name not in ("demo", "custom"):
+            return name
+    return names[0] if names else "claude"
+
+
+def _resolve_ref(rows: list, ref_id: object, ref_name: object, label: str,
+                 warnings: list, project_id: str | None = None) -> str | None:
+    """Catalog reference → ID. An exact ID wins; a name (the legacy shape, or
+    a name the model put in the *_id field) resolves with the target
+    project's own member first, then the global one. An unmatched ID is kept
+    with a warning — the apply endpoint verifies it against the DB, so a
+    preview pick from the canvas (which may sit outside the model's scoped
+    catalog) is never silently dropped here."""
+    rows = rows or []
+    wanted_id, wanted_name = _s(ref_id), _s(ref_name)
+    from_id_field = bool(wanted_id and not wanted_name)
+    if wanted_id:
+        for row in rows:
+            if str(row.get("id") or "") == wanted_id:
+                return wanted_id
+        wanted_name = wanted_name or wanted_id
+    if wanted_name:
+        for fold in (False, True):
+            hits = [r for r in rows
+                    if (str(r.get("name") or "").casefold()
+                        if fold else str(r.get("name") or ""))
+                    == (wanted_name.casefold() if fold else wanted_name)]
+            if hits:
+                hits.sort(key=lambda r: (0 if project_id
+                                         and r.get("project_id") == project_id
+                                         else 1 if not r.get("project_id")
+                                         else 2))
+                return str(hits[0].get("id") or "") or None
+        if from_id_field:
+            warnings.append(f"unknown {label} id '{wanted_id}' — the "
+                            "preview pick will be verified when the step "
+                            "is added")
+            return wanted_id
+        warnings.append(f"no catalog {label} named '{wanted_name}' — "
+                        "pick one in the preview or create a definition")
+        return None
+    return None
+
+
+def _clean_runner_id(value: object, catalog: dict | None,
+                     warnings: list) -> str | None:
+    """A proposed runner_id → a usable machine ID or None (local machine).
+
+    The catalog never lists revoked machines, so an unknown or revoked ID
+    here is a model invention (or a machine revoked since the preview):
+    drop it to the local machine with a warning instead of assigning a
+    definition to a machine that can never run it. An offline machine is
+    kept — with a warning — because the user may have named it explicitly
+    and it may reconnect; the preview shows that state before confirming."""
+    rid = _s(value)
+    if not rid:
+        return None
+    rows = (catalog or {}).get("runners")
+    if rows is None:
+        return rid                       # no catalog to judge against
+    row = next((r for r in rows if _s(r.get("id")) == rid), None)
+    if row is None:                      # a name slipped into the id field?
+        row = next((r for r in rows
+                    if _s(r.get("name")).casefold() == rid.casefold()), None)
+    if row is None:
+        warnings.append(f"runner '{rid}' is not an available machine "
+                        "(revoked machines are never offered) — using the "
+                        "local machine instead")
+        return None
+    status = _s(row.get("status")).lower()
+    if status == "revoked":
+        warnings.append(f"runner '{row.get('name') or rid}' is revoked — "
+                        "using the local machine instead")
+        return None
+    if status == "offline":
+        warnings.append(f"runner '{row.get('name') or rid}' is offline — "
+                        "the step will run there only once it reconnects")
+    return _s(row.get("id")) or rid
+
+
+def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
+                            nodes: list | None = None,
+                            kind_hint: str | None = None,
+                            preference: str | None = None,
+                            project_id: str | None = None,
+                            current_flow_id: str | None = None) -> dict | None:
+    """One model reply → the normalized step proposal (or None when unreadable).
+
+    The result always carries kind/label/confidence/warnings; per-kind fields
+    follow the canvas node shape (agent_id/prompt, command_id/inline_command/
+    definition, cases, message, note, flow_id/items/max_parallel/inputs) so
+    the frontend preview and the apply endpoint share one contract."""
+    if not isinstance(raw, dict):
+        return None
+    warnings: list[str] = []
+    for item in raw.get("warnings") or []:
+        if _s(item):
+            warnings.append(_s(item)[:300])
+    kind = STEP_KIND_ALIASES.get(_s(raw.get("kind") or raw.get("type")).lower(),
+                                 _s(raw.get("kind") or raw.get("type")).lower())
+    hint = STEP_KIND_ALIASES.get(_s(kind_hint).lower(), _s(kind_hint).lower())
+    if hint in STEP_KINDS and hint != kind:
+        if kind in STEP_KINDS:
+            warnings.append(f"the requested kind '{hint}' replaced the "
+                            f"model's '{kind}'")
+        kind = hint
+    if kind not in STEP_KINDS:
+        if isinstance(raw.get("cases"), list):
+            kind = "decision"
+        elif _s(raw.get("message")):
+            kind = "approval"
+        elif _s(raw.get("note") or raw.get("text") or raw.get("content")):
+            kind = "note"
+        elif raw.get("items") is not None:
+            kind = "foreach"
+        elif _s(raw.get("flow_id") or raw.get("flow_key") or raw.get("flow_name")):
+            kind = "subflow"
+        elif _s(raw.get("inline_command") or raw.get("command")) or \
+                isinstance(raw.get("command_definition"), dict) or \
+                (isinstance(raw.get("definition"), dict)
+                 and _s(raw["definition"].get("type")) == "command"):
+            kind = "script"
+        elif _s(raw.get("agent_id") or raw.get("agent_key")) or \
+                isinstance(raw.get("definition"), dict):
+            kind = "agent"
+        else:
+            return None
+    pref = _s(preference).lower()
+    if pref in ("existing", "reuse", "reuse_only", "catalog"):
+        pref = "existing"
+    elif pref in ("new", "new_specialized", "create", "specialized"):
+        pref = "new"
+    else:
+        pref = "auto"
+    cat = catalog or {}
+    node_keys = {_s(n.get("key")) for n in (nodes or []) if isinstance(n, dict)}
+
+    def _warn_dead_runner(label: str, row: dict | None) -> None:
+        """An existing definition whose machine is gone (revoked machines
+        never reach the catalog's runner list): warn, but keep the pick —
+        the preview can still switch to a working definition."""
+        rid = _s((row or {}).get("runner_id"))
+        runners = cat.get("runners")
+        entry = next((r for r in runners or [] if _s(r.get("id")) == rid), None)
+        if rid and runners is not None \
+                and (entry is None or _s(entry.get("status")) == "revoked"):
+            warnings.append(f"{label} '{row.get('name')}' runs on a machine "
+                            "that is revoked or unavailable")
+
+    def _row_by_id(rows: list | None, rid: str | None) -> dict | None:
+        return next((r for r in rows or [] if _s(r.get("id")) == _s(rid)), None)
+    try:
+        confidence = max(0.0, min(1.0, float(raw.get("confidence"))))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    step: dict = {
+        "action": "clarification_needed"
+        if _s(raw.get("action")) == "clarification_needed" else "create_step",
+        "kind": kind,
+        "label": _s(raw.get("label") or raw.get("name"))[:160]
+        or _STEP_LABELS[kind],
+        "confidence": confidence,
+        "rationale": _s(raw.get("rationale"))[:500],
+        "question": _s(raw.get("question"))[:500] or None,
+        "warnings": warnings,
+        "alternatives": [],
+    }
+    for alt in raw.get("alternatives") or []:
+        if not isinstance(alt, dict):
+            continue
+        alt_kind = STEP_KIND_ALIASES.get(_s(alt.get("kind")).lower(),
+                                         _s(alt.get("kind")).lower())
+        if alt_kind not in STEP_KINDS:
+            continue
+        scratch: list[str] = []
+        step["alternatives"].append({
+            "kind": alt_kind,
+            "agent_id": _resolve_ref(cat.get("agents"), alt.get("agent_id"),
+                                     alt.get("agent_key") or alt.get("agent_name"),
+                                     "agent", scratch, project_id),
+            "command_id": _resolve_ref(cat.get("commands"),
+                                       alt.get("command_id"),
+                                       alt.get("command_key")
+                                       or alt.get("command_name"),
+                                       "command", scratch, project_id),
+            "flow_id": _resolve_ref(cat.get("flows"), alt.get("flow_id"),
+                                    alt.get("flow_key") or alt.get("flow_name"),
+                                    "flow", scratch, project_id),
+            "why": _s(alt.get("why") or alt.get("rationale"))[:300],
+        })
+    connect = raw.get("connect") if isinstance(raw.get("connect"), dict) else None
+    if connect:
+        keep = {}
+        for side in ("from", "to"):
+            keys = [k for k in (_s(x) for x in connect.get(side) or []) if k]
+            if node_keys:
+                unknown = [k for k in keys if k not in node_keys]
+                if unknown:
+                    warnings.append("connect references unknown node(s): "
+                                    + ", ".join(unknown))
+                keys = [k for k in keys if k in node_keys]
+            keep[side] = keys
+        keep["condition"] = _s(connect.get("condition")) or "on_success"
+        step["connect"] = keep
+
+    if kind == "agent":
+        defn = raw.get("definition") if isinstance(raw.get("definition"), dict) \
+            else raw.get("agent_definition") \
+            if isinstance(raw.get("agent_definition"), dict) else None
+        resolved = None
+        if pref != "new" or _s(raw.get("agent_id") or raw.get("agent_key")):
+            resolved = _resolve_ref(
+                cat.get("agents"), raw.get("agent_id"),
+                raw.get("agent_key") or raw.get("agent_name"), "agent",
+                warnings, project_id)
+        step["prompt"] = str(raw.get("prompt") or "").strip()
+        if isinstance(raw.get("output_schema"), dict):
+            step["output_schema"] = raw["output_schema"]
+        if defn is not None and _s(defn.get("type")) == "command":
+            warnings.append("the definition is a command but the kind is "
+                            "agent — it was ignored")
+            defn = None
+        if defn is not None and resolved and pref != "new":
+            warnings.append("a catalog agent matched — the proposed new "
+                            "definition was not used")
+            defn = None
+        if defn is not None and pref == "existing":
+            warnings.append("preference 'existing' — the proposed new agent "
+                            "was dropped; pick an agent in the preview")
+            defn = None
+        if defn is not None:
+            engines = [str(e) for e in cat.get("engines") or []]
+            engine = _s(defn.get("engine")) or _default_engine(engines)
+            if engines and engine not in engines:
+                warnings.append(f"unknown engine '{engine}' — using "
+                                f"'{_default_engine(engines)}' instead")
+                engine = _default_engine(engines)
+            effort = _s(defn.get("effort"))
+            if effort not in EFFORTS:
+                warnings.append(f"unknown effort '{effort}' — dropped")
+                effort = ""
+            presets = [str(p) for p in cat.get("permission_presets") or []]
+            preset = _s(defn.get("permission_preset")) or "safe-edit"
+            if presets and preset not in presets:
+                warnings.append(f"unknown permission preset '{preset}' — "
+                                "using 'safe-edit'")
+                preset = "safe-edit"
+            # Existing-only attachments: env set IDs and shared-map keys the
+            # model copied from the catalog (never new values/files — those
+            # are designed in the Agents tab / flow-draft apply).
+            known_envs = {_s(e.get("id")) for e in cat.get("env_sets") or []}
+            env_ids: list[str] = []
+            for value in defn.get("env_set_ids") or []:
+                env_id = _s(value)
+                if env_id and (not known_envs or env_id in known_envs) \
+                        and env_id not in env_ids:
+                    env_ids.append(env_id)
+                elif env_id:
+                    warnings.append(f"unknown env set '{env_id}' — dropped")
+            known_maps = {_s(m.get("key")) for m in cat.get("maps") or []}
+            map_keys: list[str] = []
+            for value in defn.get("map_keys") or []:
+                map_key = _s(value)
+                if map_key and (not known_maps or map_key in known_maps) \
+                        and map_key not in map_keys:
+                    map_keys.append(map_key)
+                elif map_key:
+                    warnings.append(f"unknown shared map '{map_key}' — dropped")
+            step.update({
+                "mode": "new_definition", "agent_id": None,
+                "create_reason": _s(raw.get("create_reason"))[:500] or None,
+                "definition": {
+                    "type": "agent",
+                    "name": _s(defn.get("name") or step["label"])[:120]
+                    or "Agent",
+                    "description": _s(defn.get("description"))[:1000],
+                    "emoji": _s(defn.get("emoji"))[:8] or "🤖",
+                    "color": _s(defn.get("color"))[:16] or "#6366f1",
+                    "engine": engine,
+                    "model": _s(defn.get("model"))[:120],
+                    "effort": effort,
+                    "system_prompt": str(defn.get("system_prompt")
+                                         or defn.get("prompt") or "").strip(),
+                    "skill_prompt": str(defn.get("skill_prompt") or "").strip(),
+                    "permission_preset": preset,
+                    "working_dir": _s(defn.get("working_dir"))[:1024],
+                    "runner_id": _clean_runner_id(defn.get("runner_id"), cat, warnings),
+                    "engine_opts": defn.get("engine_opts")
+                    if isinstance(defn.get("engine_opts"), dict) else {},
+                    "capabilities": defn.get("capabilities")
+                    if isinstance(defn.get("capabilities"), dict) else {},
+                    "env_set_ids": env_ids,
+                    "map_keys": map_keys,
+                    "approval_bridge": bool(defn.get("approval_bridge")),
+                    "isolate_worktree": defn.get("isolate_worktree") is not False,
+                    "max_turns": _step_int(defn.get("max_turns"), 40, 0, 10000),
+                    "turn_timeout_s": _step_int(
+                        defn.get("turn_timeout_s"), 1800, 1, 86400),
+                    "concurrency_limit": _step_int(
+                        defn.get("concurrency_limit"), 1, 1, 100),
+                },
+            })
+            if defn.get("max_budget_usd") is not None:
+                try:
+                    step["definition"]["max_budget_usd"] = float(
+                        defn["max_budget_usd"])
+                except (TypeError, ValueError):
+                    pass
+        else:
+            step.update({"mode": "existing", "agent_id": resolved})
+            _warn_dead_runner("agent", _row_by_id(cat.get("agents"), resolved))
+            if not resolved:
+                warnings.append("no agent chosen yet — pick one in the "
+                                "preview (nothing was silently substituted)")
+        if not step["prompt"]:
+            warnings.append("the agent step has no prompt yet — write one "
+                            "in the preview")
+    elif kind == "script":
+        defn = raw.get("command_definition") \
+            if isinstance(raw.get("command_definition"), dict) \
+            else raw.get("definition") \
+            if isinstance(raw.get("definition"), dict) \
+            and _s(raw["definition"].get("type")) in ("command", "") \
+            else None
+        inline = str(raw.get("inline_command") or raw.get("command")
+                     or raw.get("command_text") or "").strip()
+        resolved = None
+        if pref != "new" or _s(raw.get("command_id") or raw.get("command_key")):
+            resolved = _resolve_ref(
+                cat.get("commands"), raw.get("command_id"),
+                raw.get("command_key") or raw.get("command_name"), "command",
+                warnings, project_id)
+        if isinstance(raw.get("definition"), dict) \
+                and _s(raw["definition"].get("type")) == "agent" \
+                and not isinstance(raw.get("command_definition"), dict):
+            defn = None
+        if defn is not None and resolved and pref != "new":
+            warnings.append("a catalog command matched — the proposed new "
+                            "definition was not used")
+            defn = None
+        if defn is not None and pref == "existing":
+            warnings.append("preference 'existing' — the proposed new "
+                            "command was dropped; pick one in the preview")
+            defn = None
+        if resolved and pref != "new":
+            step.update({"mode": "existing", "command_id": resolved,
+                         "inline_command": ""})
+            _warn_dead_runner("command",
+                              _row_by_id(cat.get("commands"), resolved))
+        elif defn is not None:
+            step.update({
+                "mode": "new_definition", "command_id": None,
+                "inline_command": "",
+                "create_reason": _s(raw.get("create_reason"))[:500] or None,
+                "definition": {
+                    "type": "command",
+                    "name": _s(defn.get("name") or step["label"])[:120]
+                    or "Command",
+                    "description": _s(defn.get("description"))[:1000],
+                    "command": str(defn.get("command") or inline).strip(),
+                    "timeout_s": _step_int(defn.get("timeout_s"), 900, 1, 86400),
+                    "runner_id": _clean_runner_id(defn.get("runner_id"), cat, warnings),
+                },
+            })
+            if not step["definition"]["command"]:
+                warnings.append("the new command has no command text yet")
+        elif inline:
+            step.update({"mode": "inline", "command_id": None,
+                         "inline_command": inline})
+        else:
+            step.update({"mode": "existing", "command_id": resolved,
+                         "inline_command": ""})
+            _warn_dead_runner("command",
+                              _row_by_id(cat.get("commands"), resolved))
+            if not resolved:
+                warnings.append("no command chosen yet — pick one, write "
+                                "an inline command, or create a definition "
+                                "in the preview")
+    elif kind == "decision":
+        cases = []
+        labels: set[str] = set()
+        for index, case in enumerate(raw.get("cases") or []):
+            if not isinstance(case, dict):
+                continue
+            label = _s(case.get("label")) or f"case{index + 1}"
+            when = _s(case.get("when") or case.get("condition"))
+            if label in RESERVED_CONDITIONS or label == "default":
+                renamed = f"{label}_case"
+                warnings.append(f"decision case label '{label}' is reserved "
+                                f"— renamed to '{renamed}'")
+                label = renamed
+            base, suffix = label, 2
+            while label in labels:
+                label = f"{base}_{suffix}"
+                suffix += 1
+                warnings.append(f"duplicate decision case label '{base}' "
+                                f"— renamed to '{label}'")
+            labels.add(label)
+            error = validate_condition(when)
+            if error:
+                warnings.append(error)
+            for ref in re.findall(r"nodes\.([A-Za-z_][A-Za-z0-9_]*)", when):
+                if node_keys and ref not in node_keys:
+                    warnings.append(f"case '{label}' references unknown "
+                                    f"node '{ref}'")
+            cases.append({"label": label, "when": when})
+        if not cases:
+            cases = [{"label": "matches", "when": "true"}]
+            warnings.append("no decision cases were proposed — a starter "
+                            "case was added; edit it in the preview")
+        step["cases"] = cases
+    elif kind == "approval":
+        step["message"] = str(raw.get("message") or raw.get("prompt")
+                              or step["label"]).strip()
+        if not _s(raw.get("message")):
+            warnings.append("no approval message was proposed — edit it "
+                            "in the preview")
+    elif kind == "note":
+        step["note"] = str(raw.get("note") or raw.get("text")
+                           or raw.get("content") or "").strip()
+        if not step["note"]:
+            step["note"] = "A sticky note for humans — it is never executed."
+            warnings.append("no note text was proposed — edit it in the "
+                            "preview")
+    elif kind in ("subflow", "foreach"):
+        flow_id = _resolve_ref(cat.get("flows"), raw.get("flow_id"),
+                               raw.get("flow_key") or raw.get("flow_name"),
+                               "flow", warnings, project_id)
+        if flow_id and _s(current_flow_id) and flow_id == _s(current_flow_id):
+            warnings.append("a flow cannot call itself — pick another flow "
+                            "in the preview")
+            flow_id = None
+        step["flow_id"] = flow_id
+        if isinstance(raw.get("inputs"), dict):
+            step["inputs"] = raw["inputs"]
+        if kind == "foreach":
+            items = raw.get("items")
+            step["items"] = items if isinstance(items, list) else _s(items)
+            step["max_parallel"] = _step_int(
+                raw.get("max_parallel"), 1, 1, 10)
+            if not step["items"]:
+                warnings.append("no items expression for the fan-out — "
+                                "fill it in the preview")
+        if not flow_id:
+            warnings.append("no flow chosen yet — pick one in the preview")
+    if step["confidence"] and kind_hint in (None, "", "auto") \
+            and step["confidence"] < 0.35 \
+            and step["action"] != "clarification_needed":
+        step["action"] = "clarification_needed"
+        step["question"] = step["question"] or (
+            "This could be a few different steps — describe it a bit more "
+            "precisely, or pick the kind above and try again.")
+    return step
 
 
 class CopilotNotConfigured(Exception):
@@ -250,20 +807,94 @@ async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict
             raise CopilotBadRequest("project_id is required for a project draft")
         cat = await flow_draft.catalog(db, scope=scope, project_id=project_id)
         if kind == "add_step":
-            agents = [{"name": a["name"], "engine": a["engine"],
+            hint = _s(data.get("kind_hint")).lower()
+            if hint and hint != "auto" and hint not in STEP_KINDS:
+                raise CopilotBadRequest(
+                    "kind_hint must be a step kind or 'auto'")
+            pref = _s(data.get("preference")).lower()
+            if pref and pref not in ("auto", "existing", "new"):
+                raise CopilotBadRequest(
+                    "preference must be 'auto', 'existing' or 'new'")
+            pref = pref or "auto"
+            agents = [{"id": a["id"], "name": a["name"],
+                       "engine": a["engine"], "model": a.get("model") or "",
+                       "capabilities": a.get("capabilities") or [],
+                       "runner_id": a.get("runner_id"),
+                       "project_id": a.get("project_id"),
                        "description": a.get("description") or ""}
                       for a in cat.get("agents") or []]
-            commands = [{"name": c["name"],
+            commands = [{"id": c["id"], "name": c["name"],
                          "command": (c.get("command") or "")[:160],
-                         "description": c.get("description") or ""}
+                         "description": c.get("description") or "",
+                         "timeout_s": c.get("timeout_s"),
+                         "runner_id": c.get("runner_id"),
+                         "project_id": c.get("project_id")}
                         for c in cat.get("commands") or []]
+            flows = [{"id": f["id"], "name": f["name"],
+                      "description": f.get("description") or "",
+                      "project_id": f.get("project_id")}
+                     for f in cat.get("flows") or []]
             payload = {"agents": agents, "commands": commands,
-                       "engines": cat.get("engines") or []}
-            nodes = data.get("nodes") or []
+                       "flows": flows,
+                       "engines": cat.get("engines") or [],
+                       "runners": cat.get("runners") or [],
+                       "permission_presets":
+                           cat.get("permission_presets") or [],
+                       "maps": [{"key": m["key"], "path": m["path"],
+                                 "entries": m.get("entries") or {}}
+                                for m in cat.get("maps") or []],
+                       "env_sets": [{"id": s["id"], "name": s["name"],
+                                     "vars": s.get("vars") or []}
+                                    for s in cat.get("env_sets") or []]}
+            slim_nodes = []
+            for node in data.get("nodes") or []:
+                if not isinstance(node, dict) or not node.get("key"):
+                    continue
+                schema = node.get("output_schema")
+                slim_nodes.append({
+                    "key": node["key"], "kind": node.get("kind") or "agent",
+                    "label": node.get("label") or node["key"],
+                    "agent_id": node.get("agent_id"),
+                    "command_id": node.get("command_id"),
+                    "flow_id": node.get("flow_id"),
+                    "prompt": str(node.get("prompt") or "")[:400],
+                    "has_output_schema": bool(schema),
+                    "output_schema_keys":
+                        sorted(schema)[:10] if isinstance(schema, dict) else [],
+                    "cases": [(_s(c.get("label")) if isinstance(c, dict)
+                               else _s(c))
+                              for c in node.get("cases") or []
+                              if _s(c.get("label") if isinstance(c, dict)
+                                    else c)],
+                })
+            slim_edges = [{"from": e.get("from"), "to": e.get("to"),
+                           "condition": _s(e.get("condition"))}
+                          for e in data.get("edges") or []
+                          if isinstance(e, dict) and e.get("from")
+                          and e.get("to")][:120]
+            flow_ctx = data.get("flow") \
+                if isinstance(data.get("flow"), dict) else {}
+            ctx = {
+                "flow": {"name": _s(flow_ctx.get("name"))[:160],
+                         "description": _s(flow_ctx.get("description"))[:400],
+                         "inputs": [_s(i) for i in
+                                    (flow_ctx.get("inputs") or []) if _s(i)][:30],
+                         "current_flow_id": _s(data.get("current_flow_id"))
+                         or None},
+                "kind_hint": hint or "auto",
+                "preference": pref or "auto",
+                "insertion": data.get("insertion")
+                if isinstance(data.get("insertion"), dict)
+                else {"type": "canvas"},
+                "nodes": slim_nodes,
+                "edges": slim_edges,
+            }
             user = (f"What the new step should do:\n{data['text']}\n\n"
-                    f"Existing steps in this flow:\n"
-                    f"{json.dumps(nodes, ensure_ascii=False)[:2000]}\n\n"
-                    f"Catalog (reference by exact NAME):\n"
+                    f"Context (kind hint is a lock when set; insertion "
+                    f"says where the step will land):\n"
+                    f"{json.dumps(ctx, ensure_ascii=False)[:6000]}\n\n"
+                    f"Catalog (reference by exact ID — agent_id / "
+                    f"command_id / flow_id):\n"
                     f"{json.dumps(payload, ensure_ascii=False)}")
         else:
             slim = {k: [{"id": r["id"], "name": r["name"]} for r in cat.get(k) or []]
@@ -329,12 +960,8 @@ def parse_result(kind: str, text: str) -> dict:
     if kind == "description":
         return {"description": text.strip()[:1000]}
     if kind == "add_step":
-        step = None
-        try:
-            cleaned = text.replace("```json", "").replace("```", "").strip()
-            step = json.loads(cleaned[cleaned.index("{"):cleaned.rindex("}") + 1])
-        except (ValueError, json.JSONDecodeError):
-            step = None
+        parsed = parse_step_json(text)
+        step = normalize_step_proposal(parsed) if parsed is not None else None
         return {"step": step, "text": text}
     if kind == "next":
         items = _list_items(text)

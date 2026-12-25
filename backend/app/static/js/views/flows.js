@@ -522,10 +522,10 @@ async function editor(flowId, ctx) {
   const scope = flowProject ? `?project_id=${encodeURIComponent(flowProject)}` : '';
   const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id]));
   const usable = (item) => Boolean(flowProject) || !item.project_id || used.has(item.id);
-  const [agents, projects, runs, commands, allFlows, allPlans] = await Promise.all([
+  const [agents, projects, runs, commands, allFlows, allPlans, allRunners] = await Promise.all([
     api.get(`/api/agents${scope}`), api.get('/api/projects'),
     api.get(`/api/flow-runs?flow_id=${flowId}`), api.get(`/api/commands${scope}`),
-    api.get('/api/flows'), api.get('/api/flow-chains'),
+    api.get('/api/flows'), api.get('/api/flow-chains'), api.get('/api/runners'),
   ]);
   const groupLibrary = flowProject
     ? await api.get(`/api/node-groups?project_id=${encodeURIComponent(flowProject)}`)
@@ -714,6 +714,8 @@ async function editor(flowId, ctx) {
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
     projectId: flow.project_id || null,
+    flowId, flowName: flow.name || '', flowDescription: flow.description || '',
+    runners: allRunners || [],
     // A sub-flow or fan-out node links to the flow it runs; leaving saves the draft.
     onOpenFlow: (id) => ctx.navigate(`#/flows/${id}`),
     templates: groupTemplates,
