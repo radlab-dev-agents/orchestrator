@@ -94,7 +94,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    onDeleteChain = null, onRenameChain = null,
                                    onRunChain = null, singleChain = false,
                                    onNewPlan = null, onAgentFiles = null, onStepFiles = null,
-                                   onOpenFlow = null, flowId = null, flowName = '', flowDescription = '' }) {
+                                   onOpenFlow = null, flowId = null, flowName = '', flowDescription = '',
+                                   runners = [] }) {
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -2667,6 +2668,33 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return ci[0].id;
     };
     const nodeKeys = () => new Set((graph.nodes || []).map((n) => n.key));
+    // A proposed runner → a usable machine or null (this machine): revoked
+    // and unknown machines are dropped with a warning (the server catalog
+    // never lists revoked ones, and its apply endpoint re-checks), offline
+    // ones are kept with a warning — the preview shows their state.
+    const cleanRunnerId = (value, warnings) => {
+      const rid = String(value || '').trim();
+      if (!rid) return null;
+      const rows = runners || [];
+      if (!rows.length) return rid;
+      const row = rows.find((r) => r.id === rid)
+        || rows.find((r) => (r.name || '').toLowerCase() === rid.toLowerCase());
+      if (!row || row.status === 'revoked') {
+        warnings.push(`Runner ‘${rid}’ is revoked or unavailable — using this machine instead`);
+        return null;
+      }
+      if (row.status === 'offline' || row.online === false) {
+        warnings.push(`Runner ‘${row.name}’ is offline — the step will run there only once it reconnects`);
+      }
+      return row.id;
+    };
+    const warnDeadRunner = (label, row, warnings) => {
+      if (!row?.runner_id || !(runners || []).length) return;
+      const live = runners.find((r) => r.id === row.runner_id);
+      if (!live || live.status === 'revoked') {
+        warnings.push(`${label} ‘${row.name}’ runs on a machine that is revoked or unavailable`);
+      }
+    };
     // Client mirror of the server normalizer (services/copilot.py): aliases,
     // ID resolution, decision-label hygiene and unknown-node warnings. The
     // apply endpoint re-validates everything against the DB regardless.
@@ -2747,7 +2775,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             skill_prompt: String(defn0.skill_prompt || '').trim(),
             permission_preset: String(defn0.permission_preset || 'safe-edit').trim(),
             working_dir: String(defn0.working_dir || '').trim(),
-            runner_id: defn0.runner_id || null,
+            runner_id: cleanRunnerId(defn0.runner_id, warnings),
             engine_opts: defn0.engine_opts && typeof defn0.engine_opts === 'object' ? defn0.engine_opts : {},
             capabilities: defn0.capabilities && typeof defn0.capabilities === 'object' ? defn0.capabilities : {},
             env_set_ids: Array.isArray(defn0.env_set_ids) ? defn0.env_set_ids.map(String).filter(Boolean) : [],
@@ -2762,6 +2790,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         } else {
           step.mode = 'existing';
           step.agent_id = agentId;
+          warnDeadRunner('Agent', (agents || []).find((a) => a.id === agentId), warnings);
           if (defn0 && pref === 'existing') warnings.push('Only existing catalog entries was requested — the proposed new agent was dropped');
         }
         if (!step.prompt) warnings.push('The agent step has no prompt yet — write one in the preview');
@@ -2786,12 +2815,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             description: String(defn0.description || '').trim(),
             command: String(defn0.command || inline).trim(),
             timeout_s: Math.max(1, Math.min(86400, Number(defn0.timeout_s) || 900)),
-            runner_id: defn0.runner_id || null,
+            runner_id: cleanRunnerId(defn0.runner_id, warnings),
           };
         } else if (commandId && pref !== 'new') {
           step.mode = 'existing';
           step.command_id = commandId;
           step.inline_command = '';
+          warnDeadRunner('Command', (commands || []).find((c) => c.id === commandId), warnings);
           if (defn0) warnings.push('A catalog command matched — the proposed new definition was not used');
         } else if (inline) {
           step.mode = 'inline';
@@ -2801,6 +2831,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           step.mode = 'existing';
           step.command_id = commandId;
           step.inline_command = '';
+          warnDeadRunner('Command', (commands || []).find((c) => c.id === commandId), warnings);
         }
       } else if (kind === 'decision') {
         const reserved = new Set(['always', 'on_success', 'on_failure', 'true', 'false', 'never', 'default']);
@@ -2908,6 +2939,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return ctrl;
     };
 
+    // The machine a NEW definition will run on: this machine, or a runner
+    // that can still run — revoked machines are never offered (the agent
+    // and command forms filter the same way), offline ones are labelled.
+    const machineField = (defn) => {
+      const sel = document.createElement('select');
+      const options = [['', 'This machine (local)'],
+        ...(runners || []).filter((r) => r.status !== 'revoked').map((r) => [
+          r.id, `${r.name}${r.online || r.status === 'online' ? ' — online' : ' — offline'}`])];
+      selectOptions(sel, options, defn.runner_id, (v) => { defn.runner_id = v || null; });
+      return field('Machine', sel,
+        'Revoked machines are never offered. An offline machine runs only once it reconnects.');
+    };
+
     function renderPreview() {
       const step = previewStep;
       preview.replaceChildren();
@@ -2993,6 +3037,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             field('New agent name', textControl(defn.name, (v) => { defn.name = v; })),
             field('Engine', engineSel),
           ));
+          fields.appendChild(machineField(defn));
           fields.appendChild(field('Description — when to use this agent',
             textControl(defn.description, (v) => { defn.description = v; })));
           fields.appendChild(field('Agent system prompt (reusable role — no one-off inputs here)',
@@ -3050,6 +3095,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             textControl(defn.command, (v) => { defn.command = v; }, { mono: true, rows: 3 })));
           fields.appendChild(field('Description',
             textControl(defn.description, (v) => { defn.description = v; })));
+          fields.appendChild(machineField(defn));
         }
       } else if (step.kind === 'decision') {
         fields.appendChild(labelField);
