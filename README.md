@@ -144,6 +144,16 @@ there is never a mix of "venv here, system python there". To point at your own i
 
 ## Connecting the real engines
 
+### Running the engines locally
+
+Want an engine CLI to use a model on this machine or on the LAN instead of
+the cloud? The recipes live in [`docs/howto/`](docs/howto/) (also served
+in the app under **System → Help**): one page per engine plus principles
+and an LLM Router gateway setup, each with a verdict ("Local", "Local via
+gateway", or "Hybrid only") and a "prove it" checklist. Engine variables
+belong in attached EnvSets — see
+[docs/howto/principles.md](docs/howto/principles.md).
+
 ### Claude Code
 
 The app calls the headless mode (`claude -p`) and parses `--output-format stream-json`.
