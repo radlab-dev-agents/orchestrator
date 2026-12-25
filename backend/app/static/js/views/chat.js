@@ -6,7 +6,8 @@ import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
-import { layoutFlowGraph } from './flow-diagram.js';
+import { mountFlowDiagram } from './flow-diagram.js';
+import { applyLayout, draftExecutionOrder, droppedDraftItems, validateDraft } from './draft-validate.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -534,6 +535,9 @@ export async function chatView(args, ctx) {
     savedDrafts: new Map(), // card uid -> created flow id
     appliedDrafts: new Map(), // card uid -> {agents,commands,maps,warnings} from apply
     draftOverrides: new Map(), // card uid -> user-"Tidied" draft JSON (transforms)
+    draftLayouts: new Map(),   // card uid -> {positions, strategy, metrics} for the preview + save
+    draftUndo: new Map(),      // card uid -> previous draft before a "Tidy" transform
+    draftRepairRounds: new Map(), // card uid -> repair rounds already sent (max 3)
     sideOpen: sideIsOpen(),    // Inspector panel visibility (hidden unless remembered open)
     convMapNote: '',           // last outcome of "map from conversation" (panel)
     queueTimer: null,  // see watchQueue()
@@ -1662,7 +1666,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     }
   }
 
-  // Save a copilot-drafted flow through the same apply path as draft cards.
+  // Save a copilot-drafted flow through the same apply path as draft cards —
+  // always `apply` (even without definitions), so the draft gets the same
+  // server validation either way, and the layout the card would preview.
   async function saveCopilotDraft(draft, scope) {
     const nodes = (draft.nodes || []).map((node, i) => {
       const { x: _x, y: _y, position: _position, ...rest } = node || {};
@@ -1673,28 +1679,25 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
       .map((e) => ({ from: String(e.from), to: String(e.to),
                      ...(e.condition ? { condition: e.condition } : {}) }));
-    const placed = layoutFlowGraph(nodes, edges, { direction: 'lr' });
-    nodes.forEach((n) => { n.position = placed[n.key] || { x: 60, y: 40 }; });
+    const { positions } = applyLayout(nodes, edges);
+    nodes.forEach((n) => { n.position = positions[n.key] || { x: 60, y: 40 }; });
     const defs = draft.definitions || {};
     const targetPid = scope === 'project'
       ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
       : null;
-    const flowBody = {
-      name: draft.name || 'Untitled flow',
-      description: draft.description || '',
-      project_id: targetPid,
-      nodes, edges,
-    };
-    if ((defs.agents || []).length || (defs.commands || []).length
-        || (defs.maps || []).length) {
-      const result = await api.post('/api/flow-draft/apply', {
-        scope, project_id: targetPid, flow: flowBody,
-        definitions: { agents: defs.agents || [], commands: defs.commands || [],
-                       maps: defs.maps || [] },
-      });
-      return result.flow;
-    }
-    return api.post('/api/flows', flowBody);
+    const result = await api.post('/api/flow-draft/apply', {
+      scope, project_id: targetPid,
+      flow: {
+        name: draft.name || 'Untitled flow',
+        description: draft.description || '',
+        project_id: targetPid,
+        nodes, edges,
+        ...(Array.isArray(draft.groups) ? { groups: draft.groups } : {}),
+      },
+      definitions: { agents: defs.agents || [], commands: defs.commands || [],
+                     maps: defs.maps || [] },
+    });
+    return result.flow;
   }
 
   function renderTurnBody(el, turn) {
@@ -1795,25 +1798,6 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     return extractDraftBlocks(text, turn).drafts;
   }
 
-  /** Topological levels of a draft graph: {order: [keys], level: Map, edges}. */
-  function draftLevels(draft) {
-    const keys = (draft.nodes || []).map((n, i) => String(n.key || `step${i + 1}`));
-    const keySet = new Set(keys);
-    const edges = (draft.edges || []).filter((e) => e
-      && keySet.has(String(e.from)) && keySet.has(String(e.to)));
-    const level = new Map(keys.map((k) => [k, 0]));
-    for (let pass = 0; pass < keys.length; pass++) {
-      let changed = false;
-      for (const e of edges) {
-        const want = level.get(String(e.from)) + 1;
-        if (want > level.get(String(e.to))) { level.set(String(e.to), want); changed = true; }
-      }
-      if (!changed) break;
-    }
-    const order = [...keys].sort((a, b) => level.get(a) - level.get(b));
-    return { order, level, edges };
-  }
-
   // Client-normalized catalog agents are an {id: name} dict, not the raw array.
   function catalogAgentNameList(cat) {
     const a = (cat || {}).agents;
@@ -1903,15 +1887,23 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const nodes = d.nodes || [];
     const byKey = Object.fromEntries(nodes.map((n) => [String(n.key), n]));
     if (kind === 'parallel') {
+      // Drop an ordering edge only when nothing depends on it: not the
+      // prompt, not the edge's own condition, not a decision case upstream.
+      const dependsOn = (node, fromKey) => String(node.prompt || '')
+        .includes(`nodes.${fromKey}.`) || String(node.prompt || '')
+        .includes(`nodes.${fromKey} `) || String(node.prompt || '')
+        .includes(`nodes.${fromKey}}`);
       d.edges = (d.edges || []).filter((e) => {
         const from = byKey[String(e.from)];
         const to = byKey[String(e.to)];
         if (!from || !to) return false;
         if (from.kind === 'approval' || to.kind === 'approval') return true;
-        if (e.condition && e.condition !== 'always') return true;
-        const prompt = String(to.prompt || '');
-        return prompt.includes(`nodes.${e.from}.`) || prompt.includes(`nodes.${e.from} `)
-          || prompt.includes(`nodes.${e.from}}`);
+        if (e.condition && e.condition !== 'always') {
+          return String(e.condition).includes(`nodes.${e.from}.`)
+            || String(e.condition).includes(`nodes.${e.from} `);
+        }
+        if (dependsOn(to, String(e.from))) return true;
+        return (to.cases || []).some((c) => String(c.when || '').includes(`nodes.${e.from}.`));
       });
     } else if (kind === 'gate') {
       const edges = d.edges || [];
@@ -1967,7 +1959,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const scope = (draft.scope === 'project' || draft.scope === 'global')
       ? draft.scope : (draftTargetOf(turn) || 'global');
     state.draftCards.set(uid, { ...draft, scope, project_id: draftProjectIdOf(turn) });
-    const { order, edges } = draftLevels(draft);
+    // Execution order from the graph itself (notes out, cycles flagged) —
+    // the card no longer pretends a loop is a DAG.
+    const exec = draftExecutionOrder(draft);
+    const order = exec.order;
+    const edges = exec.edges;
     const byKey = {};
     (draft.nodes || []).forEach((n, i) => { byKey[String(n.key || `step${i + 1}`)] = n; });
     const inputs = [...new Set((draft.nodes || [])
@@ -2078,6 +2074,44 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const litWarningsHtml = litWarnings.length
       ? `<div class="notice warn tiny draft-lit-warn">${litWarnings
         .map((w) => `<div>${esc(w)}</div>`).join('')}</div>` : '';
+    // Validation + layout, computed at card render (not at save): the user
+    // accepts the same drawing the save stores, and blocking errors disable
+    // the Save button before anything is sent.
+    const validation = validateDraft(draft);
+    const dropped = droppedDraftItems(draft);
+    const layoutNodes = (draft.nodes || []).map((node, i) => ({
+      ...node, key: String(node?.key || `step${i + 1}`),
+    }));
+    const layout = applyLayout(layoutNodes, edges);
+    state.draftLayouts.set(uid, layout);
+    const blocking = validation.errors.length > 0;
+    const repairRounds = state.draftRepairRounds.get(uid) || 0;
+    const issuesHtml = (blocking || validation.warnings.length || dropped.length)
+      ? `<div class="draft-issues">
+        ${validation.errors.map((e) => `<div class="draft-issue err">✗ ${esc(e)}</div>`).join('')}
+        ${validation.warnings.map((w) => `<div class="draft-issue warn">⚠ ${esc(w)}</div>`).join('')}
+        ${dropped.map((d) => `<div class="draft-issue warn">⚠ dropped: ${esc(d)}</div>`).join('')}
+        ${exec.hasCycle ? '<div class="draft-issue warn">⚠ the graph has a cycle — '
+          + 'levels show the longest path; the loop is drawn as drawn.</div>' : ''}
+      </div>` : '';
+    const metrics = layout.metrics;
+    const previewHtml = layoutNodes.length
+      ? `<div class="draft-preview-wrap">
+          <div class="draft-preview-head tiny faint">
+            <span>Preview — the layout that will be saved</span>
+            <span>${esc(layout.strategy?.label || '')}</span>
+            ${metrics ? `<span>${metrics.crossings} crossing${metrics.crossings === 1 ? '' : 's'}
+              · ${metrics.overlaps} overlap${metrics.overlaps === 1 ? '' : 's'}
+              · fit ${Math.round(metrics.fitZoom * 100)}%</span>` : ''}
+          </div>
+          <div class="draft-preview" data-draft-preview="${esc(uid)}"></div>
+        </div>` : '';
+    const declaredInputs = Array.isArray(draft.inputs) ? draft.inputs : [];
+    const inputsHtml = declaredInputs.length
+      ? `<div class="tiny faint draft-inputs">Declared inputs (checklist before the first run): `
+        + declaredInputs.map((i) => `<code>{{ inputs.${esc(i?.name ?? i)} }}</code>`
+          + (i?.description ? ` — ${esc(i.description)}` : '')).join(' · ') + '</div>'
+      : (inputs.length ? `<div class="tiny faint draft-inputs">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : '');
     const diffHtml = (() => {
       let prev = null;
       for (const [k2, v2] of state.draftCards) {
@@ -2156,7 +2190,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       applied.commands?.length ? `Commands: ${applied.commands.map((c) => `${esc(c.name)}${c.reused ? ' (reused)' : ' (new)'}`).join(', ')}` : '',
       applied.maps?.length ? `Maps: ${applied.maps.map((m) => `${esc(m.key)}${m.reused ? ' (existing)' : ''} → ${esc(m.used_by.join(', ') || '—')}`).join(', ')}` : '',
     ].filter(Boolean).join(' · ')}</div>`
-      + (applied.warnings || []).map((w) => `<div class="tiny faint">Warning: ${esc(w)}</div>`).join('') : '';
+      + (applied.warnings || []).map((w) => `<div class="tiny faint">Warning: ${esc(w)}</div>`).join('')
+      + (applied.dropped || []).map((d) => `<div class="tiny faint">Dropped: ${esc(d)}</div>`).join('') : '';
     const hasFoot = !!(inputs.length || appliedHtml || !savedId);
     return `<div class="draft-card" data-draft-card="${esc(uid)}">
       <div class="draft-head">
@@ -2171,8 +2206,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         </div>
         <span class="draft-head-act">${savedId
           ? `<a class="btn small" href="#/flows/${esc(savedId)}">Open in editor</a>`
-          : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}">${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}</span>
+          : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}"${blocking ? ' disabled title="Fix the blocking problems first"' : ''}>${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}
+          ${blocking && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 ? ' disabled title="Repair rounds exhausted"' : ''}>Ask model to fix (${repairRounds}/3)</button>` : ''}</span>
       </div>
+      ${previewHtml}
+      ${issuesHtml}
       <ol class="draft-steps">${steps}</ol>
       ${defsHtml}
       ${litWarningsHtml}
@@ -2181,9 +2219,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         <button class="btn tiny" data-transform="parallel">Parallelize independent steps</button>
         <button class="btn tiny" data-transform="gate">Approval before scripts</button>
         <button class="btn tiny" data-transform="literals">Literals → map keys</button>
-        <button class="btn tiny" data-transform="unmap">Detach maps</button></div>`}
+        <button class="btn tiny" data-transform="unmap">Detach maps</button>
+        ${state.draftUndo.has(uid) ? '<button class="btn tiny" data-act="draft-undo" data-draft="' + esc(uid) + '">Undo Tidy</button>' : ''}</div>`}
       ${hasFoot ? `<div class="draft-foot">
-        ${inputs.length ? `<div class="tiny faint draft-inputs">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : ''}
+        ${inputsHtml}
         ${appliedHtml}
         ${savedId ? '' : '<div class="tiny faint">Not saved yet — saving adds it to the Flows list.</div>'}
       </div>` : ''}
@@ -2959,7 +2998,29 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   }
 
 
+  // Mount the diagram preview of every draft card with the layout the save
+  // will store (same renderer as the read-only views).
+  function bindDraftPreviews(root = paneEl) {
+    root.querySelectorAll('[data-draft-preview]').forEach((host) => {
+      const uid = host.dataset.draftPreview;
+      const draft = state.draftOverrides.get(uid) || state.draftCards.get(uid);
+      const layout = state.draftLayouts.get(uid);
+      if (!draft || !layout?.positions) return;
+      const nodes = (draft.nodes || []).map((node, i) => ({
+        ...node, key: String(node?.key || `step${i + 1}`),
+        position: layout.positions[String(node?.key || `step${i + 1}`)] || { x: 60, y: 40 },
+      }));
+      const keySet = new Set(nodes.map((n) => n.key));
+      const edges = (draft.edges || [])
+        .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
+        .map((e) => ({ from: String(e.from), to: String(e.to),
+                       ...(e.condition ? { condition: e.condition } : {}) }));
+      mountFlowDiagram(host, { graph: { nodes, edges, groups: draft.groups || [] } });
+    });
+  }
+
   function bindTurnActions(root = paneEl) {
+    bindDraftPreviews(root);
     root.querySelectorAll('[data-transform]').forEach((btn) => {
       btn.onclick = () => {
         const cardEl = btn.closest('.draft-card');
@@ -2967,7 +3028,15 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const uid2 = cardEl.dataset.draftCard;
         const current = state.draftOverrides.get(uid2) || state.draftCards.get(uid2);
         if (!current) return;
-        state.draftOverrides.set(uid2, draftTransform(current, btn.dataset.transform));
+        const next = draftTransform(current, btn.dataset.transform);
+        // A Tidy that breaks the draft is refused (undo stays one click away
+        // for the ones that pass validation).
+        if (validateDraft(next).errors.length) {
+          toast('That change would break the draft — kept the previous version', 'err');
+          return;
+        }
+        state.draftUndo.set(uid2, current);
+        state.draftOverrides.set(uid2, next);
         renderPane({ keepScroll: true });
       };
     });
@@ -3165,26 +3234,33 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           if (!draft) return;
           btn.disabled = true;
           try {
-            // Positions: the flow-order layout (start → end, branches in
-            // order, edges untwisted) so the saved diagram opens readable
-            // in its project/global home.
+            // Blocking errors never reach here (the button is disabled), but
+            // re-check against the current override — a Tidy may have raced.
+            const current = state.draftOverrides.get(btn.dataset.draft) || draft;
+            const check = validateDraft(current);
+            if (check.errors.length) {
+              throw new Error('Blocking problems: ' + check.errors.join('; '));
+            }
             const scope = draft.scope === 'project' ? 'project' : 'global';
-            const nodes = (draft.nodes || []).map((node, i) => {
+            const nodes = (current.nodes || []).map((node, i) => {
               const { x: _x, y: _y, position: _position, ...rest } = node || {};
               return { ...rest, key: String(node?.key || `step${i + 1}`) };
             });
             const keySet = new Set(nodes.map((n) => n.key));
-            const edges = (draft.edges || [])
+            const edges = (current.edges || [])
               .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
               .map((e) => ({ from: String(e.from), to: String(e.to),
                              ...(e.condition ? { condition: e.condition } : {}) }));
-            const placed = layoutFlowGraph(nodes, edges, { direction: 'lr' });
-            nodes.forEach((n) => { n.position = placed[n.key] || { x: 60, y: 40 }; });
+            // The positions the card preview showed — computed once, in
+            // applyLayout, for preview and save alike.
+            const layout = state.draftLayouts.get(btn.dataset.draft)
+              || applyLayout(nodes, edges);
+            nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
             const card = btn.closest('.draft-card');
-            const defs = draft.definitions || {};
+            const defs = current.definitions || {};
             const picked = (kind, list) => (list || []).filter((d) => {
-              const check = card && card.querySelector(`[data-def-check="${kind}:${d.key}"]`);
-              return !check || check.checked;
+              const check2 = card && card.querySelector(`[data-def-check="${kind}:${d.key}"]`);
+              return !check2 || check2.checked;
             });
             const pickAgents = picked('agent', defs.agents).map((a) => {
               const attachBox = card && card.querySelector(`[data-attach-map="${a.key}"]`);
@@ -3193,34 +3269,37 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             const pickCommands = picked('command', defs.commands);
             const usedMaps = new Set([
               ...pickAgents.flatMap((a) => a.map_keys || []),
-              ...(draft.nodes || []).flatMap((n) => n.map_keys || []),
+              ...(current.nodes || []).flatMap((n) => n.map_keys || []),
             ]);
             const pickMaps = (defs.maps || []).filter((m) => usedMaps.has(m.key));
             const targetPid = scope === 'project'
               ? (draft.project_id || state.session.project_id || null) : null;
-            let flow;
-            if (pickAgents.length || pickCommands.length || pickMaps.length) {
-              const result = await api.post('/api/flow-draft/apply', {
-                scope, project_id: targetPid,
-                flow: {
-                  name: draft.name || 'Untitled flow',
-                  description: draft.description || '',
-                  project_id: targetPid,
-                  nodes, edges,
-                },
-                definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
-              });
-              flow = result.flow;
-              state.appliedDrafts.set(btn.dataset.draft,
-                { ...(result.created || {}), warnings: result.warnings || [] });
-            } else {
-              flow = await api.post('/api/flows', {
-                name: draft.name || 'Untitled flow',
-                description: draft.description || '',
+            // Always through apply — even without definitions — so every
+            // draft save gets the same server validation.
+            const result = await api.post('/api/flow-draft/apply', {
+              scope, project_id: targetPid,
+              flow: {
+                name: current.name || 'Untitled flow',
+                description: current.description || '',
                 project_id: targetPid,
                 nodes, edges,
-              });
-            }
+                ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
+              },
+              definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
+            });
+            const flow = result.flow;
+            state.appliedDrafts.set(btn.dataset.draft,
+              { ...(result.created || {}), warnings: result.warnings || [],
+                dropped: result.dropped || [] });
+            // Post-save validation is reported, not hidden: a flow that
+            // passes apply but trips template checks says so on the card.
+            try {
+              const check2 = await api.post(`/api/flows/${flow.id}/validate`, {});
+              if (!check2.ok) {
+                state.appliedDrafts.get(btn.dataset.draft).warnings.push(
+                  'Post-save validation: ' + (check2.problems || []).join('; '));
+              }
+            } catch { /* validation is a report, never a save failure */ }
             state.savedDrafts.set(btn.dataset.draft, flow.id);
             toast('Flow saved', 'ok');
             renderTurnBody(paneEl.querySelector(`[data-turn="${btn.dataset.turn}"]`),
@@ -3233,6 +3312,41 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 || 'Could not save the flow — fix the draft in the next turn.';
             }
             btn.disabled = false;
+          }
+        } else if (btn.dataset.act === 'draft-undo') {
+          const uid = btn.dataset.draft;
+          const prev = state.draftUndo.get(uid);
+          if (prev) {
+            state.draftOverrides.set(uid, prev);
+            state.draftUndo.delete(uid);
+            renderPane({ keepScroll: true });
+          }
+        } else if (btn.dataset.act === 'draft-repair') {
+          const uid = btn.dataset.draft;
+          const draft = state.draftOverrides.get(uid) || state.draftCards.get(uid);
+          if (!draft) return;
+          const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
+          if (rounds > 3) { toast('Repair rounds exhausted — edit the draft by hand', 'err'); return; }
+          const problems = validateDraft(draft).errors;
+          if (!problems.length) return;
+          state.draftRepairRounds.set(uid, rounds);
+          try {
+            await api.post(`/api/sessions/${sessionId}/turns`, {
+              prompt: `Fix the flow draft from your previous reply. Blocking validation problems:\n`
+                + problems.map((p) => `- ${p}`).join('\n')
+                + '\nReturn the COMPLETE corrected draft (one "Plan:" line naming the shape, '
+                + 'then one ```flow-draft JSON block, then at most 2-3 sentences of assumptions). '
+                + 'Fix every problem listed; keep every step that was already valid.',
+              flow_builder: true,
+              draft_scope: state.draftScope || (state.session.project_id ? 'project' : 'global'),
+              ...(state.draftScope === 'project'
+                ? { draft_project_id: state.draftProjectId || state.session.project_id } : {}),
+            });
+            toast(`Repair round ${rounds} sent`, 'ok');
+            await load({ keepScroll: true });
+          } catch (err) {
+            toast(err.message || 'Could not send the repair turn', 'err');
+            state.draftRepairRounds.set(uid, rounds - 1);
           }
         } else if (btn.dataset.act === 'explain') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);

@@ -66,20 +66,40 @@ INSTRUCTIONS = {
         "missing (above all a verifiable done-criterion). Then output the "
         "improved prompt between <<IMPROVED>> and <<END>> markers."),
     "draft_flow": (
-        "You design flows for Agent Orchestrator. Reply with ONLY one JSON "
-        "object (no code fences, no commentary) shaped: "
+        "You design flows for Agent Orchestrator, under the same contract as "
+        "the Draft-flow chat mode. Reply with ONLY one JSON object (no code "
+        "fences, no commentary) shaped: "
         '{"name": str, "description": str, '
-        '"nodes": [{"key": str, "kind": "agent"|"script"|"approval", '
-        '"label": str, "agent_key": str (exact catalog agent NAME) or '
-        '"command_key": str (exact catalog command NAME), "prompt": str, '
-        '"message": str (approval nodes)}], '
+        '"inputs": [{"name": str, "description": str}], '
+        '"nodes": [{"key": str, "kind": "agent"|"script"|"approval"|'
+        '"subflow"|"decision"|"foreach"|"note", "label": str, '
+        '"agent_id": str (exact catalog agent ID) or "agent_key": str '
+        '(a key in your own definitions.agents), '
+        '"command_id": str (exact catalog command ID) or "command_key": str '
+        '(a key in your own definitions.commands), "prompt": str, '
+        '"message": str (approval nodes), "note": str (note nodes), '
+        '"flow_id": str (subflow/foreach), "items": str (foreach), '
+        '"cases": [{"label": str, "when": str}] (decision), '
+        '"max_iterations": int (every node in a cycle), '
+        '"output_schema": object (REQUIRED on an agent node whose result '
+        'another node consumes)}], '
         '"edges": [{"from": str, "to": str, "condition": '
-        '"always"|"on_success"|"on_failure"}], '
+        '"always"|"on_success"|"on_failure" or a decision case label or '
+        '"default"}], '
+        '"groups": [{"id": str, "name": str, "nodes": [str]}], '
         '"definitions": {"agents": [{"key","name","engine"?,"prompt"?}], '
         '"commands": [{"key","name","command"}], "maps": []}}. '
-        "Use catalog entries by their *_key names whenever they fit; put "
-        "only genuinely new agents/commands into definitions. Prefer 2-6 "
-        "nodes. Keys are short snake_case."),
+        "Reference catalog members by their exact IDs (agent_id / "
+        "command_id / flow_id); use agent_key/command_key only for members "
+        "you propose in definitions. Pick the shape first — chain, "
+        "branching (independent steps get NO edge between them), decision "
+        "(cases + a 'default' edge), repair loop (conditional way back, "
+        "max_iterations on every loop node), fan-out (foreach), note — and "
+        "draw that shape. Labels are 2-5 words, verb + object; keys are "
+        "snake_case verb_object. Declare every {{ inputs.* }} in \"inputs\". "
+        "approval gates destructive/external/costly steps; decision only "
+        "routes on data. Aim for 2-6 nodes when the goal fits, more only "
+        "when the work really needs it."),
     "name": (
         "Suggest ONE short name (at most 6 words, no quotes, no trailing "
         "period) for the thing described. Output ONLY the name."),
@@ -899,8 +919,8 @@ async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict
         else:
             slim = {k: [{"id": r["id"], "name": r["name"]} for r in cat.get(k) or []]
                     for k in ("agents", "commands", "flows")}
-            user = (f"Goal:\n{data['goal']}\n\nCatalog (reference agents/commands "
-                    f"by their NAME via agent_key/command_key):\n"
+            user = (f"Goal:\n{data['goal']}\n\nCatalog (reference agents/commands/"
+                    f"flows by their exact ID via agent_id/command_id/flow_id):\n"
                     f"{json.dumps(slim, ensure_ascii=False)}")
     else:
         user = _user_text(kind, data)

@@ -26,6 +26,7 @@ from ...flows.order import (
     max_iterations_problems,
 )
 from ...flows.order import steps as node_steps
+from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
 from ...flows.templates import build_context, referenced_nodes, render
 from ...models import (
     Agent,
@@ -605,6 +606,8 @@ async def flow_draft_apply(body: DraftApplyIn):
             rewritten.append(node)
 
         # -- targeted graph validation (the apply is atomic: fail before insert)
+        # What normalisation is about to drop is reported, never hidden.
+        dropped = dropped_items(rewritten, body.flow.edges)
         graph = _graph(rewritten, body.flow.edges, body.flow.groups)
         problems: list[str] = []
         agent_rows: dict[str, Agent] = {}
@@ -624,17 +627,13 @@ async def flow_draft_apply(body: DraftApplyIn):
             kind = n.get("kind") or "agent"
             if kind == "agent":
                 ag = agent_rows.get(n.get("agent_id") or "")
-                if not n.get("agent_id"):
-                    problems.append(f"node '{n['key']}': no agent assigned")
-                elif ag is None:
+                if n.get("agent_id") and ag is None:
                     problems.append(f"node '{n['key']}': the referenced agent does not exist")
-                else:
+                elif ag is not None:
                     if ag.project_id:
                         owners.add(ag.project_id)
                     if target_pid and ag.project_id and ag.project_id != target_pid:
                         problems.append(f"node '{n['key']}': the agent belongs to another project")
-                if not str(n.get("prompt") or "").strip():
-                    problems.append(f"node '{n['key']}': empty prompt template")
             elif kind == "script":
                 if n.get("command_id"):
                     cmd = command_rows.get(n["command_id"])
@@ -642,19 +641,16 @@ async def flow_draft_apply(body: DraftApplyIn):
                         problems.append(f"node '{n['key']}': the referenced command does not exist")
                     elif target_pid and cmd.project_id and cmd.project_id != target_pid:
                         problems.append(f"node '{n['key']}': the command belongs to another project")
-                elif not str(n.get("command") or "").strip():
-                    problems.append(f"node '{n['key']}': no command")
-            elif kind == "subflow":
-                if not n.get("flow_id"):
-                    problems.append(f"node '{n['key']}': no sub-flow selected")
-                elif await db.get(Flow, n["flow_id"]) is None:
+            elif kind in ("subflow", "foreach"):
+                if n.get("flow_id") and await db.get(Flow, n["flow_id"]) is None:
                     problems.append(f"node '{n['key']}': the referenced flow does not exist")
         if not target_pid and len(owners) > 1:
             problems.append("this global flow uses agents of different projects — "
                             "one run works in one project; use global agents")
-        problems.extend(conditional_cycle_problems(graph))
-        problems.extend(decision_problems(graph))
-        problems.extend(max_iterations_problems(graph))
+        # The pure structural core (flows/validate.py) — presence, unknown
+        # kinds, cycles, decision cases, max_iterations — shared with the
+        # read-only validate endpoint and mirrored in the JS draft card.
+        problems.extend(validate_graph_structure(graph))
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
@@ -664,13 +660,72 @@ async def flow_draft_apply(body: DraftApplyIn):
             files=body.flow.files))
         _log(db, "flow_draft.applied", "flow", flow["id"],
              {"agents": len(created_agents), "commands": len(created_commands),
-              "maps": len(maps_by_key)})
+              "maps": len(maps_by_key), "nodes": len(graph["nodes"]),
+              "edges": len(graph["edges"]), "dropped": len(dropped),
+              "lint_warnings": len(lint_graph(graph))})
         return {"flow": flow,
                 "created": {"agents": created_agents, "commands": created_commands,
                             "maps": [{"key": r["key"], "path": r["path"],
                                       "reused": bool(r.get("reused")),
                                       "used_by": r["used_by"]} for r in maps_by_key.values()]},
-                "warnings": warnings}
+                "warnings": warnings, "dropped": dropped}
+
+
+@router.post("/flow-draft/validate")
+async def flow_draft_validate(body: DraftApplyIn):
+    """Read-only draft check: the same blocking rules as apply, no writes.
+
+    The card in the chat validates client-side first; this is the server's
+    answer for the repair loop (and for drafts saved through other clients).
+    `agent_key`/`command_key` resolve against the draft's own definitions;
+    catalog ids are checked against the database. Definitions are not
+    created, reused or staged.
+    """
+    if body.scope not in ("project", "global"):
+        raise HTTPException(400, "scope must be 'project' or 'global'")
+    draft = {"nodes": body.flow.nodes, "edges": body.flow.edges,
+             "inputs": getattr(body.flow, "inputs", None),
+             "definitions": {"agents": [a.model_dump() for a in body.definitions.agents],
+                             "commands": [c.model_dump() for c in body.definitions.commands],
+                             "maps": [m.model_dump() for m in body.definitions.maps]}}
+    result = validate_draft(draft)
+    errors = list(result["errors"])
+    async with session_scope() as db:
+        target_pid = None
+        if body.scope == "project":
+            target_pid = body.project_id or body.flow.project_id
+            if not target_pid:
+                raise HTTPException(400, "a project draft needs a target project")
+            target_pid = await _checked_project(db, target_pid)
+        agent_ids = {n.get("agent_id") for n in body.flow.nodes if n.get("agent_id")}
+        command_ids = {n.get("command_id") for n in body.flow.nodes if n.get("command_id")}
+        agents = {}
+        if agent_ids:
+            agents = {a.id: a for a in (await db.execute(
+                sa.select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all()}
+        commands = {}
+        if command_ids:
+            commands = {c.id: c for c in (await db.execute(
+                sa.select(CommandDef).where(CommandDef.id.in_(command_ids)))).scalars().all()}
+        for node in body.flow.nodes:
+            if not isinstance(node, dict) or not str(node.get("key") or "").strip():
+                continue
+            key = str(node["key"]).strip()
+            if node.get("agent_id") and node["agent_id"] not in agents:
+                errors.append(f"node '{key}': the referenced agent does not exist")
+            elif node.get("agent_id") and target_pid and agents[node["agent_id"]].project_id \
+                    and agents[node["agent_id"]].project_id != target_pid:
+                errors.append(f"node '{key}': the agent belongs to another project")
+            if node.get("command_id") and node["command_id"] not in commands:
+                errors.append(f"node '{key}': the referenced command does not exist")
+            elif node.get("command_id") and target_pid and commands[node["command_id"]].project_id \
+                    and commands[node["command_id"]].project_id != target_pid:
+                errors.append(f"node '{key}': the command belongs to another project")
+            if node.get("kind") in ("subflow", "foreach") and node.get("flow_id") \
+                    and await db.get(Flow, node["flow_id"]) is None:
+                errors.append(f"node '{key}': the referenced flow does not exist")
+    return {"ok": not errors, "errors": errors, "warnings": result["warnings"],
+            "dropped": dropped_items(body.flow.nodes, body.flow.edges)}
 
 
 @router.get("/flows/{flow_id}")
