@@ -36,6 +36,20 @@ function buildResult(blocks, choices) {
   return out.join('\n');
 }
 
+/** Lines present in `side` but not in `base` (added), and vice versa (removed). */
+function lineDiff(base, side) {
+  const count = (text) => {
+    const bag = new Map();
+    for (const line of String(text || '').split('\n')) bag.set(line, (bag.get(line) || 0) + 1);
+    return bag;
+  };
+  const b = count(base), s = count(side);
+  const added = new Set(), removed = new Set();
+  for (const [line, n] of s) if (n > (b.get(line) || 0)) added.add(line);
+  for (const [line, n] of b) if (n > (s.get(line) || 0)) removed.add(line);
+  return { added, removed };
+}
+
 const pane = (title, text, stat) => `<div class="mr-pane">
   <div class="mr-pane-head">${esc(title)}${stat ? ` <span class="tiny faint">${esc(stat)}</span>` : ''}</div>
   <pre class="mr-scroll">${esc(text || '(empty)')}</pre>
