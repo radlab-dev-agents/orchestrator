@@ -1,34 +1,60 @@
 // Merge conflict resolver: a merge that stopped on conflicts stays in
-// progress (MERGE_HEAD), and this window finishes it by hand. The user picks
-// ours/theirs per file or edits the result; the helper only proposes, never
-// writes. Closing with unresolved files asks for confirmation first.
+// progress (MERGE_HEAD), and this window finishes it by hand. The conflicted
+// file is split into hunks; each hunk takes ours, theirs or both, and the
+// result is rebuilt live. The helper only proposes, never writes. Closing
+// with unresolved files asks for confirmation first.
 import { api } from '../api.js';
 import { copilotComplete, copilotFeature, loadCopilot } from '../copilot.js';
 import { closeModal, confirmAction, esc, icon, modal, toast } from '../ui.js';
 
-/** Lines present in `side` but not in `base` (added), and vice versa (removed). */
-function lineDiff(base, side) {
-  const count = (text) => {
-    const bag = new Map();
-    for (const line of String(text || '').split('\n')) bag.set(line, (bag.get(line) || 0) + 1);
-    return bag;
-  };
-  const b = count(base), s = count(side);
-  const added = new Set(), removed = new Set();
-  for (const [line, n] of s) if (n > (b.get(line) || 0)) added.add(line);
-  for (const [line, n] of b) if (n > (s.get(line) || 0)) removed.add(line);
-  return { added, removed };
+/** Split a marker-filled file into plain text and conflict hunks. */
+function parseHunks(text) {
+  const blocks = [];
+  let plain = [], ours = null, theirs = null;
+  const flushPlain = () => { if (plain.length) { blocks.push({ type: 'text', lines: plain }); plain = []; } };
+  for (const line of String(text || '').split('\n')) {
+    if (line.startsWith('<<<<<<<')) { flushPlain(); ours = []; theirs = null; }
+    else if (line === '=======' && ours !== null && theirs === null) { theirs = []; }
+    else if (line.startsWith('>>>>>>>') && ours !== null && theirs !== null) {
+      blocks.push({ type: 'conflict', ours, theirs }); ours = null; theirs = null;
+    } else if (ours !== null && theirs === null) { ours.push(line); }
+    else if (theirs !== null) { theirs.push(line); }
+    else { plain.push(line); }
+  }
+  flushPlain();
+  return blocks;
 }
 
-function pane(title, text, mark) {
-  const lines = String(text || '').split('\n').map((line) => {
-    const cls = mark && mark.has(line) ? ` class="${mark.cls}"` : '';
-    return `<div${cls}>${esc(line) || ' '}</div>`;
-  }).join('');
-  return `<div class="mr-pane">
-    <div class="mr-pane-head">${esc(title)}</div>
-    <pre>${lines}</pre>
-  </div>`;
+function buildResult(blocks, choices) {
+  const out = [];
+  blocks.forEach((block, index) => {
+    if (block.type === 'text') { out.push(...block.lines); return; }
+    const choice = choices[index] || 'both';
+    if (choice === 'ours' || choice === 'both') out.push(...block.ours);
+    if (choice === 'theirs' || choice === 'both') out.push(...block.theirs);
+  });
+  return out.join('\n');
+}
+
+const pane = (title, text, stat) => `<div class="mr-pane">
+  <div class="mr-pane-head">${esc(title)}${stat ? ` <span class="tiny faint">${esc(stat)}</span>` : ''}</div>
+  <pre class="mr-scroll">${esc(text || '(empty)')}</pre>
+</div>`;
+
+function syncScroll(panes) {
+  let syncing = false;
+  for (const el of panes) {
+    el.addEventListener('scroll', () => {
+      if (syncing) return;
+      syncing = true;
+      const ratio = el.scrollHeight > el.clientHeight
+        ? el.scrollTop / (el.scrollHeight - el.clientHeight) : 0;
+      for (const other of panes) {
+        if (other !== el) other.scrollTop = ratio * (other.scrollHeight - other.clientHeight);
+      }
+      syncing = false;
+    });
+  }
 }
 
 export async function openMergeResolver({ kind, id, onDone }) {
@@ -50,30 +76,45 @@ export async function openMergeResolver({ kind, id, onDone }) {
   const helperOn = copilotFeature('merge_helper');
   let selected = state.files[0];
   let remaining = [...state.files];
+  let choices = {};
 
   const render = (overlay) => {
     const versions = state.versions.find((v) => v.path === selected) || {};
-    const oursDiff = lineDiff(versions.base, versions.ours);
-    const theirsDiff = lineDiff(versions.base, versions.theirs);
-    const stat = (d) => `+${d.added.size} −${d.removed.size}`;
+    const blocks = parseHunks(versions.current || '');
+    const hunks = blocks.map((b, i) => ({ ...b, index: i })).filter((b) => b.type === 'conflict');
+    const result = buildResult(blocks, choices);
     overlay.querySelector('.body').innerHTML = `
       <p class="tiny faint">Merging <span class="mono">${esc(state.branch)}</span> into
-        <span class="mono">${esc(state.target)}</span>. Added lines are green, removed red
-        (against the common ancestor). Resolve each file, then complete the merge.</p>
+        <span class="mono">${esc(state.target)}</span>. Pick a side per conflict hunk —
+        the result rebuilds live. Scroll is synced across the three versions.</p>
       <div class="row wrap" style="gap:6px;margin:8px 0">
         ${state.files.map((name) => `<button class="btn small mr-file ${name === selected ? 'primary' : 'ghost'}"
           data-file="${esc(name)}">${remaining.includes(name) ? icon('warning', 12) : icon('check', 12)}${esc(name)}</button>`).join('')}
       </div>
       <div class="row" style="gap:10px;align-items:flex-start">
-        ${pane(`Base (common ancestor)`, versions.base, { cls: 'mr-del', has: (l) => oursDiff.removed.has(l) || theirsDiff.removed.has(l) })}
-        ${pane(`Ours (target) ${stat(oursDiff)}`, versions.ours, { cls: 'mr-add', has: (l) => oursDiff.added.has(l) })}
-        ${pane(`Theirs (run) ${stat(theirsDiff)}`, versions.theirs, { cls: 'mr-add', has: (l) => theirsDiff.added.has(l) })}
+        ${pane('Base (common ancestor)', versions.base)}
+        ${pane('Ours (target branch)', versions.ours)}
+        ${pane('Theirs (run branch)', versions.theirs)}
       </div>
-      <label class="field" style="margin-top:10px"><span class="lbl">Result — edit, or accept a side</span>
-        <textarea id="mr-editor" class="mono" style="min-height:200px;width:100%">${esc(versions.current || '')}</textarea></label>
+      <div style="margin-top:12px">
+        ${hunks.length ? hunks.map((hunk) => `
+          <div class="mr-hunk">
+            <div class="row wrap" style="gap:6px;align-items:center">
+              <b>Hunk ${hunks.indexOf(hunk) + 1}</b>
+              ${['ours', 'both', 'theirs'].map((choice) => `
+                <button class="btn small ${((choices[hunk.index] || 'both') === choice) ? 'primary' : 'ghost'}"
+                  data-hunk="${hunk.index}" data-choice="${choice}">
+                  ${choice === 'ours' ? '← Ours' : choice === 'theirs' ? 'Theirs →' : 'Both'}</button>`).join('')}
+            </div>
+            <div class="row" style="gap:10px;margin-top:6px">
+              <pre class="mr-hunk-side">${esc(hunk.ours.join('\n') || '(nothing)')}</pre>
+              <pre class="mr-hunk-side">${esc(hunk.theirs.join('\n') || '(nothing)')}</pre>
+            </div>
+          </div>`).join('') : '<p class="tiny faint">No conflict markers in this file — it can be saved as-is.</p>'}
+      </div>
+      <label class="field" style="margin-top:10px"><span class="lbl">Result</span>
+        <textarea id="mr-editor" class="mono" style="min-height:200px;width:100%">${esc(result)}</textarea></label>
       <div class="row wrap" style="gap:6px">
-        <button class="btn small" id="mr-ours">${icon('check', 12)} Accept ours</button>
-        <button class="btn small" id="mr-theirs">${icon('check', 12)} Accept theirs</button>
         <button class="btn small primary" id="mr-save">${icon('download', 12)} Save file (stage)</button>
       </div>
       ${helperOn ? `<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
@@ -91,12 +132,17 @@ export async function openMergeResolver({ kind, id, onDone }) {
         <button class="btn small danger" id="mr-abort">${icon('x', 12)} Abort merge</button>
         <button class="btn small primary" id="mr-complete" ${remaining.length ? 'disabled' : ''}>${icon('play', 12)} Complete merge</button>
       </div>`;
+    syncScroll([...overlay.querySelectorAll('.mr-scroll')]);
     overlay.querySelectorAll('[data-file]').forEach((btn) => {
       btn.onclick = () => { selected = btn.dataset.file; render(overlay); };
     });
+    overlay.querySelectorAll('[data-hunk]').forEach((btn) => {
+      btn.onclick = () => {
+        choices[Number(btn.dataset.hunk)] = btn.dataset.choice;
+        render(overlay);
+      };
+    });
     const editor = overlay.querySelector('#mr-editor');
-    overlay.querySelector('#mr-ours').onclick = () => { editor.value = versions.ours || ''; };
-    overlay.querySelector('#mr-theirs').onclick = () => { editor.value = versions.theirs || ''; };
     overlay.querySelector('#mr-save').onclick = async () => {
       const result = await api.post(`${base}/file`, { path: selected, content: editor.value });
       remaining = result.remaining || [];
