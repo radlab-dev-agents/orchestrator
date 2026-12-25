@@ -127,6 +127,7 @@ export async function openMergeResolver({ kind, id, onDone }) {
 
   const overlay = modal({
     title: 'Resolve merge conflicts',
+    body: '',
     wide: true,
     actions: [{ label: 'Close', kind: 'ghost' }],
     confirmClose: async () => {
