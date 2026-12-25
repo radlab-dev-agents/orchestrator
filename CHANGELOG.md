@@ -20,8 +20,6 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   *Merge conflict resolver window* and *Helper proposals inside the
   resolver* toggles; with the resolver off, merges abort as before.
 
-### Changed
-
 - **Manual merges switch to the target branch.** When a human clicks merge
   and names a target, the repository is checked out on that branch first
   (while clean) and the merge lands there — no more "switch branches first"
