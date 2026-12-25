@@ -89,6 +89,7 @@ export async function openMergeResolver({ kind, id, onDone }) {
         the result rebuilds live. Scroll is synced across the three versions.</p>
       <div class="row wrap" style="gap:6px;margin:8px 0">
         ${state.files.map((name) => `<button class="btn small mr-file ${name === selected ? 'primary' : 'ghost'}"
+          title="${remaining.includes(name) ? 'Open this file — it still has unresolved conflicts' : 'Open this file — already resolved'}"
           data-file="${esc(name)}">${remaining.includes(name) ? icon('warning', 12) : icon('check', 12)}${esc(name)}</button>`).join('')}
       </div>
       <div class="row" style="gap:10px;align-items:flex-start">
@@ -103,6 +104,7 @@ export async function openMergeResolver({ kind, id, onDone }) {
               <b>Hunk ${hunks.indexOf(hunk) + 1}</b>
               ${['ours', 'both', 'theirs'].map((choice) => `
                 <button class="btn small ${((choices[hunk.index] || 'both') === choice) ? 'primary' : 'ghost'}"
+                  title="${choice === 'ours' ? 'Take the target branch version of this hunk' : choice === 'theirs' ? 'Take the run branch version of this hunk' : 'Keep both sides of this hunk (ours, then theirs)'}"
                   data-hunk="${hunk.index}" data-choice="${choice}">
                   ${choice === 'ours' ? '← Ours' : choice === 'theirs' ? 'Theirs →' : 'Both'}</button>`).join('')}
             </div>
@@ -115,22 +117,22 @@ export async function openMergeResolver({ kind, id, onDone }) {
       <label class="field" style="margin-top:10px"><span class="lbl">Result</span>
         <textarea id="mr-editor" class="mono" style="min-height:200px;width:100%">${esc(result)}</textarea></label>
       <div class="row wrap" style="gap:6px">
-        <button class="btn small primary" id="mr-save">${icon('download', 12)} Save file (stage)</button>
+        <button class="btn small primary" id="mr-save" title="Write the result to the file and stage it (git add)">${icon('download', 12)} Save file (stage)</button>
       </div>
       ${helperOn ? `<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
         <div class="tiny faint" style="margin-bottom:6px">Helper — proposes only, never writes</div>
         <div class="row" style="gap:6px">
-          <input type="text" id="mr-instruction" style="flex:1" placeholder="Describe what the merged file should contain (optional)">
-          <button class="btn small" id="mr-resolve">${icon('bolt', 12)} Resolve by description</button>
-          <button class="btn small" id="mr-propose">${icon('sparkles', 12)} Propose</button>
-          <button class="btn small ghost" id="mr-explain">${icon('info', 12)} Explain</button>
-          <button class="btn small ghost" id="mr-translate">${icon('globe', 12)} Translate</button>
+          <input type="text" id="mr-instruction" title="What the merged file should end up containing — the helper proposes from this description" style="flex:1" placeholder="Describe what the merged file should contain (optional)">
+          <button class="btn small" id="mr-resolve" title="Ask the helper to propose a resolution based on your description above">${icon('bolt', 12)} Resolve by description</button>
+          <button class="btn small" id="mr-propose" title="Ask the helper to propose a merged version of this file">${icon('sparkles', 12)} Propose</button>
+          <button class="btn small ghost" id="mr-explain" title="Ask the helper why this conflict happened and what each side changed">${icon('info', 12)} Explain</button>
+          <button class="btn small ghost" id="mr-translate" title="Translate the text in the result editor (PL ↔ EN)">${icon('globe', 12)} Translate</button>
         </div>
         <div id="mr-helper-out" class="tiny" style="margin-top:8px"></div>
       </div>` : ''}
       <div class="row wrap" style="gap:6px;margin-top:14px">
-        <button class="btn small danger" id="mr-abort">${icon('x', 12)} Abort merge</button>
-        <button class="btn small primary" id="mr-complete" ${remaining.length ? 'disabled' : ''}>${icon('play', 12)} Complete merge</button>
+        <button class="btn small danger" id="mr-abort" title="Discard the merge entirely and return the repository to the target branch as it was">${icon('x', 12)} Abort merge</button>
+        <button class="btn small primary" id="mr-complete" title="Commit the resolved merge (two parents) — available once every file is staged" ${remaining.length ? 'disabled' : ''}>${icon('play', 12)} Complete merge</button>
       </div>`;
     syncScroll([...overlay.querySelectorAll('.mr-scroll')]);
     overlay.querySelectorAll('[data-file]').forEach((btn) => {
@@ -219,5 +221,21 @@ export async function openMergeResolver({ kind, id, onDone }) {
   if (modalEl) modalEl.style.maxWidth = '1440px';
   const bodyEl = overlay.querySelector('.body');
   if (bodyEl) bodyEl.style.maxHeight = '84vh';
+  // Maximize / restore: fill the viewport for long files.
+  const headerRight = overlay.querySelector('header .right');
+  if (headerRight && modalEl) {
+    let maximized = false;
+    const toggle = document.createElement('button');
+    toggle.className = 'btn small ghost';
+    toggle.title = 'Maximize / restore the window';
+    toggle.innerHTML = icon('grid', 14);
+    toggle.onclick = () => {
+      maximized = !maximized;
+      modalEl.style.maxWidth = maximized ? 'calc(100vw - 32px)' : '1440px';
+      modalEl.style.width = maximized ? 'calc(100vw - 32px)' : '';
+      if (bodyEl) bodyEl.style.maxHeight = maximized ? '92vh' : '84vh';
+    };
+    headerRight.appendChild(toggle);
+  }
   return overlay;
 }
