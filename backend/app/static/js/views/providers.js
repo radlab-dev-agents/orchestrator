@@ -293,7 +293,9 @@ export async function providersView(_args, ctx) {
       inside a project. <b>Test connection</b> fetches the model list from the host; <b>Models</b>
       shows it — and in that list you can also pick the provider's <b>default model</b>, preselected
       for new chats. Deleting a provider also deletes its chats. The grid/list toggle switches the
-      layout; ticking several providers brings up a bar to delete them together.`));
+      layout; ticking several providers brings up a bar to delete them together.
+      Providers are for chats only — engine CLIs never read them; for local
+      engine setups see <a href="#/howto">Help</a>.`));
   wireViewToggle(() => providersView([], ctx));
   const providers = await api.get('/api/model-providers');
   if (ctx.stale) return;
