@@ -1,0 +1,32 @@
+{
+  "name": "Parallel scanners",
+  "description": "Four independent branches fan out from one step and merge into one.",
+  "scope": "global",
+  "inputs": [{"name": "repo", "description": "Repository to audit"}],
+  "nodes": [
+    {"key": "fetch_tree", "kind": "script", "label": "Fetch tree", "command_id": "c-fetch",
+     "command": "fetch {{ inputs.repo }}"},
+    {"key": "scan_secrets", "kind": "agent", "label": "Scan secrets", "agent_id": "a-sec",
+     "prompt": "Scan {{ inputs.repo }} for secrets.", "output_schema": {"type": "object", "properties": {"findings": {"type": "array"}}}},
+    {"key": "scan_deps", "kind": "agent", "label": "Scan dependencies", "agent_id": "a-dep",
+     "prompt": "Scan {{ inputs.repo }} dependencies.", "output_schema": {"type": "object", "properties": {"findings": {"type": "array"}}}},
+    {"key": "scan_config", "kind": "agent", "label": "Scan config", "agent_id": "a-cfg",
+     "prompt": "Scan {{ inputs.repo }} config.", "output_schema": {"type": "object", "properties": {"findings": {"type": "array"}}}},
+    {"key": "scan_tests", "kind": "agent", "label": "Scan tests", "agent_id": "a-tst",
+     "prompt": "Scan {{ inputs.repo }} tests.", "output_schema": {"type": "object", "properties": {"findings": {"type": "array"}}}},
+    {"key": "merge_findings", "kind": "agent", "label": "Merge findings", "agent_id": "a-merge",
+     "prompt": "Merge findings from {{ nodes.scan_secrets.output.findings }}, "
+              "{{ nodes.scan_deps.output.findings }}, {{ nodes.scan_config.output.findings }} "
+              "and {{ nodes.scan_tests.output.findings }}."}
+  ],
+  "edges": [
+    {"from": "fetch_tree", "to": "scan_secrets", "condition": "always"},
+    {"from": "fetch_tree", "to": "scan_deps", "condition": "always"},
+    {"from": "fetch_tree", "to": "scan_config", "condition": "always"},
+    {"from": "fetch_tree", "to": "scan_tests", "condition": "always"},
+    {"from": "scan_secrets", "to": "merge_findings", "condition": "always"},
+    {"from": "scan_deps", "to": "merge_findings", "condition": "always"},
+    {"from": "scan_config", "to": "merge_findings", "condition": "always"},
+    {"from": "scan_tests", "to": "merge_findings", "condition": "always"}
+  ]
+}

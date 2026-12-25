@@ -1,0 +1,19 @@
+{
+  "name": "Scan and report",
+  "description": "Three-step chain with declared inputs and a schema on the consumed producer.",
+  "scope": "global",
+  "inputs": [{"name": "target", "description": "What to scan"}],
+  "nodes": [
+    {"key": "scan_ports", "kind": "agent", "label": "Scan ports", "agent_id": "a-scan",
+     "prompt": "Scan {{ inputs.target }} and list open ports.",
+     "output_schema": {"type": "object", "properties": {"open_ports": {"type": "array"}}}},
+    {"key": "probe_target", "kind": "script", "label": "Probe target", "command_id": "c-probe",
+     "command": "probe {{ nodes.scan_ports.output.open_ports }}"},
+    {"key": "write_report", "kind": "agent", "label": "Write report", "agent_id": "a-report",
+     "prompt": "Write a report for {{ inputs.target }} from the probe results."}
+  ],
+  "edges": [
+    {"from": "scan_ports", "to": "probe_target", "condition": "on_success"},
+    {"from": "probe_target", "to": "write_report", "condition": "always"}
+  ]
+}

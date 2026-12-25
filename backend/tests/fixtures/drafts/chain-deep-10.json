@@ -1,0 +1,28 @@
+{
+  "name": "Deep pipeline",
+  "description": "Ten dependent steps in a row — the serpentine-bands case.",
+  "scope": "global",
+  "nodes": [
+    {"key": "step_1", "kind": "agent", "label": "Collect inputs", "agent_id": "a1", "prompt": "Collect the inputs."},
+    {"key": "step_2", "kind": "agent", "label": "Parse request", "agent_id": "a1", "prompt": "Parse the request."},
+    {"key": "step_3", "kind": "script", "label": "Fetch sources", "command_id": "c1", "command": "fetch"},
+    {"key": "step_4", "kind": "agent", "label": "Normalize data", "agent_id": "a1", "prompt": "Normalize the data."},
+    {"key": "step_5", "kind": "agent", "label": "Enrich records", "agent_id": "a1", "prompt": "Enrich the records."},
+    {"key": "step_6", "kind": "script", "label": "Run checks", "command_id": "c1", "command": "check"},
+    {"key": "step_7", "kind": "agent", "label": "Draft output", "agent_id": "a1", "prompt": "Draft the output."},
+    {"key": "step_8", "kind": "agent", "label": "Review draft", "agent_id": "a1", "prompt": "Review the draft."},
+    {"key": "step_9", "kind": "script", "label": "Publish result", "command_id": "c1", "command": "publish"},
+    {"key": "step_10", "kind": "agent", "label": "Notify owner", "agent_id": "a1", "prompt": "Notify the owner."}
+  ],
+  "edges": [
+    {"from": "step_1", "to": "step_2", "condition": "always"},
+    {"from": "step_2", "to": "step_3", "condition": "always"},
+    {"from": "step_3", "to": "step_4", "condition": "always"},
+    {"from": "step_4", "to": "step_5", "condition": "always"},
+    {"from": "step_5", "to": "step_6", "condition": "always"},
+    {"from": "step_6", "to": "step_7", "condition": "always"},
+    {"from": "step_7", "to": "step_8", "condition": "always"},
+    {"from": "step_8", "to": "step_9", "condition": "always"},
+    {"from": "step_9", "to": "step_10", "condition": "always"}
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "Per-file coverage",
+  "description": "Fan-out: the same per-file flow once per item, then summarise.",
+  "scope": "global",
+  "inputs": [{"name": "items", "description": "Files to process"}],
+  "nodes": [
+    {"key": "collect", "kind": "script", "label": "Collect items", "command_id": "c-list",
+     "command": "list-files"},
+    {"key": "each", "kind": "foreach", "label": "Process each", "flow_id": "flow-per-item",
+     "items": "{{ inputs.items }}", "max_parallel": 3},
+    {"key": "summarise", "kind": "agent", "label": "Summarise results", "agent_id": "a-sum",
+     "prompt": "Summarise the per-item results."}
+  ],
+  "edges": [
+    {"from": "collect", "to": "each", "condition": "always"},
+    {"from": "each", "to": "summarise", "condition": "always"}
+  ]
+}
