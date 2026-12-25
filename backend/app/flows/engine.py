@@ -116,6 +116,9 @@ class FlowSupervisor:
         # One integration lock per run: parallel agent nodes finishing at the
         # same time must merge into the run's worktree one at a time.
         self._integration_locks: dict[str, asyncio.Lock] = {}
+        # One merge lock per repository: two finished runs must not merge
+        # into the same target branch at the same time.
+        self._merge_locks: dict[str, asyncio.Lock] = {}
         self._admission = asyncio.Lock()
         self._waiting: list[str] = []      # runs being let in, oldest first
         self._relaunch: set[str] = set()   # asked for while the loop was still alive
@@ -1218,6 +1221,10 @@ class FlowSupervisor:
                         ctx["diff_stat"] = stat
                         ctx["diff_patch_path"] = str(patch_path) if patch.strip() else None
                         fr.context = ctx
+        # Auto-merge runs only for a succeeded run that asked for it; the
+        # outcome lands in the context, the run's status stays `succeeded`.
+        if status == "succeeded" and ctx.get("merge_on_finish"):
+            await self._auto_merge(flow_run_id, ctx)
         async with session_scope() as s:
             fr = await s.get(FlowRun, flow_run_id)
             if fr:
@@ -1225,6 +1232,46 @@ class FlowSupervisor:
                 ctx["result"] = result
                 fr.context = ctx
         await self._announce(flow_run_id, status, result)
+
+    async def _auto_merge(self, flow_run_id: str, ctx: dict) -> None:
+        """Merge a succeeded run's worktree into its target branch.
+
+        Gated, never forced: the run needs a worktree and a target branch, the
+        repository must be on that branch and clean, and the target tip must
+        not have moved since the run forked (no silent rebase). Any refusal is
+        recorded as `merge_error` in the context and the worktree is kept —
+        the manual merge stays available.
+        """
+        async def record(**fields: object) -> None:
+            async with session_scope() as s:
+                fr = await s.get(FlowRun, flow_run_id)
+                if fr:
+                    fr.context = {**(fr.context or {}), **fields}
+
+        wt = ctx.get("worktree_path") or ""
+        branch = ctx.get("worktree_branch") or ""
+        base_root = ctx.get("base_root") or ""
+        target = (ctx.get("target_branch") or "").strip()
+        if not wt or not branch or branch == "(detached)" or not base_root or not target:
+            await record(merge_error="auto-merge needs an isolated run with a "
+                                     "target branch")
+            return
+        lock = self._merge_locks.setdefault(base_root, asyncio.Lock())
+        async with lock:
+            tip = await worktrees.resolve_ref(base_root, target)
+            if ctx.get("base_commit") and tip != ctx.get("base_commit"):
+                await record(merge_error=f"target branch '{target}' moved since "
+                                         "the run started — merge by hand")
+                return
+            await worktrees.commit_all(wt, f"flow {flow_run_id[:8]}")
+            try:
+                await worktrees.merge_branch(
+                    base_root, branch, f"Orchestrator: flow {flow_run_id[:8]}",
+                    target_branch=target)
+            except worktrees.GitError as exc:
+                await record(merge_error=str(exc))
+                return
+            await record(merged=True, merged_into=target)
 
     async def refuse(self, flow_run_id: str) -> None:
         """A run that was created already failed (missing values): the same

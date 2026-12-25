@@ -26,8 +26,8 @@ from ...flows.order import (
     max_iterations_problems,
 )
 from ...flows.order import steps as node_steps
-from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
 from ...flows.templates import build_context, referenced_nodes, render
+from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
 from ...models import (
     Agent,
     AgentEnvSet,
@@ -642,9 +642,9 @@ async def flow_draft_apply(body: DraftApplyIn):
                         problems.append(f"node '{n['key']}': the referenced command does not exist")
                     elif target_pid and cmd.project_id and cmd.project_id != target_pid:
                         problems.append(f"node '{n['key']}': the command belongs to another project")
-            elif kind in ("subflow", "foreach"):
-                if n.get("flow_id") and await db.get(Flow, n["flow_id"]) is None:
-                    problems.append(f"node '{n['key']}': the referenced flow does not exist")
+            elif kind in ("subflow", "foreach") and n.get("flow_id") \
+                    and await db.get(Flow, n["flow_id"]) is None:
+                problems.append(f"node '{n['key']}': the referenced flow does not exist")
         if not target_pid and len(owners) > 1:
             problems.append("this global flow uses agents of different projects — "
                             "one run works in one project; use global agents")
@@ -982,12 +982,17 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         # A run-level target branch wins; otherwise the flow's default applies.
         target_branch = (body.target_branch or "").strip() or \
             (flow.target_branch or "").strip()
-        # Per-agent isolation needs a run worktree to integrate into, so it
-        # implies whole-run isolation — enforced here, not only in the dialog.
+        if body.merge_on_finish and not target_branch:
+            raise HTTPException(400, "merge_on_finish needs a target branch "
+                                     "(set one on the flow or in the Run dialog)")
+        # Per-agent isolation and auto-merge both need a run worktree, so they
+        # imply whole-run isolation — enforced here, not only in the dialog.
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs,
-                           context={"isolate": bool(body.isolate or body.isolate_agents)}
+                           context={"isolate": bool(body.isolate or body.isolate_agents
+                                                    or body.merge_on_finish)}
                            | ({"isolate_agents": True} if body.isolate_agents else {})
+                           | ({"merge_on_finish": True} if body.merge_on_finish else {})
                            | ({"target_branch": target_branch} if target_branch else {})
                            | ({"files": files} if files else {})
                            | ({"vars": typed} if typed else {}),
