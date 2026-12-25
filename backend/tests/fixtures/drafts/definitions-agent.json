@@ -1,0 +1,19 @@
+{
+  "name": "Drafted specialist",
+  "description": "Nodes reference agents and commands proposed in definitions.",
+  "scope": "global",
+  "nodes": [
+    {"key": "scan_ports", "kind": "agent", "label": "Scan ports", "agent_key": "scanner",
+     "prompt": "Scan the ports and list findings."},
+    {"key": "probe_target", "kind": "script", "label": "Probe target", "command_key": "probe",
+     "command": ""}
+  ],
+  "edges": [
+    {"from": "scan_ports", "to": "probe_target", "condition": "on_success"}
+  ],
+  "definitions": {
+    "agents": [{"key": "scanner", "name": "Scanner", "engine": "demo"}],
+    "commands": [{"key": "probe", "name": "Probe", "command": "probe"}],
+    "maps": []
+  }
+}

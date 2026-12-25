@@ -1,0 +1,20 @@
+{
+  "name": "Grouped pipeline",
+  "description": "Related steps grouped into named frames.",
+  "scope": "global",
+  "nodes": [
+    {"key": "collect_inputs", "kind": "agent", "label": "Collect inputs", "agent_id": "a1",
+     "prompt": "Collect the inputs."},
+    {"key": "parse_request", "kind": "agent", "label": "Parse request", "agent_id": "a1",
+     "prompt": "Parse the request."},
+    {"key": "write_report", "kind": "agent", "label": "Write report", "agent_id": "a1",
+     "prompt": "Write the report."}
+  ],
+  "edges": [
+    {"from": "collect_inputs", "to": "parse_request", "condition": "always"},
+    {"from": "parse_request", "to": "write_report", "condition": "always"}
+  ],
+  "groups": [
+    {"id": "intake", "name": "Intake", "nodes": ["collect_inputs", "parse_request"]}
+  ]
+}

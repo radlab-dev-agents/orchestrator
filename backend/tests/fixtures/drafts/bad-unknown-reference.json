@@ -1,0 +1,14 @@
+{
+  "name": "Broken references",
+  "description": "An agent node with no agent and an edge to a missing node.",
+  "scope": "global",
+  "nodes": [
+    {"key": "scan", "kind": "agent", "label": "Scan target", "prompt": "Scan it."},
+    {"key": "report", "kind": "agent", "label": "Write report", "agent_id": "a-report",
+     "prompt": "Write the report."}
+  ],
+  "edges": [
+    {"from": "scan", "to": "ghost", "condition": "always"},
+    {"from": "scan", "to": "report", "condition": "always"}
+  ]
+}

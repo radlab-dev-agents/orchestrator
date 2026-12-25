@@ -1,0 +1,17 @@
+{
+  "name": "Warning only",
+  "description": "Valid graph, but: over-long label, a decision without a default, and a consumed result without an output_schema.",
+  "scope": "global",
+  "nodes": [
+    {"key": "scan", "kind": "agent", "label": "Scan all the ports very carefully",
+     "agent_id": "a-scan", "prompt": "Scan the target."},
+    {"key": "gate", "kind": "decision", "label": "Route by findings",
+     "cases": [{"label": "clean", "when": "nodes.scan.output.critical == 0"}]},
+    {"key": "report", "kind": "agent", "label": "Write report", "agent_id": "a-report",
+     "prompt": "Write the report from {{ nodes.scan.output.findings }}."}
+  ],
+  "edges": [
+    {"from": "scan", "to": "gate", "condition": "always"},
+    {"from": "gate", "to": "report", "condition": "clean"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Single scan",
+  "description": "One step, no edges — the smallest valid draft.",
+  "scope": "global",
+  "nodes": [
+    {"key": "scan_repo", "kind": "agent", "label": "Scan repo", "agent_id": "a-scan",
+     "prompt": "Scan the repository and report findings."}
+  ],
+  "edges": []
+}
