@@ -11,6 +11,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Per-agent worktree isolation in flow runs.** The Run dialog gains
+  *Isolate each agent node in its own worktree* (which forces whole-run
+  isolation), and every agent node in the canvas gains a *Worktree* setting
+  — Inherit / Own worktree / Share the run's worktree. An isolated node forks
+  from the run worktree's current HEAD, and its changes are merged back into
+  the run's worktree before the node counts as succeeded, so downstream nodes
+  still see them. Integrations are serialized per run; a conflict fails the
+  node and keeps its worktree for inspection instead of silently sharing the
+  directory.
+
 - **Target branch for a flow run.** A flow now has a default *target branch*
   (Flow details), and the Run dialog may override it per run. An isolated run
   forks its worktree from that branch's tip (recorded as `base_commit` in the
