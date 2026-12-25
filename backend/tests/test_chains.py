@@ -807,9 +807,9 @@ def test_redrawing_the_same_line_reuses_its_triggers(db, monkeypatch):
     monkeypatch.setattr(triggers_svc, "session_scope", chains_mod.session_scope)
     monkeypatch.setattr(engine_mod.supervisor, "launch", lambda run_id: launched.append(run_id))
 
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
     fired = asyncio.run(triggers_svc.cron_tick(datetime(2026, 12, 25, 3, 0,
-                                                        tzinfo=timezone.utc)))
+                                                        tzinfo=UTC)))
     assert len(fired) == 1, "the cron head must fire once, not once per drawing"
 
     fired = asyncio.run(triggers_svc.fire_flow_run_triggers(first, "succeeded",

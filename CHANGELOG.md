@@ -728,6 +728,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Laying out a plan twice no longer doubles its triggers — and a scheduled
+  line no longer runs every flow twice.** Saving a chain used to create a
+  brand-new trigger for every arrow that did not name one, so drawing the
+  same line (flow1 → flow2 → flow3) again piled up a second trigger per
+  arrow: the cron head fired two runs, and each finished run started the
+  next flow once per trigger. Making a trigger for a step is now
+  idempotent: an arrow already described by an existing trigger (same flow,
+  kind, watched flow, outcome and schedule) reuses it, applying only what
+  the step says explicitly — a webhook keeps its secret, a switch nobody
+  mentioned stays as it was. A different outcome or schedule is still a
+  different arrow with its own trigger.
+
 - **The Copilot model pick now reaches the CLI.** The adapter passed the
   chosen model as `-m`, which the CLI does not accept as the model flag, so
   a model selected for a Copilot agent never took effect. The adapter now
