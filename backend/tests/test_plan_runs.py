@@ -643,10 +643,14 @@ def test_merging_a_plan_goes_to_the_first_flows_target_branch(db, tmp_path):
     assert (repo / "plan.txt").read_text(encoding="utf-8").startswith("plan work")
 
 
-def test_merging_a_plan_refuses_when_the_repo_is_on_another_branch(db, tmp_path):
+def test_merging_a_plan_switches_the_repo_to_the_target_branch(db, tmp_path):
     factory = db
     repo = _git_repo(tmp_path / "repo")
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "main"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "develop"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "main"],
                    check=True, capture_output=True)
     project = _project(factory, repo)
     writer = _seed(factory, [{"name": "Write", "graph": {"nodes": [
@@ -654,16 +658,19 @@ def test_merging_a_plan_refuses_when_the_repo_is_on_another_branch(db, tmp_path)
          "command": "printf 'plan work\\n' > plan.txt"}], "edges": []}}],
         project_id=project)[0]
     _set_flow_target(factory, writer, "develop")
-    chain_id = _chain(factory, "Wrong branch", [{"flow_id": writer}])
+    chain_id = _chain(factory, "Switch branch", [{"flow_id": writer}])
 
     plan = _run(factory, chain_id, isolate=True)
     assert plan["status"] == "succeeded"
 
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(chains_mod.merge_plan_run(plan["id"]))
-    assert exc.value.status_code == 400
-    assert "not 'develop'" in exc.value.detail
-    assert not (repo / "plan.txt").exists()
+    # The repo is on `main`, the target is `develop`: a manual merge switches
+    # first instead of refusing, then merges into the target.
+    result = asyncio.run(chains_mod.merge_plan_run(plan["id"]))
+    assert result["target"] == "develop"
+    assert (repo / "plan.txt").read_text(encoding="utf-8").startswith("plan work")
+    branch = subprocess.run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref",
+                             "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert branch == "develop"
 
 
 def test_a_finished_step_run_merges_the_plan_into_the_first_flows_target(db, tmp_path):

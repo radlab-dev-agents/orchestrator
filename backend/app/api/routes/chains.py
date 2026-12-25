@@ -726,7 +726,7 @@ async def merge_plan_run(plan_run_id: str):
         committed = await worktrees.commit_all(path, message)
     try:
         output = await worktrees.merge_branch(base, branch, message,
-                                              target_branch=target)
+                                              target_branch=target, switch=True)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:

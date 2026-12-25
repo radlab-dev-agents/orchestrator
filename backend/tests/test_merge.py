@@ -170,3 +170,38 @@ def test_branch_is_ancestor_after_integration(repo):
         return before, after
 
     assert asyncio.run(scenario()) == (False, True)
+
+
+def test_merge_with_switch_checks_out_the_target_first(repo):
+    async def scenario():
+        git("checkout", "-q", "-b", "develop", cwd=repo)
+        wt = await worktrees.create_worktree(str(repo), "turn-switch",
+                                             base_ref="develop")
+        (Path(wt.path) / "sw.txt").write_text("switched\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "change")
+        git("checkout", "-q", "main", cwd=repo) if _branch_exists(repo, "main") \
+            else git("checkout", "-q", "-", cwd=repo)
+        await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                     target_branch="develop", switch=True)
+        return await worktrees.current_branch(repo)
+
+    assert asyncio.run(scenario()) == "develop"
+    assert (repo / "sw.txt").read_text(encoding="utf-8").startswith("switched")
+
+
+def _branch_exists(repo: Path, name: str) -> bool:
+    return subprocess.run(["git", "rev-parse", "--verify", f"refs/heads/{name}"],
+                          cwd=repo, capture_output=True).returncode == 0
+
+
+def test_merge_with_switch_refuses_unknown_branch(repo):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-ghost")
+        (Path(wt.path) / "g.txt").write_text("g\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "change")
+        with pytest.raises(worktrees.GitError) as exc:
+            await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                         target_branch="no-such-branch", switch=True)
+        return str(exc.value)
+
+    assert "cannot switch to 'no-such-branch'" in asyncio.run(scenario())

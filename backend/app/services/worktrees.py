@@ -189,25 +189,34 @@ async def current_branch(path: str) -> str:
 
 async def merge_branch(repo: str, branch: str, message: str,
                        squash: bool = False,
-                       target_branch: str | None = None) -> str:
+                       target_branch: str | None = None,
+                       switch: bool = False) -> str:
     """Merges the worktree branch into the base repository (fast, with safeguards).
 
-    With `target_branch` the repository must be checked out on that branch:
-    merging into whatever happens to be checked out would land the run's
-    changes on the wrong branch, so we refuse instead of switching for the user.
+    With `target_branch` the merge must land on that branch: merging into
+    whatever happens to be checked out would put the run's changes on the
+    wrong branch. By default that means refusing when the repository is
+    elsewhere; with `switch` (a human clicked merge and named the target)
+    the repository is checked out on the target first — only while clean,
+    so nothing uncommitted is ever carried across branches.
     """
     root = await repo_root(repo)
     if not root:
         raise GitError(f"{repo} is not a git repository")
-    if target_branch:
-        current = await current_branch(root)
-        if current != target_branch:
-            raise GitError(f"the repository is on '{current}', not '{target_branch}' "
-                           f"— switch branches first")
     clean, dirty = await is_clean(root)
     if not clean:
         raise GitError("The repository has uncommitted changes — save them first "
                        f"or stash them (`git stash`).\n{dirty[:400]}")
+    if target_branch:
+        current = await current_branch(root)
+        if current != target_branch:
+            if not switch:
+                raise GitError(f"the repository is on '{current}', not '{target_branch}' "
+                               f"— switch branches first")
+            code, _, err = await _git("checkout", target_branch, cwd=root, check=False)
+            if code != 0:
+                raise GitError(f"cannot switch to '{target_branch}': "
+                               f"{err.strip()[:300]}")
     code, out, err = await _git("rev-parse", "--verify", branch, cwd=root, check=False)
     if code != 0:
         raise GitError(f"no branch {branch} in the repository: {err.strip()}")

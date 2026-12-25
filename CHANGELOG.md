@@ -11,6 +11,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Manual merges switch to the target branch.** When a human clicks merge
+  and names a target, the repository is checked out on that branch first
+  (while clean) and the merge lands there — no more "switch branches first"
+  round-trip. Auto-merge stays strict and still refuses when the repository
+  is elsewhere.
+
 - **A finished step run can merge its plan.** Deleting a plan drawing keeps
   its runs, and a succeeded step run now merges the shared plan worktree into
   the first step's target — but only once the plan itself is done, so a

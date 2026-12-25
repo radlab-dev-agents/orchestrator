@@ -575,7 +575,7 @@ async function detail(runId, ctx) {
     if (mergeBtn) {
       mergeBtn.onclick = async () => {
         const typed = document.getElementById('merge-target')?.value.trim() || '';
-        if (!await confirmAction(`Merge the branch of this run into “${esc(typed || ctxInfo.target_branch || 'its target branch')}”? The repository must be on that branch.`, 'Merge')) return;
+        if (!await confirmAction(`Merge the branch of this run into “${esc(typed || ctxInfo.target_branch || 'its target branch')}”? The repository will be switched to that branch first.`, 'Merge')) return;
         try {
           const result = await api.post(`/api/flow-runs/${runId}/merge`,
             typed ? { target_branch: typed } : {});

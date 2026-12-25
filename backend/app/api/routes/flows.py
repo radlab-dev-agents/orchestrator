@@ -1242,7 +1242,7 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
     try:
         output = await worktrees.merge_branch(base_root, branch, message,
                                               squash=payload.squash,
-                                              target_branch=target)
+                                              target_branch=target, switch=True)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:

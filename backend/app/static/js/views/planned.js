@@ -377,7 +377,7 @@ async function planRunView(planRunId, ctx) {
         const branch = state.plan?.worktree?.worktree_branch || 'the plan branch';
         if (!await confirmAction(
           `Merge ${branch} into the target branch? The whole line goes in as one branch — `
-          + 'one commit for every change the plan made. The repository must be on the target branch.', 'Merge')) return;
+          + 'one commit for every change the plan made. The repository will be switched to the target branch first.', 'Merge')) return;
         mergeBtn.disabled = true;
         try {
           const result = await api.post(`/api/plan-runs/${planRunId}/merge`, {});
