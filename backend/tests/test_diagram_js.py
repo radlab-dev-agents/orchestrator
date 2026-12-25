@@ -120,6 +120,59 @@ def test_no_match_when_neither_key_nor_agent_survives(agent_lookup):
     assert agent_lookup([], {"key": "plan", "agent_id": "a1"}) is None
 
 
+PICK_HARNESS = """
+import { readFileSync } from 'node:fs';
+import { nodeDoublePickTarget } from './js/views/flow-diagram.js';
+
+const { nodes, nodeRuns, key } = JSON.parse(readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(nodeDoublePickTarget(nodes, nodeRuns, key)));
+"""
+
+
+@pytest.fixture(scope="module")
+def pick_target(tmp_path_factory):
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    workdir = tmp_path_factory.mktemp("diagram-pick")
+    shutil.copytree(JS_DIR, workdir / "js")
+    (workdir / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    (workdir / "harness.mjs").write_text(PICK_HARNESS, encoding="utf-8")
+
+    def call(nodes: list, node_runs: list, key: str):
+        proc = subprocess.run(["node", str(workdir / "harness.mjs")],
+                              input=json.dumps({"nodes": nodes, "nodeRuns": node_runs,
+                                                "key": key}),
+                              capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    return call
+
+
+def test_double_click_opens_the_run_of_the_picked_flow(pick_target):
+    # The run1 -> run2 -> run3 chain: each flow node carries its own latest run.
+    nodes = [{"key": "run1"}, {"key": "run2"}, {"key": "run3"}]
+    runs = [{"node_key": "run1", "run_id": "r-1"}, {"node_key": "run2", "run_id": "r-2"},
+            {"node_key": "run3", "run_id": "r-3"}]
+    assert pick_target(nodes, runs, "run1") == {"kind": "run", "id": "r-1"}
+    assert pick_target(nodes, runs, "run2") == {"kind": "run", "id": "r-2"}
+    assert pick_target(nodes, runs, "run3") == {"kind": "run", "id": "r-3"}
+
+
+def test_double_click_opens_the_flow_when_it_has_not_run_yet(pick_target):
+    nodes = [{"key": "run1"}, {"key": "run2"}]
+    assert pick_target(nodes, [{"node_key": "run1", "run_id": "r-1"}], "run2") == {
+        "kind": "flow", "id": "run2"}
+    # A run entry without a valid id is no run at all — the flow opens instead.
+    assert pick_target(nodes, [{"node_key": "run2", "status": "pending"}], "run2") == {
+        "kind": "flow", "id": "run2"}
+
+
+def test_double_click_on_an_unknown_key_has_no_target(pick_target):
+    assert pick_target([{"key": "run1"}], [{"node_key": "run1", "run_id": "r-1"}], "gone") is None
+    assert pick_target([], [], "run1") is None
+
+
 def test_undrawn_steps_follow_their_source_and_loose_flows_stay_clear(layout):
     result = layout("abxyz", [step("a"), step("b")], edges=["ab", "bx", "yz"])
     positions, frame = result["positions"], result["frames"][0]

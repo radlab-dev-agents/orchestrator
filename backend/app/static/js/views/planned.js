@@ -5,7 +5,7 @@ import { currentProjectId, getProjects, setProjectId } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, typedVars, wireRunForm } from '../run-form.js';
-import { mountFlowDiagram } from './flow-diagram.js';
+import { mountFlowDiagram, nodeDoublePickTarget } from './flow-diagram.js';
 import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
 
@@ -1031,7 +1031,8 @@ async function detail(triggerId, ctx) {
         The scheduled network — ${icon('flow', 12)} a flow, an arrow a trigger that starts one when the other finishes.
         Nodes are coloured by their latest run${(data.chains || []).length
           ? `, the frames the chains were drawn with (${data.chains.length} ${data.chains.length === 1 ? 'line' : 'lines'})` : ''}.
-        Scroll zooms, drag pans.
+        Scroll zooms, drag pans. Double-click a flow to open its latest run —
+        or the flow itself when it has not run yet.
       </div>
       <div class="tiny" id="fd-picked" style="padding:6px 12px 0"></div>
       <div id="fd-host"></div>
@@ -1058,8 +1059,20 @@ async function detail(triggerId, ctx) {
     ctx.view.querySelector('#fd-picked').innerHTML = node
       ? `<a href="#/flows/${esc(key)}">open flow “${esc(node.label || key)}” →</a>` : '';
   };
+  // Double-clicking a flow node jumps to that flow's latest run (the same
+  // onDoublePick the run preview uses for its agent nodes); a flow with no
+  // run yet opens its editor instead. Single clicks, pan and zoom are
+  // untouched — the diagram still reports every pick through onPick.
   const diagram = mountFlowDiagram(document.getElementById('fd-host'), {
     graph: data.graph, nodeRuns: data.node_runs || [], onPick: showPicked,
+    onDoublePick: (key) => {
+      const target = nodeDoublePickTarget(data.graph?.nodes, data.node_runs, key);
+      if (!target) {
+        toast('This node has no run or flow to open', 'err');
+        return;
+      }
+      ctx.navigate(target.kind === 'run' ? `#/runs/${target.id}` : `#/flows/${target.id}`);
+    },
   });
   diagram?.pick(item.flow_id);
 }

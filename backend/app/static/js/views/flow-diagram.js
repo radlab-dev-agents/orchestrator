@@ -87,6 +87,21 @@ export function findAgentNode(nodes, { key = null, agent_id = null } = {}) {
   return null;
 }
 
+/**
+ * Where a double-click on a diagram node should go in a view whose nodes are
+ * flows (the Planned network): the node's latest run when one exists, else
+ * the flow itself — a flow that has not run yet has nothing to preview.
+ * Returns `{ kind: 'run' | 'flow', id }`, or null when the key names no node
+ * (or carries no valid run id and no flow), so the caller can show a hint
+ * instead of navigating nowhere.
+ */
+export function nodeDoublePickTarget(nodes, nodeRuns, key) {
+  const node = (nodes || []).filter(Boolean).find((entry) => entry.key === key);
+  if (!node) return null;
+  const run = (nodeRuns || []).find((entry) => entry.node_key === key);
+  return run?.run_id ? { kind: 'run', id: run.run_id } : { kind: 'flow', id: node.key };
+}
+
 /** How many arrows lead to each node along the longest path (a cycle stops the walk). */
 function depthOf(nodes, edges) {
   const keys = nodes.map((n) => n.key);
@@ -949,8 +964,10 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       ? `${Math.max(1, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000))} s`
       : '';
     const p = positions[node.key];
-    const dblHint = onDoublePick && node.kind === 'agent' && node.agent_id
-      ? ' — double-click to open this agent in the flow editor' : '';
+    const dblHint = !onDoublePick ? ''
+      : node.kind === 'agent' && node.agent_id
+        ? ' — double-click to open this agent in the flow editor'
+        : node.kind === 'flow' ? ' — double-click to open its latest run' : '';
     return `<div class="fd-node st-${esc(state)}"
         data-node="${esc(node.key)}" data-kind="${esc(node.kind || 'agent')}"
         style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"

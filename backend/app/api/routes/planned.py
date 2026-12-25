@@ -299,7 +299,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         run = _latest_run_of(runs, flow_id)
         if run is None:
             continue
-        node_runs.append({"node_key": flow_id, "status": run.status,
+        node_runs.append({"node_key": flow_id, "run_id": run.id, "status": run.status,
                           "started_at": run.started_at.isoformat() if run.started_at else None,
                           "finished_at": run.finished_at.isoformat() if run.finished_at else None})
 
