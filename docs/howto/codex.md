@@ -9,9 +9,21 @@ Verified with Codex CLI **0.178.0** on 2026-12-25 (installed `codex
 --help`, the official config reference, and a working Ollama provider
 config on the verification machine).
 
+## Install
+
+Standalone installer (macOS, Linux):
+
+```bash
+curl -fsSL https://chatgpt.com/codex/install.sh | sh
+```
+
+Alternatives: npm `npm install -g @openai/codex`, Homebrew
+`brew install --cask codex`, or the Windows PowerShell installer
+(`irm https://chatgpt.com/codex/install.ps1 | iex`). Verify with
+`codex --version`. Full docs: <https://learn.chatgpt.com/docs/codex/cli>.
+
 ## Prerequisites
 
-- Codex installed (`codex --version`).
 - A local OpenAI-compatible server speaking the **Responses API** — the
   only `wire_api` Codex supports. Ollama serves it at
   `http://127.0.0.1:11434/v1/`; vLLM and llama.cpp serve it at their

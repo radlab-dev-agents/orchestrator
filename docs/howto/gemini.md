@@ -13,9 +13,20 @@ docs-only: `verified_cli_version` is empty in the manifest. If a future
 release adds a custom-endpoint option, re-verify before changing this
 verdict.
 
+## Install
+
+npm (all platforms):
+
+```bash
+npm install -g @google/gemini-cli
+```
+
+Alternatives: Homebrew `brew install gemini-cli`, or a one-off run
+without installing: `npx @google/gemini-cli`. Verify with
+`gemini --version`. Docs: <https://geminicli.com/docs/>.
+
 ## Prerequisites
 
-- Gemini CLI installed (`gemini --version`).
 - One of: a Google account, a `GEMINI_API_KEY`, or Vertex AI
   credentials. All three are cloud.
 

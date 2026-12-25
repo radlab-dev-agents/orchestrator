@@ -121,6 +121,20 @@ Sources: <https://llm-router.cloud/>, installed `llm-router --help` / `server st
 | Auth | Bearer keys `sk-llmr-live-…` via `llm-router auth key generate`. Auth is off by default (`LLM_ROUTER_AUTH_ENABLED`). |
 | Local backends | Ollama, vLLM, llama.cpp, LM Studio (discovery also covers KoboldCpp, TabbyAPI). Cloud providers are supported too — the recipe restricts backends to local ones. |
 
+## Install commands (verified 2026-12-25)
+
+Each recipe's **Install** section names one primary method plus
+alternatives, all quoted from the vendor's own install docs:
+
+| Engine | Primary | Alternatives | Source |
+|---|---|---|---|
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | Homebrew cask, WinGet, npm `@anthropic-ai/claude-code@latest` (Node 18+) | <https://code.claude.com/docs/en/setup> |
+| Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | npm `@openai/codex`, Homebrew cask, Windows PowerShell installer | <https://learn.chatgpt.com/docs/codex/cli> |
+| Copilot CLI | `curl -fsSL https://gh.io/copilot-install \| bash` | npm `@github/copilot` (Node 22+), Homebrew cask, WinGet | <https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli> |
+| Qwen Code | standalone install script (Aliyun OSS) | npm `@qwen-code/qwen-code@latest` (Node 22+), Homebrew | <https://github.com/QwenLM/qwen-code> |
+| OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash` | npm `@opencode/cli`, Homebrew `anomalyco/tap/opencode-v2` | <https://opencode.ai/docs/> |
+| Gemini CLI | npm `@google/gemini-cli` | Homebrew, `npx` one-off | <https://geminicli.com/docs/> |
+
 ## Not verified (deliberately not claimed in the recipes)
 
 - Live smoke turns against a local model: `ollama list` was empty on the

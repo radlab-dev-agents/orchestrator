@@ -9,9 +9,20 @@ Verified against the official OpenCode docs on 2026-12-25. The CLI was
 docs-only: `verified_cli_version` is empty in the manifest. Cross-check
 `opencode --help` on your install before relying on a step.
 
+## Install
+
+Install script (macOS, Linux):
+
+```bash
+curl -fsSL https://opencode.ai/v2/install | bash
+```
+
+Alternatives: npm `npm install -g @opencode/cli`, Homebrew
+`brew install anomalyco/tap/opencode-v2`. Verify with
+`opencode --version`. Docs: <https://opencode.ai/docs/>.
+
 ## Prerequisites
 
-- OpenCode installed (`opencode --version`).
 - A local server with a model pulled: Ollama (default
   `http://127.0.0.1:11434`), LM Studio (`http://127.0.0.1:1234/v1`), or
   vLLM (`http://127.0.0.1:8000/v1`).

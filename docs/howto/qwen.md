@@ -10,9 +10,22 @@ Verified against the official Qwen Code docs on 2026-12-25. The CLI was
 docs-only: `verified_cli_version` is empty in the manifest. Cross-check
 `qwen --help` on your install before relying on a step.
 
+## Install
+
+Install script (Linux, macOS):
+
+```bash
+curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash
+```
+
+Alternatives: npm `npm install -g @qwen-code/qwen-code@latest`
+(Node 22+), Homebrew `brew install qwen-code`, or the Windows
+PowerShell installer (`irm …/install-qwen-standalone.ps1 | iex`).
+Verify with `qwen --version`. Project home:
+<https://github.com/QwenLM/qwen-code>.
+
 ## Prerequisites
 
-- Qwen Code installed (`qwen --version`).
 - A local OpenAI-compatible server with a model pulled: Ollama at
   `http://localhost:11434/v1` or vLLM at `http://localhost:8000/v1`.
 - No Qwen account needed.

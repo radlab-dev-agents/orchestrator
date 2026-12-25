@@ -8,9 +8,22 @@ account. The verdict holds only while the gateway's backends are local.
 Verified with Claude Code **2.1.353** on 2026-12-25 (installed CLI
 `--help` and the official docs).
 
+## Install
+
+Native installer (macOS, Linux, WSL):
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+Alternatives: Homebrew `brew install --cask claude-code`, WinGet
+`winget install Anthropic.ClaudeCode`, or npm
+`npm install -g @anthropic-ai/claude-code@latest` (Node 18+). Verify
+with `claude --version`. Full setup docs:
+<https://code.claude.com/docs/en/setup>.
+
 ## Prerequisites
 
-- Claude Code installed (`claude --version`).
 - A gateway that serves the Anthropic Messages API (`POST /v1/messages`).
   The [LLM Router gateway](gateway.md) does; a direct Ollama/vLLM server
   does not, so there is no direct local-server variant for this engine.

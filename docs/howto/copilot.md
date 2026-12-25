@@ -8,9 +8,21 @@ web tools, the GitHub MCP server, and auto-update entirely.
 Verified with Copilot CLI **1.0.129** on 2026-12-25 (the installed
 CLI's `help environment`, the authoritative env-var list).
 
+## Install
+
+Install script (macOS, Linux):
+
+```bash
+curl -fsSL https://gh.io/copilot-install | bash
+```
+
+Alternatives: npm `npm install -g @github/copilot` (Node 22+),
+Homebrew `brew install --cask copilot-cli`, WinGet
+`winget install GitHub.Copilot`. Verify with `copilot --version`.
+Full docs: <https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli>.
+
 ## Prerequisites
 
-- Copilot CLI installed (`copilot --version`).
 - A local OpenAI-compatible server (Ollama, vLLM, Foundry Local) with a
   model pulled, or the [LLM Router gateway](gateway.md).
 - No GitHub account or subscription needed for this setup.
