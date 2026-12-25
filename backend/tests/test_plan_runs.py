@@ -610,3 +610,56 @@ def test_the_plan_route_says_what_happened_step_by_step(db):
     listed = asyncio.run(chains_mod.list_plan_runs(chain_id=chain_id))
     assert [row["id"] for row in listed] == [plan["id"]]
     assert asyncio.run(chains_mod.get_plan_run(plan["id"]))["steps"][0]["flow_run_id"]
+
+
+def _set_flow_target(factory, flow_id: str, target: str) -> None:
+    async def scenario():
+        async with factory() as session:
+            flow = await session.get(Flow, flow_id)
+            flow.target_branch = target
+            await session.commit()
+    asyncio.run(scenario())
+
+
+def test_merging_a_plan_goes_to_the_first_flows_target_branch(db, tmp_path):
+    factory = db
+    repo = _git_repo(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "develop"],
+                   check=True, capture_output=True)
+    project = _project(factory, repo)
+    writer = _seed(factory, [{"name": "Write", "graph": {"nodes": [
+        {"key": "w", "kind": "script", "label": "w",
+         "command": "printf 'plan work\\n' > plan.txt"}], "edges": []}}],
+        project_id=project)[0]
+    _set_flow_target(factory, writer, "develop")
+    chain_id = _chain(factory, "Merge me", [{"flow_id": writer}])
+
+    plan = _run(factory, chain_id, isolate=True)
+    assert plan["status"] == "succeeded"
+
+    result = asyncio.run(chains_mod.merge_plan_run(plan["id"]))
+    assert result["target"] == "develop"
+    assert (repo / "plan.txt").read_text(encoding="utf-8").startswith("plan work")
+
+
+def test_merging_a_plan_refuses_when_the_repo_is_on_another_branch(db, tmp_path):
+    factory = db
+    repo = _git_repo(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "main"],
+                   check=True, capture_output=True)
+    project = _project(factory, repo)
+    writer = _seed(factory, [{"name": "Write", "graph": {"nodes": [
+        {"key": "w", "kind": "script", "label": "w",
+         "command": "printf 'plan work\\n' > plan.txt"}], "edges": []}}],
+        project_id=project)[0]
+    _set_flow_target(factory, writer, "develop")
+    chain_id = _chain(factory, "Wrong branch", [{"flow_id": writer}])
+
+    plan = _run(factory, chain_id, isolate=True)
+    assert plan["status"] == "succeeded"
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(chains_mod.merge_plan_run(plan["id"]))
+    assert exc.value.status_code == 400
+    assert "not 'develop'" in exc.value.detail
+    assert not (repo / "plan.txt").exists()

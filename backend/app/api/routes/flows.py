@@ -1204,6 +1204,13 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
         base_root = ctx.get("base_root")
         if not branch or branch == "(detached)" or not base_root:
             raise HTTPException(400, "this run has no worktree to merge")
+        # Where the run merges into: the run's own target, the flow's default,
+        # and `main` when neither was ever set.
+        target = (ctx.get("target_branch") or "").strip()
+        if not target and run.flow_id:
+            flow = await db.get(Flow, run.flow_id)
+            target = (flow.target_branch or "").strip() if flow else ""
+        target = target or "main"
         payload = body or MergeIn()
         worktree_path = ctx.get("worktree_path")
     message = payload.message or f"Orchestrator: flow {flow_run_id[:8]}"
@@ -1213,14 +1220,14 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
     try:
         output = await worktrees.merge_branch(base_root, branch, message,
                                               squash=payload.squash,
-                                              target_branch=ctx.get("target_branch") or None)
+                                              target_branch=target)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
         _log(db, "flow_run.merged", "flow_run", flow_run_id,
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base_root, "commit": committed,
-            "output": output[:2000]}
+            "target": target, "output": output[:2000]}
 
 
 @router.post("/flow-runs/{flow_run_id}/cancel")

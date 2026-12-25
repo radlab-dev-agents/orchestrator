@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Merge buttons now target a branch.** Merging a flow run or a plan takes
+  its target from the run's context, then the flow's default, and `main` when
+  neither was set — and refuses unless the repository is checked out on that
+  branch. A plan merge falls back to the first step's flow default, so a plan
+  whose first flow has a target branch merges there, not into whatever
+  happens to be checked out.
+
 - **Auto-merge of a finished run into its target branch.** The Run dialog
   gains *Merge into the target branch when the run succeeds* (implies
   isolation, requires a target branch). A succeeded run then commits its

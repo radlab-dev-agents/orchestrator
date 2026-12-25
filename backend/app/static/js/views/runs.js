@@ -358,7 +358,7 @@ async function detail(runId, ctx) {
           <div class="right row">
             ${ctxInfo.diff_stat ? `<button class="btn small" id="diff-btn">diff</button>` : ''}
             ${ctxInfo.worktree && run.status === 'succeeded'
-              ? `<button class="btn small" id="merge-run" title="Merge the worktree of this run into the repository">merge into repo</button>` : ''}
+              ? `<button class="btn small" id="merge-run" title="Merge the worktree of this run into its target branch">merge into ${esc(ctxInfo.target_branch || 'target branch')}</button>` : ''}
             ${run.parent_run_id
               ? `<a class="btn small ghost" href="#/runs/${esc(run.parent_run_id)}"
                   title="The run whose step “${esc(run.parent_node_id || '')}” runs this one">↑ parent run</a>`
@@ -571,14 +571,14 @@ async function detail(runId, ctx) {
     const mergeBtn = document.getElementById('merge-run');
     if (mergeBtn) {
       mergeBtn.onclick = async () => {
-        if (!await confirmAction('Merge the branch of this run into the project repository?', 'Merge')) return;
+        if (!await confirmAction(`Merge the branch of this run into “${esc(ctxInfo.target_branch || 'its target branch')}”? The repository must be on that branch.`, 'Merge')) return;
         try {
           const result = await api.post(`/api/flow-runs/${runId}/merge`, {});
           toast('Changes from the flow merged', 'ok');
           modal({
             title: 'Merged into the repository',
             wide: true,
-            body: `<p class="tiny faint mono">${esc(result.repo)} ← ${esc(result.branch)}</p>
+            body: `<p class="tiny faint mono">${esc(result.repo)} (${esc(result.target || 'target')}) ← ${esc(result.branch)}</p>
               <pre style="white-space:pre-wrap;font-size:12px">${esc(result.output || 'done')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });

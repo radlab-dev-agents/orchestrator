@@ -707,6 +707,17 @@ async def merge_plan_run(plan_run_id: str):
         ctx = plan.context or {}
         path, branch, base = (ctx.get("worktree_path"), ctx.get("worktree_branch"),
                               ctx.get("base_root"))
+        # Where the plan merges into: the plan's own target, the first step's
+        # flow default, and `main` when neither was ever set.
+        target = (ctx.get("target_branch") or "").strip()
+        if not target:
+            first = (await db.execute(sa.select(PlanStepRun).where(
+                PlanStepRun.plan_run_id == plan.id)
+                .order_by(PlanStepRun.position))).scalars().first()
+            if first and first.flow_id:
+                flow = await db.get(Flow, first.flow_id)
+                target = (flow.target_branch or "").strip() if flow else ""
+        target = target or "main"
     if not branch or branch == "(detached)" or not base:
         raise HTTPException(400, "this plan has no worktree to merge")
     message = f"Orchestrator: plan “{plan.chain_name or plan_run_id[:8]}”"
@@ -714,14 +725,15 @@ async def merge_plan_run(plan_run_id: str):
     if path and Path(path).is_dir():
         committed = await worktrees.commit_all(path, message)
     try:
-        output = await worktrees.merge_branch(base, branch, message)
+        output = await worktrees.merge_branch(base, branch, message,
+                                              target_branch=target)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
         _log(db, "plan.merged", "plan_run", plan_run_id,
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base, "commit": committed,
-            "output": output[:2000]}
+            "target": target, "output": output[:2000]}
 
 
 __all__ = [
