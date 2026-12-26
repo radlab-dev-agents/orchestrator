@@ -34,6 +34,7 @@ from ...models import (
     AgentEnvSet,
     ChatSession,
     CommandDef,
+    DefinitionVersion,
     EnvSet,
     EnvVar,
     Flow,
@@ -1099,6 +1100,75 @@ async def rerun_flow_run(flow_run_id: str, body: FlowRerunIn):
         return await apply_rerun(flow_run_id, body.node_key)
     except RerunError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/flow-runs/{flow_run_id}/agents/refresh-all")
+async def refresh_all_agents_in_run(flow_run_id: str):
+    """Re-stamp every agent this run launched with, at its current definition.
+
+    The graph and `flow_version_id` stay frozen; only the `agent_versions`
+    stamp moves, so the next rerun queues its turns against the refreshed
+    definitions. A deleted or archived agent does not stop the rest — the
+    answer is a report per agent, not an exception. Only a finished run may
+    be refreshed: the user stops it first, then refreshes, then reruns."""
+    async with session_scope() as db:
+        run = await db.get(FlowRun, flow_run_id)
+        if run is None:
+            raise HTTPException(404, "run does not exist")
+        if run.status not in versions.TERMINAL_RUN_STATUSES:
+            raise HTTPException(409, "the run is still active — stop it before "
+                                     "refreshing its agents")
+        results = await versions.refresh_all_run_agents(db, run)
+        _log(db, "flow_run.agents_refreshed", "flow_run", run.id,
+             {"updated": [r.agent_id for r in results if r.status == "updated"]})
+        await db.flush()
+    await bus.publish(f"flow:{flow_run_id}", {"kind": "flow_run.agents_refreshed"})
+    return {"ok": True, "results": [
+        {"agent_id": r.agent_id, "name": r.name, "status": r.status,
+         "previous_version_id": r.previous_version_id, "version_id": r.version_id}
+        for r in results]}
+
+
+@router.post("/flow-runs/{flow_run_id}/agents/{agent_id}/refresh")
+async def refresh_agent_in_run(flow_run_id: str, agent_id: str):
+    """Re-stamp one agent of this run at its current definition (see
+    `refresh_all_agents_in_run`). Idempotent: refreshing an agent whose stamp
+    already points at the newest version reports `updated: false` and writes
+    nothing."""
+    async with session_scope() as db:
+        run = await db.get(FlowRun, flow_run_id)
+        if run is None:
+            raise HTTPException(404, "run does not exist")
+        agent = await db.get(Agent, agent_id)
+        if agent is None:
+            raise HTTPException(404, "agent does not exist")
+        if agent.is_archived:
+            raise HTTPException(409, "the agent is archived")
+        if run.status not in versions.TERMINAL_RUN_STATUSES:
+            raise HTTPException(409, "the run is still active — stop it before "
+                                     "refreshing its agents")
+        previous = (run.agent_versions or {}).get(agent_id)
+        if not isinstance(previous, str) or not previous:
+            raise HTTPException(409, "the agent is not part of this run")
+        result = await versions.refresh_run_agent(db, run, agent_id)
+        if result.status == "missing":
+            raise HTTPException(404, "agent does not exist")
+        if result.status == "archived":
+            raise HTTPException(409, "the agent is archived")
+        if result.status == "not_in_run":
+            raise HTTPException(409, "the agent is not part of this run")
+        version = await db.get(DefinitionVersion, result.version_id) \
+            if result.version_id else None
+        if result.status == "updated":
+            _log(db, "flow_run.agent_refreshed", "flow_run", run.id,
+                 {"agent_id": agent_id, "previous_version_id": result.previous_version_id,
+                  "version_id": result.version_id})
+        await db.flush()
+    await bus.publish(f"flow:{flow_run_id}",
+                      {"kind": "flow_run.agent_refreshed", "agent_id": agent_id})
+    return {"ok": True, "agent_id": agent_id, "updated": result.status == "updated",
+            "previous_version_id": result.previous_version_id,
+            "version": versions.version_out(version) if version else None}
 
 
 @router.patch("/flow-runs/{flow_run_id}")

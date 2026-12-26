@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import sqlalchemy as sa
+from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -14,9 +15,9 @@ from app import db as db_mod
 from app.api.routes import agents as agents_routes
 from app.api.routes import flows as flows_routes
 from app.api.routes import versions as versions_routes
-from app.api.routes.schemas import AgentIn, FlowIn, FlowRunIn
+from app.api.routes.schemas import AgentIn, FlowIn, FlowRerunIn, FlowRunIn
 from app.engines.demo import DemoEngine
-from app.models import Agent, Project, Turn
+from app.models import Agent, FlowRun, NodeRun, Project, Turn
 from app.services import versions as versions_service
 from app_harness import app_env_fixture, make_agent, make_flow, run_app, wait_for_runs  # noqa: F401
 
@@ -303,5 +304,211 @@ def test_geometry_resave_keeps_the_pinned_snapshot(app_env, monkeypatch):
         launched = await versions_routes.flow_run_definition(run["id"])
         graph = launched["flow"]["version"]["payload"]["graph"]
         assert graph["nodes"][0]["position"]["x"] == 10
+
+    run_app(monkeypatch, scenario)
+
+
+# --- refresh: a finished run re-stamps its agents at the current definitions - #
+def test_refresh_restamps_the_stamp_and_is_idempotent(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        agent_id = await make_agent(app_env, "A", system_prompt="ORIGINAL ROLE")
+        flow_id = await make_flow("f", {"nodes": [_node(agent_id, "task")], "edges": []})
+        run = await flows_routes.run_flow(flow_id, FlowRunIn())
+        await wait_for_runs([run["id"]])
+
+        await agents_routes.update_agent(
+            agent_id, AgentIn(name="A", engine="demo", system_prompt="EDITED ROLE"))
+
+        launched = await versions_routes.flow_run_definition(run["id"])
+        entry = launched["agents"][0]
+        assert entry["stale"] is True
+        assert entry["version"]["version_no"] == 1
+        assert entry["current_version_no"] == 2
+        assert entry["current_version"]["payload"]["system_prompt"] == "EDITED ROLE"
+
+        refreshed = await flows_routes.refresh_agent_in_run(run["id"], agent_id)
+        assert refreshed["updated"] is True
+        assert refreshed["previous_version_id"] == entry["version"]["id"]
+        assert refreshed["version"]["version_no"] == 2
+
+        # the stamp moved, so the run reads current again
+        launched = await versions_routes.flow_run_definition(run["id"])
+        assert launched["agents"][0]["stale"] is False
+        # a second refresh is a no-op: same version, nothing new recorded
+        again = await flows_routes.refresh_agent_in_run(run["id"], agent_id)
+        assert again["updated"] is False
+        assert again["version"]["id"] == refreshed["version"]["id"]
+        listing = await versions_routes.list_agent_versions(agent_id)
+        assert [v["version_no"] for v in listing["versions"]] == [2, 1]
+        return agent_id
+
+    run_app(monkeypatch, scenario)
+
+
+def test_refresh_backfills_a_version_for_a_silent_edit(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        agent_id = await make_agent(app_env, "A", system_prompt="ORIGINAL ROLE")
+        flow_id = await make_flow("f", {"nodes": [_node(agent_id, "task")], "edges": []})
+        run = await flows_routes.run_flow(flow_id, FlowRunIn())
+        await wait_for_runs([run["id"]])
+
+        # the definition changes behind the API's back, so no version was
+        # recorded for it yet — the refresh has to backfill one itself
+        async with db_mod.session_scope() as s:
+            agent = await s.get(Agent, agent_id)
+            agent.system_prompt = "EDITED ROLE"
+
+        # nothing stored moved, so the run does not read stale yet
+        launched = await versions_routes.flow_run_definition(run["id"])
+        assert launched["agents"][0]["stale"] is False
+        assert launched["agents"][0]["current_version_no"] == 1
+
+        refreshed = await flows_routes.refresh_agent_in_run(run["id"], agent_id)
+        assert refreshed["updated"] is True
+        assert refreshed["version"]["version_no"] == 2
+        assert refreshed["version"]["source"] == "run-refresh"
+        assert refreshed["version"]["label"] == f"run {run['id'][:8]}"
+        return agent_id
+
+    run_app(monkeypatch, scenario)
+
+
+def test_refresh_error_codes(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        agent_id = await make_agent(app_env, "A")
+        other_id = await make_agent(app_env, "Other")
+        flow_id = await make_flow("f", {"nodes": [_node(agent_id, "task")], "edges": []})
+        run = await flows_routes.run_flow(flow_id, FlowRunIn())
+        await wait_for_runs([run["id"]])
+
+        async def status_of(coro):
+            try:
+                await coro
+            except HTTPException as exc:
+                return exc.status_code
+            return None
+
+        assert await status_of(flows_routes.refresh_agent_in_run("nope", agent_id)) == 404
+        assert await status_of(flows_routes.refresh_agent_in_run(run["id"], "nope")) == 404
+        # an agent the run never launched with: nothing to refresh
+        assert await status_of(flows_routes.refresh_agent_in_run(run["id"], other_id)) == 409
+        assert await status_of(flows_routes.refresh_all_agents_in_run("nope")) == 404
+
+        # an archived agent is refused — its payload would refresh silently
+        await agents_routes.delete_agent(agent_id)
+        assert await status_of(flows_routes.refresh_agent_in_run(run["id"], agent_id)) == 409
+
+        # a still-running run is refused too: refresh only after it is over
+        live_id = await make_agent(app_env, "Live")
+        async with db_mod.session_scope() as s:
+            live = await s.get(Agent, live_id)
+            version = await versions_service.ensure_version(s, "agent", live)
+            live_run = FlowRun(flow_id=flow_id, status="running",
+                               agent_versions={live_id: version.id})
+            s.add(live_run)
+            await s.flush()
+            live_run_id = live_run.id
+        assert await status_of(
+            flows_routes.refresh_agent_in_run(live_run_id, live_id)) == 409
+        assert await status_of(
+            flows_routes.refresh_all_agents_in_run(live_run_id)) == 409
+        return run["id"]
+
+    run_app(monkeypatch, scenario)
+
+
+def test_refresh_all_reports_mixed_results(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        stale_id = await make_agent(app_env, "Stale")
+        current_id = await make_agent(app_env, "Current")
+        missing_id = await make_agent(app_env, "Missing")
+        archived_id = await make_agent(app_env, "Archived")
+        nodes = [_node(stale_id, "s", key="s"), _node(current_id, "c", key="c"),
+                 _node(missing_id, "m", key="m"), _node(archived_id, "a", key="a")]
+        flow_id = await make_flow("f", {"nodes": nodes, "edges": []})
+        run = await flows_routes.run_flow(flow_id, FlowRunIn())
+        await wait_for_runs([run["id"]])
+
+        await agents_routes.update_agent(
+            stale_id, AgentIn(name="Stale", engine="demo", system_prompt="edited"))
+        # the definition vanishes behind the API's back (the stamp must survive)
+        async with db_mod.session_scope() as s:
+            await s.delete(await s.get(Agent, missing_id))
+        await agents_routes.delete_agent(archived_id)     # archived, not deleted
+
+        report = await flows_routes.refresh_all_agents_in_run(run["id"])
+        by_agent = {r["agent_id"]: r for r in report["results"]}
+        assert by_agent[stale_id]["status"] == "updated"
+        assert by_agent[stale_id]["version_id"] != by_agent[stale_id]["previous_version_id"]
+        assert by_agent[current_id]["status"] == "current"
+        assert by_agent[missing_id]["status"] == "missing"
+        assert by_agent[missing_id]["version_id"] == by_agent[missing_id]["previous_version_id"]
+        assert by_agent[archived_id]["status"] == "archived"
+        assert by_agent[archived_id]["name"] == "Archived"
+
+        # only the stale agent's stamp moved
+        async with db_mod.session_scope() as s:
+            stamps = (await s.get(FlowRun, run["id"])).agent_versions
+        assert stamps[stale_id] == by_agent[stale_id]["version_id"]
+        assert stamps[missing_id] == by_agent[missing_id]["previous_version_id"]
+        assert stamps[archived_id] == by_agent[archived_id]["previous_version_id"]
+        return run["id"]
+
+    run_app(monkeypatch, scenario)
+
+
+def test_rerun_after_refresh_queues_the_new_pin(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        first_id = await make_agent(app_env, "First", system_prompt="FIRST ROLE")
+        second_id = await make_agent(app_env, "Second", system_prompt="OLD ROLE")
+        flow_id = await make_flow("f", {
+            "nodes": [_node(first_id, "one", key="a"), _node(second_id, "two", key="b")],
+            "edges": [{"from": "a", "to": "b", "condition": "always"}]})
+        run = await flows_routes.run_flow(flow_id, FlowRunIn())
+        await wait_for_runs([run["id"]])
+
+        async def pins():
+            async with db_mod.session_scope() as s:
+                rows = (await s.execute(sa.select(NodeRun)
+                                        .where(NodeRun.flow_run_id == run["id"]))).scalars().all()
+                turns = {}
+                for row in rows:
+                    turn = await s.get(Turn, row.turn_id) if row.turn_id else None
+                    turns[row.node_key] = (row.turn_id,
+                                           turn.agent_version_id if turn else None)
+                run_row = await s.get(FlowRun, run["id"])
+                stamps = dict(run_row.agent_versions or {})
+            return turns, stamps
+
+        before, stamps_before = await pins()
+        assert before["a"][1] and before["b"][1]
+        assert stamps_before[second_id] == before["b"][1]
+
+        # the second agent changes; the run is refreshed, not rerun yet
+        await agents_routes.update_agent(
+            second_id, AgentIn(name="Second", engine="demo", system_prompt="NEW ROLE"))
+        refreshed = await flows_routes.refresh_agent_in_run(run["id"], second_id)
+        assert refreshed["updated"] is True
+        async with db_mod.session_scope() as s:
+            agent = await s.get(Agent, second_id)
+            run_row = await s.get(FlowRun, run["id"])
+            snapshot, pin = await versions_service.agent_for_run(s, run_row, agent)
+        assert snapshot.system_prompt == "NEW ROLE"
+        assert pin == refreshed["version"]["id"]
+
+        await flows_routes.rerun_flow_run(run["id"], FlowRerunIn(node_key="b"))
+        await wait_for_runs([run["id"]])
+        after, stamps_after = await pins()
+        # the node above the rerun point is untouched; the rerun node got a new
+        # turn pinned to the refreshed version
+        assert after["a"] == before["a"]
+        assert after["b"][0] != before["b"][0]
+        assert after["b"][1] == refreshed["version"]["id"]
+        assert stamps_after[second_id] == refreshed["version"]["id"]
+        # the turn from the first attempt keeps its old pin (history is honest)
+        async with db_mod.session_scope() as s:
+            old_turn = await s.get(Turn, before["b"][0])
+        assert old_turn.agent_version_id == before["b"][1]
+        return run["id"]
 
     run_app(monkeypatch, scenario)
