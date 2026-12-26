@@ -34,9 +34,9 @@ function kindLabel(entry) {
 
 async function listView(ctx) {
   ctx.setChrome('Help', '',
-    'Recipes for running the engine CLIs locally — EnvSets, config files, and '
+    '<span>Recipes for running the engine CLIs locally — EnvSets, config files, and '
     + 'gateway setups, each with a verdict and a "prove it" checklist. '
-    + 'The pages are the <code>docs/howto/</code> files, rendered as written.');
+    + 'The pages are the <code>docs/howto/</code> files, rendered as written.</span>');
   let data;
   try {
     data = await api.get('/api/howto');
