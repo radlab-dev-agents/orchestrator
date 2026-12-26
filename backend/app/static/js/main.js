@@ -17,6 +17,7 @@ import { promptsView } from './views/prompts.js';
 import { backupView } from './views/backup.js';
 import { plannedView } from './views/planned.js';
 import { projectsView } from './views/projects.js';
+import { howtoView } from './views/howto.js';
 
 const viewEl = document.getElementById('view');
 
@@ -65,6 +66,7 @@ const routes = {
   planned: plannedView,
   settings: settingsView,
   stats: statsView,
+  howto: howtoView,
 };
 
 // --------------------------------------------------------------------------- //
@@ -133,7 +135,7 @@ function wireCtxSwitch() {
 
 // Views that manage their own project filter in their toolbar and therefore
 // hide the shared Global/project context switcher (see route() below).
-const NO_CTX_VIEWS = new Set(['stats', 'envs', 'backup', 'settings']);
+const NO_CTX_VIEWS = new Set(['stats', 'envs', 'backup', 'settings', 'howto']);
 
 async function route({ switched = false } = {}) {
   const raw = (location.hash || '#/agents').replace(/^#\/?/, '');

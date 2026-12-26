@@ -1,6 +1,6 @@
-"""Copilot: a bare model (provider chat machinery) helping while you work.
+"""Helper: a bare model (provider chat machinery) helping while you work.
 
-The user picks one provider + model in Settings; every copilot feature —
+The user picks one provider + model in Settings; every helper feature —
 rewriting instructions, explanations, summaries, flow-node prompts, flow
 drafts — is a short one-shot completion through the same streaming plumbing
 provider chats use (`stream_chat_events`), just without a stored conversation.
@@ -20,7 +20,7 @@ from .model_providers import EFFORTS, stream_chat_events
 
 KEY = "copilot"
 
-_BASE = ("You are Copilot, a built-in assistant inside Agent Orchestrator. "
+_BASE = ("You are Helper, a built-in helper inside Agent Orchestrator. "
          "Be concise and concrete. Answer in the language of the user's "
          "input unless the task says otherwise.")
 
@@ -705,14 +705,14 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
 
 
 class CopilotNotConfigured(Exception):
-    """No usable copilot provider/model in Settings (route answers 409)."""
+    """No usable helper provider/model in Settings (route answers 409)."""
 
 
 class CopilotBadRequest(Exception):
     """Unknown kind or missing input for a kind (route answers 400)."""
 
 
-# Every copilot feature has its own Settings toggle; absent keys default
+# Every helper feature has its own Settings toggle; absent keys default
 # to on (the toggles only bite once the user switches something off).
 FEATURE_KEYS = (
     "rewrite", "expand", "translate",
@@ -725,7 +725,7 @@ FEATURE_KEYS = (
 
 
 async def get_settings(db) -> dict:
-    """The saved copilot choices, normalized: every feature toggle defaults
+    """The saved helper choices, normalized: every feature toggle defaults
     to on once a provider+model is picked (keys absent = on)."""
     row = await db.get(AppSetting, KEY)
     v = (row.value or {}) if row else {}
@@ -759,16 +759,16 @@ async def _resolve(db, settings: dict):
     """(detached provider view, model) or CopilotNotConfigured."""
     if not settings["provider_id"]:
         raise CopilotNotConfigured(
-            "Copilot is not configured — pick a provider and model in "
-            "Settings → Copilot first")
+            "Helper is not configured — pick a provider and model in "
+            "Settings → Helper model first")
     provider = await db.get(ModelProvider, settings["provider_id"])
     if provider is None:
         raise CopilotNotConfigured(
-            "The copilot provider no longer exists — pick another in "
-            "Settings → Copilot")
+            "The helper provider no longer exists — pick another in "
+            "Settings → Helper model")
     if not settings["model"]:
         raise CopilotNotConfigured(
-            "Copilot has no model — choose one in Settings → Copilot")
+            "Helper has no model — choose one in Settings → Helper model")
     view = SimpleNamespace(
         id=provider.id, kind=provider.kind, name=provider.name,
         base_url=provider.base_url, api_key=provider.api_key,
@@ -824,12 +824,12 @@ def _user_text(kind: str, data: dict) -> str:
     if kind in ("name", "description"):
         _need(data, "text")
         return str(data["text"])
-    raise CopilotBadRequest(f"unknown copilot kind: {kind!r}")
+    raise CopilotBadRequest(f"unknown helper kind: {kind!r}")
 
 
 async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict]:
     if kind not in INSTRUCTIONS:
-        raise CopilotBadRequest(f"unknown copilot kind: {kind!r}")
+        raise CopilotBadRequest(f"unknown helper kind: {kind!r}")
     system = _BASE
     if settings["system_prompt"].strip():
         system += f"\n\n{settings['system_prompt'].strip()}"
@@ -946,7 +946,7 @@ async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict
 
 
 async def stream_events(db, kind: str, data: dict):
-    """Yield one copilot call's events in the SSE wire shape the frontend
+    """Yield one helper call's events in the SSE wire shape the frontend
     understands: the provider stream's `text` becomes `delta`."""
     settings = await get_settings(db)
     provider, model = await _resolve(db, settings)
@@ -960,7 +960,7 @@ async def stream_events(db, kind: str, data: dict):
 
 
 async def complete_text(db, kind: str, data: dict) -> str:
-    """One copilot call, collected (thinking deltas dropped)."""
+    """One helper call, collected (thinking deltas dropped)."""
     parts: list[str] = []
     async for event in stream_events(db, kind, data):
         if event["type"] == "delta":

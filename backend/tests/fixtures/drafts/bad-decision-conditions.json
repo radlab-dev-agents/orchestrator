@@ -1,0 +1,22 @@
+{
+  "name": "Bad decision conditions",
+  "description": "A case with unparseable `when` and an edge naming no case label.",
+  "scope": "global",
+  "nodes": [
+    {"key": "scan", "kind": "agent", "label": "Scan target", "agent_id": "a-scan",
+     "prompt": "Scan and count critical findings.",
+     "output_schema": {"type": "object", "properties": {"critical": {"type": "integer"}}}},
+    {"key": "gate", "kind": "decision", "label": "Route by findings",
+     "cases": [
+       {"label": "clean", "when": "nodes.scan.output.critical === 0"},
+       {"label": "fix", "when": "nodes.scan.output.critical > 0"}
+     ]},
+    {"key": "report", "kind": "agent", "label": "Write report", "agent_id": "a-report",
+     "prompt": "Write the report."}
+  ],
+  "edges": [
+    {"from": "scan", "to": "gate", "condition": "always"},
+    {"from": "gate", "to": "report", "condition": "bogus"},
+    {"from": "gate", "to": "report", "condition": "default"}
+  ]
+}

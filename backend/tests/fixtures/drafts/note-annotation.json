@@ -1,0 +1,16 @@
+{
+  "name": "Scan with context note",
+  "description": "A note annotates the chain but never carries the flow.",
+  "scope": "global",
+  "nodes": [
+    {"key": "scan_ports", "kind": "agent", "label": "Scan ports", "agent_id": "a-scan",
+     "prompt": "Scan the ports."},
+    {"key": "context", "kind": "note", "label": "Context", "note": "Only scan hosts in scope."},
+    {"key": "write_report", "kind": "agent", "label": "Write report", "agent_id": "a-report",
+     "prompt": "Write the report."}
+  ],
+  "edges": [
+    {"from": "scan_ports", "to": "write_report", "condition": "always"},
+    {"from": "scan_ports", "to": "context", "condition": "always"}
+  ]
+}

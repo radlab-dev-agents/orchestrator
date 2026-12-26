@@ -625,7 +625,7 @@ async function editor(flowId, ctx) {
         ${icon('chevronDown', 14, 'fc-details-chevron')}</summary>
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
-        <span class="row" style="gap:6px"><input type="text" id="f-name" style="flex:1" value="${esc(flow.name)}">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Copilot: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row" style="gap:6px"><input type="text" id="f-name" style="flex:1" value="${esc(flow.name)}">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Helper: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <label class="field"><span class="lbl">Project</span>
         <select id="f-project">
           <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
@@ -635,7 +635,7 @@ async function editor(flowId, ctx) {
         <input type="text" id="f-target-branch" style="flex:1" value="${esc(flow.target_branch || '')}" placeholder="e.g. main — empty = current HEAD">
         <span class="hint">Default branch an isolated run forks from and merges back into; a run may override it.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
-        <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Copilot: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
@@ -702,7 +702,7 @@ async function editor(flowId, ctx) {
   });
   wireFlowFiles();
   ctx.view.querySelectorAll('#f-name, #f-desc, #f-project').forEach((el) => el.addEventListener('input', markDirty));
-  // Both meta buttons spin while their copilot call runs.
+  // Both meta buttons spin while their helper call runs.
   const setMetaBtnBusy = (btn, on) => {
     if (!btn) return;
     if (on) {
@@ -727,9 +727,9 @@ async function editor(flowId, ctx) {
       if (res.name) {
         nameEl.value = res.name;
         nameEl.dispatchEvent(new Event('input', { bubbles: true }));
-        toast('Copilot named the flow', 'ok');
+        toast('Helper named the flow', 'ok');
       }
-    } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+    } catch (err) { toast(err.message || 'Helper failed', 'err'); }
     setMetaBtnBusy(nameAiBtn, false);
   };
   const descAiBtn = ctx.view.querySelector('#f-desc-ai');
@@ -747,11 +747,11 @@ async function editor(flowId, ctx) {
       if (description && descEl) {
         descEl.value = description;
         descEl.dispatchEvent(new Event('input', { bubbles: true }));
-        toast('Copilot described the flow', 'ok');
+        toast('Helper described the flow', 'ok');
       } else {
-        toast('Copilot returned nothing', 'err');
+        toast('Helper returned nothing', 'err');
       }
-    } catch (err) { toast(err.message || 'Copilot failed', 'err'); }
+    } catch (err) { toast(err.message || 'Helper failed', 'err'); }
     setMetaBtnBusy(descAiBtn, false);
   };
 

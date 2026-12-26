@@ -144,6 +144,16 @@ there is never a mix of "venv here, system python there". To point at your own i
 
 ## Connecting the real engines
 
+### Running the engines locally
+
+Want an engine CLI to use a model on this machine or on the LAN instead of
+the cloud? The recipes live in [`docs/howto/`](docs/howto/) (also served
+in the app under **System → Help**): one page per engine plus principles
+and an LLM Router gateway setup, each with a verdict ("Local", "Local via
+gateway", or "Hybrid only") and a "prove it" checklist. Engine variables
+belong in attached EnvSets — see
+[docs/howto/principles.md](docs/howto/principles.md).
+
 ### Claude Code
 
 The app calls the headless mode (`claude -p`) and parses `--output-format stream-json`.
@@ -284,6 +294,24 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
   * is **purely organisational**: the engine ignores it, validation ignores it.
   Groups live in the flow graph (`graph.groups`), so they travel with the flow, its export
   and the backup.
+
+### Draft flow: a flow drawn in chat
+
+Turn on **Draft flow** in the chat composer (global or a chosen project):
+the turn carries the catalog for that scope, and the agent answers with a
+`flow-draft` JSON block. The card shows a diagram preview of the exact
+layout that will be saved (layered left-to-right, serpentine bands for
+deep chains, or autolayout for wide/looping shapes), the steps in
+execution order, declared inputs, and validation: blocking problems
+(schema, references, cycles, decision cases, condition syntax) disable
+the save, warnings (long labels, a consumed result without
+`output_schema`, a decision without a `default` edge) do not. Dropped
+nodes/edges are reported, never hidden. **Ask model to fix** sends the
+blocking problems back as a structured repair round (max 3 — the best
+draft so far is marked, all cards stay visible); **Tidy** transforms are
+validated before they apply and can be undone. Saving always goes
+through `POST /api/flow-draft/apply`, even without new definitions, and
+is followed by a post-save `validate` report on the card.
 
 ### The group library: one group, many flows
 

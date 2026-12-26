@@ -1,0 +1,15 @@
+{
+  "name": "Endless loop",
+  "description": "A cycle with no conditional edge — would spin forever.",
+  "scope": "global",
+  "nodes": [
+    {"key": "fix", "kind": "agent", "label": "Fix failures", "agent_id": "a-fix",
+     "prompt": "Fix the failures."},
+    {"key": "retest", "kind": "script", "label": "Re-run tests", "command_id": "c-test",
+     "command": "run-tests"}
+  ],
+  "edges": [
+    {"from": "fix", "to": "retest", "condition": "always"},
+    {"from": "retest", "to": "fix", "condition": "always"}
+  ]
+}
