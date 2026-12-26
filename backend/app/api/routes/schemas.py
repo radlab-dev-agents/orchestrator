@@ -188,7 +188,10 @@ class SessionPatchIn(BaseModel):
 
 
 class TurnIn(BaseModel):
-    prompt: str = Field(min_length=1)
+    # An empty prompt is allowed with attachments (a pasted screenshot is a
+    # complete message); `create_turn` substitutes a default prompt then and
+    # refuses an empty prompt without attachments.
+    prompt: str = ""
     # ids returned by POST /api/sessions/{id}/uploads (ingest-capable agents)
     attachment_ids: list[str] = Field(default_factory=list)
     # Draft-flow mode (the chat composer's toggle): the server appends the

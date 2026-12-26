@@ -76,6 +76,14 @@ def test_claude_session_id_and_cost():
     assert "Checking files." in state.text
 
 
+def test_claude_text_not_doubled_by_deltas():
+    # Deltas stream the same text the assistant block then delivers whole;
+    # state.text (stored as turns.result_text) must hold it exactly once.
+    events, state = parse_all(ClaudeEngine(), CLAUDE_LINES)
+    assert state.text == "Checking files."
+    assert [e.payload["text"] for e in events if e.type == "message.delta"] == ["Checking", " files."]
+
+
 def test_claude_event_types():
     events, _ = parse_all(ClaudeEngine(), CLAUDE_LINES)
     types = [e.type for e in events]

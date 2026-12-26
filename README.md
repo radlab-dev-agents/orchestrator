@@ -472,11 +472,19 @@ the cleanup that detaches archived agents from a deleted machine.
   never rewritten, and runs that already launched are untouched. A rollback whose
   pointers have died since (a machine unregistered, a project deleted) falls back to
   none instead of resurrecting them.
+* **Refresh a finished run's agents.** A run whose agent changed since it launched
+  marks that step *changed since*; stop the run first, then update the agent (per
+  step, from the diagram, or *Update all agents*) to re-stamp it at the current
+  definition — the diff is shown first. The graph, the flow version and turns
+  already queued keep their pins; only the next rerun uses the new definition.
 
 API: `GET /agents/{id}/versions`, `GET /agents/{id}/versions/{vid}`,
 `GET /agents/{id}/versions/{vid}/diff?against={vid2}`,
 `POST /agents/{id}/versions/{vid}/rollback` (the same four under `/flows/…`), and
-`GET /flow-runs/{id}/definition` — what a run launched with, payloads included.
+`GET /flow-runs/{id}/definition` — what a run launched with, payloads included,
+`POST /flow-runs/{id}/agents/{agent_id}/refresh` and
+`POST /flow-runs/{id}/agents/refresh-all` — re-stamp a finished run's agents
+at their current definitions (the `definition` entries flag `stale` agents).
 Definitions saved before versioning existed get a *backfill* v1 the first time they are
 listed or run. Chat turns follow the live agent; only flow nodes are pinned. Env sets
 are referenced by id in a snapshot and resolved live at execution, so a rotated secret
@@ -874,11 +882,16 @@ the turn and nothing is hidden in the engine layer.
   composer, its own [attached files](#files-attached-to-agents-and-flows) and those of a flow
   or a run. With it on, the composer grows a paperclip (several
   files at once) and a folder button (a whole directory, structure kept; `.git`,
-  `node_modules`, `__pycache__` and `.venv` are left out). Files (≤ 20 MB each, up to 500
+  `node_modules`, `__pycache__` and `.venv` are left out); a screenshot can also be pasted
+  (Ctrl+V / Cmd+V) or files dropped onto the chat pane. Images show a thumbnail in the
+  composer and in the transcript, and a turn consisting of attachments alone is allowed —
+  the server supplies a default prompt. Files (≤ 20 MB each, up to 500
   per turn, multipart `POST /api/sessions/{id}/uploads` — plus a `path` field for a file of
   a directory) stage per session, ride the turn (`attachment_ids`) and are copied into the
   working directory — the agent's folder, created when missing — right before the engine
   starts (a worktree included). The prompt gets one line per file, or one per directory.
+  A file that claims to be an image must carry the matching magic bytes (SVG is refused);
+  staged uploads no turn ever claimed are deleted by the housekeeping once 24 hours old.
   Nothing is overwritten: a name already taken gets a `-1` suffix (a directory too, so it is
   never merged into an existing one). A folder or path that would escape the working
   directory is refused. Not available for agents on a remote machine.

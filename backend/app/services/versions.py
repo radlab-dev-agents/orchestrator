@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from dataclasses import dataclass
 
 import sqlalchemy as sa
 
@@ -354,3 +355,60 @@ async def agent_for_run(db, run: FlowRun, agent: Agent) -> tuple[Agent, str | No
     if version is None or version.entity_type != "agent":
         return agent, None
     return _transient_agent(version.payload or {}, agent), version_id
+
+
+# --------------------------------------------------------------------------- #
+#  Refreshing a run's agent stamp
+# --------------------------------------------------------------------------- #
+# A run only ever reads `agent_versions` when it queues a node, so re-stamping
+# a finished run is enough for the next rerun to pick up the agent's current
+# definition — the engine, `apply_rerun()` and the runner stay untouched.
+# Refresh is only meaningful on a run that is over: refreshing mid-flight
+# would queue some nodes on the old definition and some on the new one.
+TERMINAL_RUN_STATUSES = {"succeeded", "failed", "cancelled"}
+
+
+@dataclass
+class RefreshResult:
+    """One agent's outcome of a refresh. `version_id` is the stamp the run
+    points at after the attempt (the previous one when nothing moved)."""
+    agent_id: str
+    status: str            # "updated" | "current" | "missing" | "archived" | "not_in_run"
+    previous_version_id: str | None
+    version_id: str | None
+    name: str | None = None
+
+
+async def refresh_run_agent(db, run: FlowRun, agent_id: str) -> RefreshResult:
+    """Point `run.agent_versions[agent_id]` at the agent's current definition.
+
+    A re-stamp, not an unpin: the run keeps a snapshot, only a newer one.
+    Returns "current" (and writes nothing) when the stamp already points at
+    the newest version, "missing"/"archived" when the live agent cannot be
+    refreshed, and "not_in_run" when the stamp carries no version for it.
+    Turns already queued keep the pin they were queued with (D4)."""
+    stamped = (run.agent_versions or {}).get(agent_id)
+    previous = stamped if isinstance(stamped, str) and stamped else None
+    if previous is None:
+        return RefreshResult(agent_id, "not_in_run", None, None)
+    agent = await db.get(Agent, agent_id)
+    if agent is None:
+        return RefreshResult(agent_id, "missing", previous, previous)
+    if agent.is_archived:
+        return RefreshResult(agent_id, "archived", previous, previous, name=agent.name)
+    label = f"run {run.id[:8]}" if run.id else ""
+    version = await ensure_version(db, "agent", agent, source="run-refresh", label=label)
+    if version.id == previous:
+        return RefreshResult(agent_id, "current", previous, previous, name=agent.name)
+    # JSON columns are not dirty-tracked on in-place mutation: assign a copy.
+    run.agent_versions = {**(run.agent_versions or {}), agent_id: version.id}
+    return RefreshResult(agent_id, "updated", previous, version.id, name=agent.name)
+
+
+async def refresh_all_run_agents(db, run: FlowRun) -> list[RefreshResult]:
+    """Refresh every agent the run was stamped with, in `agent_id` order.
+
+    One bad agent (deleted, archived) never stops the rest — the caller gets a
+    report per agent instead of an exception."""
+    return [await refresh_run_agent(db, run, agent_id)
+            for agent_id in sorted((run.agent_versions or {}).keys())]

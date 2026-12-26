@@ -197,16 +197,22 @@ async def rollback_flow(flow_id: str, version_id: str):
 async def _run_entry(db, entity_type: str, entity_id: str | None,
                      version_id: str | None) -> dict:
     entry: dict = {"entity_type": entity_type, "entity_id": entity_id,
-                   "version": None, "current_version": None}
+                   "version": None, "current_version": None,
+                   "stale": False, "current_version_no": None}
     if not entity_id:
         return entry
     current = await versions.latest_version(db, entity_type, entity_id)
     if current is not None:
         entry["current_version"] = versions.version_out(current, payload=True)
+        entry["current_version_no"] = current.version_no
     if version_id:
         version = await db.get(DefinitionVersion, version_id)
         if version is not None and version.entity_type == entity_type:
             entry["version"] = versions.version_out(version, payload=True)
+    # Stale = the definition moved since the run launched. No stamp (a run from
+    # before versioning) or no current version (a deleted definition) is not stale.
+    entry["stale"] = bool(entry["version"] and entry["current_version"]
+                          and entry["version"]["id"] != entry["current_version"]["id"])
     return entry
 
 

@@ -1,4 +1,4 @@
-import { api, openSocket as connectSocket, upload, streamChat } from '../api.js';
+import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
 import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
          emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu } from '../ui.js';
 import { md } from '../md.js';
@@ -44,6 +44,68 @@ const capThink = (text) => {
 // are marked at load so opening an old chat never triggers reactions.
 const copilotHooked = new Set();
 const MAX_FILES = 500;                       // per turn — the server's limit too
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;   // per file — the server's limit too
+// Raster images only (no SVG: it can carry scripts) — the same set the
+// server previews (IMAGE_TYPES in services/turn_files.py).
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+const isImageName = (name) => IMAGE_EXTS.has(String(name || '').split('.').pop().toLowerCase());
+const isImageFile = (file) => {
+  const type = (file && file.type) || '';
+  return (type.startsWith('image/') && type !== 'image/svg+xml') || isImageName(file && file.name);
+};
+const fmtBytes = (n) => {
+  if (!n) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+};
+/** `screenshot-YYYYMMDD-HHMMSS.png`, with `-2`, `-3`, … when taken. */
+function screenshotName(mime, taken) {
+  const ext = { 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }[mime] || '.png';
+  const d = new Date();
+  const pad = (v, n = 2) => String(v).padStart(n, '0');
+  const base = `screenshot-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`
+    + `-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  let candidate = base + ext, n = 2;
+  while (taken.has(candidate)) candidate = `${base}-${n++}${ext}`;
+  return candidate;
+}
+const revokePreview = (item) => {
+  if (item && typeof item.previewUrl === 'string' && item.previewUrl.startsWith('blob:'))
+    URL.revokeObjectURL(item.previewUrl);
+};
+/** A raw file as a blob — the token rides in a header, so <img src> cannot. */
+async function fetchBlob(url) {
+  const headers = token() ? { 'X-App-Token': token() } : {};
+  const res = await fetch(url, { headers });
+  if (!res.ok) throw new Error(`Could not load the file (HTTP ${res.status})`);
+  return res.blob();
+}
+/** Lightbox for an image: preview, size and Download. */
+async function openImageLightbox({ name, size, blobUrl, fetchUrl }) {
+  let url = blobUrl, owned = false;
+  if (!url) {
+    try {
+      url = URL.createObjectURL(await fetchBlob(fetchUrl));
+      owned = true;
+    } catch (err) { toast(err.message || 'Could not load the image', 'err'); return; }
+  }
+  modal({
+    title: name || 'Image',
+    body: `<img class="attach-preview-img" src="${esc(url)}" alt="${esc(name || '')}">`
+      + (size ? `<p class="tiny faint" style="margin:6px 0 0">${esc(fmtBytes(size))}</p>` : ''),
+    actions: [{
+      label: 'Download', kind: 'primary',
+      onClick: () => {
+        const link = document.createElement('a');
+        link.href = url; link.download = name || 'image';
+        document.body.appendChild(link); link.click(); link.remove();
+        return false;   // the preview stays open
+      },
+    }, { label: 'Close', kind: 'ghost' }],
+    onClose: () => { if (owned) URL.revokeObjectURL(url); },
+  });
+}
 // Never worth sending along with a directory (and `.git` is refused by the server).
 const SKIPPED_DIRS = /(^|\/)(\.git|node_modules|__pycache__|\.venv)\//;
 
@@ -77,13 +139,13 @@ function syncVarsButton(pane, state) {
 /** The uploaded directory a file came with ("" for a single file). */
 const dirOf = (path) => (path && path.includes('/') ? path.split('/')[0] : '');
 
-/** One chip per single file and one per directory: {dir, name, count, id}. */
+/** One chip per single file and one per directory: {dir, name, count, id, file}. */
 function chipItems(files) {
   const out = [];
   const dirs = new Map();
   files.forEach((file) => {
     const dir = dirOf(file.path);
-    if (!dir) out.push({ name: file.name, id: file.id, count: 1 });
+    if (!dir) out.push({ name: file.name, id: file.id, count: 1, file });
     else if (dirs.has(dir)) dirs.get(dir).count += 1;
     else {
       dirs.set(dir, { dir, name: `${dir}/`, count: 1 });
@@ -100,33 +162,65 @@ function attachChipsHtml(state) {
   const remove = (item) => `<button class="btn small ghost" ${item.dir
     ? `data-att-dir="${esc(item.dir)}"` : `data-att-del="${esc(item.id)}"`}
     title="Remove" style="border:0;background:none;padding:0 0 0 5px;font-size:11px;line-height:1">✕</button>`;
-  return chipItems(state.attachments).map((item) => `
-    <span class="chip">${icon(item.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(chipLabel(item))}</span>
-      ${remove(item)}</span>`).join('')
-    + (state.uploading ? `<span class="chip">uploading… ${state.uploading} left</span>` : '');
+  const pending = (state.pendingAttachments || []).map((item) => `
+    <span class="chip attach-chip-img"><img class="attach-thumb pending"
+      src="${esc(item.previewUrl)}" alt="">
+      <span class="chip-lbl">${esc(item.name)} · uploading…</span></span>`).join('');
+  const chips = chipItems(state.attachments).map((item) => {
+    if (!item.dir && item.file?.is_image && item.file.previewUrl) {
+      return `<span class="chip attach-chip-img"><button class="attach-thumb-btn"
+        data-att-preview="${esc(item.id)}" title="Preview ${esc(item.name)}"><img
+        class="attach-thumb" src="${esc(item.file.previewUrl)}" alt=""></button>
+        <span class="chip-lbl">${esc(item.name)}${item.file.size ? ` · ${esc(fmtBytes(item.file.size))}` : ''}</span>
+        ${remove(item)}</span>`;
+    }
+    return `<span class="chip">${icon(item.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(chipLabel(item))}</span>
+      ${remove(item)}</span>`;
+  }).join('');
+  return pending + chips
+    + (state.uploading && !state.pendingAttachments?.length
+      ? `<span class="chip">uploading… ${state.uploading} left</span>` : '');
 }
 
 function renderAttachChips(pane, state) {
   const box = pane.querySelector('#attach-chips');
   if (!box) return;
   box.innerHTML = attachChipsHtml(state);
-  box.style.display = state.attachments.length || state.uploading ? '' : 'none';
+  box.style.display = state.attachments.length || state.uploading
+    || state.pendingAttachments?.length ? '' : 'none';
   for (const button of box.querySelectorAll('[data-att-del], [data-att-dir]')) {
     button.onclick = () => {
       const { attDel, attDir } = button.dataset;
+      const dropped = state.attachments.filter((item) => (attDir
+        ? dirOf(item.path) === attDir : item.id === attDel));
+      dropped.forEach(revokePreview);
       state.attachments = state.attachments.filter((item) => (attDir
         ? dirOf(item.path) !== attDir : item.id !== attDel));
       renderAttachChips(pane, state);
     };
   }
+  for (const button of box.querySelectorAll('[data-att-preview]')) {
+    button.onclick = () => {
+      const item = state.attachments.find((a) => a.id === button.dataset.attPreview);
+      if (item) openImageLightbox({ name: item.name, size: item.size, blobUrl: item.previewUrl });
+    };
+  }
 }
 
-/** Stage picked files, or a whole directory, a few requests at a time. */
-async function attachFiles(pane, state, picked) {
-  const wanted = picked.filter((file) => !SKIPPED_DIRS.test(file.webkitRelativePath || ''));
+/** Stage picked files, or a whole directory, a few requests at a time.
+ *  Paste and drag&drop land here too — one upload path, one set of limits.
+ *  `opts.successToast` overrides the confirmation (paste says "Screenshot attached"). */
+async function attachFiles(pane, state, picked, opts = {}) {
+  let wanted = picked.filter((file) => !SKIPPED_DIRS.test(file.webkitRelativePath || ''));
   if (wanted.length < picked.length) {
     toast(`Skipped ${picked.length - wanted.length} file(s) in .git, node_modules, `
       + '__pycache__ or .venv');
+  }
+  const oversized = wanted.filter((file) => file.size > MAX_UPLOAD_BYTES);
+  if (oversized.length) {
+    toast(oversized.every(isImageFile) ? 'Image too large (max 20 MB)'
+      : 'File too large (max 20 MB)', 'err');
+    wanted = wanted.filter((file) => file.size <= MAX_UPLOAD_BYTES);
   }
   if (!wanted.length) return;
   // picking a directory again replaces it
@@ -138,19 +232,36 @@ async function attachFiles(pane, state, picked) {
     return;
   }
   state.attachments = kept;
+  // Images show a thumbnail the moment they arrive — a local blob URL, so
+  // the preview does not wait on the upload (or on the server).
+  state.pendingAttachments = state.pendingAttachments || [];
+  const pendingByFile = new Map();
+  for (const file of wanted) {
+    if (!isImageFile(file)) continue;
+    const entry = { key: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: file.name, size: file.size, is_image: true,
+      previewUrl: URL.createObjectURL(file) };
+    state.pendingAttachments.push(entry);
+    pendingByFile.set(file, entry);
+  }
   state.uploading += wanted.length;
   renderAttachChips(pane, state);
   const queue = [...wanted];
   const failed = [];
   const worker = async () => {
     for (let file = queue.shift(); file; file = queue.shift()) {
+      const pending = pendingByFile.get(file);
       try {
         const staged = await upload(`/api/sessions/${state.sessionId}/uploads`, file,
           file.webkitRelativePath ? { path: file.webkitRelativePath } : {});
-        state.attachments.push({ id: staged.id, name: staged.name, path: staged.path });
+        state.attachments.push({ id: staged.id, name: staged.name, path: staged.path,
+          size: staged.size ?? file.size, is_image: isImageName(staged.name),
+          previewUrl: pending?.previewUrl });
       } catch (err) {
         failed.push(`${file.name}: ${err.message || err}`);
+        if (pending) URL.revokeObjectURL(pending.previewUrl);
       }
+      if (pending) state.pendingAttachments = state.pendingAttachments.filter((p) => p !== pending);
       state.uploading -= 1;
       renderAttachChips(pane, state);
     }
@@ -160,6 +271,8 @@ async function attachFiles(pane, state, picked) {
   renderAttachChips(pane, state);
   if (failed.length) {
     toast(`${failed.length} file(s) not attached — ${failed[0]}`, 'err');
+  } else if (opts.successToast) {
+    toast(opts.successToast, 'ok');
   } else {
     toast(wanted.length === 1 ? 'Attachment added' : `${wanted.length} files added`, 'ok');
   }
@@ -219,17 +332,65 @@ function openVarsModal(state, syncVars) {
   });
 }
 
-/** Attachment chips under a sent prompt (the runner hints the same files). */
+/** Attachment chips under a sent prompt (the runner hints the same files).
+ *  Images get a thumbnail placeholder; `hydrateAttachmentThumbs` (inside the
+ *  view) fills it in — a queued turn's file is still staged, a delivered
+ *  one lives in the turn's directories, and both need an authed fetch. */
 function attachChipsForTurn(turn) {
   const files = (turn.artifacts || []).filter((item) => item.kind === 'attachment')
     .map((item) => {
       const meta = item.meta || {};
       const name = meta.name || 'file';
-      return { name, path: meta.subdir ? `${meta.subdir}/${name}` : name };
+      return { name, path: meta.subdir ? `${meta.subdir}/${name}` : name,
+        is_image: meta.is_image ?? isImageName(name), size: meta.size,
+        artifactPath: item.path || '', copiedTo: meta.copied_to || '' };
     });
   if (!files.length) return '';
-  return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:5px">${chipItems(files).map((item) => `
-    <span class="chip">${icon(item.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(chipLabel(item))}</span></span>`).join('')}</div>`;
+  return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:5px">${chipItems(files).map((item) => {
+    if (!item.dir && item.file?.is_image) {
+      // Before delivery the file is staged (served by the uploads endpoint);
+      // after `deliver_attachments` it lives in the turn's directories.
+      const staged = !item.file.copiedTo && !!item.file.artifactPath;
+      return `<span class="chip attach-chip-img"><img class="attach-thumb" data-att-thumb
+        data-name="${esc(item.file.name)}" data-size="${item.file.size || ''}"
+        data-path="${esc(item.file.copiedTo || item.file.artifactPath)}"
+        data-upload-id="${staged ? esc(item.file.artifactPath.split('/').pop()) : ''}" alt="">
+        <span class="chip-lbl">${esc(item.file.name)}${item.file.size ? ` · ${esc(fmtBytes(item.file.size))}` : ''}</span></span>`;
+    }
+    return `<span class="chip">${icon(item.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(chipLabel(item))}</span></span>`;
+  }).join('')}</div>`;
+}
+
+/** Files from a drop: directories are walked with `webkitGetAsEntry` when the
+ *  browser offers it (keeping their structure), otherwise plain files. */
+async function collectDroppedFiles(dataTransfer) {
+  const items = dataTransfer.items ? [...dataTransfer.items] : [];
+  if (items.some((item) => typeof item.webkitGetAsEntry === 'function')) {
+    const entries = items.map((item) => item.webkitGetAsEntry()).filter(Boolean);
+    if (entries.length) {
+      const files = [];
+      const walk = async (entry, prefix) => {
+        if (entry.isFile) {
+          const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+          try {
+            Object.defineProperty(file, 'webkitRelativePath',
+              { value: prefix + entry.name, configurable: true });
+          } catch { /* a bare file uploads as one file, structure lost */ }
+          files.push(file);
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          let batch;
+          do {
+            batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+            for (const child of batch) await walk(child, prefix + entry.name + '/');
+          } while (batch.length);
+        }
+      };
+      for (const entry of entries) await walk(entry, '');
+      return files;
+    }
+  }
+  return [...(dataTransfer.files || [])];
 }
 
 /** Review verdict + extractor artifacts, under the agent's answer. */
@@ -524,6 +685,7 @@ export async function chatView(args, ctx) {
     sessionId, session: null, agent: null, turns: [], events: new Map(),
     sockets: new Map(), pendingRender: new Set(), approvals: new Map(),
     attachments: [],   // staged uploads (ingest), sent with the next turn
+    pendingAttachments: [],  // image thumbnails shown while their upload runs
     uploading: 0,      // files still on their way
     sending: false,
     draftMode: false,       // "Draft flow" composer toggle (persisted per session)
@@ -704,7 +866,12 @@ export async function chatView(args, ctx) {
     const caps = (agent && agent.capabilities) || {};
     // Without "Attachments" the composer has no file fields — drop anything
     // staged while the agent still had it, so Send cannot send attachment_ids.
-    if (!caps.ingest) state.attachments = [];
+    if (!caps.ingest) {
+      state.attachments.forEach(revokePreview);
+      state.attachments = [];
+      (state.pendingAttachments || []).forEach(revokePreview);
+      state.pendingAttachments = [];
+    }
     // A redraw (a turn finished or was stopped, a setting toggled) must not eat
     // the message being typed.
     const before = paneEl.querySelector('#prompt');
@@ -755,7 +922,8 @@ export async function chatView(args, ctx) {
       <div class="transcript" id="transcript"></div>
       <div class="composer">
         <div class="composer-dock">
-          <div class="row" id="attach-chips" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;${state.attachments.length || state.uploading ? '' : 'display:none'}">${attachChipsHtml(state)}</div>
+          <div id="drop-overlay" class="drop-overlay" hidden>Drop files to attach</div>
+          <div class="row" id="attach-chips" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;${state.attachments.length || state.uploading || state.pendingAttachments?.length ? '' : 'display:none'}">${attachChipsHtml(state)}</div>
           <div id="copilot-error-card" class="copilot-card" hidden></div>
           <div id="copilot-chips" class="copilot-chips" hidden></div>
           <div id="copilot-undo" class="copilot-undo"${state.copilotUndo != null ? '' : ' hidden'}>
@@ -789,7 +957,9 @@ export async function chatView(args, ctx) {
                 <input type="file" id="attach-input" multiple hidden>
                 <button class="btn small ghost" id="btn-attach-dir"
                   title="Attach a directory — its structure is kept">${icon('folder', 13)}</button>
-                <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
+                <input type="file" id="attach-dir" webkitdirectory multiple hidden>`
+                : `<button class="btn small ghost" disabled
+                  title="Attachments are off for this agent — enable Attachments in the agent definition">${icon('attach', 13)}</button>`}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               ${copilotFeature('rewrite') ? `<button class="btn small ghost ico-only" id="btn-copilot-rewrite"
@@ -1232,8 +1402,20 @@ ${turn.result_text || ''}`.toLowerCase();
 
   async function loadTurnEvents(turn, el) {
     try {
-      const events = await api.get(`/api/turns/${turn.id}/events`);
-      if (ctx.stale) return;
+      // The endpoint caps each page at 5000 events; a long turn (e.g. a
+      // generated flow draft) spans many pages. Fetch them all, or the
+      // tail of the answer — including the closing fence — never arrives.
+      const events = [];
+      let since = 0;
+      while (true) {
+        const page = await api.get(`/api/turns/${turn.id}/events?since=${since}&limit=5000`);
+        if (ctx.stale) return;
+        if (!page.length) break;
+        events.push(...page);
+        const lastSeq = Math.max(...page.map((e) => e.seq || 0));
+        if (lastSeq <= since || page.length < 5000) break;
+        since = lastSeq;
+      }
       // merged, not replaced: the socket may already have delivered newer ones
       mergeEvents(turn.id, events.map((e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
       renderTurnBody(el, turn);
@@ -1719,6 +1901,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const events = state.events.get(turn.id) || [];
     const transcript = paneEl.querySelector('#transcript');
     const stick = isNearBottom();
+    el.querySelectorAll('[data-att-thumb]').forEach((img) => {
+      if (img.src?.startsWith('blob:')) URL.revokeObjectURL(img.src);
+    });
     el.innerHTML = turnHtml(turn, events);
     // The live reasoning block follows its own stream: pinned to the newest
     // lines instead of sitting at the top of the block.
@@ -1730,10 +1915,31 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       copilotAfterTurn(turn);
     }
     bindTurnActions(el);
+    hydrateAttachmentThumbs(el, turn);
     renderSide();
     // files are looked for once the turn is over: until then they may not be there yet
     if (!ACTIVE.includes(turn.status)) linkFiles(el, turn.id);
     if (stick && transcript) transcript.scrollTop = transcript.scrollHeight;
+  }
+
+  /** Fill the thumbnail placeholders of a turn's attachment chips. Staged
+   *  files (queued turns) come from the uploads endpoint; delivered ones
+   *  from the turn's directories — both fetched with the token header. */
+  async function hydrateAttachmentThumbs(el, turn) {
+    for (const img of el.querySelectorAll('[data-att-thumb]')) {
+      const fetchUrl = img.dataset.uploadId
+        ? `/api/sessions/${sessionId}/uploads/${encodeURIComponent(img.dataset.uploadId)}/raw`
+        : `/api/turns/${turn.id}/files/raw?path=${encodeURIComponent(img.dataset.path || '')}`;
+      try {
+        img.src = URL.createObjectURL(await fetchBlob(fetchUrl));
+      } catch {
+        img.remove();   // a missing file degrades to the name + size chip
+        continue;
+      }
+      img.title = 'Preview';
+      img.onclick = () => openImageLightbox({ name: img.dataset.name,
+        size: Number(img.dataset.size) || null, blobUrl: img.src, fetchUrl });
+    }
   }
 
   /** "Attached files: …" — each name opens the copy the agent was given. */
@@ -2633,6 +2839,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       // Sending is never blocked: while a turn runs, the next message is
       // queued (the dispatcher runs one turn per session at a time).
       hint.textContent = 'A turn is running — the next message waits in the queue.';
+    } else if (!state.draftMode && hint) {
+      // Without "Attachments" the composer has no file fields at all, so
+      // say why instead of leaving the user to guess.
+      hint.textContent = (state.agent?.capabilities || {}).ingest
+        ? 'Every message is one turn of the CLI process. '
+          + 'Paste (Ctrl+V) a screenshot or drop files.'
+        : 'Attachments are off for this agent — enable Attachments in the agent definition.';
     }
     // --- capabilities: [[KEY]] variables + staged attachments ---
     renderAttachChips(paneEl, state);
@@ -2705,7 +2918,83 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           sendTurn();
         }
       };
+      // Paste: images from the clipboard (a screenshot) become attachments;
+      // text pastes exactly as before — the handler stays out of the way
+      // unless the clipboard actually holds an image.
+      input.onpaste = (event) => {
+        const files = [...(event.clipboardData?.items || [])]
+          .filter((item) => item.kind === 'file' && item.type.startsWith('image/')
+            && item.type !== 'image/svg+xml')
+          .map((item) => item.getAsFile()).filter(Boolean);
+        if (!files.length) return;
+        if (!(state.agent?.capabilities || {}).ingest) {
+          toast('This agent cannot take files', 'err');
+          return;
+        }
+        event.preventDefault();   // the image wins over any text in the clipboard
+        const taken = new Set([
+          ...state.attachments.map((a) => a.name),
+          ...(state.pendingAttachments || []).map((p) => p.name)]);
+        const renamed = files.map((file) => {
+          if (!file.name || /^image(\.\w+)?$/i.test(file.name)) {
+            const name = screenshotName(file.type, taken);
+            taken.add(name);
+            return new File([file], name, { type: file.type });
+          }
+          return file;
+        });
+        try {
+          if (!sessionStorage.getItem('orch_screenshot_notice')) {
+            sessionStorage.setItem('orch_screenshot_notice', '1');
+            toast('Screenshots may contain secrets — they are stored as files in the workspace.');
+          }
+        } catch { /* storage unavailable: the notice just shows again */ }
+        void attachFiles(paneEl, state, renamed, { successToast: 'Screenshot attached' });
+        input.focus();
+      };
       input.focus();
+    }
+    // Drag & drop: the whole pane accepts files (the overlay marks the dock);
+    // the window guard keeps the browser from opening a dropped file itself.
+    {
+      const dock = paneEl.querySelector('.composer-dock');
+      const overlay = dock?.querySelector('#drop-overlay');
+      const takesFiles = () => !!(state.agent?.capabilities || {}).ingest;
+      const hasFiles = (event) => event.dataTransfer?.types?.includes('Files');
+      let dragDepth = 0;
+      paneEl.ondragenter = (event) => {
+        if (!hasFiles(event) || !takesFiles()) return;
+        event.preventDefault();
+        dragDepth += 1;
+        if (overlay) overlay.hidden = false;
+      };
+      paneEl.ondragover = (event) => {
+        if (!hasFiles(event) || !takesFiles()) return;
+        event.preventDefault();
+        if (overlay) overlay.hidden = false;
+      };
+      paneEl.ondragleave = () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (!dragDepth && overlay) overlay.hidden = true;
+      };
+      paneEl.ondrop = async (event) => {
+        dragDepth = 0;
+        if (overlay) overlay.hidden = true;
+        if (!hasFiles(event) || !event.dataTransfer) return;
+        event.preventDefault();
+        if (!takesFiles()) {
+          toast('This agent cannot take files', 'err');
+          return;
+        }
+        const files = await collectDroppedFiles(event.dataTransfer);
+        if (files.length) await attachFiles(paneEl, state, files);
+      };
+      if (!paneEl.dataset.dropGuard) {
+        paneEl.dataset.dropGuard = '1';
+        const guard = (event) => { if (paneEl.contains(event.target)) event.preventDefault(); };
+        window.addEventListener('dragover', guard);
+        window.addEventListener('drop', guard);
+      }
     }
     if (send) send.onclick = sendTurn;
     // Helper composer transforms: stream straight into the box; the undo
@@ -3418,7 +3707,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   async function sendTurn() {
     const input = paneEl.querySelector('#prompt');
     const text = input.value.trim();
-    if (!text) return;
+    // A turn of only attachments is fine — the server supplies the words.
+    if (!text && !state.attachments.length) return;
     if (state.uploading) {
       toast('Wait for the upload to finish');
       return;
@@ -3439,7 +3729,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       }
       const attachmentIds = state.attachments.map((item) => item.id);
       const turn = await api.post(`/api/sessions/${sessionId}/turns`,
-        { prompt: text,
+        { prompt: text || 'Please look at the attached file(s).',
           ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
           ...(state.draftMode
             ? { flow_builder: true,
@@ -3451,7 +3741,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             : {}) });
       // the pane may have been redrawn while the request was on its way
       paneEl.querySelector('#prompt').value = '';
+      state.attachments.forEach(revokePreview);
       state.attachments = [];
+      state.pendingAttachments = [];
       renderAttachChips(paneEl, state);
       state.turns.push(turn);
       if (turn.branch_id && state.session) state.session.active_branch_id = turn.branch_id;

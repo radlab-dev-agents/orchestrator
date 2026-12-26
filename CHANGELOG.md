@@ -11,6 +11,22 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Refreshing a finished run's agents** (`plans/refresh-run-agents.md`). A run
+  whose agent changed since it launched marks the step *changed since*; on a
+  finished run, each stale agent (or all of them at once) can be re-stamped at
+  its current definition after confirming the diff — the graph, the flow version
+  and already-queued turns keep their pins, so only the next rerun picks up the
+  new definition. `POST /flow-runs/{id}/agents/{agent_id}/refresh` and
+  `POST /flow-runs/{id}/agents/refresh-all`, terminal runs only.
+
+- **Screenshot attachments in session chat** (`plans/chat-screenshot-attachments.md`).
+  With *Attachments* on, a screenshot can be pasted (Ctrl+V / Cmd+V) or files dropped
+  onto the chat pane; images show thumbnails in the composer and in the transcript
+  (queued turns keep them after a reload via an images-only staged-preview endpoint),
+  and a turn of attachments alone gets a default prompt from the server. Uploads that
+  claim to be images must carry the matching magic bytes (SVG refused), and staged
+  uploads no turn ever claimed are purged by the housekeeping after 24 hours.
+
 - **How to: running the agent engines locally** (`plans/howto-local-engines.md`).
   A new **System → Help** view renders the recipes in `docs/howto/` — one
   page per engine (Claude Code, Codex, Copilot, Qwen Code, OpenCode,
@@ -44,7 +60,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   worktree and merges into the target — but only under strict gates: the
   repository must be on the target branch and clean, and the target tip must
   not have moved since the run forked. Refusals land as `merge_error` in the
-  run context and the worktree is kept for a manual merge; merges are
+  run context and the worktree is kept for a manual merge; merges areZob
   serialized per repository.
 
 - **Per-agent worktree isolation in flow runs.** The Run dialog gains
