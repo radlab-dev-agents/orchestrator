@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
 from ...config import settings
 from ...db import session_scope
@@ -28,6 +29,7 @@ from ...runner import runner
 from ...services import chat_branches as branches
 from ...services import flow_draft, worktrees
 from ...services.capabilities import (
+    IMAGE_TYPES,
     MAX_ATTACHMENTS,
     MAX_UPLOAD_BYTES,
     MAX_VAR_VALUE,
@@ -36,6 +38,7 @@ from ...services.capabilities import (
     CapabilityError,
     UnboundVarsError,
     attachment_hints,
+    is_image_name,
     planned_attachment,
     prepare_prompt,
     remember_upload_dir,
@@ -45,6 +48,7 @@ from ...services.capabilities import (
     takes_files,
     upload_dir_of,
     upload_root,
+    validate_image_header,
 )
 from ...services.search import forget_turns
 from .common import _log, _rows
@@ -299,6 +303,7 @@ async def upload_attachment(session_id: str, file: UploadFile = File(...),
     destination = upload_root() / session_id / stored
     destination.parent.mkdir(parents=True, exist_ok=True)
     size = 0
+    head = bytearray()
     with destination.open("wb") as handle:
         while chunk := await file.read(1 << 16):
             size += len(chunk)
@@ -306,11 +311,51 @@ async def upload_attachment(session_id: str, file: UploadFile = File(...),
                 handle.close()
                 destination.unlink(missing_ok=True)
                 raise HTTPException(413, "attachment is larger than 20 MB")
+            if len(head) < 12:
+                head.extend(chunk[:12 - len(head)])
             handle.write(chunk)
+    try:
+        # A file that claims to be an image must prove it with magic bytes —
+        # a screenshot pasted from the clipboard is exactly this case.
+        validate_image_header(bytes(head), original, file.content_type or "")
+    except CapabilityError as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(400, str(exc)) from None
     if subdir:
         remember_upload_dir(session_id, stored, subdir)
     return {"id": stored, "name": original, "size": size,
             "path": f"{subdir}/{original}" if subdir else original}
+
+
+@router.get("/sessions/{session_id}/uploads/{upload_id}/raw")
+async def staged_upload_raw(session_id: str, upload_id: str, download: bool = False):
+    """The bytes of one staged (not yet sent) upload — thumbnails for images
+    attached to the composer and for queued turns after a reload.
+
+    Images only: this endpoint must never become a general file proxy.
+    `upload_id` is the `{uuid10}-{name}` id the upload returned; anything
+    path-shaped is refused before it reaches the filesystem.
+    """
+    if ".." in upload_id or "/" in upload_id or "\\" in upload_id \
+            or not re.fullmatch(r"[\w]{10}-[\w.\- ]{1,140}", upload_id):
+        raise HTTPException(404, "no such staged upload")
+    async with session_scope() as db:
+        if not await db.get(ChatSession, session_id):
+            raise HTTPException(404, "session does not exist")
+    candidate = upload_root() / session_id / upload_id
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError):
+        raise HTTPException(404, "no such staged upload") from None
+    if resolved.parent != (upload_root() / session_id).resolve() \
+            or not resolved.is_file():
+        raise HTTPException(404, "no such staged upload")
+    media_type = IMAGE_TYPES.get(resolved.suffix.lower())
+    if media_type is None:
+        raise HTTPException(415, "only images can be previewed this way")
+    return FileResponse(resolved, filename=resolved.name, media_type=media_type,
+                        headers={"X-Content-Type-Options": "nosniff"},
+                        content_disposition_type="attachment" if download else "inline")
 
 
 @router.patch("/sessions/{session_id}/vars")
@@ -352,12 +397,20 @@ async def create_turn(session_id: str, body: TurnIn):
         agent = await db.get(Agent, session.agent_id) if session.agent_id else None
         caps = (agent.capabilities or {}) if agent is not None else {}
 
+        # An empty prompt is allowed only with attachments: a pasted
+        # screenshot is a complete message on its own, so the server supplies
+        # the words and the attachment hints carry the rest.
+        if not (body.prompt or "").strip() and not body.attachment_ids:
+            raise HTTPException(400, "prompt is required when no attachments "
+                                     "are attached")
+        effective_prompt = (body.prompt or "").strip() \
+            or "Please look at the attached file(s)."
         # --- queue time, one shared path with the flow engine: the review
         # diff (computed against the shared directory — a worktree made later
         # for this turn checks out the same commit), [[KEY]] binding (a missing
         # key refuses the turn), then the diff/instructions/output sections.
         try:
-            prepared = await prepare_prompt(db, session, agent, body.prompt)
+            prepared = await prepare_prompt(db, session, agent, effective_prompt)
         except UnboundVarsError as exc:
             raise HTTPException(
                 400, f"{exc} — set them in the session's variables (the "
@@ -413,7 +466,7 @@ async def create_turn(session_id: str, body: TurnIn):
                 planned.append(planned_attachment(folder, subdir, original))
                 staged.append((attachment_id, {
                     "name": original, "folder": folder, "subdir": subdir,
-                    "size": source.stat().st_size}))
+                    "size": source.stat().st_size, "is_image": is_image_name(original)}))
         if planned:
             prompt = prompt.rstrip() + "\n\n" + "\n".join(attachment_hints(planned))
 
@@ -450,7 +503,9 @@ async def create_turn(session_id: str, body: TurnIn):
             db.add(Artifact(turn_id=turn.id, kind="attachment",
                             path=str(upload_root() / session_id / attachment_id),
                             meta=meta))
-            artifacts.append({"kind": "attachment", "path": "", "meta": meta})
+            artifacts.append({"kind": "attachment",
+                              "path": str(upload_root() / session_id / attachment_id),
+                              "meta": meta})
         await db.flush()
         turn_row = _rows(turn)
         if artifacts:

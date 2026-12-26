@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -48,6 +49,11 @@ REVIEW_KEYS = ("DIFF", "BASE", "HEAD")     # bound by the review capability itse
 
 MAX_DIFF_CHARS = 120_000
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+# Raster images only — no SVG (it can carry scripts). Mirrors
+# `services/turn_files.py` IMAGE_TYPES; kept here so the upload route can
+# validate staged bytes without importing the file-viewer service.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".gif": "image/gif", ".webp": "image/webp"}
 MAX_ATTACHMENTS = 500          # files of one turn — an uploaded directory counts each
 MAX_UPLOAD_DEPTH = 20
 MAX_VARS = 50
@@ -129,6 +135,42 @@ def upload_error_detail(exc: OSError) -> str:
     )
 
 
+def is_image_name(name: str) -> bool:
+    """A raster image by file extension (the only kinds previews ever show)."""
+    return Path(name or "").suffix.lower() in IMAGE_TYPES
+
+
+def validate_image_header(head: bytes, name: str, content_type: str = "") -> None:
+    """Check the first bytes of an upload that claims to be an image.
+
+    The client-supplied `Content-Type` is not trusted: a file whose extension
+    or declared type says "image" must carry the matching magic bytes, and SVG
+    is refused outright (scripts). Non-image uploads pass untouched — their
+    bytes are never served as HTML either way.
+    """
+    ext = Path(name or "").suffix.lower()
+    declared = (content_type or "").split(";")[0].strip().lower()
+    if ext == ".svg" or declared == "image/svg+xml":
+        raise CapabilityError("SVG images are not accepted — upload a PNG, "
+                              "JPEG, GIF or WebP instead")
+    if ext not in IMAGE_TYPES and not declared.startswith("image/"):
+        return
+    expected = IMAGE_TYPES.get(ext) or (declared if declared in IMAGE_TYPES.values() else None)
+    if expected is None:
+        raise CapabilityError(f"unsupported image type for {name!r} — upload a "
+                              "PNG, JPEG, GIF or WebP instead")
+    magic_ok = (
+        (expected == "image/png" and head[:8] == b"\x89PNG\r\n\x1a\n")
+        or (expected == "image/jpeg" and head[:3] == b"\xff\xd8\xff")
+        or (expected == "image/gif" and head[:6] in (b"GIF87a", b"GIF89a"))
+        or (expected == "image/webp" and len(head) >= 12
+            and head[:4] == b"RIFF" and head[8:12] == b"WEBP"))
+    if not magic_ok:
+        raise CapabilityError(f"the file {name!r} does not look like a "
+                              f"{expected.split('/')[1].upper()} image "
+                              "(the header does not match the file type)")
+
+
 def takes_files(agent) -> bool:
     """Files reach an agent only while it has "Attachments"."""
     return bool(agent is not None and (agent.capabilities or {}).get("ingest"))
@@ -176,6 +218,61 @@ def upload_dir_of(session_id: str, upload_id: str) -> str:
         return safe_folder(str(data["subdir"]))
     except (OSError, ValueError, KeyError, TypeError):
         return ""                      # a single file (or an unreadable note)
+
+
+async def purge_orphan_uploads(*, max_age_hours: float = 24) -> int:
+    """Delete staged uploads no turn ever claimed, older than `max_age_hours`.
+
+    An upload that is never sent with a turn leaves its bytes under
+    `upload_root()/{session_id}/` forever; without this the staging area grows
+    without bound. Files still referenced by an Artifact (queued turns point
+    at the staged path, delivered turns keep it in `meta["staged"]`) and fresh
+    uploads are kept. The `.meta` sidecars of removed files go with them.
+    """
+    from ..models import Artifact
+
+    root = upload_root()
+    if not root.is_dir():
+        return 0
+    referenced: set[str] = set()
+    async with session_scope() as db:
+        rows = (await db.execute(
+            sa.select(Artifact.path, Artifact.meta))).all()
+        for path, meta in rows:
+            if path:
+                referenced.add(str(Path(path).resolve()))
+            staged = (meta or {}).get("staged")
+            if staged:
+                referenced.add(str(Path(staged).resolve()))
+    cutoff = time.time() - max_age_hours * 3600
+    removed = 0
+    for session_dir in root.iterdir():
+        if not session_dir.is_dir():
+            continue
+        for stored in list(session_dir.iterdir()):
+            if stored.is_dir():
+                continue
+            try:
+                if stored.stat().st_mtime >= cutoff:
+                    continue
+                if str(stored.resolve()) in referenced:
+                    continue
+            except OSError:
+                continue
+            stored.unlink(missing_ok=True)
+            removed += 1
+        # Sidecars of files just removed (or long gone) are orphans too.
+        meta_dir = session_dir / ".meta"
+        if meta_dir.is_dir():
+            for sidecar in list(meta_dir.iterdir()):
+                if sidecar.is_file() and sidecar.stem not in {
+                        p.name for p in session_dir.iterdir() if p.is_file()}:
+                    try:
+                        if sidecar.stat().st_mtime < cutoff:
+                            sidecar.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+    return removed
 
 
 def planned_attachment(folder: str, subdir: str, name: str) -> tuple[str, str]:
