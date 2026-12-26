@@ -577,6 +577,7 @@ textarea { font-family: var(--mono); font-size: 12px; line-height: 1.6; resize: 
 
 .composer { border-top: 1px solid var(--border); padding: 12px 24px 16px; background: var(--bg-soft); }
 .composer-dock {
+  position: relative;
   max-width: 840px; margin: 0 auto; padding: 9px 12px;
   background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: 8px;
   transition: border-color .1s, box-shadow .1s;
@@ -591,6 +592,19 @@ textarea { font-family: var(--mono); font-size: 12px; line-height: 1.6; resize: 
 .composer-dock #composer-hint { flex: 1 1 160px; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .composer-foot { flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+
+/* Attachment thumbnails (composer chips + transcript) and the drop overlay. */
+.attach-thumb { width: 64px; height: 64px; object-fit: cover; border-radius: 4px;
+  border: 1px solid var(--border); display: block; cursor: pointer; }
+.attach-thumb.pending { opacity: .65; filter: saturate(.5); cursor: default; }
+.attach-thumb-btn { padding: 0; border: 0; background: none; cursor: pointer; line-height: 0; }
+.attach-chip-img { max-width: 320px; }
+.attach-preview-img { max-width: 100%; max-height: 60vh; display: block; margin: 0 auto; }
+.drop-overlay { position: absolute; inset: 0; z-index: 5; display: flex;
+  align-items: center; justify-content: center; border-radius: 8px;
+  border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-size: 14px; font-weight: 600; color: var(--accent-text); pointer-events: none; }
+.drop-overlay[hidden] { display: none; }
 .composer-foot .right.row { flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-left: auto; }
 .draft-bar {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
