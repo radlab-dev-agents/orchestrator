@@ -33,7 +33,11 @@ the agents do.
 - **Filter by name, duplicate** — every list has a *Filter by name* box (case and accents
   make no difference); the **Runs** list additionally has a row of flow chips above it —
   pick one or several flows and only their runs are fetched (the choice is remembered
-  between visits). An agent or a flow can be duplicated in one click
+  between visits), and a row of **Status** chips above those filtering by the run's
+  hand-set mark — *not run*, *in progress*, *running*, *done* or *failed* (separate from
+  the execution state the engine owns) — with the count of runs carrying each mark.
+  The mark is changed from a picker in a list row or on the run's page.
+  An agent or a flow can be duplicated in one click
   (`Name (copy 00)`, `01`, …; an agent keeps its environment sets, a flow keeps its graph —
   triggers and history stay with the original).
 - **Run graph** — in "Runs" a selected run is drawn **exactly like the flow editor does**
@@ -1182,6 +1186,8 @@ WS   /ws/runner?id=…&secret=…                  the worker channel (job → e
 POST /api/node-runs/{id}/approve|retry         gates; retry = run again from that node
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
+PATCH /api/flow-runs/{id}/mark-status           {"mark_status": …} — hand-set mark on a run
+GET /api/flow-runs/mark-status-counts           how many in-scope runs carry each mark
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
 PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now
 POST /api/triggers/{id}/secret                 replace a webhook's secret (shown once)

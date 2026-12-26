@@ -11,6 +11,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Hand-set marks on runs.** Each run now carries a manual `mark_status`
+  (`not-run` | `in-progress` | `running` | `done` | `failed`), separate from
+  the execution `status` the engine owns. It is set from a picker in the runs
+  list or on the run's page (`PATCH /flow-runs/{id}/mark-status`), defaults to
+  `not-run` (including rows written before the column existed), and the list
+  can be narrowed to one mark with the counted Status chips
+  (`GET /flow-runs?mark_status=…`, `GET /flow-runs/mark-status-counts`).
+
 - **Refreshing a finished run's agents** (`plans/refresh-run-agents.md`). A run
   whose agent changed since it launched marks the step *changed since*; on a
   finished run, each stale agent (or all of them at once) can be re-stamped at
