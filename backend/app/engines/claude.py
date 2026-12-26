@@ -148,7 +148,9 @@ class ClaudeEngine:
             if event.get("type") == "content_block_delta":
                 delta = event.get("delta") or {}
                 if delta.get("type") == "text_delta" and delta.get("text"):
-                    state.text_parts.append(delta["text"])
+                    # Deltas are for the live message.delta stream only; the
+                    # complete assistant block below builds state.text.
+                    # Appending here too would double the stored result.
                     return [NormalizedEvent("message.delta",
                                             {"text": delta["text"]}, raw_type="stream/delta")]
             return []

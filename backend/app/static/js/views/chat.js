@@ -1402,8 +1402,20 @@ ${turn.result_text || ''}`.toLowerCase();
 
   async function loadTurnEvents(turn, el) {
     try {
-      const events = await api.get(`/api/turns/${turn.id}/events`);
-      if (ctx.stale) return;
+      // The endpoint caps each page at 5000 events; a long turn (e.g. a
+      // generated flow draft) spans many pages. Fetch them all, or the
+      // tail of the answer — including the closing fence — never arrives.
+      const events = [];
+      let since = 0;
+      while (true) {
+        const page = await api.get(`/api/turns/${turn.id}/events?since=${since}&limit=5000`);
+        if (ctx.stale) return;
+        if (!page.length) break;
+        events.push(...page);
+        const lastSeq = Math.max(...page.map((e) => e.seq || 0));
+        if (lastSeq <= since || page.length < 5000) break;
+        since = lastSeq;
+      }
       // merged, not replaced: the socket may already have delivered newer ones
       mergeEvents(turn.id, events.map((e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
       renderTurnBody(el, turn);

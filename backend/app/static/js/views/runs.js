@@ -824,9 +824,19 @@ async function detail(runId, ctx) {
   }
 
   async function showTurn(turnId) {
-    const [turn, events] = await Promise.all([
-      api.get(`/api/turns/${turnId}`), api.get(`/api/turns/${turnId}/events`),
-    ]);
+    const turn = await api.get(`/api/turns/${turnId}`);
+    // Same 5000-event page cap as the chat: walk the pages so long
+    // turns are not cut off in the debug view either.
+    const events = [];
+    let since = 0;
+    while (true) {
+      const page = await api.get(`/api/turns/${turnId}/events?since=${since}&limit=5000`);
+      if (!page.length) break;
+      events.push(...page);
+      const lastSeq = Math.max(...page.map((e) => e.seq || 0));
+      if (lastSeq <= since || page.length < 5000) break;
+      since = lastSeq;
+    }
     const lines = events.map((e) => {
       const payload = e.payload || {};
       const body = payload.text ? payload.text
