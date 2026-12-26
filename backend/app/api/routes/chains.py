@@ -34,8 +34,10 @@ from .schemas import (
     ChainStepIn,
     FlowChainIn,
     FlowChainPatchIn,
+    MergeCompleteIn,
     MergeProposeIn,
     MergeResolveFileIn,
+    MergeSideIn,
     PlanRunIn,
     RunFormIn,
 )
@@ -777,24 +779,51 @@ async def get_plan_merge_conflict(plan_run_id: str):
             **await merge_conflict.conflict_state(conflict["base_root"])}
 
 
+@router.get("/plan-runs/{plan_run_id}/merge-conflict/diff")
+async def get_plan_merge_conflict_file_diff(plan_run_id: str, path: str):
+    """Read-only base / ours / theirs / working versions for any file in this merge."""
+    async with session_scope() as db:
+        conflict = await _plan_conflict(db, plan_run_id)
+    try:
+        return await merge_conflict.file_diff_versions(conflict["base_root"], path)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.post("/plan-runs/{plan_run_id}/merge-conflict/file")
 async def resolve_plan_merge_conflict_file(plan_run_id: str, body: MergeResolveFileIn):
     async with session_scope() as db:
         conflict = await _plan_conflict(db, plan_run_id)
-    remaining = await merge_conflict.write_resolved(
-        conflict["base_root"], body.path, body.content)
+    try:
+        remaining = await merge_conflict.write_resolved(
+            conflict["base_root"], body.path, body.content)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"remaining": remaining}
+
+
+@router.post("/plan-runs/{plan_run_id}/merge-conflict/side")
+async def resolve_plan_merge_conflict_side(plan_run_id: str, body: MergeSideIn):
+    """Take one whole side of a file (binary files, modify/delete conflicts)."""
+    async with session_scope() as db:
+        conflict = await _plan_conflict(db, plan_run_id)
+    try:
+        remaining = await merge_conflict.resolve_side(
+            conflict["base_root"], body.path, body.side)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"remaining": remaining}
 
 
 @router.post("/plan-runs/{plan_run_id}/merge-conflict/complete")
-async def complete_plan_merge_conflict(plan_run_id: str):
+async def complete_plan_merge_conflict(plan_run_id: str, body: MergeCompleteIn | None = None):
     async with session_scope() as db:
         conflict = await _plan_conflict(db, plan_run_id)
     try:
-        output = await merge_conflict.complete_merge(
-            conflict["base_root"],
+        message = (body.message.strip() if body else "") or (
             f"Orchestrator: merge {conflict.get('branch', '')} into "
             f"{conflict.get('target', '')} (resolved)")
+        output = await merge_conflict.complete_merge(conflict["base_root"], message)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
@@ -825,7 +854,10 @@ async def propose_plan_merge_conflict(plan_run_id: str, body: MergeProposeIn):
         settings = await copilot.get_settings(db)
         if settings.get("merge_helper") is False:
             raise HTTPException(409, "the merge helper is disabled in Settings")
-        versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
+        try:
+            versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
+        except worktrees.GitError as exc:
+            raise HTTPException(400, str(exc)) from exc
         data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
                 "theirs": versions["theirs"]}
         if body.instruction.strip():

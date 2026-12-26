@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -99,6 +100,17 @@ class MergeResolveFileIn(BaseModel):
     """One resolved file of an open merge conflict (content, then `git add`)."""
     path: str = Field(min_length=1, max_length=1024)
     content: str = Field(default="", max_length=2_000_000)
+
+
+class MergeSideIn(BaseModel):
+    """Take one whole side of a conflicted file (ours = target, theirs = run)."""
+    path: str = Field(min_length=1, max_length=1024)
+    side: Literal["ours", "theirs"]
+
+
+class MergeCompleteIn(BaseModel):
+    """Optional commit message for the finished merge."""
+    message: str = Field(default="", max_length=500)
 
 
 class MergeProposeIn(BaseModel):

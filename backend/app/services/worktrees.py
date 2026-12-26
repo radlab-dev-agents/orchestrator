@@ -169,8 +169,10 @@ async def branch_is_ancestor(branch: str, worktree: str) -> bool:
 
 async def conflicted_files(cwd: str) -> list[str]:
     """Paths with unresolved merge conflicts (empty when no merge is open)."""
-    _, names, _ = await _git("diff", "--name-only", "--diff-filter=U",
-                             cwd=cwd, check=False)
+    # quotepath=off: non-ASCII names (ł, ż, ó…) come out verbatim, not as
+    # octal escapes that would never match the file on disk.
+    _, names, _ = await _git("-c", "core.quotepath=off", "diff", "--name-only",
+                             "--diff-filter=U", cwd=cwd, check=False)
     return [name for name in names.splitlines() if name.strip()]
 
 
@@ -240,16 +242,28 @@ async def merge_branch(repo: str, branch: str, message: str,
     whatever happens to be checked out would put the run's changes on the
     wrong branch. By default that means refusing when the repository is
     elsewhere; with `switch` (a human clicked merge and named the target)
-    the repository is checked out on the target first — only while clean,
-    so nothing uncommitted is ever carried across branches.
+    the repository is checked out on the target first, and any uncommitted
+    work is stashed aside and put back afterwards instead of blocking.
     """
     root = await repo_root(repo)
     if not root:
         raise GitError(f"{repo} is not a git repository")
     clean, dirty = await is_clean(root)
+    stashed = False
     if not clean:
-        raise GitError("The repository has uncommitted changes — save them first "
-                       f"or stash them (`git stash`).\n{dirty[:400]}")
+        if not switch:
+            raise GitError("The repository has uncommitted changes — save them first "
+                           f"or stash them (`git stash`).\n{dirty[:400]}")
+        # A human clicked merge with a dirty tree: set the uncommitted work
+        # aside, merge on a clean tree, and put it back afterwards. The
+        # stash entry survives a failed pop, so nothing is ever lost.
+        code, _, err = await _git("stash", "push", "-u",
+                                  "-m", "orchestrator: uncommitted changes before merge",
+                                  cwd=root, check=False)
+        if code != 0:
+            raise GitError("The repository has uncommitted changes and they "
+                           f"could not be stashed: {err.strip()[:300]}")
+        stashed = True
     if target_branch:
         current = await current_branch(root)
         if current != target_branch:
@@ -286,9 +300,22 @@ async def merge_branch(repo: str, branch: str, message: str,
         if keep_conflict and files:
             # Leave the merge in progress for the resolver: markers stay in
             # the working tree and `MERGE_HEAD` names the incoming branch.
-            raise MergeConflict(await _merge_failure(root, out, err), files)
+            # The stashed work stays in the stash until the conflict is done.
+            note = ("\nUncommitted changes were stashed as "
+                    "'orchestrator: uncommitted changes before merge' — pop them "
+                    "after resolving the merge.") if stashed else ""
+            raise MergeConflict(await _merge_failure(root, out, err) + note, files)
         message = await _merge_failure(root, out, err)
         with contextlib.suppress(Exception):
             await _git("merge", "--abort", cwd=root, check=False)
+        if stashed:
+            await _git("stash", "pop", cwd=root, check=False)
         raise GitError(message)
+    if stashed:
+        code, _, err = await _git("stash", "pop", cwd=root, check=False)
+        if code != 0:
+            return (out.strip()
+                    + "\nUncommitted changes are still in the stash "
+                      "('orchestrator: uncommitted changes before merge') — "
+                      "the pop conflicted; resolve it by hand.")
     return out.strip()
