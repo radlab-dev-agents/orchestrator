@@ -318,6 +318,21 @@ def normalize_mark_status(value: object) -> str:
     return value if value in MARK_STATUSES else DEFAULT_MARK_STATUS
 
 
+# The git/merge state of a run's worktree — set automatically by the engine
+# and the merge endpoints, never by hand (unlike `mark_status`). `not-merged`
+# covers runs without a worktree, runs still going and runs with nothing to
+# merge; `ready-to-merge` is a finished run whose worktree still holds an
+# unmerged diff; `merge-conflict` is a manual merge stopped on conflicts.
+GIT_STATUSES = ("not-merged", "ready-to-merge", "merged", "merge-conflict")
+DEFAULT_GIT_STATUS = "not-merged"
+
+
+def normalize_git_status(value: object) -> str:
+    """The canonical git status for a stored value: anything missing or
+    unknown (rows written before the column existed) reads as `not-merged`."""
+    return value if value in GIT_STATUSES else DEFAULT_GIT_STATUS
+
+
 class FlowRun(Base, TimestampMixin):
     __tablename__ = "flow_runs"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
@@ -330,6 +345,11 @@ class FlowRun(Base, TimestampMixin):
     # normalize_mark_status instead of erroring.
     mark_status: Mapped[str | None] = mapped_column(
         sa.String(24), default=DEFAULT_MARK_STATUS, nullable=True, index=True)
+    # Git/merge state of the run's worktree (see GIT_STATUSES) — written by
+    # the engine and the merge endpoints, never by the user. Nullable for the
+    # same legacy reason as `mark_status`: old rows read as `not-merged`.
+    git_status: Mapped[str | None] = mapped_column(
+        sa.String(24), default=DEFAULT_GIT_STATUS, nullable=True, index=True)
     inputs: Mapped[dict] = mapped_column(JSONType, default=dict)
     context: Mapped[dict] = mapped_column(JSONType, default=dict)
     error: Mapped[str] = mapped_column(sa.Text, default="")

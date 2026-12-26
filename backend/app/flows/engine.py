@@ -1221,6 +1221,11 @@ class FlowSupervisor:
                         ctx["diff_stat"] = stat
                         ctx["diff_patch_path"] = str(patch_path) if patch.strip() else None
                         fr.context = ctx
+                        # A succeeded run whose worktree still holds an
+                        # unmerged diff waits for a manual merge.
+                        fr.git_status = ("ready-to-merge"
+                                         if status == "succeeded" and patch.strip()
+                                         else "not-merged")
         # Auto-merge runs only for a succeeded run that asked for it; the
         # outcome lands in the context, the run's status stays `succeeded`.
         if status == "succeeded" and ctx.get("merge_on_finish"):
@@ -1242,10 +1247,12 @@ class FlowSupervisor:
         recorded as `merge_error` in the context and the worktree is kept —
         the manual merge stays available.
         """
-        async def record(**fields: object) -> None:
+        async def record(git_status: str | None = None, **fields: object) -> None:
             async with session_scope() as s:
                 fr = await s.get(FlowRun, flow_run_id)
                 if fr:
+                    if git_status is not None:
+                        fr.git_status = git_status
                     fr.context = {**(fr.context or {}), **fields}
 
         wt = ctx.get("worktree_path") or ""
@@ -1271,7 +1278,7 @@ class FlowSupervisor:
             except worktrees.GitError as exc:
                 await record(merge_error=str(exc))
                 return
-            await record(merged=True, merged_into=target)
+            await record(git_status="merged", merged=True, merged_into=target)
 
     async def refuse(self, flow_run_id: str) -> None:
         """A run that was created already failed (missing values): the same

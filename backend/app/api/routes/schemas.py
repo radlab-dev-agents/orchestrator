@@ -608,6 +608,13 @@ class RunMarkStatusIn(BaseModel):
     mark_status: str = Field(min_length=1, max_length=24)
 
 
+class RunGitStatusIn(BaseModel):
+    """Set the git status of a run by hand (models.GIT_STATUSES). The engine
+    and the merge endpoints set it automatically; a manual choice wins until
+    the next automatic transition."""
+    git_status: str = Field(min_length=1, max_length=24)
+
+
 class DecisionIn(BaseModel):
     decision: str = "approved"
     note: str = ""

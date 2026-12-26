@@ -30,6 +30,7 @@ from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
 from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
 from ...models import (
+    GIT_STATUSES,
     MARK_STATUSES,
     Agent,
     AgentEnvSet,
@@ -47,6 +48,7 @@ from ...models import (
     Runner,
     SharedMap,
     Turn,
+    normalize_git_status,
     normalize_mark_status,
     utcnow,
 )
@@ -77,6 +79,7 @@ from .schemas import (
     MergeSideIn,
     ProjectMoveIn,
     RunFormIn,
+    RunGitStatusIn,
     RunMarkStatusIn,
 )
 
@@ -993,10 +996,12 @@ async def flow_run_form(flow_id: str, body: RunFormIn | None = None):
 #  Run marks (the human `mark_status`, separate from the execution `status`)
 # --------------------------------------------------------------------------- #
 def _run_row(run: FlowRun) -> dict:
-    """`_rows` for a run, with its mark normalized: a run stored without one
-    (or with an unknown value) is reported as `not-run`, never as an error."""
+    """`_rows` for a run, with its mark and git status normalized: a run
+    stored without one (or with an unknown value) is reported as `not-run`
+    / `not-merged`, never as an error."""
     row = _rows(run)
     row["mark_status"] = normalize_mark_status(run.mark_status)
+    row["git_status"] = normalize_git_status(run.git_status)
     return row
 
 
@@ -1241,6 +1246,24 @@ async def move_flow_run(flow_run_id: str, body: ProjectMoveIn):
         return _run_row(run)
 
 
+@router.patch("/flow-runs/{flow_run_id}/git-status")
+async def set_run_git_status(flow_run_id: str, body: RunGitStatusIn):
+    """Set the git status of a run by hand (models.GIT_STATUSES). The engine
+    and the merge endpoints usually set it; a manual choice stands until the
+    next automatic transition."""
+    if body.git_status not in GIT_STATUSES:
+        raise HTTPException(400, f"unknown git status: {body.git_status!r}")
+    async with session_scope() as db:
+        run = await db.get(FlowRun, flow_run_id)
+        if not run:
+            raise HTTPException(404, "run does not exist")
+        run.git_status = body.git_status
+        _log(db, "flow_run.git_status_changed", "flow_run", run.id,
+             {"git_status": run.git_status})
+        await db.flush()
+        return _run_row(run)
+
+
 @router.patch("/flow-runs/{flow_run_id}/mark-status")
 async def set_run_mark_status(flow_run_id: str, body: RunMarkStatusIn):
     """Mark a run by hand (`not-run` | `in-progress` | `running` | `done` |
@@ -1415,6 +1438,7 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
         async with session_scope() as db:
             row = await db.get(FlowRun, flow_run_id)
             if row:
+                row.git_status = "merge-conflict"
                 row.context = {**(row.context or {}), "merge_conflict": {
                     "target": target, "branch": branch, "base_root": base_root,
                     "worktree_path": worktree_path, "files": exc.files}}
@@ -1424,6 +1448,11 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
+        row = await db.get(FlowRun, flow_run_id)
+        if row:
+            row.git_status = "merged"
+            row.context = {**(row.context or {}), "merged": True,
+                           "merged_into": target}
         _log(db, "flow_run.merged", "flow_run", flow_run_id,
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base_root, "commit": committed,
@@ -1498,6 +1527,7 @@ async def complete_merge_conflict(flow_run_id: str, body: MergeCompleteIn | None
     async with session_scope() as db:
         row = await db.get(FlowRun, flow_run_id)
         if row:
+            row.git_status = "merged"
             row.context = {**(row.context or {}), "merged": True,
                            "merged_into": conflict.get("target"),
                            "merge_conflict": None}
@@ -1512,6 +1542,8 @@ async def abort_merge_conflict(flow_run_id: str):
     async with session_scope() as db:
         row = await db.get(FlowRun, flow_run_id)
         if row:
+            # The merge is undone; the worktree still holds its diff.
+            row.git_status = "ready-to-merge"
             row.context = {**(row.context or {}), "merge_conflict": None}
     return {"ok": True}
 
