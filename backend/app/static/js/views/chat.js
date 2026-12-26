@@ -1482,6 +1482,27 @@ ${turn.result_text || ''}`.toLowerCase();
       .trim();
   }
 
+  // The Clipboard API needs a secure context (https / localhost): over plain
+  // http on a LAN address navigator.clipboard is undefined, so a bare
+  // `if (navigator.clipboard)` silently copies nothing. Fall back to a
+  // temporary textarea + execCommand, and report whether anything landed.
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); return true; }
+      catch { /* permission denied or not focused — try the fallback */ }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { /* unsupported */ }
+    ta.remove();
+    return ok;
+  }
+
   // Stream a helper reply into a modal <pre>; extra actions receive the
   // accumulated text when clicked.
   // Streaming helper reply in a modal: an indeterminate progress bar and a
@@ -1531,9 +1552,9 @@ ${turn.result_text || ''}`.toLowerCase();
           label: a.label, kind: a.kind || '',
           onClick: (overlay) => a.onClick(acc, overlay),
         })),
-        { label: 'Copy', onClick: () => {
-            navigator.clipboard?.writeText(acc).catch(() => {});
-            toast('Copied', 'ok');
+        { label: 'Copy', onClick: async () => {
+            if (await copyText(acc)) toast('Copied', 'ok');
+            else toast('Copy failed', 'err');
             return false;
           } },
         { label: 'Close' },
@@ -2818,16 +2839,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     // (bind() re-runs on every redraw — guard so it attaches exactly once).
     if (!paneEl._codeCopyBound) {
       paneEl._codeCopyBound = true;
-      paneEl.addEventListener('click', (ev) => {
+      paneEl.addEventListener('click', async (ev) => {
         const btn = ev.target.closest('[data-copy-code]');
         if (!btn) return;
         ev.preventDefault();
         const code = btn.closest('pre')?.querySelector('code')?.textContent || '';
-        if (navigator.clipboard) {
-          navigator.clipboard.writeText(code)
-            .then(() => toast('Code copied', 'ok'))
-            .catch(() => toast('Copy failed', 'err'));
-        }
+        if (await copyText(code)) toast('Code copied', 'ok');
+        else toast('Copy failed', 'err');
       });
     }
     const input = paneEl.querySelector('#prompt');
@@ -3429,10 +3447,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           const turn = state.turns.find((t) => t.id === turnId);
           const text = turn ? (turnAnswerText(turn) || turn.result_text || '') : '';
           if (!text) { toast('This turn has no reply text yet'); return; }
-          if (navigator.clipboard) {
-            try { await navigator.clipboard.writeText(text); toast('Reply copied', 'ok'); }
-            catch { toast('Copy failed', 'err'); }
-          }
+          if (await copyText(text)) toast('Reply copied', 'ok');
+          else toast('Copy failed', 'err');
         } else if (btn.dataset.act === 'pin') {
           const turn = state.turns.find((t) => t.id === turnId);
           if (!turn) return;
