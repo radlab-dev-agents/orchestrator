@@ -957,7 +957,9 @@ export async function chatView(args, ctx) {
                 <input type="file" id="attach-input" multiple hidden>
                 <button class="btn small ghost" id="btn-attach-dir"
                   title="Attach a directory — its structure is kept">${icon('folder', 13)}</button>
-                <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
+                <input type="file" id="attach-dir" webkitdirectory multiple hidden>`
+                : `<button class="btn small ghost" disabled
+                  title="Attachments are off for this agent — enable Attachments in the agent definition">${icon('attach', 13)}</button>`}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               ${copilotFeature('rewrite') ? `<button class="btn small ghost ico-only" id="btn-copilot-rewrite"
@@ -2825,9 +2827,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       // Sending is never blocked: while a turn runs, the next message is
       // queued (the dispatcher runs one turn per session at a time).
       hint.textContent = 'A turn is running — the next message waits in the queue.';
-    } else if ((state.agent?.capabilities || {}).ingest && !state.draftMode && hint) {
-      hint.textContent = 'Every message is one turn of the CLI process. '
-        + 'Paste (Ctrl+V) a screenshot or drop files.';
+    } else if (!state.draftMode && hint) {
+      // Without "Attachments" the composer has no file fields at all, so
+      // say why instead of leaving the user to guess.
+      hint.textContent = (state.agent?.capabilities || {}).ingest
+        ? 'Every message is one turn of the CLI process. '
+          + 'Paste (Ctrl+V) a screenshot or drop files.'
+        : 'Attachments are off for this agent — enable Attachments in the agent definition.';
     }
     // --- capabilities: [[KEY]] variables + staged attachments ---
     renderAttachChips(paneEl, state);
@@ -2904,12 +2910,15 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       // text pastes exactly as before — the handler stays out of the way
       // unless the clipboard actually holds an image.
       input.onpaste = (event) => {
-        if (!(state.agent?.capabilities || {}).ingest) return;
         const files = [...(event.clipboardData?.items || [])]
           .filter((item) => item.kind === 'file' && item.type.startsWith('image/')
             && item.type !== 'image/svg+xml')
           .map((item) => item.getAsFile()).filter(Boolean);
         if (!files.length) return;
+        if (!(state.agent?.capabilities || {}).ingest) {
+          toast('This agent cannot take files', 'err');
+          return;
+        }
         event.preventDefault();   // the image wins over any text in the clipboard
         const taken = new Set([
           ...state.attachments.map((a) => a.name),
