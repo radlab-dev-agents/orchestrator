@@ -11,33 +11,32 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
-- **Merge conflict resolver window.** A manual merge that conflicts now
-  stays in progress instead of aborting, and a resolver opens: base / ours /
-  theirs per file, accept a side or edit, stage, then complete or abort —
-  closing with unresolved files asks for confirmation first. The helper
-  proposes resolutions (including resolve-by-description, plus explain and
-  translate) and never writes on its own. Settings → Copilot gains
-  *Merge conflict resolver window* and *Helper proposals inside the
-  resolver* toggles; with the resolver off, merges abort as before.
+- **How to: running the agent engines locally** (`plans/howto-local-engines.md`).
+  A new **System → Help** view renders the recipes in `docs/howto/` — one
+  page per engine (Claude Code, Codex, Copilot, Qwen Code, OpenCode,
+  Gemini CLI), plus principles and an LLM Router gateway setup — each with
+  a verdict ("Local", "Local via gateway", "Hybrid only") and a "prove it"
+  checklist. The docs are the single source of truth: the front-end fetches
+  them through new allowlisted `GET /api/howto` endpoints and renders them
+  with the existing Markdown renderer, so editing a `.md` file changes the
+  UI without a code change. The nav gains a **System** group (Help, Backup,
+  Settings); Runtime keeps Machines, Environments, Providers. Every recipe
+  was verified against the vendor's docs (and the installed CLIs where
+  present) on 2026-12-25 — the verification matrix is kept as
+  `docs/howto/VERIFICATION.md`.
 
-- **Manual merges switch to the target branch.** When a human clicks merge
-  and names a target, the repository is checked out on that branch first
-  (while clean) and the merge lands there — no more "switch branches first"
-  round-trip. A target that does not exist yet is created from the current
-  HEAD. Auto-merge stays strict and still refuses when the repository
-  is elsewhere.
-
-- **A finished step run can merge its plan.** Deleting a plan drawing keeps
-  its runs, and a succeeded step run now merges the shared plan worktree into
-  the first step's target — but only once the plan itself is done, so a
-  mid-plan merge can never land a half-finished line.
-
-- **Merge buttons now target a branch.** Merging a flow run or a plan takes
-  its target from the run's context, then the flow's default, and `main` when
-  neither was set — and refuses unless the repository is checked out on that
-  branch. A plan merge falls back to the first step's flow default, so a plan
-  whose first flow has a target branch merges there, not into whatever
-  happens to be checked out.
+- **Draft-flow quality pass** (`plans/draft-flow-improvement.md`). The draft
+  card now previews the exact diagram layout that will be saved (layered,
+  serpentine or autolayout, chosen by shape) with L4 metrics, blocks the
+  save on deterministic validation (schema, references, graph rules and
+  condition syntax — mirrored in Python and JS), reports dropped
+  nodes/edges instead of hiding them, and sends every save through
+  `POST /flow-draft/apply` even without definitions. Blocking problems can
+  be sent back to the model as a structured repair round (max 3, the best
+  draft so far is marked), "Tidy" transforms are validated before they
+  apply and stay one-click undoable, and saves log layout/quality
+  telemetry (`flow_draft.applied`) without prompt text. A 17-draft corpus
+  (`backend/tests/fixtures/drafts/`) pins validation and layout baselines.
 
 - **Auto-merge of a finished run into its target branch.** The Run dialog
   gains *Merge into the target branch when the run succeeds* (implies
@@ -908,6 +907,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   card of executions is **Plan runs**, and the buttons follow (*+ New plan*, *Delete the
   plan*, *Draw the plan*). The API, the tables and the code keep `flow_chain`: same row,
   older name, so every URL, script and patch keeps working.
+- **The UI says *Helper*, everywhere the bare model helps.** The Settings card that used
+  to be *Copilot (model-side help)* is **Helper model**, and tooltips, toasts, busy
+  labels, modal titles and the not-configured errors follow (*Helper is working…*,
+  *Helper named the flow*, *Settings → Helper model*), as does the model's own system
+  prompt. The **Copilot CLI** engine card is untouched — that one really is Copilot. The
+  API, the settings key and the code keep `copilot`: same routes (`/api/copilot/*`), same
+  saved settings, so every script keeps working.
 - **A plan never fires the triggers of its own chain.** A flow run started by a plan carries
   `context.plan_run_id`, and `services/triggers.fire_flow_run_triggers` skips the triggers that
   belong to that plan's chain — the executor already knows which flow comes next. Triggers

@@ -15,9 +15,7 @@
     {"key": "scan_tests", "kind": "agent", "label": "Scan tests", "agent_id": "a-tst",
      "prompt": "Scan {{ inputs.repo }} tests.", "output_schema": {"type": "object", "properties": {"findings": {"type": "array"}}}},
     {"key": "merge_findings", "kind": "agent", "label": "Merge findings", "agent_id": "a-merge",
-     "prompt": "Merge findings from {{ nodes.scan_secrets.output.findings }}, "
-              "{{ nodes.scan_deps.output.findings }}, {{ nodes.scan_config.output.findings }} "
-              "and {{ nodes.scan_tests.output.findings }}."}
+     "prompt": "Merge findings from {{ nodes.scan_secrets.output.findings }}, {{ nodes.scan_deps.output.findings }}, {{ nodes.scan_config.output.findings }} and {{ nodes.scan_tests.output.findings }}."}
   ],
   "edges": [
     {"from": "fetch_tree", "to": "scan_secrets", "condition": "always"},

@@ -96,6 +96,40 @@ function isConditional(edge, kinds) {
   return cond !== '' && cond !== 'always' && cond !== 'true';
 }
 
+// The JS mirror of `flows/templates.py:validate_condition` (L3): reserved
+// words pass untouched; anything else must at least be a well-formed
+// expression over nodes/inputs/flow_run — no private (`_`-prefixed) names,
+// no triple-equals, balanced brackets, no dangling operator. The server
+// re-checks with a real AST parse; this keeps the card honest before save.
+const RESERVED_CONDITIONS = new Set(
+  ['always', 'on_success', 'on_failure', 'true', 'false', 'never', 'default']);
+function invalidCondition(expr) {
+  const text = String(expr ?? '').trim();
+  if (!text || RESERVED_CONDITIONS.has(text)) return null;
+  for (const m of text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+    if (m[0].startsWith('_')) {
+      return `invalid condition '${text}': name '${m[0]}' is not allowed`;
+    }
+  }
+  if (/={3,}|!{3,}/.test(text)) {
+    return `invalid condition '${text}': invalid syntax`;
+  }
+  const pairs = { '(': ')', '[': ']', '{': '}' };
+  const stack = [];
+  for (const ch of text) {
+    if (pairs[ch]) stack.push(pairs[ch]);
+    else if (Object.values(pairs).includes(ch) && stack.pop() !== ch) {
+      return `invalid condition '${text}': unbalanced brackets`;
+    }
+  }
+  if (stack.length) return `invalid condition '${text}': unbalanced brackets`;
+  if (/(?:==|!=|<=|>=|<|>|\+|-|\*|\/|%|and|or)\s*$/.test(text)
+      || /^(?:==|!=|<=|>=|<|>)/.test(text)) {
+    return `invalid condition '${text}': invalid syntax`;
+  }
+  return null;
+}
+
 export function validateDraft(draft) {
   const errors = [];
   const warnings = [];
@@ -203,6 +237,10 @@ export function validateDraft(draft) {
         errors.push(`decision node '${key}': duplicate case label '${label}'`);
       }
       labels.add(label);
+      const badWhen = invalidCondition(c.when);
+      if (badWhen) {
+        errors.push(`decision node '${key}' case '${label}': ${badWhen}`);
+      }
     });
     labelsByNode.set(key, labels);
   }
@@ -219,6 +257,9 @@ export function validateDraft(draft) {
       }
     } else if (condition === 'default') {
       errors.push(`edge ${from} -> ${to}: 'default' is only for edges leaving a decision node`);
+    } else {
+      const badCondition = invalidCondition(condition);
+      if (badCondition) errors.push(`edge ${from} -> ${to}: ${badCondition}`);
     }
   }
 
@@ -294,6 +335,22 @@ export function validateDraft(draft) {
   return { errors, warnings };
 }
 
+/**
+ * The best draft so far across repair rounds: fewest blocking errors, then
+ * fewest warnings; a tie goes to the latest attempt. Every card stays
+ * visible, so the user can still save an earlier one — this only marks it.
+ */
+export function pickBestDraft(candidates) {
+  let best = null;
+  for (const candidate of candidates || []) {
+    if (!best || candidate.errors < best.errors
+        || (candidate.errors === best.errors && candidate.warnings <= best.warnings)) {
+      best = candidate;
+    }
+  }
+  return best ? best.uid : null;
+}
+
 /** Longest-path levels (cycle-tolerant), notes excluded — the card's order. */
 export function draftExecutionOrder(draft) {
   const nodes = Array.isArray(draft?.nodes) ? draft.nodes : [];
@@ -304,15 +361,24 @@ export function draftExecutionOrder(draft) {
     .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to))
       && String(e.from) !== String(e.to)
       && kinds[String(e.from)] !== 'note' && kinds[String(e.to)] !== 'note');
-  const level = new Map(keys.map((k) => [k, 0]));
-  for (let pass = 0; pass < keys.length; pass++) {
-    let changed = false;
-    for (const e of edges) {
-      const want = level.get(String(e.from)) + 1;
-      if (want > level.get(String(e.to))) { level.set(String(e.to), want); changed = true; }
-    }
-    if (!changed) break;
-  }
+  // Longest path from a source, DFS with a cycle guard — mirrors
+  // `flows/order.py:_levels`. Relaxing levels pass by pass would inflate
+  // them without bound inside a cycle (every pass deepens the loop), which
+  // also mislabels ordinary forward edges as back-edges in the metrics.
+  const predecessors = new Map(keys.map((k) => [k, []]));
+  for (const e of edges) predecessors.get(String(e.to)).push(String(e.from));
+  const level = new Map();
+  const visiting = new Set();
+  const walk = (key) => {
+    if (level.has(key)) return level.get(key);
+    if (visiting.has(key)) return 0;              // cycle — break it here
+    visiting.add(key);
+    level.set(key, Math.max(
+      0, ...predecessors.get(key).map((source) => walk(source) + 1)));
+    visiting.delete(key);
+    return level.get(key);
+  };
+  keys.forEach(walk);
   const order = [...keys]
     .sort((a, b) => level.get(a) - level.get(b))
     .filter((k) => kinds[k] !== 'note');
@@ -368,6 +434,18 @@ export function layoutMetrics(nodes, edges, positions, { paneW = 1200, paneH = 8
   let backEdges = 0;
   let unconditionalBackEdges = 0;
   const depth = draftExecutionOrder({ nodes, edges }).level;
+  // A level-back edge inside a cycle is only a problem when its whole cycle
+  // has no conditional edge: one conditional way back bounds the loop, and
+  // the other (unconditional) cycle edges are the loop's forward steps —
+  // the level of the entry node is arbitrary in a cycle.
+  const kinds = Object.fromEntries((nodes || []).map((n) => [n.key, n.kind || 'agent']));
+  const unconditionalCycle = new Set();
+  for (const comp of cycleGroups(nodes || [], edges || [])) {
+    const internal = flowEdges.filter((e) => comp.includes(e.from) && comp.includes(e.to));
+    if (internal.length && !internal.some((e) => isConditional(e, kinds))) {
+      comp.forEach((k) => unconditionalCycle.add(k));
+    }
+  }
   for (const e of flowEdges) {
     const a = centre(e.from), b = centre(e.to);
     if (!a || !b) continue;
@@ -376,8 +454,7 @@ export function layoutMetrics(nodes, edges, positions, { paneW = 1200, paneH = 8
     maxLength = Math.max(maxLength, len);
     if ((depth.get(e.to) ?? 0) < (depth.get(e.from) ?? 0)) {
       backEdges++;
-      const cond = String(e.condition || 'always').trim();
-      if (byKey[e.from].kind !== 'decision' && (cond === '' || cond === 'always' || cond === 'true')) {
+      if (unconditionalCycle.has(e.from) && unconditionalCycle.has(e.to)) {
         unconditionalBackEdges++;
       }
     }

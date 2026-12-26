@@ -1,0 +1,101 @@
+[
+  {
+    "slug": "index",
+    "file": "index.md",
+    "title": "How to run agent engines locally",
+    "kind": "guide",
+    "engine": null,
+    "verdict": null,
+    "verified_cli_version": null,
+    "verified_on": "2026-12-25",
+    "order": 1
+  },
+  {
+    "slug": "principles",
+    "file": "principles.md",
+    "title": "Principles: EnvSets, scrubbing, secrets, telemetry",
+    "kind": "guide",
+    "engine": null,
+    "verdict": null,
+    "verified_cli_version": null,
+    "verified_on": "2026-12-25",
+    "order": 2
+  },
+  {
+    "slug": "gateway",
+    "file": "gateway.md",
+    "title": "LLM Router gateway — local-only setup",
+    "kind": "gateway",
+    "engine": null,
+    "verdict": "local-via-gateway",
+    "verified_cli_version": "1.1.12",
+    "verified_on": "2026-12-25",
+    "order": 3
+  },
+  {
+    "slug": "claude",
+    "file": "claude.md",
+    "title": "Claude Code — local setup",
+    "kind": "engine",
+    "engine": "claude",
+    "verdict": "local-via-gateway",
+    "verified_cli_version": "2.1.353",
+    "verified_on": "2026-12-25",
+    "order": 10
+  },
+  {
+    "slug": "codex",
+    "file": "codex.md",
+    "title": "Codex — local setup",
+    "kind": "engine",
+    "engine": "codex",
+    "verdict": "local",
+    "verified_cli_version": "0.178.0",
+    "verified_on": "2026-12-25",
+    "order": 20
+  },
+  {
+    "slug": "copilot",
+    "file": "copilot.md",
+    "title": "Copilot CLI — local setup",
+    "kind": "engine",
+    "engine": "copilot",
+    "verdict": "local",
+    "verified_cli_version": "1.0.129",
+    "verified_on": "2026-12-25",
+    "order": 30
+  },
+  {
+    "slug": "qwen",
+    "file": "qwen.md",
+    "title": "Qwen Code — local setup",
+    "kind": "engine",
+    "engine": "qwen",
+    "verdict": "local",
+    "verified_cli_version": null,
+    "verified_on": "2026-12-25",
+    "order": 40
+  },
+  {
+    "slug": "opencode",
+    "file": "opencode.md",
+    "title": "OpenCode — local setup",
+    "kind": "engine",
+    "engine": "opencode",
+    "verdict": "local",
+    "verified_cli_version": null,
+    "verified_on": "2026-12-25",
+    "order": 50
+  },
+  {
+    "slug": "gemini",
+    "file": "gemini.md",
+    "title": "Gemini CLI — local setup",
+    "kind": "engine",
+    "engine": "gemini",
+    "verdict": "hybrid-only",
+    "verified_cli_version": null,
+    "verified_on": "2026-12-25",
+    "order": 60
+  }
+]

@@ -1,0 +1,16 @@
+{
+  "name": "Audit via subflow",
+  "description": "A catalog flow runs as one step between two agents.",
+  "scope": "global",
+  "nodes": [
+    {"key": "gather_scope", "kind": "agent", "label": "Gather scope", "agent_id": "a-scope",
+     "prompt": "Gather the audit scope."},
+    {"key": "run_audit", "kind": "subflow", "label": "Run audit", "flow_id": "flow-audit"},
+    {"key": "write_summary", "kind": "agent", "label": "Write summary", "agent_id": "a-sum",
+     "prompt": "Write the summary."}
+  ],
+  "edges": [
+    {"from": "gather_scope", "to": "run_audit", "condition": "always"},
+    {"from": "run_audit", "to": "write_summary", "condition": "always"}
+  ]
+}

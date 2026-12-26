@@ -1,4 +1,4 @@
-"""Copilot endpoints: settings + one-shot model help (see services/copilot).
+"""Helper endpoints: settings + one-shot model help (see services/copilot).
 
 `/copilot/stream` (SSE, same wire shape as provider chats) backs the live
 features — composer rewrites, explanations, node prompts, flow drafts.
@@ -50,7 +50,7 @@ async def get_copilot_settings():
 
 @router.patch("/copilot/settings")
 async def save_copilot_settings(body: CopilotSettingsIn):
-    """The copilot provider/model/effort + automation toggles (Settings page).
+    """The helper provider/model/effort + automation toggles (Settings page).
     A dangling provider is rejected here; a deleted one later answers 409
     on use, which the UI surfaces as a toast."""
     values = body.model_dump()
@@ -59,7 +59,7 @@ async def save_copilot_settings(body: CopilotSettingsIn):
     async with session_scope() as db:
         if values["provider_id"] and \
                 await db.get(ModelProvider, values["provider_id"]) is None:
-            raise HTTPException(404, "the copilot provider does not exist")
+            raise HTTPException(404, "the helper provider does not exist")
         saved = await copilot.set_settings(db, values)
         _log(db, "copilot_settings.changed", "settings", "copilot",
              {"provider_id": saved["provider_id"], "model": saved["model"]})

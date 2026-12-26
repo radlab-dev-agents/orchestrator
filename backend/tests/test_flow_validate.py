@@ -87,6 +87,22 @@ def test_decision_without_cases_and_bad_edge_condition_are_blocking():
     assert any("not a case label" in e for e in result["errors"])
 
 
+def test_invalid_condition_expressions_are_blocking():
+    # L3: a case `when` that does not parse, and a plain edge condition
+    # touching a private name — the JS card mirrors both checks.
+    result = validate_draft({
+        "nodes": [agent("scan"),
+                  {"key": "gate", "kind": "decision", "label": "Gate",
+                   "cases": [{"label": "clean", "when": "nodes.scan.output.ok === 0"}]},
+                  agent("report")],
+        "edges": [{"from": "scan", "to": "gate"},
+                  {"from": "gate", "to": "report", "condition": "clean"},
+                  {"from": "scan", "to": "report", "condition": "_secret == 1"}]})
+    assert any("case 'clean': invalid condition" in e for e in result["errors"])
+    assert any("edge scan -> report: invalid condition '_secret == 1'" in e
+               for e in result["errors"])
+
+
 def test_foreach_bounds_are_blocking():
     result = validate_draft({"nodes": [{"key": "each", "kind": "foreach", "label": "Each",
                                         "flow_id": "f", "max_parallel": 99}], "edges": []})

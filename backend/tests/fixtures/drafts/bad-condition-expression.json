@@ -1,0 +1,14 @@
+{
+  "name": "Bad edge condition",
+  "description": "A plain edge condition with a private name and a dangling operator.",
+  "scope": "global",
+  "nodes": [
+    {"key": "scan", "kind": "agent", "label": "Scan target", "agent_id": "a-scan",
+     "prompt": "Scan the target."},
+    {"key": "report", "kind": "agent", "label": "Write report", "agent_id": "a-report",
+     "prompt": "Write the report."}
+  ],
+  "edges": [
+    {"from": "scan", "to": "report", "condition": "_secret == 1"}
+  ]
+}

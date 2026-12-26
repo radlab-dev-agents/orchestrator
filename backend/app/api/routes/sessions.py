@@ -429,6 +429,12 @@ async def create_turn(session_id: str, body: TurnIn):
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from None
             prompt = prompt.rstrip() + "\n\n" + section
+            if body.draft_repair_problems:
+                # Repair round: the structured problems from the card go back
+                # as their own section (round clamped to the 3-round cap).
+                round_no = max(1, min(3, body.draft_repair_round or 1))
+                prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
+                    body.draft_repair_problems, round_no=round_no)
 
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()

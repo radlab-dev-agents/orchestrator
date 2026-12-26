@@ -7,7 +7,7 @@ import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { promptKeys } from '../kv.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
 import { mountFlowDiagram } from './flow-diagram.js';
-import { applyLayout, draftExecutionOrder, droppedDraftItems, validateDraft } from './draft-validate.js';
+import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -39,7 +39,7 @@ const capThink = (text) => {
   return text.length > thinkingCapChars ? `…${text.slice(-thinkingCapChars)}` : text;
 };
 
-// Turns the copilot already reacted to (auto-title / error help / next-step
+// Turns the helper already reacted to (auto-title / error help / next-step
 // chips) — ids are global, so one set serves every pane. Historical turns
 // are marked at load so opening an old chat never triggers reactions.
 const copilotHooked = new Set();
@@ -743,7 +743,7 @@ export async function chatView(args, ctx) {
         <button class="btn small ghost" id="btn-expand-all" title="Expand every turn">Expand all</button>
         <span class="right row" style="gap:6px;align-items:center">
           ${copilotFeature('summarize') ? `<button class="btn small ghost" id="btn-summarize"
-            title="Copilot: summarize this conversation into a brief for a fresh chat">${icon('sparkles', 12)} Summarize</button>` : ''}
+            title="Helper: summarize this conversation into a brief for a fresh chat">${icon('sparkles', 12)} Summarize</button>` : ''}
           <button class="btn small ghost" id="btn-checkpoint"
             title="Queue a summarize-me turn on this branch — branches forked later start from its summary">${icon('note', 12)} Checkpoint</button>
           <button class="btn small ghost" id="btn-export"
@@ -759,11 +759,11 @@ export async function chatView(args, ctx) {
           <div id="copilot-error-card" class="copilot-card" hidden></div>
           <div id="copilot-chips" class="copilot-chips" hidden></div>
           <div id="copilot-undo" class="copilot-undo"${state.copilotUndo != null ? '' : ' hidden'}>
-            <span class="tiny faint">Copilot rewrote the message.</span>
+            <span class="tiny faint">Helper rewrote the message.</span>
             <button class="btn small ghost" id="copilot-undo-btn">Undo</button>
           </div>
           <div id="copilot-busy" class="copilot-busy" hidden>
-            <span class="spinner"></span><span class="tiny faint" id="copilot-busy-label">Copilot is working…</span>
+            <span class="spinner"></span><span class="tiny faint" id="copilot-busy-label">Helper is working…</span>
           </div>
           ${state.draftMode ? `<div class="draft-bar">
             <button class="btn small primary" id="btn-draft"
@@ -776,7 +776,7 @@ export async function chatView(args, ctx) {
               ${icon('chevronDown', 12)}
             </button>
             ${copilotFeature('draft_flow') ? `<button class="btn small ghost" id="btn-draft-copilot"
-              title="Copilot: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
+              title="Helper: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
             <button class="btn small ghost" id="btn-draft-prompts"
               title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>
           </div>` : ''}
@@ -793,11 +793,11 @@ export async function chatView(args, ctx) {
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
               ${copilotFeature('rewrite') ? `<button class="btn small ghost ico-only" id="btn-copilot-rewrite"
-                title="Copilot: rewrite this instruction">${icon('sparkles', 13)}</button>` : ''}
+                title="Helper: rewrite this instruction">${icon('sparkles', 13)}</button>` : ''}
               ${copilotFeature('expand') ? `<button class="btn small ghost ico-only" id="btn-copilot-expand"
-                title="Copilot: expand into a task brief">${icon('list', 13)}</button>` : ''}
+                title="Helper: expand into a task brief">${icon('list', 13)}</button>` : ''}
               ${copilotFeature('translate') ? `<button class="btn small ghost ico-only" id="btn-copilot-translate"
-                title="Copilot: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
+                title="Helper: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
               ${state.draftMode ? '' : `<button class="btn small ghost" id="btn-draft"
                 title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>`}
               <button class="btn small ghost" id="btn-queue-test" ${state.turns.length ? 'style="display:none"' : ''}>Sample task</button>
@@ -1297,9 +1297,9 @@ ${turn.result_text || ''}`.toLowerCase();
       .join('').trim();
   }
 
-  // Stream a copilot reply into a modal <pre>; extra actions receive the
+  // Stream a helper reply into a modal <pre>; extra actions receive the
   // accumulated text when clicked.
-  // Streaming copilot reply in a modal: an indeterminate progress bar and a
+  // Streaming helper reply in a modal: an indeterminate progress bar and a
   // spinner while it streams, and a Raw MD / Formatted toggle (the raw
   // <pre> stays in the DOM either way). `format: false` (flow drafts —
   // JSON) hides the toggle and shows the raw text only.
@@ -1312,7 +1312,7 @@ ${turn.result_text || ''}`.toLowerCase();
     head.className = 'row';
     head.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
     head.innerHTML = '<span class="spinner" data-copilot-busy></span>'
-      + '<span class="tiny faint" data-copilot-busy>Copilot is working…</span>';
+      + '<span class="tiny faint" data-copilot-busy>Helper is working…</span>';
     const toggle = document.createElement('span');
     toggle.className = 'row';
     toggle.style.cssText = 'gap:4px;margin-left:auto';
@@ -1369,7 +1369,7 @@ ${turn.result_text || ''}`.toLowerCase();
             formatted.textContent = '(empty reply)';
           }
         } catch (err) {
-          pre.textContent = `(${err.message || 'copilot failed'})`;
+          pre.textContent = `(${err.message || 'helper failed'})`;
           formatted.textContent = pre.textContent;
         }
         prog.hidden = true;
@@ -1389,14 +1389,14 @@ ${turn.result_text || ''}`.toLowerCase();
     const busy = document.createElement('div');
     busy.className = 'row';
     busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
-    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Copilot is working…</span>';
+    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Helper is working…</span>';
     const pre = document.createElement('pre');
     pre.className = 'copilot-stream';
     pre.textContent = '…';
     wrap.append(prog, busy, pre);
     let acc = '';
     modal({
-      title: 'Next steps (copilot)', wide: true, body: wrap,
+      title: 'Next steps (helper)', wide: true, body: wrap,
       actions: [
         { label: 'Use checked as prompt', kind: 'primary', onClick: (overlay) => {
             const picked = [...overlay.querySelectorAll('[data-task]:checked')]
@@ -1422,7 +1422,7 @@ ${turn.result_text || ''}`.toLowerCase();
         } catch (err) {
           prog.hidden = true;
           busy.hidden = true;
-          pre.textContent = `(${err.message || 'copilot failed'})`;
+          pre.textContent = `(${err.message || 'helper failed'})`;
           return;
         }
         const items = acc.split('\n')
@@ -1443,7 +1443,7 @@ ${turn.result_text || ''}`.toLowerCase();
       return `USER: ${who.slice(0, 500)}${who.length > 500 ? '…' : ''}\nAGENT: ${ans.slice(0, 1500)}${ans.length > 1500 ? '…' : ''}`;
     }).join('\n\n').slice(-14000);
     streamCopilotModal({
-      title: 'Session summary (copilot)', kind: 'summarize', data: { text },
+      title: 'Session summary (helper)', kind: 'summarize', data: { text },
       extraActions: [{ label: 'New chat from summary', kind: 'primary',
         onClick: async (acc) => {
           if (!acc.trim()) { toast('Wait for the summary…', 'err'); return false; }
@@ -1474,8 +1474,8 @@ This is the heart of the board:
 4. Open the draft card and choose **Save flow**. The flow — and any new definitions it needs — is created in the chosen scope. From there you can open it in the flow editor and adjust steps, prompts and conditions.
 5. Iterate in plain language: *"add an approval step before the deploy"*, *"split the scan into one step per host"*. Each reply can produce a fresh draft, and the **Prompts** button in draft mode inserts reusable snippets for the asks you repeat often.
 
-## 3. Or draft directly with the copilot model
-If you picked a copilot provider in **Settings → Copilot**, the **Draft with model** button drafts the same flow directly with that bare model — no agent turn at all, usually faster and cheaper. The reply is validated against the same catalog, and you save it from the modal with one click.
+## 3. Or draft directly with the helper model
+If you picked a helper provider in **Settings → Helper model**, the **Draft with model** button drafts the same flow directly with that bare model — no agent turn at all, usually faster and cheaper. The reply is validated against the same catalog, and you save it from the modal with one click.
 
 ## 4. Small helpers in the composer
 - The sparkles buttons **rewrite** your typed text into a clear instruction, **expand** a terse note into a full task brief, or **translate** PL ↔ EN — always with Undo.
@@ -1501,13 +1501,13 @@ To jest serce tej planszy:
 4. Otwórz kartę szkicu i wybierz **Save flow**. Flow — wraz z potrzebnymi definicjami — powstaje we wybranym zakresie. Stamtąd możesz otworzyć go w edytorze flowów i dostroić kroki, prompty i warunki.
 5. Dopracowuj zwykłymi słowami: *„dodaj krok akceptacji przed wdrożeniem”*, *„podziel skanowanie na jeden krok na host”*. Każda odpowiedź może przynieść świeży szkic, a przycisk **Prompts** w trybie draftu wstawia gotowe fragmenty pod pytania, które powtarzasz często.
 
-## 3. Albo szkicuj bezpośrednio modelem copilota
-Jeśli w **Settings → Copilot** wybrałeś providera copilota, przycisk **Draft with model** szkicuje ten sam flow bezpośrednio tym modelem — bez tura agenta, zwykle szybciej i taniej. Odpowiedź jest walidowana względem tego samego katalogu, a Ty zapisujesz ją z modala jednym kliknięciem.
+## 3. Albo szkicuj bezpośrednio modelem Helpera
+Jeśli w **Settings → Helper model** wybrałeś providera Helpera, przycisk **Draft with model** szkicuje ten sam flow bezpośrednio tym modelem — bez tura agenta, zwykle szybciej i taniej. Odpowiedź jest walidowana względem tego samego katalogu, a Ty zapisujesz ją z modala jednym kliknięciem.
 
 ## 4. Małe pomocniki w composerze
 - Przyciski z błyskawicami **przepisują** Twój tekst na jasną instrukcję, **rozbudowują** krótką notatkę do pełnego briefu zadania albo **tłumaczą** PL ↔ EN — zawsze z możliwością Undo.
 - **Summarize** streszcza całą rozmowę do briefu, który przeniesiesz do świeżej sesji, więc kontekst nigdy nie ginie.
-- Po odpowiedzi copilot może zaproponować **chipsy z kolejnymi krokami** nad composerem — klikalne podpowiedzi, co dalej.
+- Po odpowiedzi Helper może zaproponować **chipsy z kolejnymi krokami** nad composerem — klikalne podpowiedzi, co dalej.
 
 ## 5. Od zapisanego szkicu do działającego flow
 Zapisane flowy mieszkają w **Flows**, w tym projekcie. W edytorze możesz je układać — **Autolayout** sam rozwiązuje przecięcia — podłączać zmienne, np. {{ inputs.target }}, dodawać warunki i pętle, a nawet **dodać krok po opisie** z menu pod prawym przyciskiem na canvasie. Potem uruchom flow i śledź go w **Runs**.
@@ -1558,7 +1558,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const card = paneEl.querySelector('#copilot-error-card');
     if (!card) return;
     card.hidden = false;
-    card.innerHTML = `<b>Copilot — what likely went wrong</b>
+    card.innerHTML = `<b>Helper — what likely went wrong</b>
       <div style="margin:4px 0 8px">${esc(explanation)}</div>
       <div class="row">
         <button class="btn small primary" id="copilot-use-fixed" ${fixed ? '' : 'disabled'}>Use fixed prompt</button>
@@ -1575,7 +1575,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     };
   }
 
-  // While a background copilot call runs, its placeholder row shows a
+  // While a background helper call runs, its placeholder row shows a
   // spinner — the silence before chips (or an error card) reads as work.
   function showCopilotChipsBusy() {
     const box = paneEl.querySelector('#copilot-chips');
@@ -1640,7 +1640,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const card = paneEl.querySelector('#copilot-error-card');
         if (card) {
           card.hidden = false;
-          card.innerHTML = `<span class="row tiny" style="gap:6px;align-items:center"><span class="spinner"></span>${icon('sparkles', 12)} Copilot is looking at what went wrong…</span>`;
+          card.innerHTML = `<span class="row tiny" style="gap:6px;align-items:center"><span class="spinner"></span>${icon('sparkles', 12)} Helper is looking at what went wrong…</span>`;
         }
         const res = await copilotComplete('error_help', {
           prompt: userTextOf(turn.prompt),
@@ -1661,12 +1661,25 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           if (!ctx.stale) showCopilotChips(res.items || []);
         }
       }
-    } catch { /* copilot reactions are best-effort */
+    } catch { /* helper reactions are best-effort */
       hideCopilotBusy();
     }
   }
 
-  // Save a copilot-drafted flow through the same apply path as draft cards —
+  // Quality telemetry for the apply log (§5.7): numbers/labels only.
+  function draftQuality(layout, repairRounds) {
+    return {
+      strategy: layout?.strategy?.strategy || null,
+      layout: layout?.strategy?.label || null,
+      crossings: layout?.metrics?.crossings ?? null,
+      overlaps: layout?.metrics?.overlaps ?? null,
+      fit_zoom: layout?.metrics?.fitZoom ?? null,
+      repair_rounds: repairRounds || 0,
+      first_attempt: !(repairRounds > 0),
+    };
+  }
+
+  // Save a helper-drafted flow through the same apply path as draft cards —
   // always `apply` (even without definitions), so the draft gets the same
   // server validation either way, and the layout the card would preview.
   async function saveCopilotDraft(draft, scope) {
@@ -1679,8 +1692,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
       .map((e) => ({ from: String(e.from), to: String(e.to),
                      ...(e.condition ? { condition: e.condition } : {}) }));
-    const { positions } = applyLayout(nodes, edges);
-    nodes.forEach((n) => { n.position = positions[n.key] || { x: 60, y: 40 }; });
+    const layout = applyLayout(nodes, edges);
+    nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
     const defs = draft.definitions || {};
     const targetPid = scope === 'project'
       ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
@@ -1696,6 +1709,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       },
       definitions: { agents: defs.agents || [], commands: defs.commands || [],
                      maps: defs.maps || [] },
+      draft_quality: draftQuality(layout, 0),
     });
     return result.flow;
   }
@@ -2085,6 +2099,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const layout = applyLayout(layoutNodes, edges);
     state.draftLayouts.set(uid, layout);
     const blocking = validation.errors.length > 0;
+    // Across repair rounds every card stays visible; mark the best so far
+    // (fewest blocking problems) instead of silently discarding the rest.
+    const bestUid = state.draftCards.size > 1
+      ? pickBestDraft([...state.draftCards.entries()].map(([k, v]) => {
+          const r = validateDraft(v);
+          return { uid: k, errors: r.errors.length, warnings: r.warnings.length };
+        })) : null;
     const repairRounds = state.draftRepairRounds.get(uid) || 0;
     const issuesHtml = (blocking || validation.warnings.length || dropped.length)
       ? `<div class="draft-issues">
@@ -2199,6 +2220,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           <div class="draft-title-row">
             ${icon('flow', 15)}
             <b>${esc(draft.name || 'Untitled flow')}</b>
+            ${bestUid === uid ? '<span class="chip ok">best draft so far</span>' : ''}
             ${scopeChip}
             <span class="badge">${order.length} step${order.length === 1 ? '' : 's'}</span>
           </div>
@@ -2460,8 +2482,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             ${!isActive ? `<button class="btn small ghost${turn.pinned ? ' on' : ''}" data-act="pin" data-turn="${turn.id}" title="${turn.pinned ? 'Unpin this turn' : 'Pin this turn'}">${icon('pin', 12)}</button>` : ''}
             ${!isActive && turn.status === 'succeeded'
               ? `<button class="btn small ghost" data-act="compare" data-turn="${turn.id}" title="Compare with another branch's answer to the same prompt">Compare</button>` : ''}
-            ${!isActive && copilotFeature('explain') ? `<button class="btn small ghost" data-act="explain" data-turn="${turn.id}" title="Copilot: explain this turn in plain language">${icon('sparkles', 12)} Explain</button>` : ''}
-            ${!isActive && copilotFeature('tasks') ? `<button class="btn small ghost" data-act="tasks" data-turn="${turn.id}" title="Copilot: extract next steps as a ready prompt">Next steps</button>` : ''}
+            ${!isActive && copilotFeature('explain') ? `<button class="btn small ghost" data-act="explain" data-turn="${turn.id}" title="Helper: explain this turn in plain language">${icon('sparkles', 12)} Explain</button>` : ''}
+            ${!isActive && copilotFeature('tasks') ? `<button class="btn small ghost" data-act="tasks" data-turn="${turn.id}" title="Helper: extract next steps as a ready prompt">Next steps</button>` : ''}
             ${!isActive ? `<button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Collapse this turn to a one-line preview">${icon('chevronDown', 12)} Collapse</button>` : ''}
             ${!isActive ? `<button class="btn small ghost" data-act="fork-session" data-turn="${turn.id}" title="Continue from this turn in a brand-new chat (context carried over)">${icon('branch', 12)} New chat</button>` : ''}
             ${!isActive ? `<button class="btn small danger" data-act="delete-turn" data-turn="${turn.id}" title="Delete this turn from the transcript (files already changed stay changed)">Delete</button>` : ''}
@@ -2686,7 +2708,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       input.focus();
     }
     if (send) send.onclick = sendTurn;
-    // Copilot composer transforms: stream straight into the box; the undo
+    // Helper composer transforms: stream straight into the box; the undo
     // row restores what was there. Programmatic sets dispatch `input`, so
     // the Sample-task/composing syncs (wired below) stay in step.
     // The undo text lives on `state`, not in this closure: renderPane()
@@ -2703,7 +2725,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const setTransformBusy = (on, kind) => {
       if (copilotBusyRow) copilotBusyRow.hidden = !on;
       if (on && copilotBusyLabel) {
-        copilotBusyLabel.textContent = TRANSFORM_LABELS[kind] || 'Copilot is working…';
+        copilotBusyLabel.textContent = TRANSFORM_LABELS[kind] || 'Helper is working…';
       }
       paneEl.querySelectorAll('#btn-copilot-rewrite, #btn-copilot-expand, #btn-copilot-translate')
         .forEach((b) => { b.disabled = on; });
@@ -2725,7 +2747,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         el.value = before;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         setTransformBusy(false);
-        toast(err.message || 'Copilot failed', 'err');
+        toast(err.message || 'Helper failed', 'err');
         return;
       }
       setTransformBusy(false);
@@ -2739,7 +2761,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         // land on the live node or the row stays hidden until the next one.
         const row = paneEl.querySelector('#copilot-undo');
         if (row) row.hidden = false;
-        toast('Copilot rewrote the message — Undo is above the box', 'ok');
+        toast('Helper rewrote the message — Undo is above the box', 'ok');
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.focus();
@@ -2771,7 +2793,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         };
         let parsed = null;
         streamCopilotModal({
-          title: 'Flow draft (copilot)', kind: 'draft_flow', format: false,
+          title: 'Flow draft (helper)', kind: 'draft_flow', format: false,
           data: { goal, scope: state.draftScope || 'global',
                   project_id: state.draftProjectId },
           extraActions: [{ label: 'Save flow', kind: 'primary',
@@ -3286,6 +3308,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
               },
               definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
+              draft_quality: draftQuality(layout, state.draftRepairRounds.get(btn.dataset.draft) || 0),
             });
             const flow = result.flow;
             state.appliedDrafts.set(btn.dataset.draft,
@@ -3331,14 +3354,14 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           if (!problems.length) return;
           state.draftRepairRounds.set(uid, rounds);
           try {
+            // Structured problems: the server appends its repair section
+            // (flow_draft.repair_section) after the catalog, round-clamped.
             await api.post(`/api/sessions/${sessionId}/turns`, {
-              prompt: `Fix the flow draft from your previous reply. Blocking validation problems:\n`
-                + problems.map((p) => `- ${p}`).join('\n')
-                + '\nReturn the COMPLETE corrected draft (one "Plan:" line naming the shape, '
-                + 'then one ```flow-draft JSON block, then at most 2-3 sentences of assumptions). '
-                + 'Fix every problem listed; keep every step that was already valid.',
+              prompt: 'Fix the flow draft from your previous reply.',
               flow_builder: true,
               draft_scope: state.draftScope || (state.session.project_id ? 'project' : 'global'),
+              draft_repair_problems: problems,
+              draft_repair_round: rounds,
               ...(state.draftScope === 'project'
                 ? { draft_project_id: state.draftProjectId || state.session.project_id } : {}),
             });
@@ -3351,7 +3374,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         } else if (btn.dataset.act === 'explain') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);
           if (turn) streamCopilotModal({
-            title: 'Explain this turn (copilot)', kind: 'explain',
+            title: 'Explain this turn (helper)', kind: 'explain',
             data: { prompt: userTextOf(turn.prompt), answer: turnAnswerText(turn),
                     status: turn.status, error: turn.error || '' },
           });
@@ -3742,11 +3765,11 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       <div class="pchat-composer-inner">
         <textarea id="pchat-input" rows="3" placeholder="Message the model… (Enter sends, Shift+Enter — newline)"></textarea>
         <div id="pchat-copilot-undo" class="copilot-undo" hidden>
-          <span class="tiny faint">Copilot rewrote the message.</span>
+          <span class="tiny faint">Helper rewrote the message.</span>
           <button type="button" class="btn small ghost" id="pchat-copilot-undo-btn">Undo</button>
         </div>
         <div id="pchat-copilot-busy" class="copilot-busy" hidden>
-          <span class="spinner"></span><span class="tiny faint" id="pchat-copilot-busy-label">Copilot is working…</span>
+          <span class="spinner"></span><span class="tiny faint" id="pchat-copilot-busy-label">Helper is working…</span>
         </div>
         <div class="pchat-composer-bar">
           <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
@@ -3760,9 +3783,9 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
             <option value="xhigh">Effort: xhigh</option>
             <option value="max">Effort: max</option>
           </select>
-          ${copilotOn() ? `<button type="button" class="btn small ghost ico-only" id="pchat-copilot-rewrite" title="Copilot: rewrite this message">${icon('sparkles', 13)}</button>
-          <button type="button" class="btn small ghost ico-only" id="pchat-copilot-expand" title="Copilot: expand into a task brief">${icon('list', 13)}</button>
-          <button type="button" class="btn small ghost ico-only" id="pchat-copilot-translate" title="Copilot: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
+          ${copilotOn() ? `<button type="button" class="btn small ghost ico-only" id="pchat-copilot-rewrite" title="Helper: rewrite this message">${icon('sparkles', 13)}</button>
+          <button type="button" class="btn small ghost ico-only" id="pchat-copilot-expand" title="Helper: expand into a task brief">${icon('list', 13)}</button>
+          <button type="button" class="btn small ghost ico-only" id="pchat-copilot-translate" title="Helper: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
           <span class="right">
             <button class="btn danger" id="pchat-stop" hidden>Stop</button>
             <button class="btn primary" id="pchat-send">Send</button>
@@ -4148,7 +4171,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   input.oninput = syncPchatComposing;
   syncPchatComposing();
 
-  // Copilot transforms, same pattern as the session composer.
+  // Helper transforms, same pattern as the session composer.
   let pchatUndoText = null;
   const pchatUndoRow = paneEl.querySelector('#pchat-copilot-undo');
   const pchatBusyRow = paneEl.querySelector('#pchat-copilot-busy');
@@ -4161,7 +4184,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   const setPchatBusy = (on, kind) => {
     if (pchatBusyRow) pchatBusyRow.hidden = !on;
     if (on && pchatBusyLabel) {
-      pchatBusyLabel.textContent = PCHAT_TRANSFORM_LABELS[kind] || 'Copilot is working…';
+      pchatBusyLabel.textContent = PCHAT_TRANSFORM_LABELS[kind] || 'Helper is working…';
     }
     paneEl.querySelectorAll('#pchat-copilot-rewrite, #pchat-copilot-expand, #pchat-copilot-translate')
       .forEach((b) => { b.disabled = on; });
@@ -4178,7 +4201,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
       input.value = before;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       setPchatBusy(false);
-      toast(err.message || 'Copilot failed', 'err');
+      toast(err.message || 'Helper failed', 'err');
       return;
     }
     setPchatBusy(false);
@@ -4186,7 +4209,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     else {
       pchatUndoText = before;
       if (pchatUndoRow) pchatUndoRow.hidden = false;
-      toast('Copilot rewrote the message — Undo is above the box', 'ok');
+      toast('Helper rewrote the message — Undo is above the box', 'ok');
     }
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.focus();

@@ -1,0 +1,18 @@
+{
+  "name": "Deploy with approval",
+  "description": "An approval gates a destructive script step.",
+  "scope": "global",
+  "inputs": [{"name": "target", "description": "Host to deploy to"}],
+  "nodes": [
+    {"key": "build_image", "kind": "script", "label": "Build image", "command_id": "c-build",
+     "command": "build"},
+    {"key": "approve_deploy", "kind": "approval", "label": "Approve deploy",
+     "message": "Approve deploying to {{ inputs.target }}?"},
+    {"key": "deploy_target", "kind": "script", "label": "Deploy target", "command_id": "c-deploy",
+     "command": "deploy {{ inputs.target }}"}
+  ],
+  "edges": [
+    {"from": "build_image", "to": "approve_deploy", "condition": "on_success"},
+    {"from": "approve_deploy", "to": "deploy_target", "condition": "always"}
+  ]
+}
