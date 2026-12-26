@@ -11,6 +11,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Refreshing a finished run's agents** (`plans/refresh-run-agents.md`). A run
+  whose agent changed since it launched marks the step *changed since*; on a
+  finished run, each stale agent (or all of them at once) can be re-stamped at
+  its current definition after confirming the diff — the graph, the flow version
+  and already-queued turns keep their pins, so only the next rerun picks up the
+  new definition. `POST /flow-runs/{id}/agents/{agent_id}/refresh` and
+  `POST /flow-runs/{id}/agents/refresh-all`, terminal runs only.
+
 - **Screenshot attachments in session chat** (`plans/chat-screenshot-attachments.md`).
   With *Attachments* on, a screenshot can be pasted (Ctrl+V / Cmd+V) or files dropped
   onto the chat pane; images show thumbnails in the composer and in the transcript

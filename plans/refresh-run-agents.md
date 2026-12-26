@@ -1,6 +1,6 @@
 # Refresh (aktualizacja) agentów w ramach istniejącego runu
 
-Status: **plan implementacji — bez kodu**. Dokument opisuje, co ma powstać, w jakiej kolejności i według jakich decyzji projektowych. Nic z poniższego nie zostało jeszcze zaimplementowane.
+Status: **zaimplementowane (fazy 1–4); faza 2 (refresh + rerun w jednym kliknięciu) pozostaje opcjonalna**. Implementacja: 2026-12-26 — backend (serwis + trasy + `stale`), frontend per węzeł i globalny, diagram.
 
 ## 1. Problem
 

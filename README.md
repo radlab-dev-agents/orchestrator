@@ -472,11 +472,19 @@ the cleanup that detaches archived agents from a deleted machine.
   never rewritten, and runs that already launched are untouched. A rollback whose
   pointers have died since (a machine unregistered, a project deleted) falls back to
   none instead of resurrecting them.
+* **Refresh a finished run's agents.** A run whose agent changed since it launched
+  marks that step *changed since*; stop the run first, then update the agent (per
+  step, from the diagram, or *Update all agents*) to re-stamp it at the current
+  definition — the diff is shown first. The graph, the flow version and turns
+  already queued keep their pins; only the next rerun uses the new definition.
 
 API: `GET /agents/{id}/versions`, `GET /agents/{id}/versions/{vid}`,
 `GET /agents/{id}/versions/{vid}/diff?against={vid2}`,
 `POST /agents/{id}/versions/{vid}/rollback` (the same four under `/flows/…`), and
-`GET /flow-runs/{id}/definition` — what a run launched with, payloads included.
+`GET /flow-runs/{id}/definition` — what a run launched with, payloads included,
+`POST /flow-runs/{id}/agents/{agent_id}/refresh` and
+`POST /flow-runs/{id}/agents/refresh-all` — re-stamp a finished run's agents
+at their current definitions (the `definition` entries flag `stale` agents).
 Definitions saved before versioning existed get a *backfill* v1 the first time they are
 listed or run. Chat turns follow the live agent; only flow nodes are pinned. Env sets
 are referenced by id in a snapshot and resolved live at execution, so a rotated secret
