@@ -1473,10 +1473,13 @@ ${turn.result_text || ''}`.toLowerCase();
 
   function turnAnswerText(turn) {
     const events = state.events.get(turn.id) || [];
+    const hasDeltas = events.some((e) => e.type === 'message.delta');
     return events
-      .filter((e) => e.type === 'message')
+      .filter((e) => e.type === 'message.delta' || (e.type === 'message' && !hasDeltas))
       .map((e) => (e.payload && e.payload.text) || '')
-      .join('').trim();
+      .filter(Boolean)
+      .join(hasDeltas ? '' : '\n\n')
+      .trim();
   }
 
   // Stream a helper reply into a modal <pre>; extra actions receive the
@@ -3424,7 +3427,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           if (turn && el) renderTurnBody(el, turn);
         } else if (btn.dataset.act === 'copy-reply') {
           const turn = state.turns.find((t) => t.id === turnId);
-          const text = turn ? (turn.result_text || '') : '';
+          const text = turn ? (turnAnswerText(turn) || turn.result_text || '') : '';
           if (!text) { toast('This turn has no reply text yet'); return; }
           if (navigator.clipboard) {
             try { await navigator.clipboard.writeText(text); toast('Reply copied', 'ok'); }

@@ -300,7 +300,7 @@ class CodexEngine:
 
         if kind in ("item.started", "item.updated", "item.completed"):
             item = obj.get("item") or {}
-            return self._item_event(kind, item)
+            return self._item_event(kind, item, state)
 
         if kind == "turn.completed":
             usage = obj.get("usage") or {}
@@ -331,7 +331,7 @@ class CodexEngine:
         return []
 
     # ------------------------------------------------------------------ items
-    def _item_event(self, outer: str, item: dict) -> list[NormalizedEvent]:
+    def _item_event(self, outer: str, item: dict, state: ParserState) -> list[NormalizedEvent]:
         itype = item.get("type", "")
         done = outer == "item.completed"
         ident = item.get("id")
@@ -341,6 +341,7 @@ class CodexEngine:
             if not done:
                 return []
             if text:
+                state.text_parts.append(text + "\n\n")
                 return [NormalizedEvent("message", {"role": "assistant", "text": text},
                                         raw_type=outer)]
             return []

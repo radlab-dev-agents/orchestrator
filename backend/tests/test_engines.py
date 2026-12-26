@@ -110,11 +110,23 @@ def test_codex_thread_id_and_usage():
     assert state.session_id == "thr-9"
     assert state.tokens_in == 50
     assert state.tokens_out == 9
+    assert state.text == "The repo is clean."
     types = [e.type for e in events]
     assert "reasoning" in types
     assert types.count("tool.call") == 1
     assert types.count("tool.result") == 1
     assert types.count("message") == 1
+
+
+def test_codex_multiple_agent_messages_join_with_separator():
+    lines = [
+        {"type": "item.completed", "item": {"id": "i1", "type": "agent_message",
+                                             "text": "First part."}},
+        {"type": "item.completed", "item": {"id": "i2", "type": "agent_message",
+                                             "text": "Second part."}},
+    ]
+    _, state = parse_all(CodexEngine(), lines)
+    assert state.text == "First part.\n\nSecond part."
 
 
 def test_codex_turn_failed():
