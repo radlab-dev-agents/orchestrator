@@ -293,3 +293,22 @@ def test_resolver_versions_write_and_complete(repo):
     assert remaining == []
     assert (repo / "app.py").read_text(encoding="utf-8") == "print('merged')\n"
     assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+
+def test_manual_merge_stashes_dirty_tree_and_restores_it(repo):
+    async def scenario():
+        wt = await worktrees.create_worktree(str(repo), "turn-dirty")
+        (Path(wt.path) / "merged.txt").write_text("from run\n", encoding="utf-8")
+        await worktrees.commit_all(wt.path, "run work")
+        (repo / "local.txt").write_text("my uncommitted work\n", encoding="utf-8")
+        (repo / "app.py").write_text("print('edited locally')\n", encoding="utf-8")
+        await worktrees.merge_branch(str(repo), wt.branch, "merge",
+                                     target_branch="main", switch=True)
+        return (repo / "merged.txt").read_text(encoding="utf-8"), \
+            (repo / "local.txt").read_text(encoding="utf-8"), \
+            (repo / "app.py").read_text(encoding="utf-8")
+
+    merged, local, app = asyncio.run(scenario())
+    assert merged == "from run\n"
+    assert local == "my uncommitted work\n"
+    assert app == "print('edited locally')\n"
