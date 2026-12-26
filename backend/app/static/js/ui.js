@@ -188,13 +188,13 @@ let modalEsc = null;
 let modalOnClose = null;
 
 export function modal({ title, body, actions = [], onMount, onClose, wide = false,
-                        confirmClose = null }) {
+                        size = '', confirmClose = null }) {
   closeModal();
   const root = document.getElementById('modal-root');
   const actionHtml = actions.map((a, i) =>
     `<button class="btn ${a.kind || ''}" data-action="${i}">${esc(a.label)}</button>`).join('');
   const overlay = h(`<div class="overlay">
-    <div class="modal" ${wide ? 'style="max-width:960px"' : ''}>
+    <div class="modal${size === 'xl' ? ' modal-xl' : ''}" ${wide ? 'style="max-width:960px"' : ''}>
       <header><h2>${esc(title)}</h2><div class="right"></div></header>
       <div class="body"></div>
       <footer>${actionHtml}</footer>

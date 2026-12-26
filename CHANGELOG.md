@@ -1355,6 +1355,28 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   envs, sessions, flows, triggers); `from app.api.routes import AgentIn, browse_dirs` keeps
   working.
 
+### Changed
+
+- **Merge conflict resolver redesigned.** The window lists every file the
+  merge touches (conflict, resolved, auto-merged) with the incoming commits
+  behind each file. A conflicted file shows ours, result and theirs side by
+  side; every line can be ticked on either side, each conflict has
+  Ours / Both / Theirs / None, and F7 / Shift+F7 walk the open conflicts.
+  Binary files and modify/delete conflicts take a whole side. The commit
+  message is editable, and confirmations stay inside the window.
+
+### Fixed
+
+- **The resolver could write any file in the repository.** Paths from the
+  browser are checked: only files of the open merge can be read or written,
+  and `..` or absolute paths are refused.
+- **Non-ASCII file names were not listed as conflicts** (git printed them as
+  octal escapes).
+- **A refused save or an error from the resolver ended in HTTP 500**; the
+  reason now shows in the window.
+- **Cancelling "Abort merge" closed the whole resolver**, because the
+  confirmation was a second modal.
+
 ## [0.0.1] — 2026-12-17
 
 First public snapshot: a complete, working local application for running and orchestrating
