@@ -602,6 +602,12 @@ class FlowRerunIn(BaseModel):
     node_key: str = Field(min_length=1, max_length=80)
 
 
+class RunMarkStatusIn(BaseModel):
+    """Set the human mark of a run (models.MARK_STATUSES). Not the execution
+    `status` — the engine owns that; this one is only ever set by hand."""
+    mark_status: str = Field(min_length=1, max_length=24)
+
+
 class DecisionIn(BaseModel):
     decision: str = "approved"
     note: str = ""

@@ -86,6 +86,7 @@ export function statusBadge(status) {
   const map = {
     queued: ['', 'queued'], pending: ['', 'pending'], running: ['run', 'running'],
     waiting: ['wait', 'waiting for a decision'], waiting_approval: ['wait', 'waiting'],
+    'not-run': ['', 'not run'], 'in-progress': ['wait', 'in progress'],
     succeeded: ['ok', 'succeeded'], done: ['ok', 'done'], failed: ['err', 'failed'],
     cancelled: ['', 'cancelled'], timeout: ['err', 'timeout'], skipped: ['', 'skipped'],
   };

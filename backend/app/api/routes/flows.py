@@ -30,6 +30,7 @@ from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
 from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
 from ...models import (
+    MARK_STATUSES,
     Agent,
     AgentEnvSet,
     ChatSession,
@@ -46,6 +47,7 @@ from ...models import (
     Runner,
     SharedMap,
     Turn,
+    normalize_mark_status,
     utcnow,
 )
 from ...realtime import bus
@@ -75,6 +77,7 @@ from .schemas import (
     MergeSideIn,
     ProjectMoveIn,
     RunFormIn,
+    RunMarkStatusIn,
 )
 
 router = APIRouter()
@@ -986,6 +989,47 @@ async def flow_run_form(flow_id: str, body: RunFormIn | None = None):
                                     run_check.clean_vars(body.vars))
 
 
+# --------------------------------------------------------------------------- #
+#  Run marks (the human `mark_status`, separate from the execution `status`)
+# --------------------------------------------------------------------------- #
+def _run_row(run: FlowRun) -> dict:
+    """`_rows` for a run, with its mark normalized: a run stored without one
+    (or with an unknown value) is reported as `not-run`, never as an error."""
+    row = _rows(run)
+    row["mark_status"] = normalize_mark_status(run.mark_status)
+    return row
+
+
+def _mark_status_condition(value: str):
+    """The `mark_status` filter as a WHERE clause. `not-run` also catches rows
+    stored with no/unknown mark, so legacy runs land in the default bucket."""
+    if value == "not-run":
+        return sa.or_(
+            FlowRun.mark_status.is_(None),
+            FlowRun.mark_status == "not-run",
+            ~FlowRun.mark_status.in_(MARK_STATUSES),
+        )
+    return FlowRun.mark_status == value
+
+
+def _scoped_runs_stmt(flow_id, project_id):
+    """The flow/project scope of the runs list — shared by the list and the
+    mark-status counts so both always agree on what is in scope."""
+    stmt = sa.select(FlowRun)
+    flow_ids = [flow_id] if isinstance(flow_id, str) else (flow_id or [])
+    if flow_ids:
+        stmt = stmt.where(FlowRun.flow_id.in_(flow_ids))
+    if project_id == "global":
+        stmt = stmt.where(FlowRun.project_id.is_(None))
+    elif project_id:
+        # Runs carry a snapshot of the project too, but the flow's project is
+        # the source of truth (a run of a legacy row may have none).
+        flow_ids = sa.select(Flow.id).where(Flow.project_id == project_id)
+        stmt = stmt.where(sa.or_(FlowRun.project_id == project_id,
+                                 FlowRun.flow_id.in_(flow_ids)))
+    return stmt
+
+
 @router.post("/flows/{flow_id}/runs")
 async def run_flow(flow_id: str, body: FlowRunIn):
     async with session_scope() as db:
@@ -1025,35 +1069,47 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         await db.flush()
         await versions.stamp_run(db, flow_run, flow)
         await db.flush()
-        row = _rows(flow_run)
+        row = _run_row(flow_run)
     supervisor.launch(row["id"])
     return row
 
 
+@router.get("/flow-runs/mark-status-counts")
+async def mark_status_counts(flow_id: list[str] | None = Query(default=None),
+                             project_id: str | None = None):
+    """How many in-scope runs carry each human mark (`all` plus one key per
+    mark) — the numbers on the runs list's status filter. Counted over the
+    whole scope, not the page the list shows, so the marks always sum to `all`."""
+    async with session_scope() as db:
+        marks = (await db.execute(
+            _scoped_runs_stmt(flow_id, project_id).with_only_columns(FlowRun.mark_status)
+        )).scalars().all()
+    counts = dict.fromkeys(MARK_STATUSES, 0)
+    for mark in marks:
+        counts[normalize_mark_status(mark)] += 1
+    return {"all": len(marks), **counts}
+
+
 @router.get("/flow-runs")
 async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit: int = 50,
-                         project_id: str | None = None):
+                         project_id: str | None = None,
+                         mark_status: str | None = None):
     """Runs of one flow (or several, `?flow_id=a&flow_id=b`), or of every flow
-    of one project (the project filter).
+    of one project (the project filter), optionally narrowed to one human
+    mark (`mark_status`, models.MARK_STATUSES).
 
     `Query(...)` on `flow_id` is load-bearing: a bare `list[str]` annotation is
     taken as a request body by FastAPI, and the parameter then silently
     disappears from this GET route."""
+    if mark_status is not None and mark_status not in MARK_STATUSES:
+        raise HTTPException(400, f"unknown mark status: {mark_status!r}")
     async with session_scope() as db:
-        stmt = sa.select(FlowRun).order_by(FlowRun.created_at.desc()).limit(limit)
-        flow_ids = [flow_id] if isinstance(flow_id, str) else (flow_id or [])
-        if flow_ids:
-            stmt = stmt.where(FlowRun.flow_id.in_(flow_ids))
-        if project_id == "global":
-            stmt = stmt.where(FlowRun.project_id.is_(None))
-        elif project_id:
-            # Runs carry a snapshot of the project too, but the flow's project is
-            # the source of truth (a run of a legacy row may have none).
-            flow_ids = sa.select(Flow.id).where(Flow.project_id == project_id)
-            stmt = stmt.where(sa.or_(FlowRun.project_id == project_id,
-                                     FlowRun.flow_id.in_(flow_ids)))
+        stmt = _scoped_runs_stmt(flow_id, project_id)
+        if mark_status is not None:
+            stmt = stmt.where(_mark_status_condition(mark_status))
+        stmt = stmt.order_by(FlowRun.created_at.desc()).limit(limit)
         rows = (await db.execute(stmt)).scalars().all()
-        return [_rows(r) for r in rows]
+        return [_run_row(r) for r in rows]
 
 
 @router.get("/flow-runs/{flow_run_id}")
@@ -1082,7 +1138,7 @@ async def get_flow_run(flow_run_id: str):
         flow_row = _rows(flow) if flow else None
         if flow_row is not None:
             flow_row["graph"] = graph        # the launched graph, not today's edit
-        return {"flow_run": _rows(flow_run), "node_runs": node_rows,
+        return {"flow_run": _run_row(flow_run), "node_runs": node_rows,
                 "flow": flow_row,
                 "execution_order": order, "steps": node_steps(graph),
                 "waiting_for": await supervisor.waiting_reason(db, flow_run)}
@@ -1182,7 +1238,25 @@ async def move_flow_run(flow_run_id: str, body: ProjectMoveIn):
         run.project_id = await _checked_project(db, body.project_id)
         _log(db, "flow_run.moved", "flow_run", run.id, {"project_id": run.project_id})
         await db.flush()
-        return _rows(run)
+        return _run_row(run)
+
+
+@router.patch("/flow-runs/{flow_run_id}/mark-status")
+async def set_run_mark_status(flow_run_id: str, body: RunMarkStatusIn):
+    """Mark a run by hand (`not-run` | `in-progress` | `running` | `done` |
+    `failed`). Persisted with the run and independent of the execution
+    `status`, which the engine keeps owning."""
+    if body.mark_status not in MARK_STATUSES:
+        raise HTTPException(400, f"unknown mark status: {body.mark_status!r}")
+    async with session_scope() as db:
+        run = await db.get(FlowRun, flow_run_id)
+        if not run:
+            raise HTTPException(404, "run does not exist")
+        run.mark_status = body.mark_status
+        _log(db, "flow_run.mark_status_changed", "flow_run", run.id,
+             {"mark_status": run.mark_status})
+        await db.flush()
+        return _run_row(run)
 
 
 @router.delete("/flow-runs/{flow_run_id}")

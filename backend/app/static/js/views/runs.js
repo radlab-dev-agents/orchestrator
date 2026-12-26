@@ -27,6 +27,61 @@ function writeFlowPick(ids) {
   } catch { /* storage unavailable — the picker just won't stick */ }
 }
 
+// --- run marks --------------------------------------------------------------
+// The hand-set mark of a run (models.MARK_STATUSES) — not the execution
+// status the engine owns. One mark per run, persisted server-side; the filter
+// on top of the list narrows to one mark and shows how many runs carry it.
+const MARK_STATUSES = [
+  { key: 'not-run', label: 'Not run' },
+  { key: 'in-progress', label: 'In progress' },
+  { key: 'running', label: 'Running' },
+  { key: 'done', label: 'Done' },
+  { key: 'failed', label: 'Failed' },
+];
+const MARK_PICK_KEY = 'orch_run_mark_status';
+
+function normalizeMark(value) {
+  return MARK_STATUSES.some((mark) => mark.key === value) ? value : 'not-run';
+}
+
+function readMarkPick() {
+  try {
+    const saved = localStorage.getItem(MARK_PICK_KEY);
+    return saved === 'all' || MARK_STATUSES.some((mark) => mark.key === saved) ? saved : 'all';
+  } catch { return 'all'; }
+}
+
+function writeMarkPick(value) {
+  try {
+    if (value === 'all') localStorage.removeItem(MARK_PICK_KEY);
+    else localStorage.setItem(MARK_PICK_KEY, value);
+  } catch { /* storage unavailable — the filter just won't stick */ }
+}
+
+/** The mark picker of one run — a <select> that PATCHes the mark on change. */
+function markSelect(run) {
+  return `<select class="mark-select" data-mark-run="${run.id}" title="Mark this run"
+      aria-label="Mark this run">${MARK_STATUSES.map((mark) =>
+    `<option value="${mark.key}"${normalizeMark(run.mark_status) === mark.key ? ' selected' : ''}>${mark.label}</option>`).join('')}</select>`;
+}
+
+/** Wire every mark picker on the page: save the choice, then reload the view. */
+function wireMarkSelects(root, reload) {
+  root.querySelectorAll('[data-mark-run]').forEach((select) => {
+    select.addEventListener('click', (event) => event.stopPropagation());
+    select.onchange = async () => {
+      try {
+        await api.patch(`/api/flow-runs/${select.dataset.markRun}/mark-status`,
+          { mark_status: select.value });
+        toast('Run marked', 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not mark the run', 'err');
+      }
+      reload();
+    };
+  });
+}
+
 export async function runsView(args, ctx) {
   const runId = args[0];
   if (runId) return detail(runId, ctx);
@@ -36,7 +91,7 @@ export async function runsView(args, ctx) {
   const mode = viewMode('runs', 'list');
   ctx.setChrome('Runs', viewToggle('runs', mode)
     + '<button class="btn" id="refresh">Refresh</button>',
-    infoButton(`A <b>run</b> is one execution of a flow. The list is newest first; the <b>Flow</b> chips above it narrow it to one or several flows (the pick is remembered), and the filter box searches by flow name on top of that. Duration counts from the last (re)start, so after a rerun it shows the rerun's own time — not the gap since the first attempt. A <b>plan n/m</b> chip marks a run that is one step of a plan. Click a row to open its diagram and timeline.`));
+    infoButton(`A <b>run</b> is one execution of a flow. The list is newest first; the <b>Status</b> chips above it filter by the hand-set mark (not the execution state) and show how many runs carry each mark — pick one from a row or the run's page to change it. The <b>Flow</b> chips narrow it to one or several flows (the pick is remembered), and the filter box searches by flow name on top of that. Duration counts from the last (re)start, so after a rerun it shows the rerun's own time — not the gap since the first attempt. A <b>plan n/m</b> chip marks a run that is one step of a plan. Click a row to open its diagram and timeline.`));
   wireViewToggle(() => runsView(args, ctx));
   const [flows, projects, pending] = await Promise.all([
     api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
@@ -49,7 +104,13 @@ export async function runsView(args, ctx) {
   const selectedFlows = readFlowPick().filter((id) => flowsById[id]);
   const flowQs = selectedFlows.map((id) => `&flow_id=${encodeURIComponent(id)}`).join('');
   const limit = selectedFlows.length ? 200 : 80;
-  const runs = await api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}`);
+  const selectedMark = readMarkPick();
+  const markQs = selectedMark === 'all' ? '' : `&mark_status=${encodeURIComponent(selectedMark)}`;
+  const countsQs = `${qs}${flowQs}`.replace(/^&/, '?');
+  const [runs, counts] = await Promise.all([
+    api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}${markQs}`),
+    api.get(`/api/flow-runs/mark-status-counts${countsQs || ''}`),
+  ]);
   if (ctx.stale) return;
   const pendingByRun = {};
   pending.forEach((a) => {
@@ -67,6 +128,14 @@ export async function runsView(args, ctx) {
   // One chip per flow in scope; clicking toggles it in the server-side filter
   // ("All flows" clears the choice). Rendered whenever there is a choice to
   // make — also when the filtered list comes back empty.
+  // The mark filter sits on top of the list: All plus one chip per mark, each
+  // with how many in-scope runs carry it (server-counted, so the marks sum
+  // to All). Rendered even when the filtered list comes back empty.
+  const markChips = `<div class="row wrap" style="gap:6px;margin-bottom:10px">
+      <span class="tiny faint">Status:</span>
+      <button type="button" class="chip ${selectedMark === 'all' ? 'on' : ''}" data-mark-filter="all">All (${counts.all ?? runs.length})</button>
+      ${MARK_STATUSES.map((mark) => `<button type="button" class="chip ${selectedMark === mark.key ? 'on' : ''}" data-mark-filter="${mark.key}">${mark.label} (${counts[mark.key] ?? 0})</button>`).join('')}
+    </div>`;
   const flowChips = flows.length > 1 ? `<div class="row wrap" style="gap:6px;margin-bottom:10px">
       <span class="tiny faint">Flow:</span>
       <button type="button" class="chip ${selectedFlows.length ? '' : 'on'}" data-pick="">All flows</button>
@@ -84,7 +153,7 @@ export async function runsView(args, ctx) {
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}</td>
-          <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
+          <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markSelect(run)}</div></td>
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
@@ -102,7 +171,7 @@ export async function runsView(args, ctx) {
           ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
           : ''}</div>
       <div class="row wrap card-tags" style="margin:8px 0 10px">
-        <div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div>
+        <div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markSelect(run)}</div>
         <span class="chip">${fmtTime(run.started_at || run.created_at)}</span>
         <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
         ${run.error ? '<span class="badge err">error</span>' : ''}
@@ -114,12 +183,15 @@ export async function runsView(args, ctx) {
       </div>
     </div>`).join('')}</div>`;
 
-  ctx.view.innerHTML = flowChips +
+  ctx.view.innerHTML = markChips + flowChips +
     (runs.length
       ? filterBox('runs', 'Filter by flow name…') + bulkBarHtml() + (mode === 'list' ? listTable : gridHtml)
-      : selectedFlows.length
-        ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
-        : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
+      : selectedMark !== 'all'
+        ? emptyState(`No runs marked “${MARK_STATUSES.find((m) => m.key === selectedMark)?.label || selectedMark}”`,
+          'Pick another status above, or mark a run from the All list.')
+        : selectedFlows.length
+          ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
+          : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
 
   wireFilter(ctx.view, 'runs');
   wireBulkBar(ctx.view, {
@@ -151,8 +223,20 @@ export async function runsView(args, ctx) {
       runsView([], ctx);
     };
   });
+  // Mark-filter chips: narrow the server-side list and reload (the pick is
+  // remembered, like the flow pick).
+  ctx.view.querySelectorAll('[data-mark-filter]').forEach((chip) => {
+    chip.onclick = () => {
+      writeMarkPick(chip.dataset.markFilter);
+      runsView([], ctx);
+    };
+  });
+  wireMarkSelects(ctx.view, () => runsView([], ctx));
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
-    row.onclick = () => ctx.navigate(`#/runs/${row.dataset.run}`);
+    row.onclick = (event) => {
+      if (event.target.closest('select, input, button, a')) return;   // controls act on themselves
+      ctx.navigate(`#/runs/${row.dataset.run}`);
+    };
   });
   ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
     btn.onclick = async (event) => {
@@ -385,7 +469,7 @@ async function detail(runId, ctx) {
     ctx.view.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap">
-          ${statusBadge(run.status)}${approvalChip(pending.length)}
+          ${statusBadge(run.status)}${approvalChip(pending.length)}${markSelect(run)}
           <span class="chip">start ${fmtTime(run.started_at)}</span>
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
             : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
@@ -684,6 +768,7 @@ async function detail(runId, ctx) {
 
     document.getElementById('back').onclick = () => ctx.navigate('#/runs');
     document.getElementById('reload-btn').onclick = () => load();
+    wireMarkSelects(ctx.view, load);
     const upstreamBtn = document.getElementById('upstream-run');
     if (upstreamBtn) {
       upstreamBtn.onclick = () => ctx.navigate(`#/runs/${ctxInfo.upstream.flow_run_id}`);

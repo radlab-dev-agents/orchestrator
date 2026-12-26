@@ -302,12 +302,34 @@ class Flow(Base, TimestampMixin):
     target_branch: Mapped[str] = mapped_column(sa.String(200), default="")
 
 
+# The manual mark a run carries, separate from its execution `status`
+# (pending|running|waiting|succeeded|failed|cancelled, driven by the engine).
+# One mark per run — a triage label set by hand in the runs list / run detail,
+# never by the runner: `not-run` = not started yet, `in-progress` = work begun
+# but not executing, `running` = currently executing, `done` / `failed` = the
+# human verdict. Keys stay English; the UI translates them for display.
+MARK_STATUSES = ("not-run", "in-progress", "running", "done", "failed")
+DEFAULT_MARK_STATUS = "not-run"
+
+
+def normalize_mark_status(value: object) -> str:
+    """The canonical mark for a stored value: anything missing or unknown
+    (rows written before the column existed) reads as `not-run`."""
+    return value if value in MARK_STATUSES else DEFAULT_MARK_STATUS
+
+
 class FlowRun(Base, TimestampMixin):
     __tablename__ = "flow_runs"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
     flow_id: Mapped[str] = mapped_column(sa.ForeignKey("flows.id", ondelete="CASCADE"), index=True)
     project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     status: Mapped[str] = mapped_column(sa.String(24), default="running", index=True)
+    # Human mark (see MARK_STATUSES) — persisted with the run, unlike `status`
+    # it is set by hand and the engine never writes it. Nullable so rows that
+    # predate the column (and any raw insert) read as `not-run` via
+    # normalize_mark_status instead of erroring.
+    mark_status: Mapped[str | None] = mapped_column(
+        sa.String(24), default=DEFAULT_MARK_STATUS, nullable=True, index=True)
     inputs: Mapped[dict] = mapped_column(JSONType, default=dict)
     context: Mapped[dict] = mapped_column(JSONType, default=dict)
     error: Mapped[str] = mapped_column(sa.Text, default="")
