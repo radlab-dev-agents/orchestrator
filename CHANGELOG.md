@@ -60,7 +60,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   worktree and merges into the target — but only under strict gates: the
   repository must be on the target branch and clean, and the target tip must
   not have moved since the run forked. Refusals land as `merge_error` in the
-  run context and the worktree is kept for a manual merge; merges are
+  run context and the worktree is kept for a manual merge; merges areZob
   serialized per repository.
 
 - **Per-agent worktree isolation in flow runs.** The Run dialog gains

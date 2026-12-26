@@ -85,6 +85,25 @@ async function articleView(slug, ctx) {
   ctx.setChrome(article.title || 'Help',
     `<a class="btn ghost sm" href="#/howto">← All recipes</a>`);
   ctx.view.innerHTML = `<article class="body-text howto-article">${md(article.markdown)}</article>`;
+  // md() marks a sibling link like [Principles](principles.md) as a file
+  // candidate (a.fpath, no href) — in Help it is a recipe, not a file.
+  // Point the ones the manifest knows about at their #/howto/ route.
+  let slugs = null;
+  try {
+    const { entries } = await api.get('/api/howto');
+    slugs = new Set((entries || []).map((entry) => entry.slug));
+  } catch { /* leave the links plain rather than point at a 404 */ }
+  if (ctx.stale || !slugs) return;
+  ctx.view.querySelectorAll('a.fpath[data-path]').forEach((link) => {
+    const target = link.dataset.path.replace(/^\.\//, '');
+    if (!/^[^/]+\.md$/i.test(target)) return;
+    const targetSlug = target.slice(0, -3);
+    if (!slugs.has(targetSlug)) return;
+    link.removeAttribute('data-path');
+    link.removeAttribute('title');
+    link.setAttribute('href', `#/howto/${encodeURIComponent(targetSlug)}`);
+    link.classList.remove('fpath');
+  });
 }
 
 export async function howtoView(args, ctx) {

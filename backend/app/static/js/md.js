@@ -29,8 +29,18 @@ function blocks(lines, depth) {
   const out = [];
   let para = [];
   const flush = () => {
-    if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`);
-    para = [];
+    if (para.length) {
+      // Join the lines first: a soft wrap is a space, so an inline span
+      // (`code`, **bold**, *italic*) split across a wrapped line still
+      // matches. A trailing double-space is the only hard break and is
+      // carried through inline() as a sentinel, then turned into <br>.
+      let text = '';
+      for (const line of para) {
+        text += line.replace(/\s+$/, '') + (/ {2,}$/.test(line) ? '\u0002' : ' ');
+      }
+      out.push(`<p>${inline(text.replace(/[\s\u0002]+$/, '')).replace(/\u0002/g, '<br>')}</p>`);
+      para = [];
+    }
   };
   let i = 0;
   while (i < lines.length) {

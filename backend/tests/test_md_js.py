@@ -69,7 +69,7 @@ def test_an_uneven_row_loses_nothing(md):
 
 
 def test_pipes_without_a_delimiter_row_stay_text(md):
-    assert md("a | b\nc | d") == "<p>a | b<br>c | d</p>"
+    assert md("a | b\nc | d") == "<p>a | b c | d</p>"
 
 
 def test_code_survives_next_to_headings_and_lists(md):
@@ -90,13 +90,37 @@ def test_lists_nest_and_keep_their_numbers(md):
 
 
 def test_a_year_does_not_start_a_list(md):
-    assert md("It was\n2026. A good year.") == "<p>It was<br>2026. A good year.</p>"
+    assert md("It was\n2026. A good year.") == "<p>It was 2026. A good year.</p>"
 
 
 def test_quotes_rules_and_emphasis(md):
     html = md("> note\n> *second* line\n\n---\n\n~~old~~ _new_")
-    assert "<blockquote><p>note<br><em>second</em> line</p></blockquote><hr>" in html
+    assert "<blockquote><p>note <em>second</em> line</p></blockquote><hr>" in html
     assert "<p><del>old</del> <em>new</em></p>" in html
+
+
+def test_inline_spans_survive_a_soft_wrap(md):
+    # How-to docs are hard-wrapped at ~78 columns: a span split by the wrap
+    # must still render, and the wrap must become a space, not <br>.
+    html = md("the `Anthropic base\nURL` line and **Prove it:** run\n`/status` "
+              "now, *not a\nclaude.ai login*.")
+    assert html == ("<p>the <code>Anthropic base URL</code> line and "
+                    "<strong>Prove it:</strong> run "
+                    '<code class="fpath" data-path="/status">/status</code> now, '
+                    "<em>not a claude.ai login</em>.</p>")
+    assert "<br>" not in html
+
+
+def test_a_trailing_double_space_is_a_hard_break(md):
+    assert md("first line  \nsecond line") == "<p>first line<br>second line</p>"
+
+
+def test_inline_spans_survive_a_wrap_in_a_list_item(md):
+    html = md("- **Claude Code asks to log in** despite the check\n"
+              "  passing. Set `ANTHROPIC_AUTH_\n  TOKEN` in the EnvSet.")
+    assert html == ("<ul><li><strong>Claude Code asks to log in</strong> despite "
+                    "the check passing. Set <code>ANTHROPIC_AUTH_ TOKEN</code> "
+                    "in the EnvSet.</li></ul>")
 
 
 def test_globs_and_names_are_not_emphasis(md):
