@@ -709,6 +709,18 @@ async def plan_run_diff(plan_run_id: str):
             "repo": base}
 
 
+async def _set_step_runs_git_status(db, plan_run_id: str, git_status: str) -> None:
+    """A plan's steps share the plan's worktree and branch, so the plan's
+    merge outcome is their git status too."""
+    step_runs = (await db.execute(sa.select(PlanStepRun).where(
+        PlanStepRun.plan_run_id == plan_run_id))).scalars().all()
+    for step in step_runs:
+        if step.flow_run_id:
+            run = await db.get(FlowRun, step.flow_run_id)
+            if run is not None:
+                run.git_status = git_status
+
+
 @router.post("/plan-runs/{plan_run_id}/merge")
 async def merge_plan_run(plan_run_id: str):
     """Merges the plan's branch into the repository — once, for the whole line."""
@@ -749,12 +761,14 @@ async def merge_plan_run(plan_run_id: str):
                 row.context = {**(row.context or {}), "merge_conflict": {
                     "target": target, "branch": branch, "base_root": base,
                     "worktree_path": path, "files": exc.files}}
+            await _set_step_runs_git_status(db, plan_run_id, "merge-conflict")
         return {"ok": False, "conflict": True, "files": exc.files,
                 "target": target, "branch": branch, "repo": base,
                 "message": str(exc)}
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
+        await _set_step_runs_git_status(db, plan_run_id, "merged")
         _log(db, "plan.merged", "plan_run", plan_run_id,
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base, "commit": committed,
@@ -832,6 +846,7 @@ async def complete_plan_merge_conflict(plan_run_id: str, body: MergeCompleteIn |
             row.context = {**(row.context or {}), "merged": True,
                            "merged_into": conflict.get("target"),
                            "merge_conflict": None}
+        await _set_step_runs_git_status(db, plan_run_id, "merged")
     return {"ok": True, "output": output[:2000]}
 
 
@@ -844,6 +859,7 @@ async def abort_plan_merge_conflict(plan_run_id: str):
         row = await db.get(PlanRun, plan_run_id)
         if row:
             row.context = {**(row.context or {}), "merge_conflict": None}
+        await _set_step_runs_git_status(db, plan_run_id, "ready-to-merge")
     return {"ok": True}
 
 
