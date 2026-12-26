@@ -58,27 +58,120 @@ function writeMarkPick(value) {
   } catch { /* storage unavailable — the filter just won't stick */ }
 }
 
-/** The mark picker of one run — a <select> that PATCHes the mark on change. */
-function markSelect(run) {
-  return `<select class="mark-select" data-mark-run="${run.id}" title="Mark this run"
-      aria-label="Mark this run">${MARK_STATUSES.map((mark) =>
-    `<option value="${mark.key}"${normalizeMark(run.mark_status) === mark.key ? ' selected' : ''}>${mark.label}</option>`).join('')}</select>`;
+// The git/merge state of a run's worktree (models.GIT_STATUSES) — set
+// automatically by the engine and the merge endpoints, changeable by hand
+// through the same tag menu as the mark.
+const GIT_STATUSES = [
+  { key: 'not-merged', label: 'Not merged' },
+  { key: 'ready-to-merge', label: 'Ready to merge' },
+  { key: 'merged', label: 'Merged' },
+  { key: 'merge-conflict', label: 'Merge conflict' },
+];
+
+function normalizeGitStatus(value) {
+  return GIT_STATUSES.some((item) => item.key === value) ? value : 'not-merged';
 }
 
-/** Wire every mark picker on the page: save the choice, then reload the view. */
-function wireMarkSelects(root, reload) {
-  root.querySelectorAll('[data-mark-run]').forEach((select) => {
-    select.addEventListener('click', (event) => event.stopPropagation());
-    select.onchange = async () => {
-      try {
-        await api.patch(`/api/flow-runs/${select.dataset.markRun}/mark-status`,
-          { mark_status: select.value });
-        toast('Run marked', 'ok');
-      } catch (err) {
-        toast(err.message || 'Could not mark the run', 'err');
-      }
-      reload();
+/** One git state as a coloured tag — same dot-and-label language as the marks. */
+function gitTag(key) {
+  const item = GIT_STATUSES.find((entry) => entry.key === key) || GIT_STATUSES[0];
+  return `<span class="git-tag git-tag--${item.key}" title="Git status: ${item.label}">${item.label}</span>`;
+}
+
+/** One mark as a coloured tag — the same visual language as the status badges. */
+function markTag(key) {
+  const mark = MARK_STATUSES.find((item) => item.key === key) || MARK_STATUSES[0];
+  return `<span class="mark-tag mark-tag--${mark.key}">${mark.label}</span>`;
+}
+
+// The two hand-settable run states share one picker: a button wearing the
+// current value as a tag and a popover of every value as a tag. A native
+// <select> cannot show the tags, so the menu is hand-rolled — choosing an
+// option PATCHes the value, then the view reloads.
+const TAG_MENUS = {
+  mark: { statuses: MARK_STATUSES, tag: markTag, endpoint: 'mark-status',
+          field: 'mark_status', title: 'Mark this run',
+          saved: 'Run marked', failed: 'Could not mark the run' },
+  git: { statuses: GIT_STATUSES, tag: gitTag, endpoint: 'git-status',
+         field: 'git_status', title: 'Set the git status',
+         saved: 'Git status updated', failed: 'Could not set the git status' },
+};
+
+function tagMenu(kind, runId, current) {
+  const config = TAG_MENUS[kind];
+  return `<div class="tag-menu" data-tag-menu="${kind}" data-run="${runId}" data-current="${current}">
+    <button type="button" class="tag-menu-btn" aria-haspopup="listbox"
+      aria-expanded="false" title="${config.title}" aria-label="${config.title}">
+      ${config.tag(current)}${icon('chevronDown', 12)}
+    </button>
+    <div class="tag-menu-list" role="listbox" hidden>
+      ${config.statuses.map((item) => `
+        <button type="button" class="tag-menu-option" role="option"
+          data-tag-value="${item.key}" aria-selected="${item.key === current}">
+          ${config.tag(item.key)}${item.key === current ? icon('check', 12) : ''}
+        </button>`).join('')}
+    </div>
+  </div>`;
+}
+
+function markMenu(run) {
+  return tagMenu('mark', run.id, normalizeMark(run.mark_status));
+}
+
+function gitMenu(run) {
+  return tagMenu('git', run.id, normalizeGitStatus(run.git_status));
+}
+
+function closeTagMenus(except) {
+  document.querySelectorAll('.tag-menu.open').forEach((menu) => {
+    if (menu === except) return;
+    menu.classList.remove('open');
+    menu.querySelector('.tag-menu-list').hidden = true;
+    menu.querySelector('.tag-menu-btn').setAttribute('aria-expanded', 'false');
+  });
+}
+
+let tagMenuDocWired = false;
+
+/** Wire every tag picker on the page: open/close the popovers, save a choice. */
+function wireTagMenus(root, reload) {
+  if (!tagMenuDocWired) {
+    tagMenuDocWired = true;
+    document.addEventListener('click', (event) => {
+      if (!event.target.closest('.tag-menu')) closeTagMenus();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeTagMenus();
+    });
+  }
+  root.querySelectorAll('[data-tag-menu]').forEach((menu) => {
+    const config = TAG_MENUS[menu.dataset.tagMenu];
+    const btn = menu.querySelector('.tag-menu-btn');
+    const list = menu.querySelector('.tag-menu-list');
+    btn.onclick = (event) => {
+      event.stopPropagation();
+      const opening = !menu.classList.contains('open');
+      closeTagMenus();
+      menu.classList.toggle('open', opening);
+      list.hidden = !opening;
+      btn.setAttribute('aria-expanded', String(opening));
     };
+    menu.querySelectorAll('[data-tag-value]').forEach((option) => {
+      option.onclick = async (event) => {
+        event.stopPropagation();
+        const value = option.dataset.tagValue;
+        closeTagMenus();
+        if (value === menu.dataset.current) return;
+        try {
+          await api.patch(`/api/flow-runs/${menu.dataset.run}/${config.endpoint}`,
+            { [config.field]: value });
+          toast(config.saved, 'ok');
+        } catch (err) {
+          toast(err.message || config.failed, 'err');
+        }
+        reload();
+      };
+    });
   });
 }
 
@@ -125,26 +218,32 @@ export async function runsView(args, ctx) {
       ? `<span class="chip proj ${cls}" style="${style}">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(id))}</span></span>`
       : `<span class="chip glob ${cls}" style="${style}">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
   };
-  // One chip per flow in scope; clicking toggles it in the server-side filter
-  // ("All flows" clears the choice). Rendered whenever there is a choice to
-  // make — also when the filtered list comes back empty.
-  // The mark filter sits on top of the list: All plus one chip per mark, each
-  // with how many in-scope runs carry it (server-counted, so the marks sum
-  // to All). Rendered even when the filtered list comes back empty.
-  const markChips = `<div class="row wrap" style="gap:6px;margin-bottom:10px">
-      <span class="tiny faint">Status:</span>
-      <button type="button" class="chip ${selectedMark === 'all' ? 'on' : ''}" data-mark-filter="all">All (${counts.all ?? runs.length})</button>
-      ${MARK_STATUSES.map((mark) => `<button type="button" class="chip ${selectedMark === mark.key ? 'on' : ''}" data-mark-filter="${mark.key}">${mark.label} (${counts[mark.key] ?? 0})</button>`).join('')}
+  // The filter panel on top of the list. The mark row: All plus one chip per
+  // mark, each with how many in-scope runs carry it (server-counted, so the
+  // marks sum to All) — the active chip wears its mark's colour. The flow
+  // row: one chip per flow in scope; clicking toggles it in the server-side
+  // filter ("All flows" clears the choice). Both render even when the
+  // filtered list comes back empty.
+  const filtersHtml = `<div class="run-filters">
+      <div class="run-filters-group">
+        <span class="run-filters-label">Status</span>
+        <div class="run-filters-chips">
+          <button type="button" class="chip mark-chip mark-chip--all ${selectedMark === 'all' ? 'on' : ''}" data-mark-filter="all">All <span class="chip-count">${counts.all ?? runs.length}</span></button>
+          ${MARK_STATUSES.map((mark) => `<button type="button" class="chip mark-chip mark-chip--${mark.key} ${selectedMark === mark.key ? 'on' : ''}" data-mark-filter="${mark.key}">${mark.label} <span class="chip-count">${counts[mark.key] ?? 0}</span></button>`).join('')}
+        </div>
+      </div>
+      ${flows.length > 1 ? `<div class="run-filters-group">
+        <span class="run-filters-label">Flow</span>
+        <div class="run-filters-chips">
+          <button type="button" class="chip flow-chip ${selectedFlows.length ? '' : 'on'}" data-pick="">All flows</button>
+          ${flows.map((f) => `<button type="button" class="chip flow-chip ${selectedFlows.includes(f.id) ? 'on' : ''}" data-pick="${f.id}" title="${esc(f.name)}"><span class="chip-lbl">${esc(f.name)}</span></button>`).join('')}
+        </div>
+      </div>` : ''}
     </div>`;
-  const flowChips = flows.length > 1 ? `<div class="row wrap" style="gap:6px;margin-bottom:10px">
-      <span class="tiny faint">Flow:</span>
-      <button type="button" class="chip ${selectedFlows.length ? '' : 'on'}" data-pick="">All flows</button>
-      ${flows.map((f) => `<button type="button" class="chip ${selectedFlows.includes(f.id) ? 'on' : ''}" data-pick="${f.id}">${esc(f.name)}</button>`).join('')}
-    </div>` : '';
 
   const listTable = `
     <table class="table">
-      <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
+      <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Mark</th><th>Git</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
         <tr data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
           <td><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"></td>
@@ -153,7 +252,9 @@ export async function runsView(args, ctx) {
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}</td>
-          <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markSelect(run)}</div></td>
+          <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
+          <td>${markMenu(run)}</td>
+          <td>${gitMenu(run)}</td>
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
@@ -171,7 +272,7 @@ export async function runsView(args, ctx) {
           ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
           : ''}</div>
       <div class="row wrap card-tags" style="margin:8px 0 10px">
-        <div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markSelect(run)}</div>
+        <div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markMenu(run)}${gitMenu(run)}</div>
         <span class="chip">${fmtTime(run.started_at || run.created_at)}</span>
         <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
         ${run.error ? '<span class="badge err">error</span>' : ''}
@@ -183,7 +284,7 @@ export async function runsView(args, ctx) {
       </div>
     </div>`).join('')}</div>`;
 
-  ctx.view.innerHTML = markChips + flowChips +
+  ctx.view.innerHTML = filtersHtml +
     (runs.length
       ? filterBox('runs', 'Filter by flow name…') + bulkBarHtml() + (mode === 'list' ? listTable : gridHtml)
       : selectedMark !== 'all'
@@ -231,7 +332,7 @@ export async function runsView(args, ctx) {
       runsView([], ctx);
     };
   });
-  wireMarkSelects(ctx.view, () => runsView([], ctx));
+  wireTagMenus(ctx.view, () => runsView([], ctx));
   ctx.view.querySelectorAll('[data-run]').forEach((row) => {
     row.onclick = (event) => {
       if (event.target.closest('select, input, button, a')) return;   // controls act on themselves
@@ -469,7 +570,7 @@ async function detail(runId, ctx) {
     ctx.view.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap">
-          ${statusBadge(run.status)}${approvalChip(pending.length)}${markSelect(run)}
+          ${statusBadge(run.status)}${approvalChip(pending.length)}${markMenu(run)}${gitMenu(run)}
           <span class="chip">start ${fmtTime(run.started_at)}</span>
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
             : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
@@ -768,7 +869,7 @@ async function detail(runId, ctx) {
 
     document.getElementById('back').onclick = () => ctx.navigate('#/runs');
     document.getElementById('reload-btn').onclick = () => load();
-    wireMarkSelects(ctx.view, load);
+    wireTagMenus(ctx.view, load);
     const upstreamBtn = document.getElementById('upstream-run');
     if (upstreamBtn) {
       upstreamBtn.onclick = () => ctx.navigate(`#/runs/${ctxInfo.upstream.flow_run_id}`);

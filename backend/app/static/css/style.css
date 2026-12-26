@@ -1890,6 +1890,137 @@ button.chip:hover { border-color: var(--border-strong); color: var(--text); }
 }
 .chip.approval .svg-ico { animation: fdPulse 1.4s ease-in-out infinite; }
 
+/* Run marks — the hand-set tag of a run, in the same visual language as the
+   status badges: dot + label, one tint per mark. */
+.mark-tag {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px;
+  border-radius: 4px; font-size: 11px; font-weight: 500; line-height: 1.25;
+  border: 1px solid var(--border); background: var(--bg-card); color: var(--text-dim);
+  white-space: nowrap;
+}
+.mark-tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; flex: none; }
+.mark-tag--not-run { color: var(--text-faint); }
+.mark-tag--in-progress {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 48%, transparent);
+  background: color-mix(in srgb, var(--amber) 11%, transparent);
+}
+.mark-tag--running {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.mark-tag--running::before { animation: fdPulse 1.4s ease-in-out infinite; }
+.mark-tag--done {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 42%, transparent);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+.mark-tag--failed {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
+/* Git/merge state tags — same dot-and-label language, automatic only. */
+.git-tag {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px;
+  border-radius: 4px; font-size: 11px; font-weight: 500; line-height: 1.25;
+  border: 1px solid var(--border); background: var(--bg-card); color: var(--text-dim);
+  white-space: nowrap;
+}
+.git-tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; flex: none; }
+.git-tag--not-merged { color: var(--text-faint); }
+.git-tag--ready-to-merge {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.git-tag--merged {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 42%, transparent);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+.git-tag--merge-conflict {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
+/* The mark picker: a button wearing the current tag, opening a popover of
+   tags. (A native <select> cannot show the tags, so the menu is hand-rolled.) */
+.tag-menu { position: relative; display: inline-flex; }
+.tag-menu-btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 0;
+  background: none; border: none; cursor: pointer; font: inherit;
+}
+.tag-menu-btn .svg-ico { color: var(--text-faint); flex: none; }
+.tag-menu-btn:hover .mark-tag, .tag-menu-btn:hover .git-tag { border-color: var(--border-strong); }
+.tag-menu-list {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 40;
+  min-width: 172px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--bg-card); border: 1px solid var(--border-strong);
+  border-radius: var(--radius); box-shadow: var(--modal-shadow);
+}
+.tag-menu-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 4px 6px; background: none; border: none; border-radius: 4px;
+  cursor: pointer; font: inherit;
+}
+.tag-menu-option:hover { background: var(--bg-hover); }
+.tag-menu-option .svg-ico { color: var(--accent-text); flex: none; }
+
+/* The runs filter panel: labelled groups of chips on a card surface. */
+.run-filters {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px 12px; margin-bottom: 12px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.run-filters-group { display: flex; align-items: flex-start; gap: 12px; }
+.run-filters-label {
+  flex: none; width: 56px; padding-top: 3px;
+  font-size: 11px; font-weight: 600; letter-spacing: .07em;
+  text-transform: uppercase; color: var(--text-faint);
+}
+.run-filters-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; padding: 0 4px; border-radius: 8px;
+  background: var(--bg-hover); border: 1px solid var(--border-soft);
+  color: var(--text-dim); font-size: 10.5px; font-weight: 600; line-height: 1.5;
+}
+.flow-chip { max-width: 300px; }
+/* The active mark chip wears its mark's colour (All keeps the accent fill). */
+.mark-chip.on .chip-count {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border-color: transparent; color: inherit;
+}
+.mark-chip--not-run.on {
+  color: var(--text); border-color: var(--border-strong); background: var(--bg-hover);
+}
+.mark-chip--in-progress.on {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 48%, transparent);
+  background: color-mix(in srgb, var(--amber) 11%, transparent);
+}
+.mark-chip--running.on {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.mark-chip--done.on {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 42%, transparent);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+.mark-chip--failed.on {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
 /* Tiles ↔ list: the segmented control every list view wears in the top bar. */
 .seg {
   display: inline-flex; overflow: hidden;
