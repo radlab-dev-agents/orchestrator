@@ -187,7 +187,8 @@ export function money(value) {
 let modalEsc = null;
 let modalOnClose = null;
 
-export function modal({ title, body, actions = [], onMount, onClose, wide = false }) {
+export function modal({ title, body, actions = [], onMount, onClose, wide = false,
+                        confirmClose = null }) {
   closeModal();
   const root = document.getElementById('modal-root');
   const actionHtml = actions.map((a, i) =>
@@ -229,13 +230,20 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
   overlay.addEventListener('mouseup', (event) => {
     releasedOnBackdrop = event.target === overlay;
   });
-  overlay.addEventListener('click', (event) => {
-    if (pressedOnBackdrop && releasedOnBackdrop && event.target === overlay) closeModal();
+  overlay.addEventListener('click', async (event) => {
+    if (pressedOnBackdrop && releasedOnBackdrop && event.target === overlay) {
+      if (confirmClose && !(await confirmClose())) return;
+      closeModal();
+    }
     pressedOnBackdrop = false;
     releasedOnBackdrop = false;
   });
   modalOnClose = onClose || null;
-  modalEsc = (event) => { if (event.key === 'Escape') closeModal(); };
+  modalEsc = async (event) => {
+    if (event.key !== 'Escape') return;
+    if (confirmClose && !(await confirmClose())) return;
+    closeModal();
+  };
   document.addEventListener('keydown', modalEsc);
   root.appendChild(overlay);
   onMount?.(overlay);

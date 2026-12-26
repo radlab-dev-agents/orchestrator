@@ -11,6 +11,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Merge conflict resolver window.** A manual merge that conflicts now
+  stays in progress instead of aborting, and a resolver opens: base / ours /
+  theirs per file, accept a side or edit, stage, then complete or abort —
+  closing with unresolved files asks for confirmation first. The helper
+  proposes resolutions (including resolve-by-description, plus explain and
+  translate) and never writes on its own. Settings → Copilot gains
+  *Merge conflict resolver window* and *Helper proposals inside the
+  resolver* toggles; with the resolver off, merges abort as before.
+
 - **Manual merges switch to the target branch.** When a human clicks merge
   and names a target, the repository is checked out on that branch first
   (while clean) and the merge lands there — no more "switch branches first"

@@ -251,6 +251,10 @@ function copilotCard(copilot, providers) {
         ['names', 'Generate names (flow, node label)'],
         ['description', 'Generate flow descriptions'],
       ])}
+      ${featGroup('Merges', [
+        ['merge_resolver', 'Merge conflict resolver window'],
+        ['merge_helper', 'Helper proposals inside the resolver'],
+      ])}
     </div>
     <div class="settings-card-foot">
       <button class="btn primary" id="save-copilot-settings">Save copilot settings</button>

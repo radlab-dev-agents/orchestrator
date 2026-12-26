@@ -2152,3 +2152,16 @@ div.kv { display: flex; flex-direction: column; gap: 6px; align-items: flex-star
 .model-row .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-row.is-default { background: var(--bg-hover); }
 .model-row .btn { flex: 0 0 auto; }
+
+/* Merge conflict resolver */
+.mr-pane { flex: 1; min-width: 220px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.mr-pane-head { padding: 6px 10px; font-size: 12px; font-weight: 600; background: var(--bg-soft); border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; }
+.mr-pane pre { margin: 0; padding: 10px; max-height: 260px; overflow: auto; font-size: 11.5px; white-space: pre-wrap; }
+.mr-add { background: rgba(34, 197, 94, .14); }
+.mr-del { background: rgba(239, 68, 68, .13); }
+.mr-spin { animation: mr-spin 1s linear infinite; display: inline-block; }
+@keyframes mr-spin { to { transform: rotate(360deg); } }
+.mr-file { display: inline-flex; gap: 6px; align-items: center; }
+.mr-hunk { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+.mr-hunk-side { flex: 1; min-width: 200px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 11.5px; white-space: pre-wrap; max-height: 180px; overflow: auto; }
+.mr-hunk-side.mr-chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

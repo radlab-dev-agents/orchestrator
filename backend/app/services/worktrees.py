@@ -25,6 +25,18 @@ class GitError(RuntimeError):
     pass
 
 
+class MergeConflict(GitError):
+    """A merge stopped on conflicts. `files` lists the conflicted paths.
+
+    Raised instead of aborting when the caller keeps the conflict state for
+    a human resolver: the repository stays in `MERGE_HEAD` with markers.
+    """
+
+    def __init__(self, message: str, files: list[str]):
+        super().__init__(message)
+        self.files = files
+
+
 async def _git(*args: str, cwd: str | Path, check: bool = True) -> tuple[int, str, str]:
     proc = await asyncio.create_subprocess_exec(
         "git", *args, cwd=str(cwd),
@@ -155,14 +167,19 @@ async def branch_is_ancestor(branch: str, worktree: str) -> bool:
     return code == 0
 
 
+async def conflicted_files(cwd: str) -> list[str]:
+    """Paths with unresolved merge conflicts (empty when no merge is open)."""
+    _, names, _ = await _git("diff", "--name-only", "--diff-filter=U",
+                             cwd=cwd, check=False)
+    return [name for name in names.splitlines() if name.strip()]
+
+
 async def _merge_failure(cwd: str, out: str, err: str) -> str:
     """A merge failure worth showing: git prints the conflict report on
     stdout, not stderr, so reading stderr alone leaves an empty message.
     Collect the conflicted files before the caller aborts the merge."""
-    _, conflicted, _ = await _git("diff", "--name-only", "--diff-filter=U",
-                                  cwd=cwd, check=False)
     lines = ["git merge failed (conflicts?)"]
-    files = [name for name in conflicted.splitlines() if name.strip()]
+    files = await conflicted_files(cwd)
     if files:
         lines.append("Conflicted files:\n" + "\n".join(files))
     detail = "\n".join(part for part in (out.strip(), err.strip()) if part)
@@ -215,7 +232,8 @@ async def current_branch(path: str) -> str:
 async def merge_branch(repo: str, branch: str, message: str,
                        squash: bool = False,
                        target_branch: str | None = None,
-                       switch: bool = False) -> str:
+                       switch: bool = False,
+                       keep_conflict: bool = False) -> str:
     """Merges the worktree branch into the base repository (fast, with safeguards).
 
     With `target_branch` the merge must land on that branch: merging into
@@ -264,6 +282,11 @@ async def merge_branch(repo: str, branch: str, message: str,
         code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
                                     cwd=root, check=False)
     if code != 0:
+        files = await conflicted_files(root)
+        if keep_conflict and files:
+            # Leave the merge in progress for the resolver: markers stay in
+            # the working tree and `MERGE_HEAD` names the incoming branch.
+            raise MergeConflict(await _merge_failure(root, out, err), files)
         message = await _merge_failure(root, out, err)
         with contextlib.suppress(Exception):
             await _git("merge", "--abort", cwd=root, check=False)

@@ -579,6 +579,11 @@ async function detail(runId, ctx) {
         try {
           const result = await api.post(`/api/flow-runs/${runId}/merge`,
             typed ? { target_branch: typed } : {});
+          if (result.conflict) {
+            const { openMergeResolver } = await import('./merge-resolver.js');
+            await openMergeResolver({ kind: 'flow', id: runId, onDone: () => location.reload() });
+            return;
+          }
           toast('Changes from the flow merged', 'ok');
           modal({
             title: 'Merged into the repository',
