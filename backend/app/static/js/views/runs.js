@@ -225,6 +225,40 @@ function askRerun(label, keys, labels = {}) {
   });
 }
 
+function shortText(value, limit = 220) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  if (text === undefined) return '—';
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+/** The leaf-by-leaf changes of one definition, rendered like the versions view. */
+function diffRowsHtml(changes) {
+  if (!changes.length) {
+    return '<p class="hint">No differences in the definition '
+      + '(node positions on the canvas do not count).</p>';
+  }
+  const badge = { added: '<span class="badge ok">added</span>',
+                  removed: '<span class="badge err">removed</span>',
+                  changed: '<span class="badge warn">changed</span>' };
+  return changes.map((c) => `
+    <div class="ver-diff-row">
+      <span class="mono tiny">${esc(c.path)}</span>
+      ${badge[c.op] || esc(c.op)}
+      ${c.op !== 'added' ? `<span class="tiny faint" title="${esc(shortText(c.before, 4000))}">${esc(shortText(c.before))}</span>` : ''}
+      ${c.op !== 'added' && c.op !== 'removed' ? '<span class="faint">→</span>' : ''}
+      ${c.op !== 'removed' ? `<span class="tiny" title="${esc(shortText(c.after, 4000))}">${esc(shortText(c.after))}</span>` : ''}
+    </div>`).join('');
+}
+
+/** The diff of one agent's stamped version against its current one. */
+async function agentDiff(agent_id, entry) {
+  const before = entry?.version, after = entry?.current_version;
+  if (!before?.id || !after?.id || before.id === after.id) return [];
+  const res = await api.get(
+    `/api/agents/${agent_id}/versions/${before.id}/diff?against=${encodeURIComponent(after.id)}`);
+  return res.changes || [];
+}
+
 // What a timeline node actually is, as a preview you can open by clicking its row:
 // the prompt an agent node sends, the command a script node runs. The engine stores
 // the rendered prompt in `outputs.prompt`, so a finished node shows the real text
@@ -331,6 +365,11 @@ async function detail(runId, ctx) {
     ]);
     const agentDefs = Object.fromEntries(
       (runDefinition?.agents || []).map((entry) => [entry.entity_id, entry]));
+    // A finished run may re-stamp its agents at the current definitions; a
+    // running one must not — refreshing mid-flight would split the run
+    // between two versions of the same agent.
+    const terminal = ['succeeded', 'failed', 'cancelled'].includes(run.status);
+    const staleEntries = Object.values(agentDefs).filter((entry) => entry.stale);
     if (ctx.stale) return;
     const agentsById = Object.fromEntries(agentCache.map((a) => [a.id, a]));
     const cmdsById = Object.fromEntries(cmdCache.map((c) => [c.id, c]));
@@ -353,6 +392,8 @@ async function detail(runId, ctx) {
           <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
           ${runDefinition?.flow?.version
             ? `<button class="btn small ghost" id="run-flow-version" title="The flow definition this run was launched with — view it, compare it with today's, roll back">${icon('history', 11)} flow v${runDefinition.flow.version.version_no}${runDefinition.flow.current_version && runDefinition.flow.version.id !== runDefinition.flow.current_version.id ? ' · changed since' : ''}</button>` : ''}
+          ${terminal && staleEntries.length
+            ? `<button class="btn small" id="update-all-agents" title="Re-stamp every agent that changed since this run launched — the graph and the versions already executed stay untouched">${icon('refresh', 11)} Update all agents (${staleEntries.length})</button>` : ''}
           ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
           ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
           ${ctxInfo.worktree_path && run.status === 'succeeded'
@@ -431,7 +472,9 @@ async function detail(runId, ctx) {
                     ? `<a class="btn small ghost" href="#/runs/${esc(children[0].id)}"
                         title="The run of the sub-flow">sub-flow run →</a>` : ''}
                   ${agentDef?.version
-                    ? `<button class="btn small ghost" data-agent-version="${esc(definition.agent_id)}" title="The agent definition this node ran with — view it, compare with today's, roll back">${icon('history', 12)} agent v${agentDef.version.version_no}</button>` : ''}
+                    ? `<button class="btn small ghost" data-agent-version="${esc(definition.agent_id)}" title="The agent definition this node ran with — view it, compare with today's, roll back">${icon('history', 12)} agent v${agentDef.version.version_no}${agentDef.stale ? ' · changed since' : ''}</button>` : ''}
+                  ${agentDef?.stale && terminal
+                    ? `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" title="This agent changed since the run launched — update the run's stamp to the current definition (the next rerun uses it)">${icon('refresh', 12)} update</button>` : ''}
                   ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
                   ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
                   ${node.status === 'waiting' ? `
@@ -512,6 +555,9 @@ async function detail(runId, ctx) {
         if (pv && pv.hidden) togglePreview(row);
       },
       onRerun: (key) => rerunFrom(key),
+      // same handler as the timeline's update buttons — one modal, one POST
+      onRefreshAgent: terminal ? (agent_id) => refreshAgent(agent_id) : null,
+      staleAgents: new Set(staleEntries.map((entry) => entry.entity_id)),
     });
 
     // Clicking a timeline row toggles its preview (prompt / command). Clicks on the
@@ -558,6 +604,82 @@ async function detail(runId, ctx) {
       } catch (err) {
         toast(err.message || 'Rerun failed', 'err');
       }
+    }
+
+    // Re-stamp one agent of this run at its current definition. The diff is
+    // shown first — the user confirms the change before the stamp moves.
+    // Already-queued turns keep their pin; only the next rerun uses the new one.
+    async function refreshAgent(agent_id) {
+      const entry = agentDefs[agent_id];
+      const name = agentsById[agent_id]?.name || 'agent';
+      let changes;
+      try {
+        changes = await agentDiff(agent_id, entry);
+      } catch (err) {
+        toast(err.message || 'Could not load the difference', 'err');
+        return;
+      }
+      modal({
+        title: `Update agent in this run · ${name}`,
+        wide: true,
+        body: `<p class="hint" style="margin:0 0 12px">The run launched with
+          <b>v${entry?.version?.version_no ?? '?'}</b>; the current definition is
+          <b>v${entry?.current_version_no ?? entry?.current_version?.version_no ?? '?'}</b>.
+          Updating moves this run's stamp to the current definition — the graph,
+          the flow version and everything already executed stay as they are.</p>
+          ${diffRowsHtml(changes)}`,
+        actions: [
+          { label: 'Cancel', kind: 'ghost' },
+          { label: 'Update agent in this run', kind: 'primary', onClick: async () => {
+            const res = await api.post(`/api/flow-runs/${runId}/agents/${agent_id}/refresh`);
+            toast(res.updated
+              ? `${name} updated — the run now launches with v${res.version?.version_no}`
+              : `${name} is already up to date`, 'ok');
+            await load();
+          } },
+        ],
+      });
+    }
+
+    // Re-stamp every stale agent of this run at once. Up-to-date agents are
+    // skipped server-side; a deleted or archived one is reported, not fatal.
+    async function refreshAllAgents() {
+      const diffs = await Promise.all(staleEntries.map(async (entry) => {
+        try {
+          return [entry.entity_id, await agentDiff(entry.entity_id, entry)];
+        } catch { return [entry.entity_id, null]; }
+      }));
+      const byAgent = Object.fromEntries(diffs);
+      modal({
+        title: 'Update all agents in this run',
+        wide: true,
+        body: `<p class="hint" style="margin:0 0 12px">${staleEntries.length} agent(s)
+          changed since this run launched. Updating moves each of their stamps to
+          the current definition; the graph and everything already executed stay
+          as they are.</p>
+          ${staleEntries.map((entry) => `<details class="tool" style="margin-bottom:8px">
+            <summary><b>${esc(agentsById[entry.entity_id]?.name || 'agent')}</b>
+              <span class="mono tiny">v${entry.version?.version_no ?? '?'} → v${
+                entry.current_version_no ?? entry.current_version?.version_no ?? '?'}</span></summary>
+            <div class="tools-body">${byAgent[entry.entity_id] === null
+              ? '<p class="hint">The difference could not be loaded.</p>'
+              : diffRowsHtml(byAgent[entry.entity_id])}</div></details>`).join('')}`,
+        actions: [
+          { label: 'Cancel', kind: 'ghost' },
+          { label: `Update ${staleEntries.length} agent(s)`, kind: 'primary', onClick: async () => {
+            const res = await api.post(`/api/flow-runs/${runId}/agents/refresh-all`);
+            const parts = ['updated', 'current', 'missing', 'archived']
+              .map((status) => {
+                const names = (res.results || []).filter((r) => r.status === status)
+                  .map((r) => r.name || r.agent_id.slice(0, 8));
+                return names.length ? `${names.length} ${status}: ${names.join(', ')}` : '';
+              }).filter(Boolean);
+            toast(parts.join(' · ') || 'Nothing to refresh',
+                  (res.results || []).some((r) => r.status === 'updated') ? 'ok' : '');
+            await load();
+          } },
+        ],
+      });
     }
 
     document.getElementById('back').onclick = () => ctx.navigate('#/runs');
@@ -680,6 +802,11 @@ async function detail(runId, ctx) {
     ctx.view.querySelectorAll('[data-rerun-node]').forEach((btn) => {
       btn.onclick = () => rerunFrom(btn.dataset.rerunNode);
     });
+    ctx.view.querySelectorAll('[data-refresh-agent]').forEach((btn) => {
+      btn.onclick = () => refreshAgent(btn.dataset.refreshAgent);
+    });
+    const updateAllBtn = document.getElementById('update-all-agents');
+    if (updateAllBtn) updateAllBtn.onclick = () => refreshAllAgents();
 
     if (['running', 'pending'].includes(run.status)) {
       if (!socket) {

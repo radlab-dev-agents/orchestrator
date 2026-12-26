@@ -184,3 +184,46 @@ def test_undrawn_steps_follow_their_source_and_loose_flows_stay_clear(layout):
     assert positions["z"]["x"] > positions["y"]["x"]
     spots = [(p["x"], p["y"]) for p in positions.values()]
     assert len(set(spots)) == len(spots)
+
+
+# --- refreshing a stale agent from the run diagram ----------------------------- #
+# The diagram is drawn by the browser, so these are source assertions: the
+# button, its guards and the run view's wiring must not drift apart.
+def _source(relative: str) -> str:
+    return (Path(__file__).resolve().parent.parent / "app" / relative).read_text(
+        encoding="utf-8")
+
+
+def test_diagram_renders_a_refresh_button_for_stale_agents_only():
+    source = _source("static/js/views/flow-diagram.js")
+    # the callback and the staleness set arrive as mount options
+    assert "onRefreshAgent = null, staleAgents = new Set()" in source
+    # only agent nodes, only stale ones, only when the caller wired the refresh
+    assert "const canRefresh = Boolean(onRefreshAgent)" in source
+    assert "staleAgents.has(node.agent_id)" in source
+    assert 'class="fd-refresh" data-refresh-agent=' in source
+    # the click reaches the handler, not the node pick
+    assert "host.querySelectorAll('[data-refresh-agent]')" in source
+    assert "onRefreshAgent?.(btn.dataset.refreshAgent, btn.dataset.refreshNode)" in source
+    # pan and double-click never start from the button
+    assert "event.target.closest('.fd-rerun, .fd-refresh')" in source
+    assert source.count("event.target.closest('.fd-rerun, .fd-refresh')") == 2
+
+
+def test_run_view_wires_refresh_to_the_same_handler():
+    source = _source("static/js/views/runs.js")
+    # one handler for the timeline buttons and the diagram
+    assert "onRefreshAgent: terminal ? (agent_id) => refreshAgent(agent_id) : null" in source
+    assert "staleAgents: new Set(staleEntries.map((entry) => entry.entity_id))" in source
+    assert "data-refresh-agent" in source
+    assert "id=\"update-all-agents\"" in source
+    assert "api.post(`/api/flow-runs/${runId}/agents/${agent_id}/refresh`)" in source
+    assert "api.post(`/api/flow-runs/${runId}/agents/refresh-all`)" in source
+    # a stale chip says so, like the flow version chip does
+    assert "${agentDef.stale ? ' · changed since' : ''}" in source
+
+
+def test_refresh_button_has_diagram_styles():
+    css = _source("static/css/style.css")
+    assert ".fd-refresh {" in css
+    assert ".fd-node:hover .fd-refresh" in css

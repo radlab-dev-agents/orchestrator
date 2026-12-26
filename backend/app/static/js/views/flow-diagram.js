@@ -833,13 +833,18 @@ function pathBetween(a, sideA, b, sideB) {
 
 // `steps`     — node key -> step number (the order the run executes them in);
 // `onRerun`   — when given, every executable node gets a "run again from here" button;
+// `onRefreshAgent` — when given, every stale agent node gets an "update this run's
+//               stamp to the current definition" button (the caller decides staleness
+//               via `staleAgents` and only wires it for finished runs);
+// `staleAgents` — a Set of agent ids whose definition changed since the run launched;
 // `onDoublePick` — when given, a double-click on a node reports its key here (the two
 //               single clicks still pick as usual; only a genuine double-click fires it);
 // `view`      — what `view()` of the previous mount returned, so a live refresh keeps the
 //               zoom, the scroll position and the picked node.
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
                                         steps = {}, onRerun = null, over = false,
-                                        onDoublePick = null, view = null }) {
+                                        onDoublePick = null, view = null,
+                                        onRefreshAgent = null, staleAgents = new Set() }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -945,6 +950,11 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const run = runsByKey[node.key];
     const step = steps[node.key];
     const canRerun = Boolean(onRerun) && RERUNNABLE.has(node.kind || 'agent');
+    // Only an agent node whose definition moved since the run launched — and
+    // only when the caller wired the refresh (a finished run). One button per
+    // agent, however many nodes use it: the stamp is keyed by agent_id.
+    const canRefresh = Boolean(onRefreshAgent) && (node.kind || 'agent') === 'agent'
+      && Boolean(node.agent_id) && staleAgents.has(node.agent_id);
     const state = node.kind === 'note' ? 'annotation' : run?.status || (over ? 'unrun' : 'pending');
     const status = NODE_STATUS[state] || NODE_STATUS.pending;
     const agent = node.agent_id ? agentsById[node.agent_id] : null;
@@ -979,6 +989,9 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
         <span class="fd-node-st">${status.icon}</span>
         ${canRerun ? `<button type="button" class="fd-rerun" data-rerun="${esc(node.key)}"
             title="Run again from this node — it and everything that depends on it">${icon('rerun', 12)}</button>` : ''}
+        ${canRefresh ? `<button type="button" class="fd-refresh" data-refresh-agent="${esc(node.agent_id)}"
+            data-refresh-node="${esc(node.key)}"
+            title="This agent changed since the run launched — update the run's stamp to the current definition">${icon('refresh', 12)}</button>` : ''}
       </div>
       <div class="fd-node-sub">${esc(subtitle.length > 32 ? `${subtitle.slice(0, 32)}…` : subtitle)}</div>
       <div class="fd-node-foot">
@@ -1095,7 +1108,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   stage.addEventListener('pointerdown', (event) => {
     panned = false;
     if (event.button !== 0 || event.pointerType === 'touch'
-        || !stage.classList.contains('can-pan') || event.target.closest('.fd-rerun')) return;
+        || !stage.classList.contains('can-pan')
+        || event.target.closest('.fd-rerun, .fd-refresh')) return;
     pan = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
   });
   stage.addEventListener('pointermove', (event) => {
@@ -1135,7 +1149,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     // then this — so the single-click behaviour is untouched. A drag that
     // ends on a node, and the rerun button inside it, never reach the pick.
     el.addEventListener('dblclick', (event) => {
-      if (panned || event.target.closest('.fd-rerun')) return;
+      if (panned || event.target.closest('.fd-rerun, .fd-refresh')) return;
       onDoublePick?.(el.dataset.node);
     });
   });
@@ -1145,6 +1159,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       event.stopPropagation();          // a rerun is not a "pick"
       btn.blur();
       onRerun?.(btn.dataset.rerun);
+    };
+  });
+
+  host.querySelectorAll('[data-refresh-agent]').forEach((btn) => {
+    btn.onclick = (event) => {
+      event.stopPropagation();          // a refresh is not a "pick"
+      btn.blur();
+      onRefreshAgent?.(btn.dataset.refreshAgent, btn.dataset.refreshNode);
     };
   });
 

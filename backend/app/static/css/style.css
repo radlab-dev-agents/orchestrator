@@ -1610,6 +1610,16 @@ details.tool .tools-body {
 }
 .fd-node:hover .fd-rerun, .fd-rerun:focus-visible { opacity: 1; pointer-events: auto; }
 .fd-rerun:hover { color: var(--accent); border-color: var(--accent); background: var(--bg-hover); }
+/* "update this run's stamp" on a stale agent node — left of the rerun button. */
+.fd-refresh {
+  position: absolute; top: 5px; right: 32px; z-index: 2;
+  padding: 3px; line-height: 0; border-radius: 4px;
+  background: var(--bg-card); border: 1px solid var(--border); color: var(--amber);
+  box-shadow: var(--node-shadow);
+  cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .12s, color .12s, border-color .12s;
+}
+.fd-node:hover .fd-refresh, .fd-refresh:focus-visible { opacity: 1; pointer-events: auto; }
+.fd-refresh:hover { border-color: var(--amber); background: var(--bg-hover); }
 .rerun-list {
   margin: 8px 0 10px; padding-left: 20px; font-size: 12.5px; display: flex;
   flex-direction: column; gap: 3px;
