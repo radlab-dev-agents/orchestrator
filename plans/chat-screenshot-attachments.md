@@ -1,8 +1,9 @@
 # Załączanie screenshotów i plików do czatu sesji (paste Ctrl+V / drag&drop)
 
-> Status: **plan — nie zaimplementowane.** Data: 2026-12-25.
-> Zakres fazy 1: czat sesji (`backend/app/static/js/views/chat.js`). Bez zmian w kodzie do czasu akceptacji planu.
-> Język planu: polski. Teksty UI proponowane po angielsku (zgodnie z istniejącym kodem).
+> Status: **zaimplementowane (fazy 0–4), poza fazą 5.** Data planu: 2026-12-25, implementacja: 2026-12-26.
+> Zakres: czat sesji (`backend/app/static/js/views/chat.js`) + minimalny backend (walidacja magic bytes,
+> endpoint podglądu staged, domyślny prompt dla turnów tylko z załącznikami, cleanup orphanów).
+> Język planu: polski. Teksty UI po angielsku (zgodnie z istniejącym kodem).
 
 ## 1. Problem i cel
 
@@ -188,6 +189,20 @@ Efekt docelowy:
   job/cleanup: staged pliki starsze niż 24 h i nieprzypisane do żadnego `Artifact`
   usuwane przy starcie serwera (lub co godzinę). Bez tego staging rośnie w nieskończoność.
 
+## 5.5 Decyzje fazy 0 (zapadłe przy implementacji, 2026-12-26)
+
+- Paste tylko na `#prompt` (nie na całym `.composer-dock` — wklejanie w przyciskach
+  nie ma sensu); drag&drop na cały pane czatu z overlayem na docku.
+- Schowek z obrazem **i** tekstem: obraz wygrywa (`preventDefault`), tekst pomijany.
+- Pusty prompt + załączniki: **dozwolone**; klient i serwer podstawiają
+  `Please look at the attached file(s).` (serwer odrzuca pusty prompt bez załączników).
+- Miniatury przed wysłaniem: `blob:` URL z `File` (żyją w `state` do wysłania/usunięcia);
+  endpoint 5.2 zaimplementowany dla miniaturek **queued turnów po reloadzie**
+  (tam nie ma już `File`), gdzie `blob:` nie wystarcza.
+- Audyt: `Artifact.meta` zawiera `name`/`subdir`/`size`; po dostawie `copied_to` +
+  `path` w katalogu turna. Dodano `meta.is_image` (po rozszerzeniu) — frontend nie musi
+  zgadywać. `turn_files` serwuje delivered obrazki przez istniejący `files/raw`.
+
 ## 6. Fazy wdrożenia
 
 ### Faza 0 — decyzje i audyt (0,5 dnia, bez kodu produkcyjnego)
@@ -276,18 +291,25 @@ Efekt docelowy:
 
 ## 9. Kryteria akceptacji (faza 1)
 
-- [ ] Ctrl+V / Cmd+V screenshotu w czacie sesji z `ingest` tworzy załącznik z miniaturą.
-- [ ] Po wysłaniu plik leży w katalogu pracy turna i silnik może go odczytać (`[attachment]` hint).
-- [ ] Wklejanie tekstu działa bez zmian; picker i katalogi działają bez zmian.
-- [ ] Brak zmian w `engines/*`, `models.py`, interfejsie `POST /turns`.
-- [ ] Limity 20 MiB i `MAX_FILES` egzekwowane też dla paste/drop.
+- [x] Ctrl+V / Cmd+V screenshotu w czacie sesji z `ingest` tworzy załącznik z miniaturą.
+- [x] Po wysłaniu plik leży w katalogu pracy turna i silnik może go odczytać (`[attachment]` hint).
+- [x] Wklejanie tekstu działa bez zmian; picker i katalogi działają bez zmian.
+- [x] Brak zmian w `engines/*`, `models.py`, interfejsie `POST /turns`
+      (doprecyzowanie: `TurnIn.prompt` może być pusty tylko z załącznikami —
+      serwer podstawia domyślny tekst; kształt odpowiedzi bez zmian).
+- [x] Limity 20 MiB i `MAX_FILES` egzekwowane też dla paste/drop.
 
 ## 10. Pytania otwarte
 
-1. Pusty prompt + tylko załączniki — dozwolone z domyślnym tekstem, czy wymagać tekstu?
-2. Schowek z obrazem **i** tekstem — obraz wygrywa (rekomendacja) czy wklejać też tekst?
-3. Czy miniatury przed wysłaniem muszą przetrwać reload kompozytora (endpoint 5.2) czy
-   wystarczy `blob:` URL na czas edycji turna?
+1. ~~Pusty prompt + tylko załączniki — dozwolone z domyślnym tekstem, czy wymagać tekstu?~~
+   **Rozstrzygnięte (faza 0): dozwolone, domyślny tekst serwerowy.**
+2. ~~Schowek z obrazem **i** tekstem — obraz wygrywa (rekomendacja) czy wklejać też tekst?~~
+   **Rozstrzygnięte (faza 0): obraz wygrywa.**
+3. ~~Czy miniatury przed wysłaniem muszą przetrwać reload kompozytora (endpoint 5.2) czy
+   wystarczy `blob:` URL na czas edycji turna?~~
+   **Rozstrzygnięte (faza 0): `blob:` w kompozytorze; endpoint 5.2 dla queued turnów po reloadzie.**
 4. Provider "Chats" (bez workspace) — osobny plan z base64 w payloadzie, czy odrzucić?
+   **Nierozstrzygnięte — faza 5, poza tą implementacją.**
 5. Czy delivered screenshoty mają znikać z workspace po zakończeniu turna (diff czystszy),
    czy zostać jak inne załączniki?
+   **Nierozstrzygnięte — zachowano obecne zachowanie (zostają, jak inne załączniki).**

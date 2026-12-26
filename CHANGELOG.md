@@ -11,6 +11,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Screenshot attachments in session chat** (`plans/chat-screenshot-attachments.md`).
+  With *Attachments* on, a screenshot can be pasted (Ctrl+V / Cmd+V) or files dropped
+  onto the chat pane; images show thumbnails in the composer and in the transcript
+  (queued turns keep them after a reload via an images-only staged-preview endpoint),
+  and a turn of attachments alone gets a default prompt from the server. Uploads that
+  claim to be images must carry the matching magic bytes (SVG refused), and staged
+  uploads no turn ever claimed are purged by the housekeeping after 24 hours.
+
 - **How to: running the agent engines locally** (`plans/howto-local-engines.md`).
   A new **System → Help** view renders the recipes in `docs/howto/` — one
   page per engine (Claude Code, Codex, Copilot, Qwen Code, OpenCode,
