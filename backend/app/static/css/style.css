@@ -438,6 +438,13 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; }
   border-color: var(--border-strong);
 }
 
+/* Help (howto) list: the cards are <a> elements holding block rows, so the
+   list must be a flex column — otherwise the anchors stay inline, their
+   block children overflow the anchor box, and neighbouring cards overlap. */
+.card-list { display: flex; flex-direction: column; gap: 12px; }
+.howto-card { display: block; }
+.howto-card:hover { border-color: var(--border-strong); }
+
 .agent-avatar {
   width: 34px; height: 34px; border-radius: 6px; flex-shrink: 0;
   display: grid; place-items: center; font-size: 17px;
