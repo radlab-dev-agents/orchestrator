@@ -605,6 +605,61 @@ class FlowSupervisor:
         await runner.enqueue_turn(turn_id, priority=50)
         await self._follow_turn(node_run_id, flow_run_id, turn_id)
 
+    async def retry_pending_integrations(self, flow_run_id: str) -> None:
+        """Re-attempt nodes parked as `pending_merge` after a manual merge.
+
+        When two parallel nodes conflict, the first merge stays open for a
+        human and the second never started. Once the first conflict is
+        completed or aborted, retry the pending ones against the now-clean
+        run worktree.
+        """
+        async with session_scope() as s:
+            flow_run = await s.get(FlowRun, flow_run_id)
+            base_root = (flow_run.context or {}).get("base_root") if flow_run else None
+            rows = (await s.execute(sa.select(NodeRun).where(
+                NodeRun.flow_run_id == flow_run_id,
+                NodeRun.status == "waiting"))).scalars().all()
+            pending = []
+            for row in rows:
+                marker = (row.outputs or {}).get("merge_conflict") or {}
+                if marker.get("pending_merge") and marker.get("agent_path") \
+                        and marker.get("agent_branch") and marker.get("base_root"):
+                    pending.append((row.id, row.node_key, marker))
+        for node_run_id, node_key, marker in pending:
+            status, error, files = await self._integrate_agent(
+                flow_run_id, node_key, marker["agent_path"],
+                marker["agent_branch"], marker["base_root"], base_root)
+            async with session_scope() as s:
+                node_run = await s.get(NodeRun, node_run_id)
+                if node_run is None or node_run.status != "waiting":
+                    continue
+                outputs = dict(node_run.outputs or {})
+                if status == "ok":
+                    outputs.pop("merge_conflict", None)
+                    node_run.outputs = clean(outputs)
+                    node_run.status = "succeeded"
+                    node_run.error = ""
+                    if node_run.finished_at is None:
+                        node_run.finished_at = utcnow()
+                elif status in ("conflict", "pending"):
+                    outputs["merge_conflict"] = {
+                        **marker, "files": list(files or []),
+                        "pending_merge": status == "pending"}
+                    node_run.outputs = clean(outputs)
+                    node_run.error = clean_text(error or "merge conflict", 4000)
+                else:
+                    outputs.pop("merge_conflict", None)
+                    node_run.outputs = clean(outputs)
+                    node_run.status = "failed"
+                    node_run.error = clean_text(f"integration failed: {error}", 4000)
+                    if node_run.finished_at is None:
+                        node_run.finished_at = utcnow()
+            await bus.publish(f"flow:{flow_run_id}", {
+                "kind": "node.finished" if status in ("ok", "error")
+                else "node.waiting", "node_run_id": node_run_id,
+                "status": "succeeded" if status == "ok"
+                else "failed" if status == "error" else "waiting"})
+
     def follow(self, flow_run_id: str, node_key: str, node_run_id: str,
                turn_id: str) -> None:
         """Watch a node's turn that was queued again (the chat's "Retry").
@@ -640,37 +695,97 @@ class FlowSupervisor:
         error = f"turn: {status}"
         if final == "succeeded" and agent_path and agent_branch \
                 and agent_branch != "(detached)" and run_wt:
-            ok, error = await self._integrate_agent(
+            int_status, int_error, files = await self._integrate_agent(
                 flow_run_id, node_key, agent_path, agent_branch, run_wt, base_root)
-            if not ok:
+            if int_status in ("conflict", "pending"):
+                # The agent's work is done but cannot be merged automatically:
+                # park the node in `waiting` (like an approval) so a human can
+                # resolve the merge at node level; the agent worktree is kept.
+                await self._park_node_for_merge(
+                    node_run_id, flow_run_id, node_key, agent_path, agent_branch,
+                    run_wt, int_error, files, pending=int_status == "pending")
+                return
+            if int_status != "ok":
                 final = "failed"
-                error = f"integration failed: {error}"
+                error = f"integration failed: {int_error}"
         await self._set_node(node_run_id, flow_run_id, final,
                              error="" if final == "succeeded" else error)
 
+    async def _park_node_for_merge(self, node_run_id: str, flow_run_id: str,
+                                   node_key: str, agent_path: str,
+                                   agent_branch: str, run_wt: str, error: str,
+                                   files: list[str], *, pending: bool) -> None:
+        """Park an integrated-but-unmergeable node in `waiting`.
+
+        Direct write (like the approval path in `_start_ready`): `_set_node`
+        would stamp `finished_at`, which must stay empty while the node waits
+        for a human. `turn_id`/`session_id` are kept so a later re-follow
+        still finds the turn.
+        """
+        async with session_scope() as s:
+            node_run = await s.get(NodeRun, node_run_id)
+            if node_run is None:
+                return
+            node_run.status = "waiting"
+            node_run.finished_at = None
+            node_run.error = clean_text(error or "merge conflict", 4000)
+            node_run.outputs = clean({**(node_run.outputs or {}), "merge_conflict": {
+                "agent_path": agent_path, "agent_branch": agent_branch,
+                "base_root": run_wt, "files": list(files or []),
+                "pending_merge": pending, "node_key": node_key}})
+        await bus.publish(f"flow:{flow_run_id}", {
+            "kind": "node.waiting", "node": node_key,
+            "message": "merge conflict — manual resolution required"})
+
     async def _integrate_agent(self, flow_run_id: str, node_key: str,
                                agent_path: str, agent_branch: str,
-                               run_wt: str, base_root: str | None) -> tuple[bool, str]:
+                               run_wt: str, base_root: str | None
+                               ) -> tuple[str, str, list[str]]:
         """Commit the node's work and merge it into the run's worktree.
 
-        Serialized per run (parallel nodes merge one at a time). On conflict
-        the node's worktree and branch are kept for inspection and the node
-        fails — the run's worktree is left as it was.
+        Serialized per run (parallel nodes merge one at a time). Returns
+        `(status, error, files)` with status in `ok` / `conflict` / `error` /
+        `pending`: `conflict` means the merge is open in the run worktree and
+        awaits a human resolver, `pending` means another node's merge is
+        already open there so this one has not started yet. On `ok` the node
+        worktree is removed (its branch is kept, so a re-follow can still
+        verify the ancestor relation); on any other outcome it is kept.
         """
         lock = self._integration_locks.setdefault(flow_run_id, asyncio.Lock())
         async with lock:
+            if not os.path.isdir(agent_path):
+                if await worktrees.branch_is_ancestor(agent_branch, run_wt):
+                    return "ok", "", []  # already integrated, worktree removed
+                return ("error",
+                        f"agent worktree missing and branch not integrated: {agent_path}",
+                        [])
+            if await worktrees.merge_in_progress(run_wt):
+                return "pending", "another merge is in progress in the run worktree", []
+            # Commit BEFORE the ancestor check: agents do not commit, so the
+            # branch tip usually still equals the base and an early ancestor
+            # check would skip the integration entirely.
+            try:
+                clean, _dirty = await worktrees.is_clean(agent_path)
+                if not clean:
+                    await worktrees.commit_all(agent_path,
+                                               f"flow {flow_run_id[:8]} / {node_key}")
+            except worktrees.GitError as exc:
+                return "error", str(exc), []
             if await worktrees.branch_is_ancestor(agent_branch, run_wt):
-                return True, ""        # already integrated (restart / re-follow)
-            await worktrees.commit_all(agent_path,
-                                       f"flow {flow_run_id[:8]} / {node_key}")
+                with contextlib.suppress(Exception):
+                    await worktrees.remove_worktree(base_root or run_wt, agent_path)
+                return "ok", "", []
             try:
                 await worktrees.merge_into_worktree(
-                    run_wt, agent_branch, f"flow {flow_run_id[:8]} / {node_key}")
+                    run_wt, agent_branch, f"flow {flow_run_id[:8]} / {node_key}",
+                    keep_conflict=True)
+            except worktrees.MergeConflict as exc:
+                return "conflict", str(exc), list(exc.files)
             except worktrees.GitError as exc:
-                return False, str(exc)
+                return "error", str(exc), []
             with contextlib.suppress(Exception):
                 await worktrees.remove_worktree(base_root or run_wt, agent_path)
-            return True, ""
+            return "ok", "", []
 
     async def _run_script_node(self, node: dict) -> None:
         flow_run_id = node["_flow_run_id"]
