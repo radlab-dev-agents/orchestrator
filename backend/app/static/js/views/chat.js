@@ -1018,6 +1018,9 @@ export async function chatView(args, ctx) {
   // --- Inspector panel: draft state, conversation files, session memory ----
 
   function latestDraft() {
+    // Draft cards are gated on the current Draft flow toggle: with the mode
+    // off, historical drafts stay hidden until it is re-enabled.
+    if (!state.draftMode) return null;
     let last = null;
     for (const [uid, d] of state.draftCards) {
       if ((state.turns || []).some((t) => t.id === uid.split(':')[0])) {
@@ -1979,8 +1982,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   // Parsed drafts render as cards (steps resolved to catalog names) with a
   // Save button, instead of raw JSON; anything unparsable stays plain text.
 
-  /** The target scope a draft turn was queued with, from its prompt section. */
+  /** The target scope a draft turn was queued with, from its prompt section.
+   *  Gated on the current Draft flow toggle: with the mode off, historical
+   *  draft turns report no target, so no draft card/diagram is rendered for
+   *  them until the mode is re-enabled. */
   function draftTargetOf(turn) {
+    if (!state.draftMode) return null;
     const match = /<flow-draft target="(project|global)"/.exec((turn && turn.prompt) || '');
     return match ? match[1] : null;
   }
@@ -1992,6 +1999,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
 
   function extractDraftBlocks(text, turn) {
     const source = String(text || '');
+    // With Draft flow off, never extract: the reply renders as raw text
+    // (including any draft JSON block) until the mode is re-enabled.
+    if (!state.draftMode) return { drafts: [], prose: source.trim() };
     const drafts = [];
     const spans = [];
     const inDraftTurn = !!draftTargetOf(turn);
@@ -2093,6 +2103,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   };
 
   function draftStreamingSplit(text, inDraftTurn) {
+    // Gated on the current toggle: while Draft flow is off, a streaming
+    // draft block stays plain text instead of becoming a streaming card.
+    if (!state.draftMode) return null;
     const source = String(text || '');
     const re = inDraftTurn
       ? /```(?:flow-draft|flow|draft|json)[ \t]*\n([\s\S]*)$/
@@ -2196,6 +2209,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   }
 
   function draftCardHtml(turn, draft, index) {
+    // Defense in depth: never render (or cache) a draft card while the
+    // Draft flow toggle is off — extraction is gated too, but a stray call
+    // must not resurrect a diagram for a historical draft.
+    if (!state.draftMode) return '';
     const uid = `${turn.id}:${index}`;
     draft = state.draftOverrides.get(uid) || draft;
     // The card's scope: the draft's own field, else the scope the turn was
@@ -2553,8 +2570,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const isCollapsed = !isActive && state.collapsed.has(turn.id);
     const variants = !isActive && turn.status === 'succeeded' ? regenerateVariants(turn) : null;
     if (!isActive) dropTransients();   // a finished turn keeps no reconnecting notice
-    const isDraftTurn = !!draftTargetOf(turn);
-    const hasDraft = !isActive && flow.some((item) => item.kind === 'text'
+    // Draft rendering follows the current toggle, not the turn's history:
+    // with Draft flow off, historical draft turns render as plain text.
+    const isDraftTurn = !!state.draftMode && !!draftTargetOf(turn);
+    const hasDraft = state.draftMode && !isActive && flow.some((item) => item.kind === 'text'
       && draftParse(item.text, turn).length);
     const shownPrompt = md(userTextOf(turn.prompt));
     const lastEvent = events[events.length - 1];
@@ -2573,10 +2592,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           }
           return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`;
         }
-        const { drafts, prose } = extractDraftBlocks(item.text, turn);
-        if (drafts.length) {
-          return `${prose ? `<div class="body-text">${md(prose)}</div>` : ''}`
-            + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('');
+        if (state.draftMode) {
+          const { drafts, prose } = extractDraftBlocks(item.text, turn);
+          if (drafts.length) {
+            return `${prose ? `<div class="body-text">${md(prose)}</div>` : ''}`
+              + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('');
+          }
         }
         return `<div class="body-text">${md(item.text)}</div>`;
       }
@@ -2679,7 +2700,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           ${structuredArtifactsHtml(turn)}
           <div class="turn-flow">
             ${flowHtml}
-            ${isDraftTurn && !isActive && !hasDraft ? `<div class="notice warn" style="margin-top:8px">No flow draft in this reply — the agent did not print a draft block. Ask it to print the full draft now (and check the target catalog has usable agents/commands).</div>` : ''}
+            ${state.draftMode && isDraftTurn && !isActive && !hasDraft ? `<div class="notice warn" style="margin-top:8px">No flow draft in this reply — the agent did not print a draft block. Ask it to print the full draft now (and check the target catalog has usable agents/commands).</div>` : ''}
             ${isActive && !anyText ? (waitingHtml || `<div class="thinking">${
               turn.status === 'queued' ? 'waiting to start…' : 'agent is working…'}</div>`) : ''}
           </div>

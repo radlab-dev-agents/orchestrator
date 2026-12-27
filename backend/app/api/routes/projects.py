@@ -104,6 +104,7 @@ async def create_project(body: ProjectIn):
     async with session_scope() as db:
         project = Project(
             name=body.name, root_path=str(path), description=body.description,
+            website=body.website or "",
             repos=body.repos or [], extra_paths=body.extra_paths or [],
             default_cwd=body.default_cwd or "",
         )

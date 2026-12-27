@@ -315,10 +315,21 @@ class FlowSupervisor:
                     # whatever happens to be checked out.
                     target = (ctx.get("target_branch") or "").strip()
                     base_ref = target or "HEAD"
-                    base_commit = await worktrees.resolve_ref(project.root_path, base_ref) \
-                        if target else None
+                    base_commit = None
+                    prep_error = ""
+                    if target:
+                        # A target that does not exist yet is created from
+                        # HEAD (as a manual merge does) instead of degrading
+                        # the run to the shared checkout.
+                        try:
+                            await worktrees.ensure_target_branch(
+                                project.root_path, target, base_ref="HEAD")
+                            base_commit = await worktrees.resolve_ref(
+                                project.root_path, base_ref)
+                        except worktrees.GitError as exc:
+                            prep_error = str(exc)
                     if target and not base_commit:
-                        ctx["worktree_error"] = f"no such branch: {target}"
+                        ctx["worktree_error"] = prep_error or f"no such branch: {target}"
                     else:
                         try:
                             wt = await worktrees.create_worktree(

@@ -113,6 +113,51 @@ def test_resolve_ref_unknown_branch(repo):
     assert asyncio.run(worktrees.resolve_ref(repo, "no-such-branch")) is None
 
 
+def test_ensure_target_branch_creates_missing_from_base(repo):
+    async def scenario():
+        head = await worktrees.resolve_ref(repo, "HEAD")
+        commit = await worktrees.ensure_target_branch(repo, "feat/new", base_ref="HEAD")
+        wt = await worktrees.create_worktree(str(repo), "ensure-1", prefix="flow",
+                                             base_ref="feat/new")
+        return head, commit, wt
+
+    head, commit, wt = asyncio.run(scenario())
+    assert commit == head
+    assert wt.base_ref == "feat/new"
+    assert _branch_exists(repo, "feat/new")
+
+
+def test_ensure_target_branch_leaves_existing_branch_untouched(repo):
+    async def scenario():
+        git("checkout", "-q", "-b", "pinned", cwd=repo)
+        tip = await worktrees.resolve_ref(repo, "pinned")
+        # Move HEAD elsewhere (a second commit on another branch); ensuring
+        # must not move the existing branch to the new base.
+        git("checkout", "-q", "-b", "other", cwd=repo)
+        (repo / "other.txt").write_text("other\n", encoding="utf-8")
+        git("add", "-A", cwd=repo)
+        git("-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "other",
+            cwd=repo)
+        again = await worktrees.ensure_target_branch(repo, "pinned", base_ref="HEAD")
+        return tip, again
+
+    tip, again = asyncio.run(scenario())
+    assert again == tip
+    assert asyncio.run(worktrees.resolve_ref(repo, "pinned")) == tip
+
+
+def test_ensure_target_branch_rejects_bad_names_and_bases(repo):
+    async def scenario():
+        for bad in ("bad name", "-leading-dash", "a..b", ""):
+            with pytest.raises(worktrees.GitError):
+                await worktrees.ensure_target_branch(repo, bad)
+        with pytest.raises(worktrees.GitError):
+            await worktrees.ensure_target_branch(repo, "feat/x", base_ref="no-such-ref")
+        assert not _branch_exists(repo, "feat/x")
+
+    asyncio.run(scenario())
+
+
 def test_merge_into_worktree_brings_agent_changes_into_run_tree(repo):
     async def scenario():
         run_wt = await worktrees.create_worktree(str(repo), "run-1", prefix="flow")

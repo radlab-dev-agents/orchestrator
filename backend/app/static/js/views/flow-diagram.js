@@ -944,12 +944,16 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     </div>`;
   }).join('');
 
-  const RERUNNABLE = new Set(['agent', 'script', 'approval']);
+  // Mirrors `flows/order.py` `is_runnable`: everything except a note (a sticky
+  // annotation, never executed) can start a rerun — agent, script, approval,
+  // decision, subflow, foreach and flow alike. The backend is the authority;
+  // this only decides which nodes wear the button.
+  const NOT_RUNNABLE = new Set(['note']);
   const nodeHtml = nodes.map((node) => {
     const meta = KINDS[node.kind] || KINDS.agent;
     const run = runsByKey[node.key];
     const step = steps[node.key];
-    const canRerun = Boolean(onRerun) && RERUNNABLE.has(node.kind || 'agent');
+    const canRerun = Boolean(onRerun) && !NOT_RUNNABLE.has(node.kind || 'agent');
     // Only an agent node whose definition moved since the run launched — and
     // only when the caller wired the refresh (a finished run). One button per
     // agent, however many nodes use it: the stamp is keyed by agent_id.

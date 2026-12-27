@@ -210,10 +210,28 @@ def test_diagram_renders_a_refresh_button_for_stale_agents_only():
     assert source.count("event.target.closest('.fd-rerun, .fd-refresh')") == 2
 
 
+def test_diagram_rerun_matches_backend_is_runnable():
+    source = _source("static/js/views/flow-diagram.js")
+    # everything except a note, like flows/order.py is_runnable — no 3-kind allowlist
+    assert "RERUNNABLE" not in source
+    assert "const NOT_RUNNABLE = new Set(['note'])" in source
+    assert "const canRerun = Boolean(onRerun) && !NOT_RUNNABLE.has(node.kind || 'agent')" in source
+
+
 def test_run_view_wires_refresh_to_the_same_handler():
     source = _source("static/js/views/runs.js")
-    # one handler for the timeline buttons and the diagram
-    assert "onRefreshAgent: terminal ? (agent_id) => refreshAgent(agent_id) : null" in source
+    # one handler for the timeline buttons and the diagram, node key included
+    assert "onRefreshAgent: terminal ? (agent_id, node_key) => refreshAgent(agent_id, node_key) : null" in source
+    assert "async function refreshAgent(agent_id, node_key)" in source
+    assert "btn.onclick = () => refreshAgent(btn.dataset.refreshAgent, btn.dataset.refreshNode)" in source
+    # a successful refresh chains into a rerun from the refreshed node
+    assert "await rerunFrom(target)" in source
+    assert "downstreamOf(graph, target, data.execution_order || []).length" in source
+    # an empty rerun plan surfaces feedback instead of silently returning
+    assert "if (!keys.length) {" in source
+    assert "has nothing to rerun" in source
+    # downstreamOf drops note edges before traversal, like flow_edges
+    assert "if (!isExecutable(kindOf[edge.from]) || !isExecutable(kindOf[edge.to])) return;" in source
     assert "staleAgents: new Set(staleEntries.map((entry) => entry.entity_id))" in source
     assert "data-refresh-agent" in source
     assert "id=\"update-all-agents\"" in source
