@@ -42,7 +42,6 @@ async def list_agents(project_id: str | None = None, strict: bool = False,
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
-                      tag_ids: Annotated[list[str] | None, Query()] = None):
     """`project_id` — a project id = the global library plus that project's own
     agents; the literal `global` = only agents without a project; absent = every
     agent (the old behaviour). An agent bound to a project is visible only in
@@ -64,7 +63,6 @@ async def list_agents(project_id: str | None = None, strict: bool = False,
             stmt = stmt.where(sa.or_(Agent.project_id.is_(None),
                                      Agent.project_id == project_id))
         if tag_ids is not None:
-            stmt = await tag_svc.apply_tag_filter(db, stmt, "agent", tag_ids)
             stmt = await filter_by_tags(db, stmt, "agent", tag_ids)
         agents = (await db.execute(stmt)).scalars().all()
         by_tags = await tag_svc.tags_by_entity(db, "agent", [a.id for a in agents])

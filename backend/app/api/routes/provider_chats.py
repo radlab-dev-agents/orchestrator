@@ -53,7 +53,6 @@ async def list_provider_chats(project_id: str | None = None, limit: int = 100,
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
-                              tag_ids: Annotated[list[str] | None, Query()] = None):
     """`project_id` mirrors the sessions list: a project id, the literal
     `global` for chats without a project, absent = all."""
     async with session_scope() as db:
@@ -65,13 +64,6 @@ async def list_provider_chats(project_id: str | None = None, limit: int = 100,
         elif project_id:
             stmt = stmt.where(ProviderChat.project_id == project_id)
         if tag_ids is not None:
-            stmt = await tag_svc.apply_tag_filter(db, stmt, "chat", tag_ids)
-        rows = (await db.execute(stmt)).all()
-        by_tags = await tag_svc.tags_by_entity(db, "chat", [chat.id for chat, _, _ in rows])
-        out = []
-        for chat, name, kind in rows:
-            item = _chat_row(chat, name, kind)
-            item["tags"] = by_tags.get(chat.id, [])
             stmt = await filter_by_tags(db, stmt, "chat", tag_ids)
         rows = (await db.execute(stmt)).all()
         tags_by_id = await embed_many(db, "chat", [chat.id for chat, _, _ in rows])
@@ -106,9 +98,6 @@ async def create_provider_chat(body: ProviderChatIn):
               "project_id": chat.project_id})
         await db.flush()
         if body.tag_ids is not None:
-            await tag_svc.set_entity_tags(db, "chat", chat.id, body.tag_ids)
-        return await tag_svc.with_tags(db, _chat_row(chat, provider.name, provider.kind),
-                                       "chat", chat.id)
             await set_entity_tags(db, "chat", chat.id, body.tag_ids)
         return await embed_tags(db, _chat_row(chat, provider.name, provider.kind),
                                 "chat", chat.id)
@@ -126,7 +115,6 @@ async def get_provider_chat(chat_id: str):
             .where(ProviderMessage.chat_id == chat_id)
             .order_by(ProviderMessage.created_at, ProviderMessage.id))).scalars().all()
         return {
-            "chat": await tag_svc.with_tags(
             "chat": await embed_tags(
                 db, _chat_row(chat, provider.name if provider else None,
                               provider.kind if provider else None),
@@ -159,13 +147,10 @@ async def update_provider_chat(chat_id: str, body: ProviderChatPatchIn):
             chat.system_prompt = body.system_prompt
         if "effort" in fields and body.effort is not None:
             chat.effort = _validate_effort(body.effort.strip())
-        if body.tag_ids is not None:
-            await tag_svc.set_entity_tags(db, "chat", chat.id, body.tag_ids)
         await db.flush()
         if body.tag_ids is not None:
             await set_entity_tags(db, "chat", chat.id, body.tag_ids)
         provider = await db.get(ModelProvider, chat.provider_id)
-        return await tag_svc.with_tags(
         return await embed_tags(
             db, _chat_row(chat, provider.name if provider else None,
                           provider.kind if provider else None),
