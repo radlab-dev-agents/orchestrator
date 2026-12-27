@@ -1562,7 +1562,10 @@ def _readiness(incoming: list[dict], states: dict[str, dict],
     if not incoming:
         return True, False, ""
     taken_any = False
+    taken_other = False
     all_terminal = True
+    on_success_total = 0
+    on_success_ok = 0
     for edge in incoming:
         src = states.get(edge.get("from"))
         if src is None:
@@ -1576,10 +1579,21 @@ def _readiness(incoming: list[dict], states: dict[str, dict],
             return False, False, str(exc)
         if ok:
             taken_any = True
+            if (edge.get("condition") or "always").strip() != "on_success":
+                taken_other = True
+        if (edge.get("condition") or "always").strip() == "on_success":
+            on_success_total += 1
+            if src["status"] == "succeeded":
+                on_success_ok += 1
     if not all_terminal:
         if join == "any" and taken_any:
             return True, False, ""
         return False, False, ""
+    if join != "any" and on_success_total and on_success_ok < on_success_total:
+        # join=all: every on_success predecessor must have succeeded; a
+        # failed one means partial state — only a non-on_success edge
+        # (e.g. on_failure) may still take the node.
+        return (taken_other, not taken_other, "")
     return (taken_any, not taken_any, "")
 
 
@@ -1678,6 +1692,7 @@ async def apply_rerun(flow_run_id: str, node_key: str,
                 node_run.attempt += 1
                 continue
             node_run.status = "pending"
+            node_run.attempt = 0
             node_run.started_at = None
             node_run.turn_id = None
             node_run.session_id = None
