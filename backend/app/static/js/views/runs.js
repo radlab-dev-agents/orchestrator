@@ -366,9 +366,16 @@ function isExecutable(kind) {
 
 function downstreamOf(graph, key, order = []) {
   const nodes = (graph?.nodes || []).filter((node) => node.key);
+  const kindOf = Object.fromEntries(nodes.map((node) => [node.key, node.kind]));
   const next = Object.fromEntries(nodes.map((node) => [node.key, []]));
+  // Only transitions, like `flow_edges` on the server: an edge touching a
+  // note (or a self-loop / unknown endpoint) never carries the flow, so the
+  // confirmation must not walk through a note to nodes behind it.
   (graph?.edges || []).filter(Boolean).forEach((edge) => {
-    if (next[edge.from] && next[edge.to] !== undefined) next[edge.from].push(edge.to);
+    if (edge.from === edge.to || next[edge.from] === undefined
+        || next[edge.to] === undefined) return;
+    if (!isExecutable(kindOf[edge.from]) || !isExecutable(kindOf[edge.to])) return;
+    next[edge.from].push(edge.to);
   });
   const seen = new Set();
   const stack = [key];
@@ -378,7 +385,6 @@ function downstreamOf(graph, key, order = []) {
     seen.add(current);
     (next[current] || []).forEach((nodeKey) => stack.push(nodeKey));
   }
-  const kindOf = Object.fromEntries(nodes.map((node) => [node.key, node.kind]));
   const index = Object.fromEntries(order.map((nodeKey, position) => [nodeKey, position]));
   return nodes.map((node) => node.key)
     .filter((nodeKey) => seen.has(nodeKey) && isExecutable(kindOf[nodeKey]))
@@ -659,7 +665,7 @@ async function detail(runId, ctx) {
                   ${agentDef?.version
                     ? `<button class="btn small ghost" data-agent-version="${esc(definition.agent_id)}" title="The agent definition this node ran with — view it, compare with today's, roll back">${icon('history', 12)} agent v${agentDef.version.version_no}${agentDef.stale ? ' · changed since' : ''}</button>` : ''}
                   ${agentDef?.stale && terminal
-                    ? `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" title="This agent changed since the run launched — update the run's stamp to the current definition (the next rerun uses it)">${icon('refresh', 12)} update</button>` : ''}
+                    ? `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" data-refresh-node="${esc(node.node_key)}" title="This agent changed since the run launched — update the run's stamp to the current definition and rerun from here">${icon('refresh', 12)} update</button>` : ''}
                   ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
                   ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
                   ${node.status === 'waiting' ? `
@@ -741,7 +747,7 @@ async function detail(runId, ctx) {
       },
       onRerun: (key) => rerunFrom(key),
       // same handler as the timeline's update buttons — one modal, one POST
-      onRefreshAgent: terminal ? (agent_id) => refreshAgent(agent_id) : null,
+      onRefreshAgent: terminal ? (agent_id, node_key) => refreshAgent(agent_id, node_key) : null,
       staleAgents: new Set(staleEntries.map((entry) => entry.entity_id)),
     });
 
@@ -778,8 +784,11 @@ async function detail(runId, ctx) {
 
     async function rerunFrom(key) {
       const keys = downstreamOf(graph, key, data.execution_order || []);
-      if (!keys.length) return;
       const label = byKey[key]?.label || key;
+      if (!keys.length) {
+        toast(`“${label}” has nothing to rerun — it is not an executable node, or it is not in this run's graph`, 'err');
+        return;
+      }
       const labels = Object.fromEntries(graphNodes.map((node) => [node.key, node.label || node.key]));
       if (!await askRerun(label, keys, labels)) return;
       try {
@@ -794,7 +803,7 @@ async function detail(runId, ctx) {
     // Re-stamp one agent of this run at its current definition. The diff is
     // shown first — the user confirms the change before the stamp moves.
     // Already-queued turns keep their pin; only the next rerun uses the new one.
-    async function refreshAgent(agent_id) {
+    async function refreshAgent(agent_id, node_key) {
       const entry = agentDefs[agent_id];
       const name = agentsById[agent_id]?.name || 'agent';
       let changes;
@@ -820,6 +829,18 @@ async function detail(runId, ctx) {
             toast(res.updated
               ? `${name} updated — the run now launches with v${res.version?.version_no}`
               : `${name} is already up to date`, 'ok');
+            // A refresh alone changes only the stamp; restart the work from
+            // the refreshed node (and everything downstream of it) so the new
+            // definition actually runs. The rerun's own confirmation lists
+            // exactly what will go again — if there is nothing downstream,
+            // fall back to a plain reload instead of a silent no-op.
+            if (res.updated) {
+              const target = node_key
+                || graphNodes.find((node) => node.agent_id === agent_id)?.key;
+              if (target && downstreamOf(graph, target, data.execution_order || []).length) {
+                await rerunFrom(target);
+              }
+            }
             await load();
           } },
         ],
@@ -989,7 +1010,7 @@ async function detail(runId, ctx) {
       btn.onclick = () => rerunFrom(btn.dataset.rerunNode);
     });
     ctx.view.querySelectorAll('[data-refresh-agent]').forEach((btn) => {
-      btn.onclick = () => refreshAgent(btn.dataset.refreshAgent);
+      btn.onclick = () => refreshAgent(btn.dataset.refreshAgent, btn.dataset.refreshNode);
     });
     const updateAllBtn = document.getElementById('update-all-agents');
     if (updateAllBtn) updateAllBtn.onclick = () => refreshAllAgents();

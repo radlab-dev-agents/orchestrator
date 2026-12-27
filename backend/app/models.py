@@ -44,6 +44,9 @@ class Project(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(sa.String(120))
     root_path: Mapped[str] = mapped_column(sa.String(1024))
     description: Mapped[str] = mapped_column(sa.Text, default="")
+    # The project's website (an http(s) URL, "" = none) — distinct from the
+    # repository URL in `repos`.
+    website: Mapped[str] = mapped_column(sa.String(1024), default="")
     # [{url, path, branch}] — the repositories registered with this project.
     repos: Mapped[list] = mapped_column(JSONType, default=list)
     # Additional directories agents of this project may work in (one per entry).

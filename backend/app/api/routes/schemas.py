@@ -14,24 +14,50 @@ from ...services.limits import MAX_LIMIT
 # --------------------------------------------------------------------------- #
 #  Input schemas
 # --------------------------------------------------------------------------- #
+def _clean_website(value: str | None) -> str | None:
+    """A project website: trimmed, empty allowed, otherwise an http(s) URL.
+
+    Distinct from the repository URL inside `repos` — this is the site the
+    project is published at, if it has one.
+    """
+    if value is None:
+        return None
+    value = value.strip()
+    if value and not value.startswith(("http://", "https://")):
+        raise ValueError("website must be an http(s) URL or empty")
+    return value
+
+
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     root_path: str = Field(min_length=1)
     description: str = ""
+    website: str = Field(default="", max_length=1024)
     # [{url, path, branch}] — the repositories of the project (optional; root_path
     # is the primary working tree either way).
     repos: list[dict] = Field(default_factory=list)
     extra_paths: list[str] = Field(default_factory=list)
     default_cwd: str = ""
 
+    @field_validator("website")
+    @classmethod
+    def _clean_website_field(cls, value: str) -> str:
+        return _clean_website(value) or ""
+
 
 class ProjectPatchIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     root_path: str | None = None
     description: str | None = None
+    website: str | None = Field(default=None, max_length=1024)
     repos: list[dict] | None = None
     extra_paths: list[str] | None = None
     default_cwd: str | None = None
+
+    @field_validator("website")
+    @classmethod
+    def _clean_website_field(cls, value: str | None) -> str | None:
+        return _clean_website(value)
 
 
 class AgentIn(BaseModel):

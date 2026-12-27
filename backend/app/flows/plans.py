@@ -516,15 +516,36 @@ async def _plan_worktree(db, plan: PlanRun, project_id: str | None) -> dict:
     """
     ctx = dict(plan.context or {})
     if ctx.get("worktree_path"):
-        return {key: ctx[key] for key in ("worktree_path", "worktree_branch", "base_root")
+        return {key: ctx[key] for key in ("worktree_path", "worktree_branch", "base_root",
+                                          "target_branch", "base_commit")
                 if ctx.get(key)}
     if not plan.isolated:
         return {}
     project = await db.get(Project, project_id) if project_id else None
     if project is None or not await worktrees.is_git_repo(project.root_path):
         return {}
+    # The plan forks from its target branch, like a flow run does: the plan's
+    # own target, else the first step's flow default. A missing target is
+    # created from HEAD instead of silently forking from current HEAD.
+    target = (ctx.get("target_branch") or "").strip()
+    if not target:
+        first = (await db.execute(sa.select(PlanStepRun).where(
+            PlanStepRun.plan_run_id == plan.id)
+            .order_by(PlanStepRun.position))).scalars().first()
+        if first and first.flow_id:
+            flow = await db.get(Flow, first.flow_id)
+            target = (flow.target_branch or "").strip() if flow else ""
+    base_ref = target or "HEAD"
+    base_commit = None
     try:
-        tree = await worktrees.create_worktree(project.root_path, plan.id, prefix="plan")
+        if target:
+            await worktrees.ensure_target_branch(project.root_path, target,
+                                                 base_ref="HEAD")
+            base_commit = await worktrees.resolve_ref(project.root_path, base_ref)
+            if not base_commit:
+                raise worktrees.GitError(f"no such branch: {target}")
+        tree = await worktrees.create_worktree(project.root_path, plan.id,
+                                               prefix="plan", base_ref=base_ref)
     except worktrees.GitError as exc:
         log.warning("plan %s: no worktree (%s)", plan.id[:8], exc)
         ctx["worktree_error"] = str(exc)
@@ -532,9 +553,15 @@ async def _plan_worktree(db, plan: PlanRun, project_id: str | None) -> dict:
         return {}
     ctx.update({"worktree_path": tree.path, "worktree_branch": tree.branch,
                 "base_root": project.root_path})
+    if target:
+        ctx["target_branch"] = target
+        ctx["base_commit"] = base_commit
     plan.context = ctx
-    return {"worktree_path": tree.path, "worktree_branch": tree.branch,
-            "base_root": project.root_path}
+    result = {"worktree_path": tree.path, "worktree_branch": tree.branch,
+              "base_root": project.root_path}
+    if target:
+        result.update({"target_branch": target, "base_commit": base_commit})
+    return result
 
 
 async def cancel_flow_run(flow_run_id: str) -> int:
