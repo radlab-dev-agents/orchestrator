@@ -1615,6 +1615,191 @@ async def propose_merge_conflict_stream(flow_run_id: str, body: MergeProposeIn):
                              headers={"Cache-Control": "no-cache"})
 
 
+async def _node_conflict(db, flow_run_id: str, node_run_id: str) -> dict:
+    """The open integration conflict of one node, parked by the engine.
+
+    `base_root` in the marker is the run's worktree (the hub the agent's
+    branch merges into). A `pending_merge` marker means another node's merge
+    is the one open in the hub — this node has not started yet, so there is
+    nothing to resolve at this node.
+    """
+    node_run = await db.get(NodeRun, node_run_id)
+    if node_run is None or node_run.flow_run_id != flow_run_id:
+        raise HTTPException(404, "node run does not exist")
+    conflict = (node_run.outputs or {}).get("merge_conflict")
+    if not conflict or not conflict.get("base_root"):
+        raise HTTPException(404, "this node has no open merge conflict")
+    if conflict.get("pending_merge"):
+        raise HTTPException(409, "another node's merge is open in the run "
+                                 "worktree — resolve it first")
+    return conflict
+
+
+@router.get("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict")
+async def get_node_merge_conflict(flow_run_id: str, node_run_id: str):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    return {**conflict,
+            **await merge_conflict.conflict_state(conflict["base_root"])}
+
+
+@router.get("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/diff")
+async def get_node_merge_conflict_file_diff(flow_run_id: str, node_run_id: str,
+                                            path: str):
+    """Read-only base / ours / theirs / working versions for any file in this merge."""
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        return await merge_conflict.file_diff_versions(conflict["base_root"], path)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/file")
+async def resolve_node_merge_conflict_file(flow_run_id: str, node_run_id: str,
+                                           body: MergeResolveFileIn):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        remaining = await merge_conflict.write_resolved(
+            conflict["base_root"], body.path, body.content)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"remaining": remaining}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/side")
+async def resolve_node_merge_conflict_side(flow_run_id: str, node_run_id: str,
+                                           body: MergeSideIn):
+    """Take one whole side of a file (binary files, modify/delete conflicts)."""
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        remaining = await merge_conflict.resolve_side(
+            conflict["base_root"], body.path, body.side)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"remaining": remaining}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/complete")
+async def complete_node_merge_conflict(flow_run_id: str, node_run_id: str,
+                                       body: MergeCompleteIn | None = None):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        message = (body.message.strip() if body else "") or (
+            f"Orchestrator: merge {conflict.get('agent_branch', '')} into "
+            f"run worktree (resolved)")
+        output = await merge_conflict.complete_merge(conflict["base_root"], message)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    # The agent's branch is now merged into the hub: the node counts as
+    # succeeded, its worktree goes away, and any node parked behind this
+    # merge gets its turn against the clean hub.
+    async with session_scope() as db:
+        row = await db.get(NodeRun, node_run_id)
+        if row and row.status == "waiting":
+            outputs = dict(row.outputs or {})
+            outputs.pop("merge_conflict", None)
+            row.outputs = outputs
+            row.status = "succeeded"
+            row.error = ""
+            if row.finished_at is None:
+                row.finished_at = utcnow()
+        run = await db.get(FlowRun, flow_run_id)
+        repo = (run.context or {}).get("base_root") if run else None
+    with contextlib.suppress(Exception):
+        await worktrees.remove_worktree(repo or conflict["base_root"],
+                                        conflict["agent_path"])
+    await bus.publish(f"flow:{flow_run_id}", {
+        "kind": "node.finished", "node_run_id": node_run_id, "status": "succeeded"})
+    await supervisor.retry_pending_integrations(flow_run_id)
+    return {"ok": True, "output": output[:2000]}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/abort")
+async def abort_node_merge_conflict(flow_run_id: str, node_run_id: str):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    await merge_conflict.abort_merge(conflict["base_root"])
+    async with session_scope() as db:
+        row = await db.get(NodeRun, node_run_id)
+        if row and row.status == "waiting":
+            outputs = dict(row.outputs or {})
+            outputs.pop("merge_conflict", None)
+            row.outputs = outputs
+            row.status = "failed"
+            row.error = "merge aborted by user"
+            if row.finished_at is None:
+                row.finished_at = utcnow()
+    await bus.publish(f"flow:{flow_run_id}", {
+        "kind": "node.finished", "node_run_id": node_run_id, "status": "failed"})
+    await supervisor.retry_pending_integrations(flow_run_id)
+    return {"ok": True}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/propose")
+async def propose_node_merge_conflict(flow_run_id: str, node_run_id: str,
+                                      body: MergeProposeIn):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+        settings = await copilot.get_settings(db)
+        if settings.get("merge_helper") is False:
+            raise HTTPException(409, "the merge helper is disabled in Settings")
+        try:
+            versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
+        except worktrees.GitError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
+                "theirs": versions["theirs"]}
+        if body.instruction.strip():
+            data["instruction"] = body.instruction.strip()
+        try:
+            proposal = await copilot.complete_text(db, "merge_resolve", data)
+        except copilot.CopilotNotConfigured as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except copilot.CopilotBadRequest as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, str(exc)) from exc
+    return {"path": body.path, "proposal": proposal}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/propose/stream")
+async def propose_node_merge_conflict_stream(flow_run_id: str, node_run_id: str,
+                                             body: MergeProposeIn):
+    """Stream a helper proposal for one conflicted file, delta by delta."""
+
+    def _sse(payload: dict) -> str:
+        return f"data: {json.dumps(payload)}\n\n"
+
+    async def gen():
+        try:
+            async with session_scope() as db:
+                conflict = await _node_conflict(db, flow_run_id, node_run_id)
+                settings = await copilot.get_settings(db)
+                if settings.get("merge_helper") is False:
+                    yield _sse({"type": "error",
+                                "message": "the merge helper is disabled in Settings"})
+                    return
+                versions = await merge_conflict.file_versions(
+                    conflict["base_root"], body.path)
+                data = {"path": body.path, "base": versions["base"],
+                        "ours": versions["ours"], "theirs": versions["theirs"]}
+                if body.instruction.strip():
+                    data["instruction"] = body.instruction.strip()
+                async for event in copilot.stream_events(db, "merge_resolve", data):
+                    yield _sse(event)
+        except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
+            yield _sse({"type": "error", "message": str(exc)})
+            return
+        yield _sse({"type": "done"})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
 @router.post("/flow-runs/{flow_run_id}/cancel")
 async def cancel_flow_run(flow_run_id: str):
     async with session_scope() as db:
