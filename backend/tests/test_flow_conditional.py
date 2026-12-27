@@ -322,3 +322,66 @@ def test_a_loop_that_never_converges_stops_at_max_iterations(temp_db, monkeypatc
     assert calls["inc"] == 3 and rows["inc"].attempt == 3
     assert rows["inc"].status == "failed"
     assert "max_iterations" in rows["inc"].error
+
+
+# --------------------------------------------------------------------------- #
+#  Regression: the double `finished_at` write must not restart a linear graph
+# --------------------------------------------------------------------------- #
+def test_set_node_keeps_first_finished_at(temp_db, monkeypatch):
+    from datetime import datetime, timezone
+
+    async def seed():
+        async with temp_db() as db:
+            flow = Flow(name="f", graph={"nodes": [], "edges": []})
+            db.add(flow)
+            await db.flush()
+            run = FlowRun(flow_id=flow.id, status="running", inputs={}, context={})
+            db.add(run)
+            await db.flush()
+            first = datetime(2026, 12, 27, 11, 41, 15, tzinfo=timezone.utc)
+            row = NodeRun(flow_run_id=run.id, node_key="a", kind="agent",
+                          status="running", attempt=1, finished_at=first)
+            db.add(row)
+            await db.commit()
+            return run.id, row.id
+
+    run_id, node_run_id = asyncio.run(seed())
+
+    async def second_write():
+        await engine_mod.supervisor._set_node(
+            node_run_id, run_id, "failed", error="turn: failed")
+
+    asyncio.run(second_write())
+
+    async def read():
+        async with temp_db() as db:
+            return await db.get(NodeRun, node_run_id)
+
+    row = asyncio.run(read())
+    assert row.status == "failed" and row.error == "turn: failed"
+    # SQLite returns naive datetimes; the wall-clock value is what must survive.
+    assert row.finished_at.replace(tzinfo=None) == datetime(2026, 12, 27, 11, 41, 15)
+
+
+def test_linear_graph_is_not_reset_by_newer_predecessor(temp_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    graph = {
+        "nodes": [{"key": "a", "kind": "script"}, {"key": "b", "kind": "script"}],
+        "edges": [{"from": "a", "to": "b"}],
+    }
+    run_id = asyncio.run(_seed(temp_db, graph))
+    base = datetime(2026, 12, 27, 11, 41, 15, tzinfo=timezone.utc)
+    nodes = {n["key"]: n for n in graph["nodes"]}
+    states = {
+        "a": {"status": "succeeded", "outputs": {}, "kind": "script", "attempt": 1,
+              "node_run_id": "a", "started_at": base, "finished_at": base + timedelta(seconds=1)},
+        # b started before a's second `finished_at` write — the race that used
+        # to reset b into `pending` and loop the whole run.
+        "b": {"status": "succeeded", "outputs": {}, "kind": "script", "attempt": 1,
+              "node_run_id": "b", "started_at": base + timedelta(milliseconds=500),
+              "finished_at": base + timedelta(seconds=2)},
+    }
+    changed = asyncio.run(engine_mod.supervisor._apply_loop_demands(
+        run_id, nodes, graph["edges"], states))
+    assert changed is False
