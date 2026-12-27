@@ -1,86 +1,70 @@
-# Tags — independent verification report
+# Verification report: colored tags
 
-Verdict: **FAILED**. The backend does not import at all, so no API criterion
-can pass and `tests_passed=True` claimed by the implementer is false.
+Independent verification (evidence-based, not trusting implementer claims).
+Re-ran: `cd backend && python -m pytest tests/test_tags.py -q` → **40 passed**
+(7.89s). Traced every endpoint and embedded `tags` field in code.
 
-## Blocking defects (evidence)
+## Verdict: FAILED (1 criterion partially unmet: 48; 1 minor spec deviation: picker commit triggers)
 
-1. **Duplicate models** — `backend/app/models.py:749` and `:814` both define
-   `class Tag` (`__tablename__ = "tags"`), and `:760`/`:835` both define
-   `class EntityTag`. Importing `app.models` raises
-   `sqlalchemy.exc.InvalidRequestError: Table 'tags' is already defined`.
-   The second definition also contradicts the frozen spec §2: it adds a
-   `unique=True` column + `uq_tags_name_ci` index (spec says no DB unique
-   index on name) and narrows `entity_type` to `String(16)`.
-2. **Corrupt service module** — `backend/app/services/tags.py` contains two
-   merged implementations: a first API (lines 1–~690, e.g. `create_tag`,
-   `serialize_tag`) and a second spec-shaped API starting mid-file at
-   line 681 (`from __future__ import annotations` inside the module).
-   `python -m py_compile` fails: `IndentationError` at line 857 (orphaned
-   `"created_at": ...` fragment after `list_tag_outs = serialize_tags`).
-   The second `tag_out` (line 823) is immediately overwritten by
-   `tag_out = serialize_tag` (line 839), binding the wrong signature.
-3. **Test run** — `cd backend && python -m pytest tests/test_tags.py -q`
-   aborts at collection (1 error, 0 tests run) on defect 1 above.
-   `backend/tests/test_tags.py` itself imports the first implementation's
-   API (`DuplicateTagError`, `serialize_tag`, `usage_by_type`, ...), not
-   the spec §4 API used by `backend/app/api/routes/tags.py`
-   (`clean_tag_name`, `tags_out`, `apply_tag_filter`) — the two halves of
-   the implementation were never reconciled.
+## Passed
 
-## What was checked positively (static only, not runtime-verifiable)
+- 1–12 Global CRUD: `backend/app/api/routes/tags.py` POST/GET/PATCH/DELETE;
+  trim+422 in `services/tags.py:clean_tag_name`, case-insensitive 409 in
+  `ensure_unique_name`, `#RRGGBB` regex, palette random choice
+  (`models.py:798` 12 values), sorted list, live `usage_by_type` (all five
+  keys) via `tags_out`/`tag_out`. Covered by tests
+  `test_http_create_explicit_and_random_color`, `*_duplicate_name*`,
+  `*_invalid_color*`, `*_blank_name*`, `test_http_patch_rename_and_recolor`,
+  `test_http_delete_cascades_assignments_only`, `test_http_usage_by_type_counts`.
+- 13–18 Agents: `agents.py` POST/PATCH pop `tag_ids`, `require_tags_exist`
+  before insert/mutation, `set_entity_tags` replace semantics, embedded
+  `tags` in list/detail, OR filter via `filter_by_tags`, permanent delete
+  purges only agent/session assignments (archive keeps tags).
+- 19–24 Flows: `flows.py` same pattern; list/detail embed; OR filter.
+- 25–30 Plans: `chains.py` `_chains_out`/`_chain_out` embed, POST/PATCH
+  validate before mutation, delete purges plan assignments.
+- 31–36 Sessions: `sessions.py` POST/PATCH pop `tag_ids` before generic
+  `setattr` loop, nested `session.tags` in detail, OR filter before grouping.
+- 37–42 Chats: `provider_chats.py` list/detail (`chat.tags`), POST/PATCH,
+  OR filter, single+bulk delete purge.
+- 43–45 Cross-cutting: identical `{id,name,color}` embedded shape, sorted;
+  `agent_payload`/`flow_payload` contain no tag data and
+  `record_version` hash-dedup (`services/versions.py:161`) prevents a
+  tag-only PATCH from creating a `DefinitionVersion`.
+- 46 Picker (mostly): `app/static/js/tags.js` `createTagPicker`/`mountTagPicker`
+  renders colored chips, Enter creates via `POST /api/tags` and selects
+  immediately, case-insensitive existing-name select, 409 fallback, `×`
+  deselect; all five edit surfaces mount it and send `tag_ids` on save.
+- 47 Definitions view: `views/definitions.js` registered in `main.js:71`
+  (`definitions` route, `NO_CTX_VIEWS:140`), nav link in
+  `templates/index.html:61`; lists color chip + name + five
+  `usage_by_type` counts, create/edit/delete via API.
+- 48 (partial): agents (`views/agents.js:78`) and flows
+  (`views/flows.js:85`) refetch with repeated `tag_ids` query params and
+  render chips; all five list views render chips.
 
-- `backend/app/api/routes/tags.py` implements GET/POST/PATCH/DELETE
-  `/api/tags` and PUT `/api/tags/entities/...` with the frozen
-  400→404→422→409 ordering; registered in `routes/__init__.py:37,55`.
-- All five entity route modules contain tag wiring (`with_tags`,
-  `tags_by_entity`, `apply_tag_filter`, `delete_entity_tags`):
-  agents 22 hits, flows 20, chains 18, sessions 22, provider_chats 19.
-- Frontend parses (`node --check` OK for `tags.js`, `definitions.js`,
-  `agents.js`, `flows.js`, `planned.js`, `chat.js`); `definitions` route
-  is registered in `main.js:71,140` and linked in `templates/index.html:61`;
-  views call `mountTagPicker(...).getIds()` and send `tag_ids`.
-  Note: the shared module exposes `mountTagPicker`/`fetchTags`/`tagChipHtml`,
-  not the spec §10 names `createTagPicker`/`loadTags`/`tagChip` — internally
-  consistent, but not the frozen API.
-- These static wirings cannot be credited as passing criteria while the
-  backend cannot be imported; every runtime behaviour below is unproven.
+## Failed
 
-## Criterion-by-criterion (docs/tags-acceptance-criteria.md)
+- **48 (planned & chat)**: `views/planned.js:636-646` (`applyPlannedTagFilter`)
+  and `views/chat.js:691-740` (`applyTagFilter`/`wireChatTagFilter`) filter
+  purely client-side with `row.style.display`, never refetching with the
+  repeatable `tag_ids` query parameter. The criterion requires the filter
+  control to send selected ids as `tag_ids` (OR) — user-visible OR filtering
+  works, but the wire behaviour is missing for plans, sessions and chats
+  (backend OR filters exist and are tested, but the UI does not use them).
+  Consequence: with server-side `limit` (sessions/chats default 100) a
+  matching entity beyond the limit is never shown.
+- **Minor (spec §10, not a numbered criterion)**: picker commits only on
+  Enter; spec also requires comma/blur commit — `tags.js:272` blur only hides
+  the dropdown, no `','` handling. Criterion 46 as worded ("confirming")
+  is met via Enter.
 
-All 48 criteria are **FAILED** (blocked by defects 1–3; no HTTP request can
-be served and no test executes):
+## Non-blocking observations
 
-- 1–12 (global CRUD, trim, case-insensitive uniqueness, color/palette,
-  list sorting, PATCH semantics, DELETE cascade, global scope, live
-  `usage_by_type`): FAILED — `POST/GET/PATCH/DELETE /api/tags` unreachable;
-  app import error `backend/app/models.py:814`. Spec field is
-  `usage_by_type` (spec §5), criteria shorthand `usage` noted.
-- 13–18 (agent PATCH/POST/filter/delete): FAILED — `backend/app/api/routes/agents.py`
-  wiring present statically, but app does not import; no request can run.
-- 19–24 (flow): FAILED — same blocker; `backend/app/api/routes/flows.py`.
-- 25–30 (plan/flow-chains): FAILED — same blocker; `backend/app/api/routes/chains.py`.
-- 31–36 (session): FAILED — same blocker; `backend/app/api/routes/sessions.py`.
-- 37–42 (chat/provider-chats): FAILED — same blocker;
-  `backend/app/api/routes/provider_chats.py`.
-- 43 (uniform embedded shape, cross-type assignment): FAILED — unproven;
-  `tags_by_entity` exists in the second service half but module does not parse.
-- 44 (backward compatibility): FAILED — app cannot start at all.
-- 45 (no DefinitionVersion for tag-only PATCH): FAILED — unproven/unrunnable.
-- 46 (picker: chips, on-the-fly create, case-insensitive match, deselect,
-  save via `tag_ids`): FAILED — frontend parses and is wired, but depends on
-  the dead `/api/tags` backend; spec §10 export names not implemented.
-- 47 (Definitions view `#/definitions`, System nav, CRUD + usage counts):
-  FAILED — registration present (`main.js:71,140`, `index.html:61`), but
-  backend dead, so list/create/edit/delete cannot work.
-- 48 (list views chips + OR `tag_ids` filter): FAILED — `tagFilterQuery`
-  helpers present in views, but backend dead and untested end-to-end.
-
-## Conclusion
-
-`passed: false`. Fix order: (1) remove the duplicate `Tag`/`EntityTag`
-definitions from `models.py` (keep the spec §2 one), (2) reduce
-`services/tags.py` to a single implementation matching either the routes
-or the tests — not both merged — and remove the orphaned fragment at
-line 857, (3) re-run `cd backend && python -m pytest tests/test_tags.py -q`
-and confirm it actually collects and passes.
+- Duplicate/dead tag-handling code after `return` in several handlers
+  (e.g. `agents.py:120-130`, `flows.py:810-823`, `sessions.py:223-230`)
+  and double `set_entity_tags` calls in some POST/PATCH paths — idempotent
+  replace semantics, no behavioural effect, but confusing.
+- `services/tags.py:sort_tags` uses `.lower()` where the spec says
+  `casefold()` (list endpoint itself uses `casefold()`); only differs for
+  exotic Unicode names.
