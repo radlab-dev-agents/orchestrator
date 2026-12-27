@@ -8,6 +8,43 @@ import { flowFilesHtml, keysHtml, typedVars, wireRunForm } from '../run-form.js'
 import { mountFlowDiagram, nodeDoublePickTarget } from './flow-diagram.js';
 import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
+import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
+
+// Tag filter (OR logic) for the Plans section: kept across re-renders so
+// toggling a chip refetches /api/planned-runs with the repeatable tag_ids
+// parameter instead of hiding rows client-side.
+let plannedTagFilter = [];
+
+const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
+
+const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
+
+/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
+ *  A failed or empty tag load leaves the bar hidden and the list untouched. */
+async function wireTagFilterBar(bar, { selected, onChange }) {
+  let tags = [];
+  try { tags = await fetchTags(); } catch { return; }
+  if (!bar?.isConnected || !Array.isArray(tags) || !tags.length) {
+    if (bar) bar.hidden = true;
+    return;
+  }
+  const paint = (current) => {
+    bar.innerHTML = `<span class="tiny faint">Tags</span>`
+      + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
+        + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
+        + `title="Show only plans with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
+      + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
+    bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.tagFilterId;
+        onChange(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+      };
+    });
+    const clear = bar.querySelector('[data-tag-filter-clear]');
+    if (clear) clear.onclick = () => onChange([]);
+  };
+  paint(selected);
+}
 
 // Planned runs — every trigger across all flows in one place, and the *chains* drawn
 // over them. Four views, one route:
@@ -497,12 +534,14 @@ export async function plannedView(args, ctx) {
 
   const projectId = currentProjectId();
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  const plannedQs = qs ? `${qs}${tagFilterQuery(plannedTagFilter)}`
+    : (plannedTagFilter.length ? `?${tagFilterQuery(plannedTagFilter).slice(1)}` : '');
   ctx.setChrome('Planned', `
     ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}
     <button class="btn ghost" id="refresh">Refresh</button>`,
     infoButton(`A <b>plan</b> is a line of flows: each step starts when its arrow's condition fires — after success, after failure, always, or on a cron/webhook trigger. Plans live inside a project: pick one in the switcher (top right) to draw or run them; with no project picked, this page is an index of what exists where. <b>+ New plan</b> opens the canvas editor. Below your plans are the standalone triggers and recent plan runs.`));
   const [data, projects] = await Promise.all([
-    api.get(`/api/planned-runs${qs}`), api.get('/api/projects'),
+    api.get(`/api/planned-runs${plannedQs}`), api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
   const items = data.items || [];
@@ -518,6 +557,7 @@ export async function plannedView(args, ctx) {
       switcher (top right) to draw, run or edit one; this page shows what exists where.
     </div>`}
     ${chains.length || items.length || planRuns.length ? filterBox('planned') : ''}
+    <div class="tag-filter-bar" id="tag-filter-bar" style="margin-bottom:10px"></div>
     ${chains.length ? `
     <div class="card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:6px"><b>Plans</b>
@@ -530,7 +570,7 @@ export async function plannedView(args, ctx) {
         where they come back.
       </p>
       ${chains.map((chain) => `
-      <div class="chain-row" data-filter-name="${esc(chain.name)}"
+      <div class="chain-row" data-chain="${esc(chain.id)}" data-filter-name="${esc(chain.name)}"
         style="padding:8px 0;border-bottom:1px solid var(--border-soft)">
         <div class="row" style="gap:8px">
           <span class="chain-ico">${icon('flow', 14)}</span>
@@ -554,6 +594,8 @@ export async function plannedView(args, ctx) {
         ${chain.description
           ? `<div class="tiny faint" style="margin:4px 0 0 22px;white-space:pre-line">${esc(chain.description)}</div>`
           : ''}
+        ${chain.tags?.length
+          ? `<div style="margin:4px 0 0 22px">${renderTags(chain.tags)}</div>` : ''}
       </div>`).join('')}
     </div>` : `
     <div class="card" style="margin-bottom:14px">
@@ -593,6 +635,13 @@ export async function plannedView(args, ctx) {
     </div>`;
 
   const reload = () => plannedView([], ctx);
+  // Tag filter: refetch server-side with the repeatable tag_ids parameter
+  // (OR), so plans beyond any client-side page are found too.
+  const tagBar = ctx.view.querySelector('#tag-filter-bar');
+  if (tagBar) wireTagFilterBar(tagBar, {
+    selected: plannedTagFilter,
+    onChange: (ids) => { plannedTagFilter = ids; reload(); },
+  });
   wireFilter(ctx.view, 'planned');
   document.getElementById('refresh').onclick = reload;
   const newPlanBtn = document.getElementById('btn-new-plan');
@@ -761,7 +810,31 @@ async function editor(ctx, chainId = null) {
           + 'flow on another one of its plan to reorder it, or on an arrow to insert it '
           + '(a block already on the canvas goes between the two the same way).'));
   ctx.view.innerHTML = `
+    ${singlePlan ? `<div class="card" style="margin-bottom:10px">
+      <div class="field" style="margin:0"><span class="lbl">Tags</span>
+        <div id="plan-tags"></div>
+        <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
+          pick existing ones or type a new name to create it. Saved with the plan.</span>
+      </div>
+    </div>` : ''}
     <div class="fc-shell planned" id="fc-host"></div>`;
+
+  // Tags for the single plan being drawn (the all-plans canvas edits several
+  // lines at once and has no per-plan form). Sent with the chain save below:
+  // always on create, only when changed on edit.
+  let tagPicker = null;
+  let planTagIds = (targetChain?.tags || []).map((t) => t.id);
+  if (singlePlan) {
+    try {
+      tagPicker = mountTagPicker(ctx.view.querySelector('#plan-tags'), {
+        initial: targetChain?.tags || [],
+        onChange: () => {
+          const badge = ctx.view.querySelector('#fc-bar-dirty');
+          if (badge) badge.textContent = '● unsaved changes';
+        },
+      });
+    } catch { tagPicker = null; }
+  }
 
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
@@ -884,10 +957,18 @@ async function editor(ctx, chainId = null) {
               position: step.position || null,
             })),
           };
+          if (singlePlan && tagPicker) {
+            const pickerIds = tagPicker.getIds();
+            if (fresh) body.tag_ids = pickerIds;
+            else if (!sameIdSet(pickerIds, planTagIds)) body.tag_ids = pickerIds;
+          }
           try {
             const savedChain = fresh
               ? await api.post('/api/flow-chains', body)
               : await api.patch(`/api/flow-chains/${chain.id}`, body);
+            if (singlePlan && tagPicker && Array.isArray(body.tag_ids)) {
+              planTagIds = [...body.tag_ids];
+            }
             meta.applySavedChain?.(chain.id, savedChain);
             origLenById.set(savedChain.id, (savedChain.steps || []).length);
             savedByOldId.set(chain.id, savedChain);
@@ -946,6 +1027,7 @@ async function editor(ctx, chainId = null) {
     }
   };
   const quiet = () => {
+    tagPicker?.destroy();
     canvas.destroy();
     nav.removeEventListener('click', guardNav, true);
     document.removeEventListener('keydown', onKeyDown);

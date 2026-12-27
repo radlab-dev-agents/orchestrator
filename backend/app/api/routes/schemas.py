@@ -14,6 +14,24 @@ from ...services.limits import MAX_LIMIT
 # --------------------------------------------------------------------------- #
 #  Input schemas
 # --------------------------------------------------------------------------- #
+class TagIn(BaseModel):
+    """Create a tag. Name is trimmed and validated in the service; `color`
+    omitted or null picks a palette color, an explicit value is stored verbatim."""
+    name: str = Field(min_length=1, max_length=120)
+    color: str | None = None
+
+
+class TagPatch(BaseModel):
+    """Rename and/or recolor a tag: null or omitted fields stay unchanged."""
+    name: str | None = None
+    color: str | None = None
+
+
+class EntityTagsIn(BaseModel):
+    """The generic tag-assignment write path (PUT /api/tags/entities/...)."""
+    tag_ids: list[str]                      # required; null/missing = 422
+
+
 def _clean_website(value: str | None) -> str | None:
     """A project website: trimmed, empty allowed, otherwise an http(s) URL.
 
@@ -60,8 +78,24 @@ class ProjectPatchIn(BaseModel):
         return _clean_website(value)
 
 
+class TagIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)   # trimmed + validated in the route/service
+    color: str | None = None                          # omitted/null = palette; else #RRGGBB
+
+
+class TagPatch(BaseModel):
+    name: str | None = None
+    color: str | None = None
+    # null or omitted = unchanged for both fields
+
+
+class EntityTagsIn(BaseModel):
+    tag_ids: list[str]                                # required; null/missing = 422
+
+
 class AgentIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    tag_ids: list[str] | None = None                  # None = no tags (create) / unchanged (PATCH)
     description: str = ""
     emoji: str = "🤖"
     color: str = "#6366f1"
@@ -87,6 +121,9 @@ class AgentIn(BaseModel):
     capabilities: dict = Field(default_factory=dict)
     # Files attached to the agent (uploaded through /api/agent-files first).
     files: list[dict] = Field(default_factory=list)
+    # Tags by id: null/omitted = no tags on create, unchanged on PATCH; a list
+    # assigns (create) or replaces exactly (PATCH). Not a model column.
+    tag_ids: list[str] | None = None
 
     @field_validator("files")
     @classmethod
@@ -190,6 +227,7 @@ class EnvVarIn(BaseModel):
 
 class SessionIn(BaseModel):
     agent_id: str
+    tag_ids: list[str] | None = None                  # None = no tags; a list = initial assignment
     title: str = "New chat"
     # None = inherit the agent's setting (an explicit true/false wins). The old
     # default of True here is why a chat could ignore an agent set to "shared dir":
@@ -200,6 +238,8 @@ class SessionIn(BaseModel):
     # null = a global chat without a project. When the key is absent the server
     # falls back to the X-Project-Id context header.
     project_id: str | None = None
+    # Tags by id: null/omitted = no tags; a list = initial assignment.
+    tag_ids: list[str] | None = None
 
 
 class SessionPatchIn(BaseModel):
@@ -208,9 +248,12 @@ class SessionPatchIn(BaseModel):
     Only the fields that are present are touched (`exclude_unset` in the route), so
     a client that sends `{"title": "..."}` never resets the isolation setting.
     """
+    tag_ids: list[str] | None = None                  # None = unchanged; a list replaces exactly
     title: str | None = None
     isolate_worktree: bool | None = None
     working_dir: str | None = None
+    # Tags by id: null/omitted = unchanged; a list replaces exactly ([] clears).
+    tag_ids: list[str] | None = None
 
 
 class TurnIn(BaseModel):
@@ -293,19 +336,25 @@ class ModelProviderPatchIn(BaseModel):
 
 class ProviderChatIn(BaseModel):
     provider_id: str
+    tag_ids: list[str] | None = None                  # None = no tags; a list = initial assignment
     model: str = Field(min_length=1, max_length=200)
     title: str = ""
     system_prompt: str = ""
     effort: str = ""                      # "", low, medium, high
     project_id: str | None = None         # null = a global chat
+    # Tags by id: null/omitted = no tags; a list = initial assignment.
+    tag_ids: list[str] | None = None
 
 
 class ProviderChatPatchIn(BaseModel):
+    tag_ids: list[str] | None = None                  # None = unchanged; a list replaces exactly
     title: str | None = None
     model: str | None = None
     provider_id: str | None = None
     system_prompt: str | None = None
     effort: str | None = None
+    # Tags by id: null/omitted = unchanged; a list replaces exactly ([] clears).
+    tag_ids: list[str] | None = None
 
 
 class ActivateVariantIn(BaseModel):
@@ -408,6 +457,7 @@ class ProviderTestIn(BaseModel):
 
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
+    tag_ids: list[str] | None = None                  # None = no tags (create) / unchanged (PATCH)
     description: str = ""
     project_id: str | None = None
     nodes: list[dict] = Field(default_factory=list)
@@ -418,6 +468,9 @@ class FlowIn(BaseModel):
     files: list[dict] | None = None
     # Default branch an isolated run forks from and merges back into; "" = current HEAD.
     target_branch: str = Field(default="", max_length=200)
+    # Tags by id: null/omitted = no tags on create, unchanged on PATCH; a list
+    # assigns (create) or replaces exactly (PATCH). Not a model column.
+    tag_ids: list[str] | None = None
 
     @field_validator("files")
     @classmethod
@@ -696,6 +749,7 @@ class ChainStepIn(BaseModel):
 
 class FlowChainIn(BaseModel):
     """A chain as the Planned canvas sends it: the flows in order, each with its trigger."""
+    tag_ids: list[str] | None = None                  # None = no tags; a list = initial assignment
     name: str = Field(min_length=1, max_length=160)
     description: str = ""
     steps: list[ChainStepIn] = Field(min_length=1, max_length=50)
@@ -703,13 +757,18 @@ class FlowChainIn(BaseModel):
     # A plan lives in a project (falls back to the X-Project-Id context header;
     # the route refuses to create one without a project either way).
     project_id: str | None = None
+    # Tags by id: null/omitted = no tags; a list = initial assignment.
+    tag_ids: list[str] | None = None
 
 
 class FlowChainPatchIn(BaseModel):
+    tag_ids: list[str] | None = None                  # None = unchanged; a list replaces exactly
     name: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = None
     enabled: bool | None = None
     steps: list[ChainStepIn] | None = None
+    # Tags by id: null/omitted = unchanged; a list replaces exactly ([] clears).
+    tag_ids: list[str] | None = None
 
 
 class PlanRunIn(BaseModel):
