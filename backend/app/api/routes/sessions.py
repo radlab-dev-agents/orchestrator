@@ -17,7 +17,7 @@ from typing import Annotated
 from uuid import uuid4
 
 import sqlalchemy as sa
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
 from ...config import settings
@@ -27,7 +27,7 @@ from ...models import Agent, Approval, Artifact, ChatBranch, ChatSession, Flow, 
 from ...realtime import bus
 from ...runner import runner
 from ...services import chat_branches as branches
-from ...services import flow_draft, worktrees
+from ...services import flow_draft, tags as tag_svc, worktrees
 from ...services.capabilities import (
     IMAGE_TYPES,
     MAX_ATTACHMENTS,
@@ -77,7 +77,11 @@ ACTIVE_TURNS = ("queued", "running", "waiting_approval")
 # --------------------------------------------------------------------------- #
 @router.get("/sessions")
 async def list_sessions(agent_id: str | None = None, limit: int = 100,
-                        origin: str = "chat", project_id: str | None = None):
+                        origin: str = "chat", project_id: str | None = None,
+                        tag_ids: list[str] | None = Query(default=None)):
+    # A direct coroutine call sees the Query default, not None.
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     """`project_id` — a project id, or the literal `global` for chats without a
     project; absent = every session (the old behaviour)."""
     async with session_scope() as db:
@@ -90,6 +94,8 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
             stmt = stmt.where(ChatSession.project_id.is_(None))
         elif project_id:
             stmt = stmt.where(ChatSession.project_id == project_id)
+        if tag_ids is not None:
+            stmt = await tag_svc.apply_tag_filter(db, stmt, "session", tag_ids)
         rows = (await db.execute(stmt)).scalars().all()
         # Which of these chats is mid-turn right now (queued, running or
         # waiting on an approval) — the list breathes on those rows.
@@ -99,7 +105,9 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
                 sa.select(Turn.session_id).where(
                     Turn.session_id.in_([s.id for s in rows]),
                     Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all())
-        result = [{**_rows(s), "generating": s.id in generating} for s in rows]
+        by_tags = await tag_svc.tags_by_entity(db, "session", [s.id for s in rows])
+        result = [{**_rows(s), "generating": s.id in generating,
+                   "tags": by_tags.get(s.id, [])} for s in rows]
         if origin != "flow" or not rows:
             return result
         # Flow sessions only: enrich from NodeRun.session_id -> FlowRun -> Flow
@@ -194,6 +202,8 @@ async def create_session(body: SessionIn):
         if agent.project_id and (project is None or project.id != agent.project_id):
             raise HTTPException(400, "this agent belongs to another project — "
                                     "use a global agent or the agent's own project")
+        if body.tag_ids is not None:
+            await tag_svc.require_tags_exist(db, body.tag_ids)   # 404 before any insert
         isolate = agent.isolate_worktree if body.isolate_worktree is None else body.isolate_worktree
         default_dir = (project.default_cwd or project.root_path) if project else ""
         session = ChatSession(
@@ -204,9 +214,11 @@ async def create_session(body: SessionIn):
         _log(db, "session.created", "session", session.id,
              {"agent": agent.name, "project": project.name if project else None})
         await db.flush()
+        if body.tag_ids is not None:
+            await tag_svc.set_entity_tags(db, "session", session.id, body.tag_ids)
         db.add(ChatBranch(session_id=session.id, branch_id=branches.MAIN, name="main"))
         await db.flush()
-        return _rows(session)
+        return await tag_svc.with_tags(db, _rows(session), "session", session.id)
 
 
 @router.patch("/sessions/{session_id}")
@@ -223,13 +235,20 @@ async def update_session(session_id: str, body: SessionPatchIn):
             raise HTTPException(404, "session does not exist")
         changes = {key: value for key, value in body.model_dump(exclude_unset=True).items()
                    if value is not None}
-        if not changes:
-            return _rows(session)
+        # `tag_ids` is not a column: a list replaces the assignments, null or
+        # omitted leaves them unchanged — handled outside the field loop.
+        tag_ids = changes.pop("tag_ids", None)
+        if tag_ids is not None:
+            await tag_svc.require_tags_exist(db, tag_ids)   # 404 before any mutation
+        if not changes and tag_ids is None:
+            return await tag_svc.with_tags(db, _rows(session), "session", session.id)
         for key, value in changes.items():
             setattr(session, key, value)
+        if tag_ids is not None:
+            await tag_svc.set_entity_tags(db, "session", session.id, tag_ids)
         _log(db, "session.updated", "session", session.id, changes)
         await db.flush()
-        return _rows(session)
+        return await tag_svc.with_tags(db, _rows(session), "session", session.id)
 
 
 async def _artifacts_for(db, turn_ids: list[str]) -> dict[str, list[dict]]:
@@ -259,7 +278,7 @@ async def get_session(session_id: str):
                  if branch is not None else [])
         rows = await _turn_rows(db, turns)
         return {
-            "session": _rows(session),
+            "session": await tag_svc.with_tags(db, _rows(session), "session", session.id),
             "agent": _rows(agent) if agent else None,
             "turns": rows,
             "branches": await branches.branch_summaries(db, session),
@@ -316,6 +335,8 @@ async def _delete_sessions(session_ids: list[str]) -> int:
             await db.execute(sa.delete(Approval).where(Approval.turn_id.in_(chunk)))
             await db.execute(sa.delete(Artifact).where(Artifact.turn_id.in_(chunk)))
         await forget_turns(db, turn_ids)
+        for session_id in found:
+            await tag_svc.delete_entity_tags(db, "session", session_id)
         await db.execute(sa.delete(ChatSession).where(ChatSession.id.in_(found)))
         for session_id in found:
             _log(db, "session.deleted", "session", session_id)

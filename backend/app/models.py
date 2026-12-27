@@ -743,6 +743,34 @@ class ProviderChat(Base, TimestampMixin):
     effort: Mapped[str] = mapped_column(sa.String(16), default="")
 
 
+# --------------------------------------------------------------------------- #
+#  Tags
+# --------------------------------------------------------------------------- #
+class Tag(Base, TimestampMixin):
+    """A colored label, global by design: no project, assignable to any of the
+    five tagged entity types (agent, flow, plan, session, chat). Names are
+    unique case-insensitively, enforced in the service (no DB unique index —
+    a plain one would be case-sensitive). `color` is always `#RRGGBB`."""
+    __tablename__ = "tags"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(sa.String(120))
+    color: Mapped[str] = mapped_column(sa.String(7))   # always "#RRGGBB"
+
+
+class EntityTag(Base):
+    """One assignment of a tag to an entity. `entity_type` holds the public
+    string (`agent` | `flow` | `plan` | `session` | `chat`), never the table
+    name; `entity_id` has no foreign key (polymorphic across five tables), so
+    entity deletion cleans assignments up in code. The composite PK makes
+    duplicates impossible; `ON DELETE CASCADE` on `tag_id` follows tag deletes.
+    """
+    __tablename__ = "entity_tags"
+    entity_type: Mapped[str] = mapped_column(sa.String(20), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    tag_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)
+
+
 class ProviderMessage(Base, TimestampMixin):
     """One message of a ProviderChat (role: user | assistant). `thinking`
     carries the model's reasoning stream (assistant only), shown collapsed
