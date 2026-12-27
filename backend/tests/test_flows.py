@@ -40,6 +40,14 @@ def test_condition_expression():
     assert evaluate_condition("nodes.review.output.verdict == 'ok'", ctx) is False
 
 
+def test_condition_accepts_true_false_literals():
+    ctx = build_context({}, node_states(a="succeeded"), {})
+    ctx["nodes"]["a"]["output"]["passed"] = True
+    assert evaluate_condition("nodes.a.output.passed == true", ctx) is True
+    assert evaluate_condition("nodes.a.output.passed == True", ctx) is True
+    assert evaluate_condition("nodes.a.output.passed == false", ctx) is False
+
+
 def test_condition_has_no_builtins():
     ctx = build_context({}, {}, {})
     with pytest.raises(ValueError):
@@ -55,12 +63,21 @@ def test_readiness_waits_for_all_predecessors():
     assert (ready, skip, error) == (False, False, "")
 
 
-def test_readiness_start_when_any_edge_taken():
+def test_readiness_join_all_requires_every_on_success_predecessor():
     states = node_states(a="succeeded", b="failed")
     ready, skip, _ = _readiness(
         [{"from": "a", "to": "c", "condition": "on_success"},
          {"from": "b", "to": "c", "condition": "on_success"}],
         states, build_context({}, states, {}))
+    assert ready is False and skip is True
+
+
+def test_readiness_join_any_starts_on_first_taken_edge():
+    states = node_states(a="succeeded", b="failed")
+    ready, skip, _ = _readiness(
+        [{"from": "a", "to": "c", "condition": "on_success"},
+         {"from": "b", "to": "c", "condition": "on_success"}],
+        states, build_context({}, states, {}), join="any")
     assert ready is True and skip is False
 
 

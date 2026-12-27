@@ -61,6 +61,7 @@ from ...services import (
     merge_conflict,
     run_check,
     run_files,
+    tags as tag_svc,
     versions,
     worktrees,
 )
@@ -82,6 +83,7 @@ from .schemas import (
     RunGitStatusIn,
     RunMarkStatusIn,
 )
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 
@@ -212,7 +214,11 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
 
 
 @router.get("/flows")
-async def list_flows(project_id: str | None = None, strict: bool = False):
+async def list_flows(project_id: str | None = None, strict: bool = False,
+                     tag_ids: list[str] | None = Query(default=None)):
+    # A direct coroutine call sees the Query default, not None.
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     """`project_id` — a project id = that project's flows plus the global ones;
     the literal `global` = only flows without a project; absent = every flow.
     `strict` (the Flows tab) lists only the scope's own flows: a project gets
@@ -230,13 +236,24 @@ async def list_flows(project_id: str | None = None, strict: bool = False):
         elif project_id:
             stmt = stmt.where(sa.or_(Flow.project_id == project_id,
                                      Flow.project_id.is_(None)))
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "flow", tag_ids)
         rows = (await db.execute(stmt)).scalars().all()
-        return [_rows(f) for f in rows]
+        tags_by_id = await embed_many(db, "flow", [flow.id for flow in rows])
+        out = []
+        for flow in rows:
+            item = _rows(flow)
+            item["tags"] = tags_by_id.get(flow.id, [])
+            out.append(item)
+        return out
 
 
 async def _insert_flow(db, body: FlowIn) -> dict:
     """Insert one flow inside the caller's transaction (create route, draft apply)."""
     project_id = await _checked_project(db, body.project_id)
+    if body.tag_ids is not None:
+        await tag_svc.require_tags_exist(db, body.tag_ids)   # 404 before any insert
+        await require_tag_ids(db, body.tag_ids)
     # Files pinned to single steps (an inserted group, an older client) go
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
@@ -245,11 +262,15 @@ async def _insert_flow(db, body: FlowIn) -> dict:
                 target_branch=(body.target_branch or "").strip()[:200])
     db.add(flow)
     await db.flush()
+    if body.tag_ids is not None:
+        await tag_svc.set_entity_tags(db, "flow", flow.id, body.tag_ids)
+        await set_entity_tags(db, "flow", flow.id, body.tag_ids)
     _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
     await db.flush()
     await versions.record_version(
         db, "flow", flow.id, versions.flow_payload(flow), source="create")
-    return _rows(flow)
+    return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+    return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.post("/flows")
@@ -764,7 +785,8 @@ async def get_flow(flow_id: str):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
-        return _rows(flow)
+        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+        return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.patch("/flows/{flow_id}")
@@ -773,6 +795,9 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        if body.tag_ids is not None:
+            await tag_svc.require_tags_exist(db, body.tag_ids)   # 404 before any mutation
+            await require_tag_ids(db, body.tag_ids)
         flow.name = body.name
         flow.description = body.description
         flow.target_branch = (body.target_branch or "").strip()[:200]
@@ -782,10 +807,20 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow.files, nodes = agent_files.flow_files(
             flow.files if body.files is None else body.files, body.nodes)
         flow.graph = _graph(nodes, body.edges, body.groups)
+        if body.tag_ids is not None:
+            await tag_svc.set_entity_tags(db, "flow", flow.id, body.tag_ids)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
+        # A tag-only PATCH never changes the payload, so record_version's
+        # hash check keeps it from burning a DefinitionVersion.
         await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
-        return _rows(flow)
+        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "flow", flow.id, body.tag_ids)
+        # A tag-only PATCH leaves the payload unchanged, so record_version
+        # dedupes it away instead of burning a version.
+        await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
+        return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.patch("/flows/{flow_id}/project")
@@ -800,7 +835,7 @@ async def move_flow(flow_id: str, body: ProjectMoveIn):
         _log(db, "flow.moved", "flow", flow.id, {"project_id": flow.project_id})
         await db.flush()
         await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
-        return _rows(flow)
+        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.delete("/flows/{flow_id}")
@@ -809,6 +844,8 @@ async def delete_flow(flow_id: str):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        await tag_svc.delete_entity_tags(db, "flow", flow.id)
+        await purge_entity_tags(db, "flow", flow_id)
         await db.delete(flow)
         return {"ok": True}
 
@@ -831,7 +868,8 @@ async def duplicate_flow(flow_id: str):
         await versions.record_version(
             db, "flow", flow.id, versions.flow_payload(flow),
             source="create", label="duplicate")
-        return _rows(flow)
+        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+        return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.post("/flows/{flow_id}/validate")
@@ -1593,6 +1631,197 @@ async def propose_merge_conflict_stream(flow_run_id: str, body: MergeProposeIn):
         try:
             async with session_scope() as db:
                 conflict = await _run_conflict(db, flow_run_id)
+                settings = await copilot.get_settings(db)
+                if settings.get("merge_helper") is False:
+                    yield _sse({"type": "error",
+                                "message": "the merge helper is disabled in Settings"})
+                    return
+                versions = await merge_conflict.file_versions(
+                    conflict["base_root"], body.path)
+                data = {"path": body.path, "base": versions["base"],
+                        "ours": versions["ours"], "theirs": versions["theirs"]}
+                if body.instruction.strip():
+                    data["instruction"] = body.instruction.strip()
+                async for event in copilot.stream_events(db, "merge_resolve", data):
+                    yield _sse(event)
+        except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
+            yield _sse({"type": "error", "message": str(exc)})
+            return
+        yield _sse({"type": "done"})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+async def _node_conflict(db, flow_run_id: str, node_run_id: str) -> dict:
+    """The open integration conflict of one node, parked by the engine.
+
+    `base_root` in the marker is the run's worktree (the hub the agent's
+    branch merges into). A `pending_merge` marker means another node's merge
+    is the one open in the hub — this node has not started yet, so there is
+    nothing to resolve at this node.
+    """
+    node_run = await db.get(NodeRun, node_run_id)
+    if node_run is None or node_run.flow_run_id != flow_run_id:
+        raise HTTPException(404, "node run does not exist")
+    conflict = (node_run.outputs or {}).get("merge_conflict")
+    if not conflict or not conflict.get("base_root"):
+        raise HTTPException(404, "this node has no open merge conflict")
+    if conflict.get("pending_merge"):
+        raise HTTPException(409, "another node's merge is open in the run "
+                                 "worktree — resolve it first")
+    return conflict
+
+
+@router.get("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict")
+async def get_node_merge_conflict(flow_run_id: str, node_run_id: str):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        target = await worktrees.current_branch(conflict["base_root"])
+    except Exception:  # noqa: BLE001 — label only; the merge state matters
+        target = ""
+    return {**conflict,
+            "branch": conflict.get("agent_branch", ""),
+            "target": target or "run worktree",
+            **await merge_conflict.conflict_state(conflict["base_root"])}
+
+
+@router.get("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/diff")
+async def get_node_merge_conflict_file_diff(flow_run_id: str, node_run_id: str,
+                                            path: str):
+    """Read-only base / ours / theirs / working versions for any file in this merge."""
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        return await merge_conflict.file_diff_versions(conflict["base_root"], path)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/file")
+async def resolve_node_merge_conflict_file(flow_run_id: str, node_run_id: str,
+                                           body: MergeResolveFileIn):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        remaining = await merge_conflict.write_resolved(
+            conflict["base_root"], body.path, body.content)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"remaining": remaining}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/side")
+async def resolve_node_merge_conflict_side(flow_run_id: str, node_run_id: str,
+                                           body: MergeSideIn):
+    """Take one whole side of a file (binary files, modify/delete conflicts)."""
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        remaining = await merge_conflict.resolve_side(
+            conflict["base_root"], body.path, body.side)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"remaining": remaining}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/complete")
+async def complete_node_merge_conflict(flow_run_id: str, node_run_id: str,
+                                       body: MergeCompleteIn | None = None):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        message = (body.message.strip() if body else "") or (
+            f"Orchestrator: merge {conflict.get('agent_branch', '')} into "
+            f"run worktree (resolved)")
+        output = await merge_conflict.complete_merge(conflict["base_root"], message)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    # The agent's branch is now merged into the hub: the node counts as
+    # succeeded, its worktree goes away, and any node parked behind this
+    # merge gets its turn against the clean hub.
+    async with session_scope() as db:
+        row = await db.get(NodeRun, node_run_id)
+        if row and row.status == "waiting":
+            outputs = dict(row.outputs or {})
+            outputs.pop("merge_conflict", None)
+            row.outputs = outputs
+            row.status = "succeeded"
+            row.error = ""
+            if row.finished_at is None:
+                row.finished_at = utcnow()
+        run = await db.get(FlowRun, flow_run_id)
+        repo = (run.context or {}).get("base_root") if run else None
+    with contextlib.suppress(Exception):
+        await worktrees.remove_worktree(repo or conflict["base_root"],
+                                        conflict["agent_path"])
+    await bus.publish(f"flow:{flow_run_id}", {
+        "kind": "node.finished", "node_run_id": node_run_id, "status": "succeeded"})
+    await supervisor.retry_pending_integrations(flow_run_id)
+    return {"ok": True, "output": output[:2000]}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/abort")
+async def abort_node_merge_conflict(flow_run_id: str, node_run_id: str):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    await merge_conflict.abort_merge(conflict["base_root"])
+    async with session_scope() as db:
+        row = await db.get(NodeRun, node_run_id)
+        if row and row.status == "waiting":
+            outputs = dict(row.outputs or {})
+            outputs.pop("merge_conflict", None)
+            row.outputs = outputs
+            row.status = "failed"
+            row.error = "merge aborted by user"
+            if row.finished_at is None:
+                row.finished_at = utcnow()
+    await bus.publish(f"flow:{flow_run_id}", {
+        "kind": "node.finished", "node_run_id": node_run_id, "status": "failed"})
+    await supervisor.retry_pending_integrations(flow_run_id)
+    return {"ok": True}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/propose")
+async def propose_node_merge_conflict(flow_run_id: str, node_run_id: str,
+                                      body: MergeProposeIn):
+    async with session_scope() as db:
+        conflict = await _node_conflict(db, flow_run_id, node_run_id)
+        settings = await copilot.get_settings(db)
+        if settings.get("merge_helper") is False:
+            raise HTTPException(409, "the merge helper is disabled in Settings")
+        try:
+            versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
+        except worktrees.GitError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
+                "theirs": versions["theirs"]}
+        if body.instruction.strip():
+            data["instruction"] = body.instruction.strip()
+        try:
+            proposal = await copilot.complete_text(db, "merge_resolve", data)
+        except copilot.CopilotNotConfigured as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except copilot.CopilotBadRequest as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, str(exc)) from exc
+    return {"path": body.path, "proposal": proposal}
+
+
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/propose/stream")
+async def propose_node_merge_conflict_stream(flow_run_id: str, node_run_id: str,
+                                             body: MergeProposeIn):
+    """Stream a helper proposal for one conflicted file, delta by delta."""
+
+    def _sse(payload: dict) -> str:
+        return f"data: {json.dumps(payload)}\n\n"
+
+    async def gen():
+        try:
+            async with session_scope() as db:
+                conflict = await _node_conflict(db, flow_run_id, node_run_id)
                 settings = await copilot.get_settings(db)
                 if settings.get("merge_helper") is False:
                     yield _sse({"type": "error",

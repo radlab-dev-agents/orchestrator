@@ -4,6 +4,41 @@ import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggl
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { effortSelect } from './effort.js';
 import { openVersions } from './versions.js';
+import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
+
+// Tag filter (OR logic) for the list: kept across re-renders so toggling a
+// chip refetches with the selection instead of losing it.
+let agentTagFilter = [];
+
+const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
+const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
+
+/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
+ *  A failed or empty tag load leaves the bar hidden and the list untouched. */
+async function wireTagFilterBar(bar, { selected, onChange }) {
+  let tags = [];
+  try { tags = await fetchTags(); } catch { return; }
+  if (!bar?.isConnected || !Array.isArray(tags) || !tags.length) {
+    if (bar) bar.hidden = true;
+    return;
+  }
+  const paint = (current) => {
+    bar.innerHTML = `<span class="tiny faint">Tags</span>`
+      + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
+        + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
+        + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
+      + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
+    bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.tagFilterId;
+        onChange(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+      };
+    });
+    const clear = bar.querySelector('[data-tag-filter-clear]');
+    if (clear) clear.onclick = () => onChange([]);
+  };
+  paint(selected);
+}
 
 // Single characters only (no ZWJ sequences) — such emoji render everywhere,
 // including older systems and browsers without a profession-family emoji font.
@@ -40,7 +75,7 @@ export async function agentsView(_args, ctx) {
   // (strict), Global lists the global ones. Global agents are offered where
   // they are used — in the flow editor's panel, not here.
   const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
-    api.get(`/api/agents?${ctxQuery()}&strict=true`), api.get('/api/projects'),
+    api.get(`/api/agents?${ctxQuery()}&strict=true${tagFilterQuery(agentTagFilter)}`), api.get('/api/projects'),
     api.get('/api/system/engines'), api.get('/api/env-sets'), api.get('/api/runners'),
   ]);
   if (ctx.stale) return;
@@ -83,6 +118,7 @@ export async function agentsView(_args, ctx) {
           : ''}
         <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'session' : 'sessions'}</span>
       </div>
+      ${agent.tags?.length ? `<div style="margin:-2px 0 10px">${renderTags(agent.tags)}</div>` : ''}
       <div class="row wrap card-foot">
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
@@ -105,7 +141,8 @@ export async function agentsView(_args, ctx) {
       <td><div class="row" style="gap:8px;align-items:center">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
         <div><b>${esc(agent.name)}</b>
-          <div class="tiny faint mono">${esc(agent.slug)}</div></div>
+          <div class="tiny faint mono">${esc(agent.slug)}</div>
+          ${agent.tags?.length ? `<div style="margin-top:4px">${renderTags(agent.tags)}</div>` : ''}</div>
       </div></td>
       <td class="tiny" style="white-space:nowrap">
         ${engine.installed ? '<span class="badge ok dot">ready</span>' : '<span class="badge err dot">no CLI</span>'}
@@ -130,6 +167,7 @@ export async function agentsView(_args, ctx) {
   }).join('');
 
   ctx.view.innerHTML = `
+    <div class="tag-filter-bar" id="tag-filter-bar" style="margin-bottom:10px"></div>
     ${agents.length ? filterBox('agents') + bulkBarHtml() : ''}
     ${agents.filter((a) => !a.is_archived).length
       ? (mode === 'list'
@@ -146,6 +184,11 @@ export async function agentsView(_args, ctx) {
   `;
 
   document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
+  const tagBar = ctx.view.querySelector('#tag-filter-bar');
+  if (tagBar) wireTagFilterBar(tagBar, {
+    selected: agentTagFilter,
+    onChange: (ids) => { agentTagFilter = ids; agentsView(_args, ctx); },
+  });
   wireFilter(ctx.view, 'agents');
   ctx.view.querySelectorAll('[data-unarchive]').forEach((chip) => {
     chip.onclick = async () => {
@@ -276,6 +319,11 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     <label class="field"><span class="lbl">Description</span>
       <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
     </label>
+    <div class="field"><span class="lbl">Tags</span>
+      <div id="f-tags"></div>
+      <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
+        pick existing ones or type a new name to create it.</span>
+    </div>
     <label class="field"><span class="lbl">Scope</span>
       <select id="f-project">
         <option value="" ${scopeDefault ? '' : 'selected'}>Global — usable in every project</option>
@@ -463,6 +511,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
   const savedFiles = a.files || [];
   let files = [...savedFiles];
   let fileBoxes = null;
+  let tagPicker = null;
 
   modal({
     title: isNew ? 'New agent' : `Edit: ${a.name}`,
@@ -534,6 +583,11 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             })(),
           };
           if (!payload.name) throw new Error('Name is required');
+          // tag_ids is sent on create; on edit only when the selection changed,
+          // so an untouched picker leaves the saved tags alone.
+          const tagIds = tagPicker?.getIds() || [];
+          if (isNew) payload.tag_ids = tagIds;
+          else if (!sameIdSet(tagIds, (agent?.tags || []).map((t) => t.id))) payload.tag_ids = tagIds;
           if (isNew) await api.post('/api/agents', payload);
           else await api.patch(`/api/agents/${a.id}`, payload);
           toast(isNew ? 'Agent created' : 'Saved', 'ok');
@@ -541,7 +595,14 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         },
       },
     ],
+    onClose: () => tagPicker?.destroy(),
     onMount: (overlay) => {
+      const tagHost = overlay.querySelector('#f-tags');
+      if (tagHost) {
+        try {
+          tagPicker = mountTagPicker(tagHost, { initial: agent?.tags || [] });
+        } catch { tagPicker = null; }
+      }
       fileBoxes = attachmentBoxes(overlay);
       fileBoxes.wire('agent-form', {
         list: () => files,

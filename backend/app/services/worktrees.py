@@ -132,17 +132,21 @@ async def create_worktree(repo: str, run_id: str, base_ref: str = "HEAD",
     branch = branch or f"{prefix}/{_slug(run_id)}"
     dest = Path(dest) if dest else settings.worktrees_dir / _slug(run_id)
     if dest.exists():
+        # Detach the stale registration first: deleting the directory alone
+        # leaves git pointing at a dead path and `worktree add` then fails.
+        await _git("worktree", "remove", "--force", str(dest), cwd=root, check=False)
+        await _git("worktree", "prune", cwd=root, check=False)
         shutil.rmtree(dest, ignore_errors=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    # A leftover branch from a previous attempt blocks `worktree add -b`;
+    # drop it so the new tree always starts from `base_ref`.
+    if await resolve_ref(root, f"refs/heads/{branch}"):
+        await _git("branch", "-D", branch, cwd=root, check=False)
 
     code, _, err = await _git("worktree", "add", "-b", branch, str(dest), base_ref,
                               cwd=root, check=False)
     if code != 0:
-        # the branch may be left over from a previous attempt — retry without -b
-        code2, _, err2 = await _git("worktree", "add", str(dest), base_ref, cwd=root, check=False)
-        if code2 != 0:
-            raise GitError(f"git worktree add: {err.strip() or err2.strip()}")
-        branch = "(detached)"
+        raise GitError(f"git worktree add: {err.strip()}")
     log.info("worktree %s -> %s (%s)", run_id, dest, branch)
     return Worktree(path=str(dest), branch=branch, base_ref=base_ref, repo_root=root)
 
@@ -204,6 +208,18 @@ async def branch_is_ancestor(branch: str, worktree: str) -> bool:
     return code == 0
 
 
+async def merge_in_progress(path: str) -> bool:
+    """True while a merge is open in `path` (MERGE_HEAD present)."""
+    code, out, _ = await _git("rev-parse", "--git-path", "MERGE_HEAD",
+                              cwd=path, check=False)
+    if code != 0 or not out.strip():
+        return False
+    candidate = Path(out.strip())
+    if not candidate.is_absolute():
+        candidate = Path(path) / candidate
+    return candidate.exists()
+
+
 async def conflicted_files(cwd: str) -> list[str]:
     """Paths with unresolved merge conflicts (empty when no merge is open)."""
     # quotepath=off: non-ASCII names (ł, ż, ó…) come out verbatim, not as
@@ -235,10 +251,13 @@ async def _merge_failure(cwd: str, out: str, err: str) -> str:
     return "\n".join(lines)
 
 
-async def merge_into_worktree(target_worktree: str, branch: str, message: str) -> str:
+async def merge_into_worktree(target_worktree: str, branch: str, message: str,
+                              keep_conflict: bool = False) -> str:
     """Merges `branch` into another worktree (e.g. an agent's worktree into the
     run's). The target must be clean; on conflict the merge is aborted and a
-    GitError is raised, leaving the target untouched."""
+    GitError is raised, leaving the target untouched. With `keep_conflict`
+    the merge is left open (MERGE_HEAD + markers) and MergeConflict is
+    raised instead, so a human resolver can finish it."""
     clean, dirty = await is_clean(target_worktree)
     if not clean:
         raise GitError(f"the target worktree has uncommitted changes:\n{dirty[:400]}")
@@ -250,6 +269,9 @@ async def merge_into_worktree(target_worktree: str, branch: str, message: str) -
     code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
                                 cwd=target_worktree, check=False)
     if code != 0:
+        files = await conflicted_files(target_worktree)
+        if keep_conflict and files:
+            raise MergeConflict(await _merge_failure(target_worktree, out, err), files)
         message = await _merge_failure(target_worktree, out, err)
         with contextlib.suppress(Exception):
             await _git("merge", "--abort", cwd=target_worktree, check=False)

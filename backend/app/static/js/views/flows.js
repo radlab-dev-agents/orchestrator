@@ -12,6 +12,41 @@ import { FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
+import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
+
+// Tag filter (OR logic) for the list: kept across re-renders so toggling a
+// chip refetches with the selection instead of losing it.
+let flowTagFilter = [];
+
+const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
+const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
+
+/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
+ *  A failed or empty tag load leaves the bar hidden and the list untouched. */
+async function wireTagFilterBar(bar, { selected, onChange }) {
+  let tags = [];
+  try { tags = await fetchTags(); } catch { return; }
+  if (!bar?.isConnected || !Array.isArray(tags) || !tags.length) {
+    if (bar) bar.hidden = true;
+    return;
+  }
+  const paint = (current) => {
+    bar.innerHTML = `<span class="tiny faint">Tags</span>`
+      + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
+        + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
+        + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
+      + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
+    bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.tagFilterId;
+        onChange(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+      };
+    });
+    const clear = bar.querySelector('[data-tag-filter-clear]');
+    if (clear) clear.onclick = () => onChange([]);
+  };
+  paint(selected);
+}
 
 const KINDS = {
   agent: 'Agent',
@@ -47,7 +82,7 @@ export async function flowsView(args, ctx) {
   // own, Global lists the global ones. Runs/approvals keep the loose filter —
   // they only decorate the cards of the flows that are listed.
   const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
-  const flowQs = `?project_id=${encodeURIComponent(projectId || 'global')}&strict=true`;
+  const flowQs = `?project_id=${encodeURIComponent(projectId || 'global')}&strict=true${tagFilterQuery(flowTagFilter)}`;
   const mode = viewMode('flows', 'grid');
   ctx.setChrome('Flows', viewToggle('flows', mode)
     + '<button class="btn primary" id="new-flow">+ New flow</button>');
@@ -91,6 +126,7 @@ export async function flowsView(args, ctx) {
           ${chip(flow)}
           ${run ? `${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
+        ${flow.tags?.length ? `<div style="margin:-2px 0 10px">${renderTags(flow.tags)}</div>` : ''}
         <div class="row wrap card-foot">
           <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
           <button class="btn small" data-open="${flow.id}">Edit</button>
@@ -115,7 +151,8 @@ export async function flowsView(args, ctx) {
         <td><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"></td>
         <td><b>${esc(flow.name)}</b>
           ${chip(flow)}
-          <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div></td>
+          <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div>
+          ${flow.tags?.length ? `<div style="margin-top:4px">${renderTags(flow.tags)}</div>` : ''}</td>
         <td>${run
           ? `<div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}</div>
              <span class="tiny faint">${fmtTime(run.created_at)}</span>`
@@ -134,10 +171,16 @@ export async function flowsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
+    <div class="tag-filter-bar" id="tag-filter-bar" style="margin-bottom:10px"></div>
     ${flows.length
       ? filterBox('flows') + bulkBarHtml() + (mode === 'list' ? listHtml : gridHtml)
       : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
   `;
+  const tagBar = ctx.view.querySelector('#tag-filter-bar');
+  if (tagBar) wireTagFilterBar(tagBar, {
+    selected: flowTagFilter,
+    onChange: (ids) => { flowTagFilter = ids; flowsView(args, ctx); },
+  });
   wireFilter(ctx.view, 'flows');
   wireBulkBar(ctx.view, {
     selected: new Set(), projects,
@@ -636,6 +679,10 @@ async function editor(flowId, ctx) {
         <span class="hint">Default branch an isolated run forks from and merges back into; a run may override it.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
         <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+      <div class="field"><span class="lbl">Tags</span>
+        <div id="f-tags"></div>
+        <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
+          pick existing ones or type a new name to create it.</span></div>
       <div class="field fc-files"><span class="lbl">Files of the flow</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
@@ -841,6 +888,15 @@ async function editor(flowId, ctx) {
       catch { /* private mode */ }
     };
   }
+  // Tags: the picker lives in Flow details; payload() sends tag_ids only
+  // when the selection differs from what the server holds.
+  let tagPicker = null;
+  let originalTagIds = (flow.tags || []).map((t) => t.id);
+  try {
+    tagPicker = mountTagPicker(ctx.view.querySelector('#f-tags'), {
+      initial: flow.tags || [], onChange: () => markDirty(),
+    });
+  } catch { tagPicker = null; }
   stored = asStored();
   const autosave = () => {
     if (dirty || flowBoxes.busy()) return save({ silent: true });
@@ -849,7 +905,7 @@ async function editor(flowId, ctx) {
 
   function payload() {
     const data = canvas.getGraph();
-    return {
+    const out = {
       name: ctx.view.querySelector('#f-name').value.trim() || 'Flow',
       target_branch: ctx.view.querySelector('#f-target-branch')?.value.trim() || '',
       description: ctx.view.querySelector('#f-desc').value.trim(),
@@ -858,6 +914,11 @@ async function editor(flowId, ctx) {
       edges: data.edges,
       groups: data.groups,
     };
+    // Omitted when unchanged — the server then leaves the saved tags alone.
+    if (tagPicker && !sameIdSet(tagPicker.getIds(), originalTagIds)) {
+      out.tag_ids = tagPicker.getIds();
+    }
+    return out;
   }
 
   async function save({ silent = false } = {}) {
@@ -865,7 +926,10 @@ async function editor(flowId, ctx) {
     await flowBoxes.settle();        // files still uploading belong to the flow
     Object.assign(body, canvas.getGraph(), { files: flowFiles });
     await api.patch(`/api/flows/${flowId}`, body);
-    stored = JSON.stringify(body);
+    if (Array.isArray(body.tag_ids)) originalTagIds = [...body.tag_ids];
+    // Drop tag_ids from the stored snapshot: payload() omits it again once
+    // the baseline above matches, so the two stay comparable.
+    stored = JSON.stringify({ ...body, tag_ids: undefined });
     // something may have changed while the request was on its way
     dirty = badge.isConnected && asStored() !== stored;
     showDirty();
@@ -998,6 +1062,7 @@ async function editor(flowId, ctx) {
   // user arranged above all — so the last state is written back as a silent draft.
   window.addEventListener('hashchange', () => {
     document.removeEventListener('keydown', onCtrlS, true);
+    tagPicker?.destroy();
     canvas.destroy();
     if (dirty || flowBoxes.busy()) {
       save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));

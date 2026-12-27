@@ -8,6 +8,18 @@ import { promptKeys } from '../kv.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
+import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
+
+// Tag filters (OR logic) for the Sessions and Chats lists: kept across tab
+// switches and re-renders so toggling a chip refetches with the repeatable
+// tag_ids parameter instead of hiding rows client-side.
+let sessionTagFilter = [];
+let pchatTagFilter = [];
+let genTimer = null;
+
+const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
+
+const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -450,6 +462,7 @@ function structuredArtifactsHtml(turn) {
 }
 
 export async function chatView(args, ctx) {
+  if (genTimer) { clearInterval(genTimer); genTimer = null; }
   // The Chats tab (provider conversations) lives under this same route:
   // #/sessions/chats[/<chat-id>] — the leading "chats" segment is the mode,
   // never a session id.
@@ -476,9 +489,9 @@ export async function chatView(args, ctx) {
   const projectId = currentProjectId();
   const [agents, sessions, projects, providerChats, modelProviders] = await Promise.all([
     api.get('/api/agents'),
-    pcMode ? Promise.resolve([]) : api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`),
+    pcMode ? Promise.resolve([]) : api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150${tagFilterQuery(sessionTagFilter)}`),
     api.get('/api/projects'),
-    pcMode ? api.get(`/api/provider-chats?${ctxQuery()}&limit=150`) : Promise.resolve([]),
+    pcMode ? api.get(`/api/provider-chats?${ctxQuery()}&limit=150${tagFilterQuery(pchatTagFilter)}`) : Promise.resolve([]),
     api.get('/api/model-providers'),
     refreshThinkingCap(),
     loadCopilot(),
@@ -505,6 +518,7 @@ export async function chatView(args, ctx) {
       <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
       <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
       <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
+      ${s.tags?.length ? `<div class="item-tags">${renderTags(s.tags)}</div>` : ''}
     </div>`;
   };
   // Flow tab only: group sessions by their own flow_run_id (backend order is
@@ -549,6 +563,7 @@ export async function chatView(args, ctx) {
       <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>
     ${sessions.length ? filterBox('sessions') : ''}`}
+    <div class="tag-filter-bar" style="padding:4px 10px 6px"></div>
     ${pcMode ? `<div class="pick-bar" id="pick-bar" ${providerChats.length ? '' : 'hidden'}>
       <button class="btn small ghost" id="pick-toggle" title="Pick several model chats to delete">Select</button>
       <span class="right" id="pick-actions" hidden>
@@ -570,6 +585,7 @@ export async function chatView(args, ctx) {
       <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this model chat">
       <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
       <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
+      ${c.tags?.length ? `<div class="item-tags">${renderTags(c.tags)}</div>` : ''}
     </div>`).join('') : `<div class="empty tiny" style="padding:20px">no model chats here</div>`)
       : (origin === 'flow' ? flowSessionsHtml()
         : (sessions.length ? sessions.map(sessionItemHtml).join('')
@@ -590,12 +606,12 @@ export async function chatView(args, ctx) {
     return live.size > 0;
   };
   paintGenerating(pcMode ? providerChats : sessions);
-  const genTimer = setInterval(async () => {
-    if (ctx.stale) { clearInterval(genTimer); return; }
+  genTimer = setInterval(async () => {
+    if (ctx.stale) { clearInterval(genTimer); genTimer = null; return; }
     try {
       const rows = pcMode
-        ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150`)
-        : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`);
+        ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150${tagFilterQuery(pchatTagFilter)}`)
+        : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150${tagFilterQuery(sessionTagFilter)}`);
       paintGenerating(rows);
     } catch { /* the next tick retries */ }
   }, 3000);
@@ -672,6 +688,42 @@ export async function chatView(args, ctx) {
     });
   };
   const refilter = pcMode ? null : wireFilter(listEl, 'sessions', pruneRunGroups);
+
+  // Tag filter: refetch server-side with the repeatable tag_ids parameter
+  // (OR), so matches beyond the current page are found too. A failed or
+  // empty tag load leaves the list alone.
+  const wireChatTagFilter = async () => {
+    const bar = listEl.querySelector('.tag-filter-bar');
+    if (!bar) return;
+    let tags = [];
+    try { tags = await fetchTags(); } catch { return; }
+    if (!bar.isConnected || !Array.isArray(tags) || !tags.length) {
+      bar.hidden = true;
+      return;
+    }
+    const paint = (current) => {
+      bar.innerHTML = `<span class="tiny faint">Tags</span>`
+        + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
+          + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
+          + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
+        + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
+      bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
+        btn.onclick = () => {
+          const id = btn.dataset.tagFilterId;
+          const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
+          if (pcMode) pchatTagFilter = next; else sessionTagFilter = next;
+          chatView(args, ctx);
+        };
+      });
+      const clear = bar.querySelector('[data-tag-filter-clear]');
+      if (clear) clear.onclick = () => {
+        if (pcMode) pchatTagFilter = []; else sessionTagFilter = [];
+        chatView(args, ctx);
+      };
+    };
+    paint(pcMode ? pchatTagFilter : sessionTagFilter);
+  };
+  wireChatTagFilter();
 
   if (pcMode) {
     await providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx });
@@ -3268,10 +3320,16 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     paneEl.querySelector('#sess-edit').onclick = () => {
       const sess = state.session;
       if (!sess) return;
+      let tagPicker = null;
       modal({
         title: 'Session settings',
         body: `<label class="field"><span class="lbl">Title</span>
-            <input type="text" id="sess-set-title" maxlength="200" value="${esc(sess.title || '')}"></label>`,
+            <input type="text" id="sess-set-title" maxlength="200" value="${esc(sess.title || '')}"></label>
+          <div class="field"><span class="lbl">Tags</span>
+            <div id="sess-tags"></div>
+            <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
+              pick existing ones or type a new name to create it.</span>
+          </div>`,
         actions: [
           { label: 'Cancel', kind: 'ghost' },
           {
@@ -3279,16 +3337,41 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             onClick: async (overlay) => {
               const title = overlay.querySelector('#sess-set-title').value.trim().slice(0, 200);
               if (!title) { toast('The title cannot be empty', 'err'); return false; }
-              await api.patch(`/api/sessions/${sess.id}`, { title });
+              const payload = { title };
+              // tag_ids only when the selection changed; omitting it leaves
+              // the saved tags alone.
+              const tagIds = tagPicker?.getIds() || [];
+              if (!sameIdSet(tagIds, (sess.tags || []).map((t) => t.id))) payload.tag_ids = tagIds;
+              const updated = await api.patch(`/api/sessions/${sess.id}`, payload);
+              if (updated?.tags) sess.tags = updated.tags;
               sess.title = title;
               paneEl.querySelector('#sess-title').textContent = title;
-              const row = document.querySelector(
-                `[data-session="${sess.id}"] .chat-item-title`);
-              if (row) row.textContent = title;
+              const row = document.querySelector(`[data-session="${sess.id}"]`);
+              if (row) {
+                const titleEl = row.querySelector('.chat-item-title');
+                if (titleEl) titleEl.textContent = title;
+                const tagsHtml = updated?.tags ? renderTags(updated.tags) : '';
+                const tagsEl = row.querySelector('.item-tags');
+                if (tagsEl) {
+                  if (tagsHtml) tagsEl.innerHTML = tagsHtml;
+                  else tagsEl.remove();
+                } else if (tagsHtml) {
+                  const small = row.querySelector('small');
+                  if (small) small.insertAdjacentHTML('afterend', `<div class="item-tags">${tagsHtml}</div>`);
+                }
+              }
               toast('Saved', 'ok');
             },
           },
         ],
+        onMount: (overlay) => {
+          const host = overlay.querySelector('#sess-tags');
+          if (host) {
+            try { tagPicker = mountTagPicker(host, { initial: sess.tags || [] }); }
+            catch { tagPicker = null; }
+          }
+        },
+        onClose: () => tagPicker?.destroy(),
       });
     };
     paneEl.querySelector('#btn-isolate').onclick = async (event) => {
@@ -3949,6 +4032,7 @@ function providerChatNewModal(modelProviders, ctx) {
     toast('No model providers — create one under Providers (Runtime menu) first.', 'err');
     return;
   }
+  let tagPicker = null;
   modal({
     title: 'New model chat',
     body: `
@@ -3964,7 +4048,12 @@ function providerChatNewModal(modelProviders, ctx) {
     </label>
     <label class="field"><span class="lbl">System prompt <span class="tiny faint">(optional)</span></span>
       <textarea id="pc-system" rows="3" placeholder="You are a helpful assistant…"></textarea>
-    </label>`,
+    </label>
+    <div class="field"><span class="lbl">Tags</span>
+      <div id="pc-tags"></div>
+      <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
+        pick existing ones or type a new name to create it.</span>
+    </div>`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
@@ -3979,12 +4068,19 @@ function providerChatNewModal(modelProviders, ctx) {
             system_prompt: overlay.querySelector('#pc-system').value,
             // '' is the Global context in the UI; the API stores NULL there.
             project_id: currentProjectId() || null,
+            tag_ids: tagPicker?.getIds() || [],
           });
           ctx.navigate(`#/sessions/chats/${chat.id}`);
         },
       },
     ],
+    onClose: () => tagPicker?.destroy(),
     onMount: (overlay) => {
+      const tagHost = overlay.querySelector('#pc-tags');
+      if (tagHost) {
+        try { tagPicker = mountTagPicker(tagHost, { initial: [] }); }
+        catch { tagPicker = null; }
+      }
       const prov = overlay.querySelector('#pc-provider');
       const modelSel = overlay.querySelector('#pc-model');
       const load = async () => {
@@ -4264,12 +4360,18 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   effortSel.onchange = () => patchChat({ effort: effortSel.value });
 
   paneEl.querySelector('#pchat-edit').onclick = () => {
+    let tagPicker = null;
     modal({
       title: 'Chat settings',
       body: `<label class="field"><span class="lbl">Title</span>
           <input type="text" id="pchat-set-title" value="${esc(chat.title || '')}"></label>
         <label class="field"><span class="lbl">System prompt</span>
-          <textarea id="pchat-set-system" rows="4">${esc(chat.system_prompt || '')}</textarea></label>`,
+          <textarea id="pchat-set-system" rows="4">${esc(chat.system_prompt || '')}</textarea></label>
+        <div class="field"><span class="lbl">Tags</span>
+          <div id="pchat-tags"></div>
+          <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
+            pick existing ones or type a new name to create it.</span>
+        </div>`,
       actions: [
         { label: 'Cancel', kind: 'ghost' },
         {
@@ -4277,16 +4379,42 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
           onClick: async (overlay) => {
             const title = overlay.querySelector('#pchat-set-title').value.trim();
             const system_prompt = overlay.querySelector('#pchat-set-system').value;
-            await api.patch(`/api/provider-chats/${chat.id}`, { title, system_prompt });
+            const payload = { title, system_prompt };
+            // tag_ids only when the selection changed; omitting it leaves
+            // the saved tags alone.
+            const tagIds = tagPicker?.getIds() || [];
+            if (!sameIdSet(tagIds, (chat.tags || []).map((t) => t.id))) payload.tag_ids = tagIds;
+            const updated = await api.patch(`/api/provider-chats/${chat.id}`, payload);
+            if (updated?.tags) chat.tags = updated.tags;
             chat.title = title;
             chat.system_prompt = system_prompt;
             paneEl.querySelector('#pchat-title').textContent = title || 'Chat';
-            const row = listEl.querySelector(`[data-pchat="${chat.id}"] .chat-item-title`);
-            if (row) row.textContent = title || 'Chat';
+            const row = listEl.querySelector(`[data-pchat="${chat.id}"]`);
+            if (row) {
+              const titleEl = row.querySelector('.chat-item-title');
+              if (titleEl) titleEl.textContent = title || 'Chat';
+              const tagsHtml = updated?.tags ? renderTags(updated.tags) : '';
+              const tagsEl = row.querySelector('.item-tags');
+              if (tagsEl) {
+                if (tagsHtml) tagsEl.innerHTML = tagsHtml;
+                else tagsEl.remove();
+              } else if (tagsHtml) {
+                const small = row.querySelector('small');
+                if (small) small.insertAdjacentHTML('afterend', `<div class="item-tags">${tagsHtml}</div>`);
+              }
+            }
             toast('Saved', 'ok');
           },
         },
       ],
+      onMount: (overlay) => {
+        const host = overlay.querySelector('#pchat-tags');
+        if (host) {
+          try { tagPicker = mountTagPicker(host, { initial: chat.tags || [] }); }
+          catch { tagPicker = null; }
+        }
+      },
+      onClose: () => tagPicker?.destroy(),
     });
   };
   paneEl.querySelector('#pchat-delete').onclick = async () => {
@@ -4704,13 +4832,25 @@ function newSessionModal(agents, ctx) {
       <input type="checkbox" id="s-isolate" style="width:auto">
       <span>Isolate the agent's work in a git worktree</span>
     </label>
-    <div class="tiny faint" id="s-isolate-hint"></div>`;
+    <div class="tiny faint" id="s-isolate-hint"></div>
+    <div class="field"><span class="lbl">Tags</span>
+      <div id="s-tags"></div>
+      <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
+        pick existing ones or type a new name to create it.</span>
+    </div>`;
+  let tagPicker = null;
   modal({
     title: 'New session', body,
     // The checkbox used to be hard-coded to `checked`, so every chat started in a
     // worktree even when the agent had isolation switched off — the session setting
     // wins over the agent one and nothing in the UI could change it afterwards.
+    onClose: () => tagPicker?.destroy(),
     onMount: (overlay) => {
+      const tagHost = overlay.querySelector('#s-tags');
+      if (tagHost) {
+        try { tagPicker = mountTagPicker(tagHost, { initial: [] }); }
+        catch { tagPicker = null; }
+      }
       const select = overlay.querySelector('#s-agent');
       const box = overlay.querySelector('#s-isolate');
       const hint = overlay.querySelector('#s-isolate-hint');
@@ -4743,6 +4883,7 @@ function newSessionModal(agents, ctx) {
             // Always explicit: a project session in a project context, a global
             // chat (null) in the Global context.
             project_id: projectId || null,
+            tag_ids: tagPicker?.getIds() || [],
           });
           ctx.navigate(`#/sessions/${session.id}`);
         },

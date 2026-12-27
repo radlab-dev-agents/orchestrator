@@ -126,6 +126,7 @@ def evaluate_condition(expression: str, context: dict[str, Any]) -> bool:
             "inputs": _dot(context.get("inputs", {})),
             "flow_run": _dot(context.get("flow_run", {})),
             "any": any, "all": all, "len": len, "str": str, "int": int,
+            "True": True, "False": False, "true": True, "false": False,
         }))
     except Exception as exc:
         raise ValueError(f"invalid condition '{expr}': {exc}") from exc

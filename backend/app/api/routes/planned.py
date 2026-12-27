@@ -22,7 +22,7 @@ from datetime import datetime
 import sqlalchemy as sa
 
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger, utcnow
-from ...services import triggers as svc
+from ...services import tags as tag_svc, triggers as svc
 from ...services.triggers import CronError, parse_cron
 from .common import _rows
 from .triggers import _out
@@ -225,6 +225,8 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
     by_chain: dict[str | None, list[dict]] = {}
     for summary in summaries:
         by_chain.setdefault(summary["chain_id"], []).append(summary)
+    tags_by_id = await tag_svc.tags_by_entity(
+        db, "plan", [chain.id for chain in chains])
     chain_items = []
     for chain in chains:
         steps = await _chain_steps(db, chain.steps or [], flow_names)
@@ -235,6 +237,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
                             "description": chain.description or "",
                             "enabled": chain.enabled,
                             "project_id": chain.project_id,
+                            "tags": tags_by_id.get(chain.id, []),
                             "steps": steps,
                             "last_plan_run": mine[0] if mine else None,
                             "active_plan_run": active})

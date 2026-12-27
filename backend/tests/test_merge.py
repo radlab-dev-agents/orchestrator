@@ -357,3 +357,49 @@ def test_manual_merge_stashes_dirty_tree_and_restores_it(repo):
     assert merged == "from run\n"
     assert local == "my uncommitted work\n"
     assert app == "print('edited locally')\n"
+
+
+def test_merge_into_worktree_keep_conflict_leaves_merge_open(repo):
+    async def scenario():
+        run_wt = await worktrees.create_worktree(str(repo), "run-kc", prefix="flow")
+        base = await worktrees.resolve_ref(run_wt.path, "HEAD")
+        (Path(run_wt.path) / "app.py").write_text("print('run')\n", encoding="utf-8")
+        await worktrees.commit_all(run_wt.path, "run change")
+        agent_wt = await worktrees.create_worktree(
+            str(repo), "node-kc", base_ref=base, prefix="node",
+            branch="node/node-kc-1",
+            dest=worktrees.settings.worktrees_dir / "node-nodekc-1")
+        (Path(agent_wt.path) / "app.py").write_text("print('agent')\n", encoding="utf-8")
+        await worktrees.commit_all(agent_wt.path, "agent change")
+        assert not await worktrees.merge_in_progress(run_wt.path)
+        with pytest.raises(worktrees.MergeConflict) as exc:
+            await worktrees.merge_into_worktree(run_wt.path, agent_wt.branch,
+                                                "integrate", keep_conflict=True)
+        in_progress = await worktrees.merge_in_progress(run_wt.path)
+        content = (Path(run_wt.path) / "app.py").read_text(encoding="utf-8")
+        return exc.value.files, in_progress, content
+
+    files, in_progress, content = asyncio.run(scenario())
+    assert files == ["app.py"]
+    assert in_progress
+    assert "<<<<<<<" in content  # markers left for the human resolver
+
+
+def test_create_worktree_recreates_stale_dest_and_leftover_branch(repo):
+    async def scenario():
+        dest = worktrees.settings.worktrees_dir / "node-stale-1"
+        first = await worktrees.create_worktree(
+            str(repo), "node-stale", prefix="node", branch="node/node-stale-1",
+            dest=dest)
+        (Path(first.path) / "old.txt").write_text("stale\n", encoding="utf-8")
+        await worktrees.commit_all(first.path, "stale work")
+        # Same dest + same branch again (e.g. a rerun of the same node/attempt):
+        # must come back clean from HEAD, not fail or go detached.
+        second = await worktrees.create_worktree(
+            str(repo), "node-stale", prefix="node", branch="node/node-stale-1",
+            dest=dest)
+        return second, (Path(second.path) / "old.txt").exists()
+
+    second, has_stale_file = asyncio.run(scenario())
+    assert second.branch == "node/node-stale-1"
+    assert not has_stale_file
