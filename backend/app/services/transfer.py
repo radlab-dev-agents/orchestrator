@@ -147,7 +147,7 @@ def _wanted_sections(only: list[str] | None) -> list[str]:
 
 async def _export_projects(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Project).order_by(Project.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "root_path", "description",
+    return [_rows(item, "id", "name", "root_path", "description", "website",
                   "repos", "extra_paths", "default_cwd") for item in rows]
 
 
@@ -386,6 +386,7 @@ async def _import_projects(db, item, on_match, id_map):
         raise TransferError("a project needs a name")
     data = {"name": name, "root_path": _text(item, "root_path"),
             "description": _text(item, "description"),
+            "website": _text(item, "website"),
             # Files from before the project layer simply lack these keys.
             "repos": item.get("repos") or [],
             "extra_paths": item.get("extra_paths") or [],

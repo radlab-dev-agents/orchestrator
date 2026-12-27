@@ -18,6 +18,15 @@ function stopPoll() {
   }
 }
 
+// The project's website — distinct from the repository URL in `repos`. An
+// external link, shown only when set.
+function websiteHtml(p) {
+  const website = (p?.website || '').trim();
+  if (!website) return '';
+  return `<a class="proj-website tiny faint mono" href="${esc(website)}" target="_blank"
+    rel="noopener noreferrer" title="Website: ${esc(website)}" style="text-decoration:none">${icon('globe', 11)} ${esc(website)}</a>`;
+}
+
 function runStatusChip(counts = {}) {
   const activeRuns = Number(counts.active_runs || 0);
   if (activeRuns > 0) {
@@ -67,6 +76,7 @@ export async function projectsView(args, ctx) {
           ${p.description ? `<div class="proj-row-desc muted tiny">${esc(p.description)}</div>` : ''}
           <div class="proj-row-meta">
             <span class="proj-path" title="${esc(p.root_path)}">${esc(p.root_path)}</span>
+            ${websiteHtml(p)}
             ${firstRepo && firstRepo.url ? `<span class="proj-row-repo">
               <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
               ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
@@ -106,6 +116,7 @@ export async function projectsView(args, ctx) {
       </div>
       <div class="tiny faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
         title="${esc(p.root_path)}">${esc(p.root_path)}</div>
+      ${websiteHtml(p) ? `<div class="row card-tags" style="margin:8px 0;min-width:0">${websiteHtml(p)}</div>` : ''}
       ${firstRepo && firstRepo.url ? `<div class="row card-tags" style="margin:8px 0;min-width:0">
         <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
         ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
@@ -150,7 +161,7 @@ export async function projectsView(args, ctx) {
   const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
   ctx.view.querySelectorAll('[data-open]').forEach((card) => {
     card.onclick = (event) => {
-      if (event.target.closest('button')) return;
+      if (event.target.closest('button') || event.target.closest('a')) return;
       open(card.dataset.open);
     };
   });
@@ -252,6 +263,7 @@ async function projectDetail(projectId, ctx) {
         ${project.description ? `<div class="muted tiny" style="margin-top:2px">${esc(project.description)}</div>` : ''}
         <div class="row wrap card-tags" style="margin-top:8px">
           <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
+          ${websiteHtml(project)}
           ${runStatusChip(counts)}
           <span id="p-approval-chip">${approvalChip(counts.waiting_approvals)}</span>
           ${project.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
@@ -518,9 +530,12 @@ function projectFormModal(project, ctx, onDone = null) {
     if (!name || !rootPath) throw new Error('Name and path are required');
     const url = overlay.querySelector('#p-url').value.trim();
     const branch = overlay.querySelector('#p-branch').value.trim();
+    const website = overlay.querySelector('#p-website').value.trim();
+    if (website && !/^https?:\/\//.test(website)) throw new Error('Website must be an http(s) URL or empty');
     const payload = {
       name,
       description: overlay.querySelector('#p-desc').value.trim(),
+      website,
       root_path: rootPath,
       default_cwd: overlay.querySelector('#p-cwd').value.trim(),
       extra_paths: overlay.querySelector('#p-extra').value
@@ -547,6 +562,9 @@ function projectFormModal(project, ctx, onDone = null) {
         <input type="text" id="p-name" value="${esc(project?.name || '')}" placeholder="My project"></label>
       <label class="field"><span class="lbl">Description</span>
         <input type="text" id="p-desc" value="${esc(project?.description || '')}" placeholder="What is this project about"></label>
+      <label class="field"><span class="lbl">Website</span>
+        <input type="text" id="p-website" class="mono" value="${esc(project?.website || '')}" placeholder="https://example.com">
+        <span class="hint">The project's public site — not the repository URL below.</span></label>
       <label class="field"><span class="lbl">Local path *</span>
         <input type="text" id="p-path" class="mono" value="${esc(project?.root_path || '')}"
                placeholder="/home/you/repos/my-project">

@@ -55,6 +55,43 @@ async def resolve_ref(repo: str | Path, ref: str) -> str | None:
     return out.strip() if code == 0 and out.strip() else None
 
 
+async def ensure_target_branch(repo: str | Path, target: str,
+                               base_ref: str = "HEAD") -> str:
+    """Creates `target` from `base_ref` when it does not exist yet; returns its commit.
+
+    Idempotent: an existing branch is left untouched (never moved), so calling
+    this on every run prep is safe. The name is validated with git's own
+    ref rules and the base must resolve — an unusable name or base raises
+    GitError instead of silently forking from somewhere else.
+    """
+    target = (target or "").strip()
+    if not target or target.startswith("-") or "\x00" in target:
+        raise GitError(f"invalid branch name: {target!r}")
+    code, _, err = await _git("check-ref-format", "--branch", target,
+                              cwd=repo, check=False)
+    if code != 0:
+        raise GitError(f"invalid branch name: {target!r}: "
+                       f"{err.strip()[:200]}")
+    existing = await resolve_ref(repo, f"refs/heads/{target}")
+    if existing:
+        return existing
+    if not await resolve_ref(repo, base_ref):
+        raise GitError(f"no such base ref: {base_ref}")
+    code, _, err = await _git("branch", target, base_ref, cwd=repo, check=False)
+    if code != 0:
+        # Lost a race with another prep creating the same branch — fine, as
+        # long as it now exists; anything else is a real failure.
+        existing = await resolve_ref(repo, f"refs/heads/{target}")
+        if existing:
+            return existing
+        raise GitError(f"git branch {target} {base_ref} -> {code}: "
+                       f"{err.decode('utf-8', 'replace')[:400] if isinstance(err, bytes) else err[:400]}")
+    commit = await resolve_ref(repo, f"refs/heads/{target}")
+    if not commit:
+        raise GitError(f"branch {target} was created but does not resolve")
+    return commit
+
+
 async def is_git_repo(path: str | Path) -> bool:
     p = Path(path)
     if not (p / ".git").exists():
