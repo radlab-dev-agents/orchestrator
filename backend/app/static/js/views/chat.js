@@ -11,10 +11,13 @@ import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, val
 import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
 
 // Tag filters (OR logic) for the Sessions and Chats lists: kept across tab
-// switches. Applied locally to the rows' embedded tags, so the open pane
-// and transcript search stay put while filtering.
+// switches and re-renders so toggling a chip refetches with the repeatable
+// tag_ids parameter instead of hiding rows client-side.
 let sessionTagFilter = [];
 let pchatTagFilter = [];
+let genTimer = null;
+
+const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
 
 const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
 
@@ -459,6 +462,7 @@ function structuredArtifactsHtml(turn) {
 }
 
 export async function chatView(args, ctx) {
+  if (genTimer) { clearInterval(genTimer); genTimer = null; }
   // The Chats tab (provider conversations) lives under this same route:
   // #/sessions/chats[/<chat-id>] — the leading "chats" segment is the mode,
   // never a session id.
@@ -485,9 +489,9 @@ export async function chatView(args, ctx) {
   const projectId = currentProjectId();
   const [agents, sessions, projects, providerChats, modelProviders] = await Promise.all([
     api.get('/api/agents'),
-    pcMode ? Promise.resolve([]) : api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`),
+    pcMode ? Promise.resolve([]) : api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150${tagFilterQuery(sessionTagFilter)}`),
     api.get('/api/projects'),
-    pcMode ? api.get(`/api/provider-chats?${ctxQuery()}&limit=150`) : Promise.resolve([]),
+    pcMode ? api.get(`/api/provider-chats?${ctxQuery()}&limit=150${tagFilterQuery(pchatTagFilter)}`) : Promise.resolve([]),
     api.get('/api/model-providers'),
     refreshThinkingCap(),
     loadCopilot(),
@@ -602,12 +606,12 @@ export async function chatView(args, ctx) {
     return live.size > 0;
   };
   paintGenerating(pcMode ? providerChats : sessions);
-  const genTimer = setInterval(async () => {
-    if (ctx.stale) { clearInterval(genTimer); return; }
+  genTimer = setInterval(async () => {
+    if (ctx.stale) { clearInterval(genTimer); genTimer = null; return; }
     try {
       const rows = pcMode
-        ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150`)
-        : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150`);
+        ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150${tagFilterQuery(pchatTagFilter)}`)
+        : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150${tagFilterQuery(sessionTagFilter)}`);
       paintGenerating(rows);
     } catch { /* the next tick retries */ }
   }, 3000);
@@ -685,26 +689,9 @@ export async function chatView(args, ctx) {
   };
   const refilter = pcMode ? null : wireFilter(listEl, 'sessions', pruneRunGroups);
 
-  // Tag filter: hide rows carrying none of the selected tags (OR). Applied
-  // with display so it composes with the name filter's `hidden` and with
-  // transcript search; a failed or empty tag load leaves the list alone.
-  const applyTagFilter = () => {
-    const selected = pcMode ? pchatTagFilter : sessionTagFilter;
-    const byId = new Map((pcMode ? providerChats : sessions).map((it) => [it.id, it]));
-    listEl.querySelectorAll(pcMode ? '[data-pchat]' : '[data-session]').forEach((row) => {
-      const item = byId.get(row.dataset.pchat || row.dataset.session);
-      const ok = !selected.length
-        || (item?.tags || []).some((t) => selected.includes(t.id));
-      row.style.display = ok ? '' : 'none';
-    });
-    if (!pcMode && origin === 'flow') {
-      listEl.querySelectorAll('[data-run-group]').forEach((group) => {
-        const rowsInGroup = [...group.querySelectorAll('[data-session]')];
-        group.style.display = rowsInGroup.length
-          && rowsInGroup.every((r) => r.style.display === 'none') ? 'none' : '';
-      });
-    }
-  };
+  // Tag filter: refetch server-side with the repeatable tag_ids parameter
+  // (OR), so matches beyond the current page are found too. A failed or
+  // empty tag load leaves the list alone.
   const wireChatTagFilter = async () => {
     const bar = listEl.querySelector('.tag-filter-bar');
     if (!bar) return;
@@ -725,19 +712,16 @@ export async function chatView(args, ctx) {
           const id = btn.dataset.tagFilterId;
           const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
           if (pcMode) pchatTagFilter = next; else sessionTagFilter = next;
-          applyTagFilter();
-          paint(next);
+          chatView(args, ctx);
         };
       });
       const clear = bar.querySelector('[data-tag-filter-clear]');
       if (clear) clear.onclick = () => {
         if (pcMode) pchatTagFilter = []; else sessionTagFilter = [];
-        applyTagFilter();
-        paint([]);
+        chatView(args, ctx);
       };
     };
     paint(pcMode ? pchatTagFilter : sessionTagFilter);
-    applyTagFilter();
   };
   wireChatTagFilter();
 
