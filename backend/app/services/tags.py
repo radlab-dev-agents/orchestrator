@@ -114,6 +114,9 @@ __all__ = [
     "list_entity_tags",
     "get_entity_tag_ids",
     "list_entity_tag_ids",
+    "tags_by_entity",
+    "with_tags",
+    "apply_tag_filter",
     "clear_entity_tags",
     "remove_entity_tags",
     "purge_entity_tags",
@@ -553,6 +556,50 @@ async def get_entity_tag_ids(session, entity_type, entity_id) -> list[str]:
 
 
 list_entity_tag_ids = get_entity_tag_ids
+
+
+async def tags_by_entity(session, entity_type, entity_ids) -> dict[str, list[dict]]:
+    """Embedded tags for many entities of one type, in one query.
+
+    `{entity_id: [{id, name, color}, ...]}` sorted by name case-insensitively;
+    ids without assignments map to `[]` (never absent, never `None`).
+    """
+    entity_type = normalize_entity_type(entity_type)
+    entity_ids = list(dict.fromkeys(entity_ids))
+    grouped: dict[str, list[Tag]] = {entity_id: [] for entity_id in entity_ids}
+    if entity_ids:
+        rows = (await _execute(session, sa.select(
+            EntityTag.entity_id, Tag).join(
+            Tag, Tag.id == EntityTag.tag_id).where(
+            EntityTag.entity_type == entity_type,
+            EntityTag.entity_id.in_(entity_ids)))).all()
+        for entity_id, tag in rows:
+            grouped.setdefault(entity_id, []).append(tag)
+    return {entity_id: [tag_embedded(tag) for tag in sort_tags(tags)]
+            for entity_id, tags in grouped.items()}
+
+
+async def with_tags(session, row: dict, entity_type: str, entity_id: str) -> dict:
+    """Sets `row["tags"]` to the entity's embedded tags (in place, returns row)."""
+    row["tags"] = (await tags_by_entity(session, entity_type, [entity_id])).get(entity_id, [])
+    return row
+
+
+async def apply_tag_filter(session, stmt, entity_type: str, tag_ids):
+    """Restricts a list statement to entities having ANY of `tag_ids` (OR).
+
+    Validates every id first (unknown -> UnknownTagError, before anything is
+    returned), then ANDs an EXISTS subquery on `entity_tags` onto the
+    statement. Callers only invoke it when `tag_ids` is not None.
+    """
+    entity_type = normalize_entity_type(entity_type)
+    await validate_tag_ids(session, tag_ids)
+    model = ENTITY_TYPE_MODELS[entity_type]
+    exists = sa.exists().where(
+        EntityTag.entity_type == entity_type,
+        EntityTag.entity_id == model.id,
+        EntityTag.tag_id.in_(list(dict.fromkeys(tag_ids))))
+    return stmt.where(exists)
 
 
 async def clear_entity_tags(session, entity_type, entity_id) -> list:

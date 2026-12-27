@@ -41,6 +41,7 @@ from .schemas import (
     PlanRunIn,
     RunFormIn,
 )
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 from .triggers import _check_no_cycle, _check_source
 
 router = APIRouter()
@@ -153,6 +154,8 @@ async def _chain_out(db, chain: FlowChain) -> dict:
     """
     out = _chain_row(chain, await _chain_steps(db, chain.steps or []))
     return await tag_svc.with_tags(db, out, "plan", chain.id)
+    return await embed_tags(db, _chain_row(chain, await _chain_steps(db, chain.steps or [])),
+                            "plan", chain.id)
 
 
 def _with_secrets(out: dict, secrets: dict[str, str]) -> dict:
@@ -180,6 +183,13 @@ async def _chains_out(db, project_id: str | None = None,
     for row in rows:
         item = _chain_row(row, await _chain_steps(db, row.steps or []))
         item["tags"] = by_tags.get(row.id, [])
+        stmt = await filter_by_tags(db, stmt, "plan", tag_ids)
+    rows = (await db.execute(stmt)).scalars().all()
+    tags_by_id = await embed_many(db, "plan", [row.id for row in rows])
+    out: list[dict] = []
+    for row in rows:
+        item = _chain_row(row, await _chain_steps(db, row.steps or []))
+        item["tags"] = tags_by_id.get(row.id, [])
         out.append(item)
     return out
 
@@ -193,6 +203,7 @@ async def list_chains(project_id: str | None = None,
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
+                      tag_ids: Annotated[list[str] | None, Query()] = None):
     """Every plan (the cross-project index) or the plans of one project."""
     async with session_scope() as db:
         return await _chains_out(db, project_id, tag_ids)
@@ -234,11 +245,14 @@ async def create_chain(body: FlowChainIn):
                                          "line have no project (project_id)")
         if body.tag_ids is not None:
             await tag_svc.require_tags_exist(db, body.tag_ids)   # 404 before any insert
+            await require_tag_ids(db, body.tag_ids)
         chain = FlowChain(id=new_id(), name=body.name.strip()[:160] or "Chain",
                           description=body.description, enabled=body.enabled,
                           project_id=project_id)
         db.add(chain)
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "plan", chain.id, body.tag_ids)
         _, secrets = await _write_steps(db, chain, steps, await _flow_names(db))
         if body.tag_ids is not None:
             await tag_svc.set_entity_tags(db, "plan", chain.id, body.tag_ids)
@@ -293,6 +307,7 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
             raise HTTPException(404, "chain does not exist")
         if body.tag_ids is not None:
             await tag_svc.require_tags_exist(db, body.tag_ids)   # 404 before any mutation
+            await require_tag_ids(db, body.tag_ids)
         if body.name:
             chain.name = body.name.strip()[:160] or chain.name
         if body.description is not None:
@@ -316,6 +331,8 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
             await tag_svc.set_entity_tags(db, "plan", chain.id, body.tag_ids)
         _log(db, "chain.updated", "chain", chain_id)
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "plan", chain.id, body.tag_ids)
         return _with_secrets(await _chain_out(db, chain), secrets)
 
 
@@ -338,6 +355,7 @@ async def delete_chain(chain_id: str):
         await db.execute(sa.update(PlanRun).where(PlanRun.chain_id == chain_id)
                          .values(chain_id=None))
         await tag_svc.delete_entity_tags(db, "plan", chain.id)
+        await purge_entity_tags(db, "plan", chain_id)
         await db.delete(chain)
         await db.flush()
         deleted_triggers = await _delete_orphan_triggers(

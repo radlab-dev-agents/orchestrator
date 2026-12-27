@@ -78,8 +78,24 @@ class ProjectPatchIn(BaseModel):
         return _clean_website(value)
 
 
+class TagIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)   # trimmed + validated in the route/service
+    color: str | None = None                          # omitted/null = palette; else #RRGGBB
+
+
+class TagPatch(BaseModel):
+    name: str | None = None
+    color: str | None = None
+    # null or omitted = unchanged for both fields
+
+
+class EntityTagsIn(BaseModel):
+    tag_ids: list[str]                                # required; null/missing = 422
+
+
 class AgentIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    tag_ids: list[str] | None = None                  # None = no tags (create) / unchanged (PATCH)
     description: str = ""
     emoji: str = "🤖"
     color: str = "#6366f1"
@@ -211,6 +227,7 @@ class EnvVarIn(BaseModel):
 
 class SessionIn(BaseModel):
     agent_id: str
+    tag_ids: list[str] | None = None                  # None = no tags; a list = initial assignment
     title: str = "New chat"
     # None = inherit the agent's setting (an explicit true/false wins). The old
     # default of True here is why a chat could ignore an agent set to "shared dir":
@@ -231,6 +248,7 @@ class SessionPatchIn(BaseModel):
     Only the fields that are present are touched (`exclude_unset` in the route), so
     a client that sends `{"title": "..."}` never resets the isolation setting.
     """
+    tag_ids: list[str] | None = None                  # None = unchanged; a list replaces exactly
     title: str | None = None
     isolate_worktree: bool | None = None
     working_dir: str | None = None
@@ -318,6 +336,7 @@ class ModelProviderPatchIn(BaseModel):
 
 class ProviderChatIn(BaseModel):
     provider_id: str
+    tag_ids: list[str] | None = None                  # None = no tags; a list = initial assignment
     model: str = Field(min_length=1, max_length=200)
     title: str = ""
     system_prompt: str = ""
@@ -328,6 +347,7 @@ class ProviderChatIn(BaseModel):
 
 
 class ProviderChatPatchIn(BaseModel):
+    tag_ids: list[str] | None = None                  # None = unchanged; a list replaces exactly
     title: str | None = None
     model: str | None = None
     provider_id: str | None = None
@@ -437,6 +457,7 @@ class ProviderTestIn(BaseModel):
 
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
+    tag_ids: list[str] | None = None                  # None = no tags (create) / unchanged (PATCH)
     description: str = ""
     project_id: str | None = None
     nodes: list[dict] = Field(default_factory=list)
@@ -728,6 +749,7 @@ class ChainStepIn(BaseModel):
 
 class FlowChainIn(BaseModel):
     """A chain as the Planned canvas sends it: the flows in order, each with its trigger."""
+    tag_ids: list[str] | None = None                  # None = no tags; a list = initial assignment
     name: str = Field(min_length=1, max_length=160)
     description: str = ""
     steps: list[ChainStepIn] = Field(min_length=1, max_length=50)
@@ -740,6 +762,7 @@ class FlowChainIn(BaseModel):
 
 
 class FlowChainPatchIn(BaseModel):
+    tag_ids: list[str] | None = None                  # None = unchanged; a list replaces exactly
     name: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = None
     enabled: bool | None = None
