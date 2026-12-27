@@ -5,14 +5,14 @@ import asyncio
 import copy
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...db import session_scope
 from ...engines.registry import engine_names
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
-from ...services import agent_files, versions
+from ...services import agent_files, tags as tag_svc, versions
 from ...services.capabilities import MAX_ATTACHMENTS, takes_files
 from ...services.envs import agent_env_summary
 from .common import _log, _rows, _slugify, copy_name
@@ -34,7 +34,11 @@ def _new_files(refs: list, have: list | None) -> list[dict]:
 #  Agents
 # --------------------------------------------------------------------------- #
 @router.get("/agents")
-async def list_agents(project_id: str | None = None, strict: bool = False):
+async def list_agents(project_id: str | None = None, strict: bool = False,
+                      tag_ids: list[str] | None = Query(default=None)):
+    # A direct coroutine call sees the Query default, not None.
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     """`project_id` — a project id = the global library plus that project's own
     agents; the literal `global` = only agents without a project; absent = every
     agent (the old behaviour). An agent bound to a project is visible only in
@@ -55,7 +59,10 @@ async def list_agents(project_id: str | None = None, strict: bool = False):
         elif project_id:
             stmt = stmt.where(sa.or_(Agent.project_id.is_(None),
                                      Agent.project_id == project_id))
+        if tag_ids is not None:
+            stmt = await tag_svc.apply_tag_filter(db, stmt, "agent", tag_ids)
         agents = (await db.execute(stmt)).scalars().all()
+        by_tags = await tag_svc.tags_by_entity(db, "agent", [a.id for a in agents])
         counts = dict((await db.execute(
             sa.select(ChatSession.agent_id, sa.func.count())
             .group_by(ChatSession.agent_id))).all())
@@ -72,6 +79,7 @@ async def list_agents(project_id: str | None = None, strict: bool = False):
             item = _rows(agent)
             item["sessions"] = counts.get(agent.id, 0)
             item["env_sets"] = by_agent.get(agent.id, [])
+            item["tags"] = by_tags.get(agent.id, [])
             out.append(item)
         return out
 
@@ -91,21 +99,26 @@ async def create_agent(body: AgentIn):
             slug = f"{slug}-{int(utcnow().timestamp()) % 10000}"
         payload = body.model_dump()
         env_ids = payload.pop("env_set_ids", [])
+        tag_ids = payload.pop("tag_ids", None)
         if payload.get("project_id") and await db.get(Project, payload["project_id"]) is None:
             raise HTTPException(422, "the project does not exist")
         if payload.get("runner_id") and await db.get(Runner, payload["runner_id"]) is None:
             raise HTTPException(400, "the selected machine does not exist")
+        if tag_ids is not None:
+            await tag_svc.require_tags_exist(db, tag_ids)   # 404 before any insert
         agent = Agent(**payload, slug=slug)
         if agent.files and not takes_files(agent):
             raise HTTPException(400, NO_ATTACHMENTS)
         db.add(agent)
         await db.flush()
+        if tag_ids is not None:
+            await tag_svc.set_entity_tags(db, "agent", agent.id, tag_ids)
         await _apply_env_sets(db, agent.id, env_ids)
         _log(db, "agent.created", "agent", agent.id, {"engine": agent.engine})
         await db.flush()
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent), source="create")
-        return _rows(agent)
+        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
 
 
 @router.post("/agents/{agent_id}/duplicate")
@@ -137,7 +150,7 @@ async def duplicate_agent(agent_id: str):
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent),
             source="create", label="duplicate")
-        return _rows(agent)
+        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
 
 
 @router.get("/agents/{agent_id}")
@@ -148,7 +161,7 @@ async def get_agent(agent_id: str):
             raise HTTPException(404, "agent does not exist")
         item = _rows(agent)
         item["env_sets"] = await agent_env_summary(db, agent.id)
-        return item
+        return await tag_svc.with_tags(db, item, "agent", agent.id)
 
 
 @router.patch("/agents/{agent_id}")
@@ -163,10 +176,13 @@ async def update_agent(agent_id: str, body: AgentIn):
         # creating them again after any partial update.
         payload = body.model_dump(exclude_unset=True)
         env_ids = payload.pop("env_set_ids", None)
+        tag_ids = payload.pop("tag_ids", None)
         if payload.get("project_id") and await db.get(Project, payload["project_id"]) is None:
             raise HTTPException(422, "the project does not exist")
         if payload.get("runner_id") and await db.get(Runner, payload["runner_id"]) is None:
             raise HTTPException(400, "the selected machine does not exist")
+        if tag_ids is not None:
+            await tag_svc.require_tags_exist(db, tag_ids)   # 404 before any mutation
         added = _new_files(payload.get("files") or [], agent.files)
         for key, value in payload.items():
             setattr(agent, key, value)
@@ -174,15 +190,19 @@ async def update_agent(agent_id: str, body: AgentIn):
             raise HTTPException(400, NO_ATTACHMENTS)
         if env_ids is not None:
             await _apply_env_sets(db, agent.id, env_ids)
+        if tag_ids is not None:
+            await tag_svc.set_entity_tags(db, "agent", agent.id, tag_ids)
         if agent.engine == "custom" and not str(
                 (agent.engine_opts or {}).get("command") or "").strip():
             raise HTTPException(422, "the custom engine needs a command — "
                                     "fill \"Command\" in the agent form")
         _log(db, "agent.updated", "agent", agent.id)
         await db.flush()
+        # A tag-only PATCH never changes the payload, so record_version's
+        # hash check keeps it from burning a DefinitionVersion.
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent))
-        return _rows(agent)
+        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
 
 
 @router.patch("/agents/{agent_id}/project")
@@ -200,7 +220,7 @@ async def move_agent(agent_id: str, body: ProjectMoveIn):
         await db.flush()
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent))
-        return _rows(agent)
+        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
 
 
 @router.patch("/agents/{agent_id}/files")
@@ -271,6 +291,9 @@ async def delete_agent(agent_id: str, permanent: bool = False):
         sessions = (await db.execute(
             sa.select(sa.func.count()).select_from(ChatSession)
             .where(ChatSession.agent_id == agent.id))).scalar() or 0
+        # A permanent delete drops only this agent's assignments (archiving
+        # above keeps them); the tags and other entities' assignments stay.
+        await tag_svc.delete_entity_tags(db, "agent", agent.id)
         await db.delete(agent)   # cascades: sessions → turns → run_events, env sets
         _log(db, "agent.deleted", "agent", agent.id, {"sessions": sessions})
         await db.flush()
