@@ -1639,7 +1639,13 @@ async def _node_conflict(db, flow_run_id: str, node_run_id: str) -> dict:
 async def get_node_merge_conflict(flow_run_id: str, node_run_id: str):
     async with session_scope() as db:
         conflict = await _node_conflict(db, flow_run_id, node_run_id)
+    try:
+        target = await worktrees.current_branch(conflict["base_root"])
+    except Exception:  # noqa: BLE001 — label only; the merge state matters
+        target = ""
     return {**conflict,
+            "branch": conflict.get("agent_branch", ""),
+            "target": target or "run worktree",
             **await merge_conflict.conflict_state(conflict["base_root"])}
 
 

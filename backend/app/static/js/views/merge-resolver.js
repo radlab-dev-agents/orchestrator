@@ -80,9 +80,11 @@ function emptyCell(cls = '') {
   return `<div class="mr-cell is-gap${cls ? ` ${cls}` : ''}"><span class="mr-no"></span><span class="mr-code"></span></div>`;
 }
 
-/** Opens the resolver for a plan or flow run that is waiting on a merge. */
-export async function openMergeResolver({ kind, id, onDone }) {
+/** Opens the resolver for a plan, a flow run, or one node of a flow run
+ *  that is waiting on a merge. `node` needs `nodeId` as well as the run id. */
+export async function openMergeResolver({ kind, id, nodeId, onDone }) {
   const base = kind === 'plan' ? `/api/plan-runs/${id}/merge-conflict`
+    : kind === 'node' ? `/api/flow-runs/${id}/nodes/${nodeId}/merge-conflict`
     : `/api/flow-runs/${id}/merge-conflict`;
   let state;
   try {

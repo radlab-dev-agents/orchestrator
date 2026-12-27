@@ -668,7 +668,10 @@ async function detail(runId, ctx) {
                     ? `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" data-refresh-node="${esc(node.node_key)}" title="This agent changed since the run launched — update the run's stamp to the current definition and rerun from here">${icon('refresh', 12)} update</button>` : ''}
                   ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
                   ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
-                  ${node.status === 'waiting' ? `
+                  ${node.status === 'waiting' && outputs.merge_conflict && !outputs.merge_conflict.pending_merge ? `
+                    <button class="btn small primary" data-resolve-merge="${node.id}"
+                        title="This node's work conflicted while merging into the run worktree — resolve it here">resolve merge conflict</button>` : ''}
+                  ${node.status === 'waiting' && !outputs.merge_conflict ? `
                     <button class="btn small primary" data-approve="${node.id}">Approve</button>
                     <button class="btn small danger" data-reject="${node.id}">Reject</button>` : ''}
                   ${['failed', 'cancelled', 'skipped'].includes(node.status)
@@ -973,6 +976,13 @@ async function detail(runId, ctx) {
       btn.onclick = () => {
         localStorage.setItem('orch_chat_origin', 'flow');   // so the session shows in the sidebar
         ctx.navigate(`#/chat/${btn.dataset.chat}`);
+      };
+    });
+    ctx.view.querySelectorAll('[data-resolve-merge]').forEach((btn) => {
+      btn.onclick = async () => {
+        const { openMergeResolver } = await import('./merge-resolver.js');
+        await openMergeResolver({ kind: 'node', id: runId, nodeId: btn.dataset.resolveMerge,
+          onDone: () => setTimeout(load, 400) });
       };
     });
     ctx.view.querySelectorAll('[data-approve]').forEach((btn) => {
