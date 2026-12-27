@@ -82,6 +82,7 @@ from .schemas import (
     RunGitStatusIn,
     RunMarkStatusIn,
 )
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 
@@ -212,7 +213,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
 
 
 @router.get("/flows")
-async def list_flows(project_id: str | None = None, strict: bool = False):
+async def list_flows(project_id: str | None = None, strict: bool = False,
+                     tag_ids: Annotated[list[str] | None, Query()] = None):
     """`project_id` — a project id = that project's flows plus the global ones;
     the literal `global` = only flows without a project; absent = every flow.
     `strict` (the Flows tab) lists only the scope's own flows: a project gets
@@ -230,13 +232,23 @@ async def list_flows(project_id: str | None = None, strict: bool = False):
         elif project_id:
             stmt = stmt.where(sa.or_(Flow.project_id == project_id,
                                      Flow.project_id.is_(None)))
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "flow", tag_ids)
         rows = (await db.execute(stmt)).scalars().all()
-        return [_rows(f) for f in rows]
+        tags_by_id = await embed_many(db, "flow", [flow.id for flow in rows])
+        out = []
+        for flow in rows:
+            item = _rows(flow)
+            item["tags"] = tags_by_id.get(flow.id, [])
+            out.append(item)
+        return out
 
 
 async def _insert_flow(db, body: FlowIn) -> dict:
     """Insert one flow inside the caller's transaction (create route, draft apply)."""
     project_id = await _checked_project(db, body.project_id)
+    if body.tag_ids is not None:
+        await require_tag_ids(db, body.tag_ids)
     # Files pinned to single steps (an inserted group, an older client) go
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
@@ -245,11 +257,13 @@ async def _insert_flow(db, body: FlowIn) -> dict:
                 target_branch=(body.target_branch or "").strip()[:200])
     db.add(flow)
     await db.flush()
+    if body.tag_ids is not None:
+        await set_entity_tags(db, "flow", flow.id, body.tag_ids)
     _log(db, "flow.created", "flow", flow.id, {"name": body.name, "project": project_id})
     await db.flush()
     await versions.record_version(
         db, "flow", flow.id, versions.flow_payload(flow), source="create")
-    return _rows(flow)
+    return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.post("/flows")
@@ -764,7 +778,7 @@ async def get_flow(flow_id: str):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
-        return _rows(flow)
+        return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.patch("/flows/{flow_id}")
@@ -773,6 +787,8 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         flow.name = body.name
         flow.description = body.description
         flow.target_branch = (body.target_branch or "").strip()[:200]
@@ -784,8 +800,12 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow.graph = _graph(nodes, body.edges, body.groups)
         _log(db, "flow.updated", "flow", flow.id)
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "flow", flow.id, body.tag_ids)
+        # A tag-only PATCH leaves the payload unchanged, so record_version
+        # dedupes it away instead of burning a version.
         await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
-        return _rows(flow)
+        return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.patch("/flows/{flow_id}/project")
@@ -809,6 +829,7 @@ async def delete_flow(flow_id: str):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        await purge_entity_tags(db, "flow", flow_id)
         await db.delete(flow)
         return {"ok": True}
 
@@ -831,7 +852,7 @@ async def duplicate_flow(flow_id: str):
         await versions.record_version(
             db, "flow", flow.id, versions.flow_payload(flow),
             source="create", label="duplicate")
-        return _rows(flow)
+        return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
 @router.post("/flows/{flow_id}/validate")

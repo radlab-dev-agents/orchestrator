@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ...db import session_scope
@@ -41,6 +41,7 @@ from .schemas import (
     PlanRunIn,
     RunFormIn,
 )
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 from .triggers import _check_no_cycle, _check_source
 
 router = APIRouter()
@@ -151,7 +152,8 @@ async def _chain_out(db, chain: FlowChain) -> dict:
     (`_chain_steps` does the resolving; a step whose flow or trigger no longer exists
     keeps its place, so a damaged chain can be repaired instead of vanishing.)
     """
-    return _chain_row(chain, await _chain_steps(db, chain.steps or []))
+    return await embed_tags(db, _chain_row(chain, await _chain_steps(db, chain.steps or [])),
+                            "plan", chain.id)
 
 
 def _with_secrets(out: dict, secrets: dict[str, str]) -> dict:
@@ -166,14 +168,20 @@ def _with_secrets(out: dict, secrets: dict[str, str]) -> dict:
     return out
 
 
-async def _chains_out(db, project_id: str | None = None) -> list[dict]:
+async def _chains_out(db, project_id: str | None = None,
+                      tag_ids: list[str] | None = None) -> list[dict]:
     stmt = sa.select(FlowChain).order_by(FlowChain.created_at)
     if project_id:
         stmt = stmt.where(FlowChain.project_id == project_id)
+    if tag_ids is not None:
+        stmt = await filter_by_tags(db, stmt, "plan", tag_ids)
     rows = (await db.execute(stmt)).scalars().all()
+    tags_by_id = await embed_many(db, "plan", [row.id for row in rows])
     out: list[dict] = []
     for row in rows:
-        out.append(_chain_row(row, await _chain_steps(db, row.steps or [])))
+        item = _chain_row(row, await _chain_steps(db, row.steps or []))
+        item["tags"] = tags_by_id.get(row.id, [])
+        out.append(item)
     return out
 
 
@@ -181,10 +189,11 @@ async def _chains_out(db, project_id: str | None = None) -> list[dict]:
 #  The endpoints
 # --------------------------------------------------------------------------- #
 @router.get("/flow-chains")
-async def list_chains(project_id: str | None = None):
+async def list_chains(project_id: str | None = None,
+                      tag_ids: Annotated[list[str] | None, Query()] = None):
     """Every plan (the cross-project index) or the plans of one project."""
     async with session_scope() as db:
-        return await _chains_out(db, project_id)
+        return await _chains_out(db, project_id, tag_ids)
 
 
 @router.get("/flow-chains/{chain_id}")
@@ -221,11 +230,15 @@ async def create_chain(body: FlowChainIn):
             if not project_id:
                 raise HTTPException(422, "plans require a project — the flows of this "
                                          "line have no project (project_id)")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         chain = FlowChain(id=new_id(), name=body.name.strip()[:160] or "Chain",
                           description=body.description, enabled=body.enabled,
                           project_id=project_id)
         db.add(chain)
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "plan", chain.id, body.tag_ids)
         _, secrets = await _write_steps(db, chain, steps, await _flow_names(db))
         _log(db, "chain.created", "chain", chain.id,
              {"name": chain.name, "steps": len(steps), "project": project_id})
@@ -276,6 +289,8 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
         chain = await db.get(FlowChain, chain_id)
         if chain is None:
             raise HTTPException(404, "chain does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         if body.name:
             chain.name = body.name.strip()[:160] or chain.name
         if body.description is not None:
@@ -297,6 +312,8 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
             secrets = {}
         _log(db, "chain.updated", "chain", chain_id)
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "plan", chain.id, body.tag_ids)
         return _with_secrets(await _chain_out(db, chain), secrets)
 
 
@@ -318,6 +335,7 @@ async def delete_chain(chain_id: str):
         trigger_ids = _step_trigger_ids(chain.steps)
         await db.execute(sa.update(PlanRun).where(PlanRun.chain_id == chain_id)
                          .values(chain_id=None))
+        await purge_entity_tags(db, "plan", chain_id)
         await db.delete(chain)
         await db.flush()
         deleted_triggers = await _delete_orphan_triggers(

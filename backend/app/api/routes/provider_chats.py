@@ -10,7 +10,7 @@ import logging
 from types import SimpleNamespace
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ...db import session_scope
@@ -18,6 +18,7 @@ from ...models import ModelProvider, Project, ProviderChat, ProviderMessage
 from ...services.model_providers import EFFORTS, ProviderError, stream_chat_events
 from .common import _log, _rows
 from .schemas import ActivateVariantIn, BulkDeleteIn, ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 log = logging.getLogger("orchestrator.provider_chats")
@@ -46,7 +47,8 @@ def _chat_row(chat: ProviderChat, provider_name: str | None = None,
 
 
 @router.get("/provider-chats")
-async def list_provider_chats(project_id: str | None = None, limit: int = 100):
+async def list_provider_chats(project_id: str | None = None, limit: int = 100,
+                              tag_ids: Annotated[list[str] | None, Query()] = None):
     """`project_id` mirrors the sessions list: a project id, the literal
     `global` for chats without a project, absent = all."""
     async with session_scope() as db:
@@ -57,8 +59,16 @@ async def list_provider_chats(project_id: str | None = None, limit: int = 100):
             stmt = stmt.where(ProviderChat.project_id.is_(None))
         elif project_id:
             stmt = stmt.where(ProviderChat.project_id == project_id)
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "chat", tag_ids)
         rows = (await db.execute(stmt)).all()
-        return [_chat_row(chat, name, kind) for chat, name, kind in rows]
+        tags_by_id = await embed_many(db, "chat", [chat.id for chat, _, _ in rows])
+        out = []
+        for chat, name, kind in rows:
+            item = _chat_row(chat, name, kind)
+            item["tags"] = tags_by_id.get(chat.id, [])
+            out.append(item)
+        return out
 
 
 @router.post("/provider-chats")
@@ -70,6 +80,8 @@ async def create_provider_chat(body: ProviderChatIn):
         project_id = body.project_id or None     # '' means Global, like the UI
         if project_id and await db.get(Project, project_id) is None:
             raise HTTPException(422, "the project does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         chat = ProviderChat(
             title=body.title.strip(), project_id=project_id,
             provider_id=provider.id, model=body.model.strip(),
@@ -80,7 +92,10 @@ async def create_provider_chat(body: ProviderChatIn):
              {"provider": provider.name, "model": chat.model,
               "project_id": chat.project_id})
         await db.flush()
-        return _chat_row(chat, provider.name, provider.kind)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "chat", chat.id, body.tag_ids)
+        return await embed_tags(db, _chat_row(chat, provider.name, provider.kind),
+                                "chat", chat.id)
 
 
 @router.get("/provider-chats/{chat_id}")
@@ -95,8 +110,10 @@ async def get_provider_chat(chat_id: str):
             .where(ProviderMessage.chat_id == chat_id)
             .order_by(ProviderMessage.created_at, ProviderMessage.id))).scalars().all()
         return {
-            "chat": _chat_row(chat, provider.name if provider else None,
+            "chat": await embed_tags(
+                db, _chat_row(chat, provider.name if provider else None,
                               provider.kind if provider else None),
+                "chat", chat.id),
             "provider": _rows(provider) if provider else None,
             "messages": [_rows(m) for m in messages],
             "generating": chat_id in _ACTIVE,
@@ -109,6 +126,8 @@ async def update_provider_chat(chat_id: str, body: ProviderChatPatchIn):
         chat = await db.get(ProviderChat, chat_id)
         if not chat:
             raise HTTPException(404, "chat does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         fields = body.model_fields_set
         if "provider_id" in fields and body.provider_id is not None:
             if await db.get(ModelProvider, body.provider_id) is None:
@@ -123,9 +142,13 @@ async def update_provider_chat(chat_id: str, body: ProviderChatPatchIn):
         if "effort" in fields and body.effort is not None:
             chat.effort = _validate_effort(body.effort.strip())
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "chat", chat.id, body.tag_ids)
         provider = await db.get(ModelProvider, chat.provider_id)
-        return _chat_row(chat, provider.name if provider else None,
-                         provider.kind if provider else None)
+        return await embed_tags(
+            db, _chat_row(chat, provider.name if provider else None,
+                          provider.kind if provider else None),
+            "chat", chat.id)
 
 
 @router.delete("/provider-chats/{chat_id}")
@@ -135,6 +158,7 @@ async def delete_provider_chat(chat_id: str):
         if not chat:
             raise HTTPException(404, "chat does not exist")
         _cancel_generation(chat_id)
+        await purge_entity_tags(db, "chat", chat_id)
         await db.execute(sa.delete(ProviderMessage)
                          .where(ProviderMessage.chat_id == chat_id))
         await db.delete(chat)
@@ -156,6 +180,7 @@ async def bulk_delete_provider_chats(body: BulkDeleteIn):
         if existing:
             for cid in existing:
                 _cancel_generation(cid)
+                await purge_entity_tags(db, "chat", cid)
             await db.execute(sa.delete(ProviderMessage)
                              .where(ProviderMessage.chat_id.in_(existing)))
             await db.execute(sa.delete(ProviderChat)
