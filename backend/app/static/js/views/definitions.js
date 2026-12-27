@@ -89,12 +89,13 @@ function validColor(value) {
   try { return Boolean(isValidTagColor(value)); } catch { return /^#[0-9a-fA-F]{6}$/.test(value || ''); }
 }
 
-// Create through the picker's helper (object form); if it rejects with a
+// Create through the picker's helper, positional form matching
+// createTag(name, color) in ../tags.js; if it rejects with a
 // validation error for input we already validated locally, retry once
 // directly against the frozen endpoint — a 422 means nothing was created.
 async function createViaApi(name, color) {
   try {
-    const created = await createTag({ name, color });
+    const created = await createTag(name, color);
     if (created && typeof created === 'object' && created.id) return created;
     throw new TypeError('createTag returned no tag');
   } catch (err) {
