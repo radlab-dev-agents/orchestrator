@@ -59,6 +59,34 @@ const fmtBytes = (n) => {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 };
+// Flow-tab grouping: sessions by their own flow_run_id (a child/subflow run
+// is its own group — parent_run_id never merges groups). Groups newest first
+// by run_started_at, sessions inside a group newest first by updated_at;
+// sessions with no run are returned separately so the caller renders them last.
+const _ts = (value) => {
+  const t = value ? Date.parse(value) : NaN;
+  return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
+};
+export function groupFlowSessions(sessions) {
+  const byRun = new Map();
+  const ungrouped = [];
+  for (const s of sessions || []) {
+    if (!s.flow_run_id) { ungrouped.push(s); continue; }
+    const group = byRun.get(s.flow_run_id);
+    if (group) group.sessions.push(s);
+    else byRun.set(s.flow_run_id, { run: s, sessions: [s] });
+  }
+  const byNewest = (a, b) => _ts(b.updated_at || b.created_at) - _ts(a.updated_at || a.created_at);
+  const groups = [...byRun.values()];
+  for (const group of groups) group.sessions.sort(byNewest);
+  groups.sort((a, b) =>
+    _ts(b.run.run_started_at) - _ts(a.run.run_started_at)
+    || _ts(b.sessions[0].updated_at || b.sessions[0].created_at)
+       - _ts(a.sessions[0].updated_at || a.sessions[0].created_at));
+  ungrouped.sort(byNewest);
+  return { groups, ungrouped };
+}
+
 /** `screenshot-YYYYMMDD-HHMMSS.png`, with `-2`, `-3`, … when taken. */
 function screenshotName(mime, taken) {
   const ext = { 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }[mime] || '.png';
@@ -468,6 +496,52 @@ export async function chatView(args, ctx) {
   const paneEl = ctx.view.querySelector('#chat-pane');
 
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
+  // One session row — shared by the flat (chat) list and the run groups
+  // (flow tab), so pick/select, filter and paintGenerating see the same shape.
+  const sessionItemHtml = (s) => {
+    const agent = agentsById[s.agent_id] || {};
+    return `<div class="item${s.id === sessionId ? ' active' : ''}${s.generating ? ' is-generating' : ''}" data-session="${s.id}"
+        data-filter-name="${esc(s.title || 'Chat')}">
+      <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
+      <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
+      <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
+    </div>`;
+  };
+  // Flow tab only: group sessions by their own flow_run_id (backend order is
+  // kept — groups newest first, sessions newest first, no-run sessions last).
+  // Child/subflow runs are separate groups; parent_run_id is informational.
+  const flowSessionsHtml = () => {
+    if (!sessions.length) return `<div class="empty tiny" style="padding:20px">no sessions here</div>`;
+    const { groups, ungrouped } = groupFlowSessions(sessions);
+    const header = (group) => {
+      const first = group.sessions[0] || {};
+      const count = group.sessions.length;
+      return `<div class="run-group-head" data-run-toggle="${esc(group.run.flow_run_id)}"
+          data-flow-run-id="${esc(group.run.flow_run_id)}" role="button" aria-expanded="true"
+          title="Collapse / expand this run">
+        <span class="run-group-chevron">${icon('chevronDown', 12)}</span>
+        <a class="run-group-link" href="#/runs/${esc(group.run.flow_run_id)}"
+          title="Open this run">${esc(first.flow_name || 'Run')}</a>
+        ${first.run_status ? statusBadge(first.run_status) : ''}
+        ${first.parent_run_id ? '<span class="chip tiny" title="Child (subflow) run">subflow</span>' : ''}
+        <small class="run-group-time">${fmtTime(first.run_started_at)}</small>
+        <span class="run-group-count">${count} session${count === 1 ? '' : 's'}</span>
+      </div>`;
+    };
+    let html = '';
+    groups.forEach((group) => {
+      html += `<div class="run-group" data-run-group="${esc(group.run.flow_run_id)}">`
+        + header(group)
+        + `<div class="run-group-body">${group.sessions.map(sessionItemHtml).join('')}</div></div>`;
+    });
+    if (ungrouped.length) {
+      html += `<div class="run-group run-group-ungrouped" data-run-group="">`
+        + `<div class="run-group-head run-group-ungrouped-head"><span class="run-group-chevron"></span>`
+        + `<span>No run</span><span class="run-group-count">${ungrouped.length} session${ungrouped.length === 1 ? '' : 's'}</span></div>`
+        + `<div class="run-group-body">${ungrouped.map(sessionItemHtml).join('')}</div></div>`;
+    }
+    return html;
+  };
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}${tab('chats', 'Chats')}</div>
     <div style="padding:8px 10px 2px">
       <span class="tiny faint">${pcMode ? (projectId ? 'model chats of this project' : 'model chats without a project') : (projectId ? 'sessions of this project' : 'chats without a project')}</span></div>
@@ -497,15 +571,9 @@ export async function chatView(args, ctx) {
       <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
       <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
     </div>`).join('') : `<div class="empty tiny" style="padding:20px">no model chats here</div>`)
-      : (sessions.length ? sessions.map((s) => {
-        const agent = agentsById[s.agent_id] || {};
-        return `<div class="item${s.id === sessionId ? ' active' : ''}${s.generating ? ' is-generating' : ''}" data-session="${s.id}"
-            data-filter-name="${esc(s.title || 'Chat')}">
-          <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
-          <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
-          <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
-        </div>`;
-      }).join('') : `<div class="empty tiny" style="padding:20px">no sessions here</div>`)) + `</div>`;
+      : (origin === 'flow' ? flowSessionsHtml()
+        : (sessions.length ? sessions.map(sessionItemHtml).join('')
+          : `<div class="empty tiny" style="padding:20px">no sessions here</div>`))) + `</div>`;
 
   // Live "generating" dots: the list payloads flag the rows that are
   // mid-reply; while this list is open, re-check quietly every few seconds
@@ -582,7 +650,28 @@ export async function chatView(args, ctx) {
       else chatView(chatsRoute ? [] : args, ctx);
     };
   });
-  const refilter = pcMode ? null : wireFilter(listEl, 'sessions');
+  // Run groups are collapsible — pure client state (a class on the group),
+  // so collapsing never reorders or refetches the backend list. Clicking the
+  // run link navigates instead of toggling.
+  listEl.querySelectorAll('[data-run-toggle]').forEach((head) => {
+    head.onclick = (event) => {
+      if (event.target.closest('a')) return;
+      const group = head.closest('[data-run-group]');
+      if (!group) return;
+      const collapsed = group.classList.toggle('collapsed');
+      head.setAttribute('aria-expanded', String(!collapsed));
+    };
+  });
+  // The name filter hides rows one by one; hide a run group whose rows are
+  // all filtered out, and show it again when a row matches.
+  const pruneRunGroups = () => {
+    if (origin !== 'flow') return;
+    listEl.querySelectorAll('[data-run-group]').forEach((group) => {
+      const rowsInGroup = [...group.querySelectorAll('[data-session]')];
+      group.hidden = rowsInGroup.length > 0 && rowsInGroup.every((row) => row.hidden);
+    });
+  };
+  const refilter = pcMode ? null : wireFilter(listEl, 'sessions', pruneRunGroups);
 
   if (pcMode) {
     await providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx });

@@ -2201,6 +2201,23 @@ div.kv { display: flex; flex-direction: column; gap: 6px; align-items: flex-star
 }
 .chat-list.picking .item.picked { background: var(--bg-hover); }
 
+/* Flow Sessions: sessions grouped by flow run (collapsible run headers). */
+.chat-list .run-group-head {
+  display: flex; align-items: center; gap: 6px; padding: 8px 12px 6px;
+  border-bottom: 1px solid var(--border-soft); cursor: pointer;
+  font-size: 12px; font-weight: 600; user-select: none;
+}
+.chat-list .run-group-head:hover { background: var(--bg-hover); }
+.chat-list .run-group-head .run-group-chevron { display: inline-flex; flex-shrink: 0; transition: transform .12s; }
+.chat-list .run-group.collapsed .run-group-chevron { transform: rotate(-90deg); }
+.chat-list .run-group.collapsed .run-group-body { display: none; }
+.chat-list .run-group-link { color: var(--text); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-list .run-group-link:hover { text-decoration: underline; }
+.chat-list .run-group-time, .chat-list .run-group-count { margin-left: auto; font-weight: 400; color: var(--text-faint); font-size: 11px; white-space: nowrap; }
+.chat-list .run-group-count { margin-left: 0; }
+.chat-list .run-group-ungrouped-head { cursor: default; }
+.chat-list .run-group-ungrouped-head:hover { background: transparent; }
+
 /* ---- Analytics view (stats) ------------------------------------------------- */
 .stats-dashboard { container-type: inline-size; max-width: 1600px; margin: 0 auto; }
 .stat-overview { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; margin: 4px 0 24px; }
