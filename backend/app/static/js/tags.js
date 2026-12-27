@@ -119,11 +119,12 @@ export function renderTags(tags, options = {}) {
 // --------------------------------------------------------------------------- //
 /**
  * Mount a searchable multi-select tag picker into `container` (an element
- * or a CSS selector). Typing filters the existing tags by name; Enter (or
- * clicking a row) selects a match — case-insensitively, so an existing tag
- * is never duplicated; a name with no match is created on the fly via
- * POST /api/tags and selected immediately. Selected tags show as chips
- * with an × to remove them. `onChange(ids)` fires on every change.
+ * or a CSS selector). Typing filters the existing tags by name; Enter, a
+ * comma, or losing focus (blur) — or clicking a row — selects a match,
+ * case-insensitively, so an existing tag is never duplicated; a name with
+ * no match is created on the fly via POST /api/tags and selected
+ * immediately. Selected tags show as chips with an × to remove them.
+ * `onChange(ids)` fires on every change.
  *
  * Returns a handle: { getSelected(), getIds(), setSelected(tags), refresh(), destroy() }.
  */
@@ -229,7 +230,7 @@ export function mountTagPicker(container, options = {}) {
   }
 
   async function commit() {
-    const query = input.value.trim();
+    const query = input.value.trim().replace(/,+$/, '').trim();
     if (!query) { hide(); return; }
     const rows = matches(query);
     if (activeIndex >= 0 && activeIndex < rows.length) {
@@ -258,6 +259,10 @@ export function mountTagPicker(container, options = {}) {
     if (event.key === 'Enter') {
       event.preventDefault();
       commit();
+    } else if (event.key === ',') {
+      event.preventDefault();
+      input.value = input.value.replace(/,+$/, '');
+      commit();
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (!open) show();
@@ -271,7 +276,17 @@ export function mountTagPicker(container, options = {}) {
   });
   input.addEventListener('blur', () => {
     // Let a click on a row land first; the pointerdown handler hides after.
-    setTimeout(() => { if (!destroyed && !root.contains(document.activeElement)) hide(); }, 0);
+    // Losing focus with text typed commits it, like Enter/comma — the
+    // picker must not silently drop a name the user already entered.
+    setTimeout(async () => {
+      if (destroyed || root.contains(document.activeElement)) return;
+      if (input.value.trim()) {
+        await commit();
+        if (!destroyed && !root.contains(document.activeElement)) hide();
+      } else {
+        hide();
+      }
+    }, 0);
   });
 
   listEl.addEventListener('mousedown', (event) => {

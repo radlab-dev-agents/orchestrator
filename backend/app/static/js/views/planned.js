@@ -10,10 +10,12 @@ import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
 import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
 
-// Tag filter (OR logic) for the Plans section: kept across re-renders. The
-// list is one combined payload (/api/planned-runs) with no tag_ids of its
-// own, so the filter applies locally to the plans' embedded tags.
+// Tag filter (OR logic) for the Plans section: kept across re-renders so
+// toggling a chip refetches /api/planned-runs with the repeatable tag_ids
+// parameter instead of hiding rows client-side.
 let plannedTagFilter = [];
+
+const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
 
 const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
 
@@ -532,12 +534,14 @@ export async function plannedView(args, ctx) {
 
   const projectId = currentProjectId();
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  const plannedQs = qs ? `${qs}${tagFilterQuery(plannedTagFilter)}`
+    : (plannedTagFilter.length ? `?${tagFilterQuery(plannedTagFilter).slice(1)}` : '');
   ctx.setChrome('Planned', `
     ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}
     <button class="btn ghost" id="refresh">Refresh</button>`,
     infoButton(`A <b>plan</b> is a line of flows: each step starts when its arrow's condition fires — after success, after failure, always, or on a cron/webhook trigger. Plans live inside a project: pick one in the switcher (top right) to draw or run them; with no project picked, this page is an index of what exists where. <b>+ New plan</b> opens the canvas editor. Below your plans are the standalone triggers and recent plan runs.`));
   const [data, projects] = await Promise.all([
-    api.get(`/api/planned-runs${qs}`), api.get('/api/projects'),
+    api.get(`/api/planned-runs${plannedQs}`), api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
   const items = data.items || [];
@@ -631,21 +635,13 @@ export async function plannedView(args, ctx) {
     </div>`;
 
   const reload = () => plannedView([], ctx);
-  // Tag filter: hide plan rows that carry none of the selected tags (OR).
-  const applyPlannedTagFilter = () => {
-    ctx.view.querySelectorAll('[data-chain]').forEach((row) => {
-      const chain = chains.find((c) => c.id === row.dataset.chain);
-      const ok = !plannedTagFilter.length
-        || (chain?.tags || []).some((t) => plannedTagFilter.includes(t.id));
-      row.style.display = ok ? '' : 'none';
-    });
-  };
+  // Tag filter: refetch server-side with the repeatable tag_ids parameter
+  // (OR), so plans beyond any client-side page are found too.
   const tagBar = ctx.view.querySelector('#tag-filter-bar');
   if (tagBar) wireTagFilterBar(tagBar, {
     selected: plannedTagFilter,
-    onChange: (ids) => { plannedTagFilter = ids; applyPlannedTagFilter(); },
+    onChange: (ids) => { plannedTagFilter = ids; reload(); },
   });
-  applyPlannedTagFilter();
   wireFilter(ctx.view, 'planned');
   document.getElementById('refresh').onclick = reload;
   const newPlanBtn = document.getElementById('btn-new-plan');
