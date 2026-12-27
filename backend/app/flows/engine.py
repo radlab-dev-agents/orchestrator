@@ -1112,11 +1112,29 @@ class FlowSupervisor:
             context = build_context(flow_run.inputs or {}, states,
                                     {"id": flow_run.id, "status": flow_run.status})
             groups = _cycle_groups(nodes, edges)
+            # A settled node may be reset only when a cycle member (re-)ran
+            # upstream of it: cycle members themselves, plus everything
+            # downstream of a cycle (a `finish` node skipped on an earlier
+            # round must be reconsidered when the cycle exits). In a graph
+            # without cycles nothing is affected — a linear predecessor that
+            # merely finished after its successor started (the second
+            # `finished_at` write racing the next poll) must never restart
+            # an already settled node.
+            affected = set(groups)
+            frontier = list(affected)
+            while frontier:
+                src = frontier.pop()
+                for edge in edges:
+                    if edge.get("from") == src and edge.get("to") not in affected:
+                        affected.add(edge["to"])
+                        frontier.append(edge["to"])
             for key, state in states.items():
                 if state["status"] not in TERMINAL or state["status"] == "cancelled":
                     continue
                 node = nodes.get(key)
                 if node is None:
+                    continue
+                if key not in affected:
                     continue
                 if (state.get("outputs") or {}).get("loop_exhausted"):
                     continue
@@ -1185,7 +1203,11 @@ class FlowSupervisor:
             if node_run is None:
                 return
             node_run.status = status
-            node_run.finished_at = utcnow()
+            # First write wins: `runner._finalize` stamps `finished_at` when the
+            # turn ends; re-stamping here (up to a poll later) would push it
+            # after a successor's `started_at` and look like a new round.
+            if node_run.finished_at is None:
+                node_run.finished_at = utcnow()
             node_run.error = clean_text(error or "", 4000)
             if outputs:
                 # Script output is raw shell text — U+0000 in it would break the

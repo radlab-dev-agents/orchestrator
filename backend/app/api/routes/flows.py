@@ -1352,6 +1352,14 @@ async def approve_node(node_run_id: str, body: DecisionIn):
         node_run = await db.get(NodeRun, node_run_id)
         if not node_run:
             raise HTTPException(404, "node does not exist")
+        # Only a node actually waiting for a decision can be approved — a
+        # second click (or one racing a reset) must not re-stamp a settled
+        # node and resurrect it.
+        if node_run.status != "waiting":
+            raise HTTPException(409, "node is not waiting for approval")
+        flow_run = await db.get(FlowRun, node_run.flow_run_id)
+        if flow_run is None or flow_run.status not in ("pending", "running"):
+            raise HTTPException(409, "run is not active")
         approved = body.decision == "approved"
         node_run.status = "succeeded" if approved else "failed"
         node_run.finished_at = utcnow()
