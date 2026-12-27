@@ -59,12 +59,21 @@ export function isValidTagColor(color) {
 
 /** Create a tag via POST /api/tags and keep the cache in step. A 409 means
  *  the name already exists (a race with another picker) — refetch and
- *  return the existing tag instead of surfacing the error. */
-export async function createTag(name, color) {
+ *  return the existing tag instead of surfacing the error.
+ *  Accepts either createTag(name, color) or createTag({ name, color });
+ *  the object form must be unpacked here, otherwise String({...}) would
+ *  post a tag literally named '[object Object]'. */
+export async function createTag(nameOrPayload, color) {
+  let name = nameOrPayload;
+  let explicitColor = color;
+  if (nameOrPayload && typeof nameOrPayload === 'object') {
+    name = nameOrPayload.name;
+    explicitColor = color ?? nameOrPayload.color;
+  }
   const trimmed = String(name ?? '').trim();
   if (!trimmed) throw new Error('Tag name is required');
   const body = { name: trimmed };
-  if (color) body.color = color;
+  if (explicitColor) body.color = explicitColor;
   try {
     const tag = await api.post('/api/tags', body);
     if (cache) {
@@ -94,16 +103,23 @@ export function tagDotHtml(tag) {
   return `<span class="tag-dot" aria-hidden="true"${style}></span>`;
 }
 
-/** One colored chip: dot + escaped name. With `removable`, an × button
- *  carrying `data-tag-remove="<id>"` (the picker wires it; other callers
- *  can delegate on the same attribute). */
+/** One colored chip (spec §10): the tag's `color` as the chip background
+ *  with white bold text — not merely a colored dot. A malformed color
+ *  falls back to the neutral chip styling, so it can never inject CSS.
+ *  With `removable`, an × button carrying `data-tag-remove="<id>"`
+ *  (the picker wires it; other callers can delegate on the same
+ *  attribute). */
 export function tagChipHtml(tag, { removable = false } = {}) {
   const name = esc(tag?.name ?? '');
+  const valid = isValidTagColor(tag?.color);
+  const style = valid
+    ? ` style="background:${esc(tag.color)};color:#fff;font-weight:700;border-color:transparent"`
+    : '';
   const x = removable
     ? `<button type="button" class="tag-chip-x" data-tag-remove="${esc(tag?.id ?? '')}" `
-      + `aria-label="Remove tag ${name}" title="Remove">${icon('x', 11)}</button>`
+      + `aria-label="Remove tag ${name}" title="Remove"${valid ? ' style="color:#fff"' : ''}>${icon('x', 11)}</button>`
     : '';
-  return `<span class="chip tag-chip">${tagDotHtml(tag)}<span class="chip-lbl">${name}</span>${x}</span>`;
+  return `<span class="chip tag-chip"${style}><span class="chip-lbl">${name}</span>${x}</span>`;
 }
 
 /** Colored chips for a list of tags (the embedded `tags` on an entity, or
