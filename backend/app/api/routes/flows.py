@@ -219,7 +219,6 @@ async def list_flows(project_id: str | None = None, strict: bool = False,
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
-                     tag_ids: Annotated[list[str] | None, Query()] = None):
     """`project_id` — a project id = that project's flows plus the global ones;
     the literal `global` = only flows without a project; absent = every flow.
     `strict` (the Flows tab) lists only the scope's own flows: a project gets
@@ -238,13 +237,6 @@ async def list_flows(project_id: str | None = None, strict: bool = False,
             stmt = stmt.where(sa.or_(Flow.project_id == project_id,
                                      Flow.project_id.is_(None)))
         if tag_ids is not None:
-            stmt = await tag_svc.apply_tag_filter(db, stmt, "flow", tag_ids)
-        rows = (await db.execute(stmt)).scalars().all()
-        by_tags = await tag_svc.tags_by_entity(db, "flow", [f.id for f in rows])
-        out = []
-        for flow in rows:
-            item = _rows(flow)
-            item["tags"] = by_tags.get(flow.id, [])
             stmt = await filter_by_tags(db, stmt, "flow", tag_ids)
         rows = (await db.execute(stmt)).scalars().all()
         tags_by_id = await embed_many(db, "flow", [flow.id for flow in rows])

@@ -796,59 +796,8 @@ class ProviderMessage(Base, TimestampMixin):
 # (services/tags.py picks randomly from this list; the service re-exports it
 # as TAG_COLOR_PALETTE). At least eight distinct, valid `#RRGGBB` values.
 TAG_COLOR_PALETTE = (
-    "#ef4444",  # red
-    "#f97316",  # orange
-    "#f59e0b",  # amber
-    "#22c55e",  # green
-    "#14b8a6",  # teal
-    "#06b6d4",  # cyan
-    "#3b82f6",  # blue
-    "#8b5cf6",  # violet
-    "#ec4899",  # pink
-    "#a855f7",  # purple
-    "#84cc16",  # lime
-    "#64748b",  # slate
+    "#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444",
+    "#8b5cf6", "#ec4899", "#14b8a6", "#f97316", "#84cc16",
+    "#06b6d4", "#eab308",
 )
 
-
-class Tag(Base, TimestampMixin):
-    """A global, colored label (services/tags.py owns its rules).
-
-    Names are unique case-insensitively: the unique index on `lower(name)`
-    enforces that at the database level on both SQLite and PostgreSQL
-    (a plain `unique=True` would only be case-sensitive). The service checks
-    case-insensitively before inserting, so callers get a clean conflict
-    instead of a raw integrity error.
-    """
-    __tablename__ = "tags"
-    __table_args__ = (
-        sa.Index("uq_tags_name_ci", sa.func.lower(sa.column("name")), unique=True),
-    )
-    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
-    name: Mapped[str] = mapped_column(sa.String(120), unique=True)
-    # `#RRGGBB` — validated by services/tags.py; the default is a palette
-    # color so a bare ORM insert never lands outside the palette either.
-    color: Mapped[str] = mapped_column(
-        sa.String(7), default=lambda: random.choice(TAG_COLOR_PALETTE))
-
-
-class EntityTag(Base):
-    """One assignment of a tag to an entity — the join table of tags.
-
-    Polymorphic by design: `entity_type` is one of
-    `agent|flow|plan|session|chat` and `entity_id` is the id of that row,
-    with no foreign key on `entity_id` (a single FK cannot point at five
-    tables). `tag_id` *is* a foreign key with `ON DELETE CASCADE`, so
-    deleting a tag removes only its assignments; deleting an entity is
-    handled by services/tags.py, which drops that entity's rows explicitly.
-    The composite primary key makes a duplicate assignment impossible.
-    """
-    __tablename__ = "entity_tags"
-    __table_args__ = (
-        sa.Index("ix_entity_tags_entity", "entity_type", "entity_id"),
-        sa.Index("ix_entity_tags_tag", "tag_id"),
-    )
-    entity_type: Mapped[str] = mapped_column(sa.String(16), primary_key=True)
-    entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
-    tag_id: Mapped[str] = mapped_column(
-        sa.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)

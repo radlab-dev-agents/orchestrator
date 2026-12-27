@@ -359,3 +359,35 @@ export function mountTagPicker(container, options = {}) {
   refresh();
   return { getSelected, getIds, setSelected, refresh, destroy };
 }
+
+// --------------------------------------------------------------------------- //
+//  Spec §10 export names (aliases over the implementations above)
+// --------------------------------------------------------------------------- //
+/** GET /api/tags, cached. `force` refetches. */
+export function loadTags(force = false) {
+  return fetchTags({ force });
+}
+
+/** HTML string for one colored chip. */
+export function tagChip(tag) {
+  return tagChipHtml(tag);
+}
+
+/** Spec-named picker: `{ getSelectedIds(), setSelected(ids), destroy() }`.
+ *  `setSelected` accepts tag ids (resolved via the cached list) or tag
+ *  objects; the underlying picker also exposes getIds()/getSelected(). */
+export function createTagPicker(root, { initial = [], onChange } = {}) {
+  const picker = mountTagPicker(root, { initial, onChange });
+  return {
+    ...picker,
+    getSelectedIds() { return picker.getIds(); },
+    async setSelected(ids) {
+      if (Array.isArray(ids) && ids.every((id) => typeof id === 'string')) {
+        const tags = await loadTags();
+        picker.setSelected(ids.map((id) => tags.find((t) => t.id === id)).filter(Boolean));
+      } else {
+        picker.setSelected(ids);
+      }
+    },
+  };
+}

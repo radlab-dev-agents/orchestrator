@@ -176,13 +176,6 @@ async def _chains_out(db, project_id: str | None = None,
     if project_id:
         stmt = stmt.where(FlowChain.project_id == project_id)
     if tag_ids is not None:
-        stmt = await tag_svc.apply_tag_filter(db, stmt, "plan", tag_ids)
-    rows = (await db.execute(stmt)).scalars().all()
-    by_tags = await tag_svc.tags_by_entity(db, "plan", [row.id for row in rows])
-    out: list[dict] = []
-    for row in rows:
-        item = _chain_row(row, await _chain_steps(db, row.steps or []))
-        item["tags"] = by_tags.get(row.id, [])
         stmt = await filter_by_tags(db, stmt, "plan", tag_ids)
     rows = (await db.execute(stmt)).scalars().all()
     tags_by_id = await embed_many(db, "plan", [row.id for row in rows])
@@ -203,7 +196,6 @@ async def list_chains(project_id: str | None = None,
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
-                      tag_ids: Annotated[list[str] | None, Query()] = None):
     """Every plan (the cross-project index) or the plans of one project."""
     async with session_scope() as db:
         return await _chains_out(db, project_id, tag_ids)

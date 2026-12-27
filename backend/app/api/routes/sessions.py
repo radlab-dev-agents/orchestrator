@@ -83,7 +83,6 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
-                        tag_ids: Annotated[list[str] | None, Query()] = None):
     """`project_id` — a project id, or the literal `global` for chats without a
     project; absent = every session (the old behaviour)."""
     async with session_scope() as db:
@@ -97,7 +96,6 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
         elif project_id:
             stmt = stmt.where(ChatSession.project_id == project_id)
         if tag_ids is not None:
-            stmt = await tag_svc.apply_tag_filter(db, stmt, "session", tag_ids)
             stmt = await filter_by_tags(db, stmt, "session", tag_ids)
         rows = (await db.execute(stmt)).scalars().all()
         # Which of these chats is mid-turn right now (queued, running or
