@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from ...config import settings
 from ...db import session_scope
 from ...flows.engine import RerunError, apply_rerun
-from ...models import Agent, Approval, Artifact, ChatBranch, ChatSession, NodeRun, Project, RunEvent, Turn
+from ...models import Agent, Approval, Artifact, ChatBranch, ChatSession, Flow, FlowRun, NodeRun, Project, RunEvent, Turn
 from ...realtime import bus
 from ...runner import runner
 from ...services import chat_branches as branches
@@ -99,7 +99,76 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
                 sa.select(Turn.session_id).where(
                     Turn.session_id.in_([s.id for s in rows]),
                     Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all())
-        return [{**_rows(s), "generating": s.id in generating} for s in rows]
+        result = [{**_rows(s), "generating": s.id in generating} for s in rows]
+        if origin != "flow" or not rows:
+            return result
+        # Flow sessions only: enrich from NodeRun.session_id -> FlowRun -> Flow
+        # (no migration, no title parsing). A session with no matching NodeRun
+        # gets nulls for every new field.
+        joined = (await db.execute(
+            sa.select(NodeRun, FlowRun, Flow)
+            .outerjoin(FlowRun, FlowRun.id == NodeRun.flow_run_id)
+            .outerjoin(Flow, Flow.id == FlowRun.flow_id)
+            .where(NodeRun.session_id.in_([s.id for s in rows]))
+            .order_by(NodeRun.updated_at.desc(), NodeRun.created_at.desc(),
+                      NodeRun.id.desc()))).all()
+        by_session: dict[str, dict] = {}
+        for node_run, flow_run, flow in joined:
+            by_session.setdefault(node_run.session_id, {
+                "flow_run_id": node_run.flow_run_id,
+                "flow_id": flow_run.flow_id if flow_run else None,
+                "flow_name": flow.name if flow else None,
+                "run_status": flow_run.status if flow_run else None,
+                # Effective start: started_at, falling back to created_at.
+                "run_started_at": ((flow_run.started_at or flow_run.created_at).isoformat()
+                                   if flow_run else None),
+                "node_key": node_run.node_key,
+                "parent_run_id": flow_run.parent_run_id if flow_run else None,
+                "_sort": (flow_run.started_at or flow_run.created_at)
+                         if flow_run else None,
+            })
+        from datetime import UTC as _UTC, datetime as _dt
+
+        _MIN = _dt.min.replace(tzinfo=_UTC)
+
+        def _key(value):
+            if value is None:
+                return _MIN
+            return value if value.tzinfo else value.replace(tzinfo=_UTC)
+
+        # Group by the session's own flow_run_id (child/subflow runs are
+        # separate groups; parent_run_id is informational only). Groups are
+        # ordered by run_started_at (fallback: the run's created_at), sessions
+        # inside a group by updated_at; unmatched sessions go last.
+        grouped: dict[str, list[dict]] = {}
+        ungrouped: list[dict] = []
+        for row, session in zip(result, rows):
+            extra = by_session.get(session.id)
+            if extra is None:
+                row.update(flow_run_id=None, flow_id=None, flow_name=None,
+                           run_status=None, run_started_at=None, node_key=None,
+                           parent_run_id=None)
+                ungrouped.append(row)
+            else:
+                row.update({k: v for k, v in extra.items() if not k.startswith("_")})
+                grouped.setdefault(extra["flow_run_id"], []).append((row, session, extra))
+        ordered: list[dict] = []
+        for group in sorted(
+                grouped.values(),
+                key=lambda items: (
+                    max(_key(i[2]["_sort"]) for i in items),
+                    max(_key(i[1].updated_at) for i in items),
+                    items[0][2]["flow_run_id"]),
+                reverse=True):
+            ordered.extend(
+                row for row, _, _ in sorted(
+                    group, key=lambda i: _key(i[1].updated_at) or _key(i[1].created_at),
+                    reverse=True))
+        ordered.extend(sorted(ungrouped,
+                              key=lambda r: _key(next(s.updated_at for s in rows
+                                                      if s.id == r["id"])),
+                              reverse=True))
+        return ordered
 
 
 @router.post("/sessions")
