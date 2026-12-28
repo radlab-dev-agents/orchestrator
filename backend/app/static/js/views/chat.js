@@ -1,6 +1,6 @@
 import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
 import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
-         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu } from '../ui.js';
+         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu, makeResizable } from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
@@ -507,6 +507,10 @@ export async function chatView(args, ctx) {
 
   const listEl = ctx.view.querySelector('#chat-list');
   const paneEl = ctx.view.querySelector('#chat-pane');
+
+  // The session/chat list is a grab-and-drag resizable side panel: drag its
+  // right edge to widen/narrow it to whatever the names need.
+  makeResizable(listEl, { storageKey: 'orch_chat_list_w', min: 200, max: 560 });
 
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
   // One session row — shared by the flat (chat) list and the run groups

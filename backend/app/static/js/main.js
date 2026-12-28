@@ -185,7 +185,8 @@ async function bootFooter() {
       `<div class="sys-status"><span class="live-dot ${ready.length ? 'ok' : ''}"></span>` +
       `<span class="sys-label">${esc(ready.join(', ') || 'no engines')}</span>` +
       `<span class="sys-slots mono">${info.limits.max_agents} slots</span></div>` +
-      `<div class="sys-db mono" title="${esc(info.database)}">${dbLabel} · ${esc(info.version || 'dev')}</div>`;
+      `<div class="sys-db mono" title="${esc(info.database)}">${dbLabel} · ${esc(info.version || 'dev')}</div>` +
+      `<a class="sys-gh" href="https://github.com/radlab-dev-group/syqenza" target="_blank" rel="noopener noreferrer" title="Syqenza on GitHub">${icon('github', 14)}<span class="sys-label">GitHub</span></a>`;
     if (info.auth_required && !localStorage.getItem('orch_token')) {
       toast('The app requires an API token — set it in Settings.', 'err');
     }

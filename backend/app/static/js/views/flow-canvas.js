@@ -1,4 +1,4 @@
-import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction, modal } from '../ui.js';
+import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction, modal, makeResizable } from '../ui.js';
 import { copilotOn, copilotFeature, copilotStream, copilotComplete } from '../copilot.js';
 import { api } from '../api.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
@@ -4016,6 +4016,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     markArrow(null);
   };
   palette.addEventListener('dragend', endPlacing);
+
+  // The palette (Add-node / agents list) is a grab-and-drag resizable panel:
+  // drag its right edge to set the width the names need. The grid reads the
+  // width from the --fc-palette-w variable, so apply() moves that.
+  makeResizable(palette, {
+    storageKey: 'orch_fc_palette_w',
+    min: 180, max: 480,
+    apply: (w) => host.querySelector('.fc-grid').style.setProperty('--fc-palette-w', w + 'px'),
+  });
 
   stage.addEventListener('dragover', (event) => {
     event.preventDefault();
