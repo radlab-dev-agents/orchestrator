@@ -364,14 +364,14 @@ class Worker:
         path = shutil.which(name) if name else None
         if path:
             _, version = await self._install_verify(path, verify)
-            out.update({"skipped": "already installed", "version_installed": version,
-                        "exit_code": 0})
+            entry.update({"skipped": "already installed", "version_installed": version,
+                          "exit_code": 0})
             await self._install_progress(
                 turn_id, name, "done",
                 f"{name} is already installed" + (f" ({version})" if version else ""))
             return
         if manager != "nash":
-            out["error"] = "unsupported install manager"
+            entry["error"] = "unsupported install manager"
             await self._install_progress(turn_id, name, "error", "unsupported install manager")
             return
 
@@ -394,15 +394,15 @@ class Worker:
             if self._procs.get(turn_id) is proc:
                 self._procs.pop(turn_id, None)
         text = (raw or b"").decode("utf-8", "replace")
-        out["exit_code"] = proc.returncode
-        out["output_tail"] = text[-INSTALL_TEXT_CAP:]
+        entry["exit_code"] = proc.returncode
+        entry["output_tail"] = text[-INSTALL_TEXT_CAP:]
         text_parts.append(f"\n=== {name}: {command} ===\n{text}")
         if turn_id in self.cancelled:
-            out["error"] = "cancelled by the user"
+            entry["error"] = "cancelled by the user"
             await self._install_progress(turn_id, name, "error", "cancelled by the user")
             return
         if proc.returncode != 0:
-            out["error"] = f"exit code {proc.returncode}"
+            entry["error"] = f"exit code {proc.returncode}"
             await self._install_progress(turn_id, name, "error",
                                           f"{name}: install failed (exit code {proc.returncode})")
             return
@@ -411,7 +411,7 @@ class Worker:
                                      " ".join(verify) or "verifying installation")
         installed_path = shutil.which(name)
         _, version = await self._install_verify(installed_path, verify) if installed_path else ("", "")
-        out["version_installed"] = version
+        entry["version_installed"] = version
         # A binary outside this worker's (frozen) PATH reports "" — not a failure;
         # the install's exit code decides.
         await self._install_progress(

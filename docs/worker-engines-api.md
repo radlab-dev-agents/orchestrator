@@ -96,7 +96,7 @@ Response:
 | field | type |
 |---|---|
 | `job_id`, `runner_id`, `engines` (list of names), `version` | echo of the request |
-| `status` | `dispatched` \| `running` \| `succeeded` \| `partial` \| `failed` \| `refused` \| `timeout` \| `unknown_job` (the job never ran or its connection was lost, e.g. dispatch error, worker disconnect; polling a job the store no longer knows — restart or ring eviction — is a 404) |
+| `status` | `dispatched` \| `running` \| `succeeded` \| `partial` \| `failed` \| `refused` \| `cancelled` \| `timeout` \| `unknown_job` (the job never ran or its connection was lost, e.g. dispatch error, worker disconnect; polling a job the store no longer knows — restart or ring eviction — is a 404) |
 | `progress` | `list[{engine, phase, message, at}]` — `phase` ∈ `checking` \| `installing` \| `verifying` \| `done` \| `error`; appended from worker events |
 | `result` | `object|null` — the worker's final `result` payload (WORKER_SPEC §2) once the job finished |
 | `started_at`, `finished_at` | ISO timestamps (`finished_at` null while running) |
