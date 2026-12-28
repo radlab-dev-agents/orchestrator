@@ -7,6 +7,7 @@ import { esc, fmtTime, toast, confirmAction, infoButton } from '../ui.js';
 // exported from one instance merges into another without duplicates.
 
 const SECTIONS = [
+  ['tags', 'Tags', 'colored labels — exported so projects, agents, machines and the rest keep their tags'],
   ['projects', 'Projects', 'registered repositories'],
   ['agents', 'Agents', 'definitions: prompts, limits, machine, env attachments'],
   ['commands', 'Commands', 'the predefined command library'],
@@ -19,7 +20,7 @@ const SECTIONS = [
   ['chat_prompts', 'Prompts', 'the Draft-flow prompt library'],
   ['settings', 'Settings', 'limits and the provider timeout from the Settings page'],
 ];
-const LABELS = Object.fromEntries(SECTIONS);
+const LABELS = Object.fromEntries([...SECTIONS, ['entity_tags', 'Tag assignments']]);
 
 function sectionRow([key, label, hint], count, forImport) {
   const checked = forImport ? (count > 0 ? 'checked' : '') : 'checked';
@@ -45,7 +46,7 @@ export async function backupView(_args, ctx) {
       <div class="card">
         <b>Export</b>
         <p class="tiny faint" style="margin:4px 0 10px">
-          One JSON file with the selected definitions — agents, machines, commands,
+          One JSON file with the selected definitions — tags, agents, machines, commands,
           projects, environments, flows and triggers. History (chats, runs, events)
           stays in the database.
         </p>
@@ -73,7 +74,8 @@ export async function backupView(_args, ctx) {
           Pick a file from <b>Export</b>. Entities are matched by id, then by name:
           existing ones are updated or skipped, references (agent → project / machine /
           env set, flow node → agent / command, trigger → flow) are remapped — nothing
-          gets duplicated.
+          gets duplicated. Tags are matched by name, and every exported entity keeps
+          the tags it carries.
         </p>
         <input type="file" id="import-file" accept=".json,application/json" style="display:none">
         <div class="row">
@@ -185,6 +187,8 @@ export async function backupView(_args, ctx) {
       </div>
       <div>
         ${rows.map((row) => sectionRow(row, (sections[row[0]] || []).length, true)).join('')}
+        ${'entity_tags' in sections ? '<div class="tiny faint" style="margin-top:8px">Tag assignments: '
+          + (sections.entity_tags || []).length + ' — these come in together with their entities.</div>' : ''}
       </div>
       ${'runners' in sections ? '<div class="tiny faint" style="margin-top:8px">Machines keep their secret hash — a worker that still has its secret file keeps working.</div>' : ''}
       ${'triggers' in sections ? '<div class="tiny faint" style="margin-top:4px">Webhook triggers keep their hash too — outside callers keep working; cron rules start firing on their own.</div>' : ''}`;

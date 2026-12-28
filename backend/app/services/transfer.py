@@ -50,6 +50,7 @@ from ..models import (
     AppSetting,
     ChatPrompt,
     CommandDef,
+    EntityTag,
     EnvSet,
     EnvVar,
     Flow,
@@ -58,6 +59,7 @@ from ..models import (
     ModelProvider,
     Project,
     Runner,
+    Tag,
     Trigger,
     new_id,
     utcnow,
@@ -71,9 +73,11 @@ FORMAT_VERSION = 1
 APP_VERSION = "0.1.0"          # keep in step with GET /api/system
 
 # Import order = dependency order: references resolve against earlier sections.
-SECTIONS = ("projects", "runners", "env_sets", "agents", "commands", "flows",
+# `tags` comes first (assignments point at tag ids), `entity_tags` last (it
+# points at the entities of every section above, so all of them must be in).
+SECTIONS = ("tags", "projects", "runners", "env_sets", "agents", "commands", "flows",
             "node_groups", "triggers", "flow_chains",
-            "model_providers", "chat_prompts", "settings")
+            "model_providers", "chat_prompts", "settings", "entity_tags")
 
 # The Agent columns that are part of a definition (not id / slug / timestamps /
 # workspace — those stay local: a slug is a stable identifier, workspaces are
@@ -99,6 +103,7 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
                        include_secrets: bool = True) -> dict:
     wanted = _wanted_sections(only)
     builders = {
+        "tags": _export_tags,
         "projects": _export_projects,
         "runners": _export_runners,
         "env_sets": lambda d: _export_env_sets(d, include_secrets),
@@ -111,6 +116,7 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
         "model_providers": lambda d: _export_model_providers(d, include_secrets),
         "chat_prompts": _export_chat_prompts,
         "settings": _export_settings,
+        "entity_tags": lambda d: _export_entity_tags(d, wanted),
     }
     sections: dict[str, list] = {}
     for name in SECTIONS:
@@ -142,7 +148,21 @@ def _wanted_sections(only: list[str] | None) -> list[str]:
     unknown = [name for name in only if name not in SECTIONS]
     if unknown:
         raise TransferError(f"unknown section(s): {', '.join(unknown)}")
-    return [name for name in SECTIONS if name in set(only)]
+    sel = set(only)
+    wanted = [name for name in SECTIONS if name in sel]
+    # Tag assignments follow the entities: selecting any taggable config
+    # section brings the assignments of those entities along, so projects,
+    # agents, machines … travel together with their tags. Selecting
+    # `entity_tags` alone (without the entities) means nothing, so it is
+    # dropped in that case.
+    taggable = {"projects", "runners", "agents", "commands", "flows",
+                "node_groups", "flow_chains", "model_providers", "chat_prompts"}
+    if "entity_tags" in sel:
+        if not (sel & taggable):
+            wanted = [name for name in wanted if name != "entity_tags"]
+    elif sel & taggable:
+        wanted.append("entity_tags")
+    return wanted
 
 
 async def _export_projects(db: AsyncSession) -> list[dict]:
@@ -255,6 +275,40 @@ async def _export_settings(db: AsyncSession) -> list[dict]:
     return [{"key": row.key, "value": copy.deepcopy(row.value)} for row in rows]
 
 
+async def _export_tags(db: AsyncSession) -> list[dict]:
+    """Every tag definition — global, colored labels shared by all entities.
+
+    Carried before the entities: the `entity_tags` assignments below reference
+    these ids, and the import matches tags by name so a rename in one instance
+    still lands on the same tag in another.
+    """
+    rows = (await db.execute(sa.select(Tag).order_by(Tag.name))).scalars().all()
+    return [{"id": t.id, "name": t.name, "color": t.color} for t in rows]
+
+
+async def _export_entity_tags(db: AsyncSession, wanted: list[str]) -> list[dict]:
+    """Tag assignments, one per (entity, tag) — only for entities in the backup.
+
+    Only the entities of the selected sections come along, so a partial export
+    (e.g. agents only) carries the tags of its agents, not of every tagged
+    entity in the database.
+    """
+    # Section name -> the public entity type its rows carry.
+    section_to_entity = {
+        "projects": "project", "runners": "machine", "agents": "agent",
+        "commands": "command", "flows": "flow", "node_groups": "group",
+        "flow_chains": "plan", "model_providers": "provider",
+        "chat_prompts": "prompt",
+    }
+    wanted_types = {section_to_entity[name] for name in wanted if name in section_to_entity}
+    rows = (await db.execute(
+        sa.select(EntityTag).where(EntityTag.entity_type.in_(sorted(wanted_types)))
+        .order_by(EntityTag.entity_type, EntityTag.entity_id, EntityTag.tag_id)
+    )).scalars().all()
+    return [{"entity_type": r.entity_type, "entity_id": r.entity_id,
+             "tag_id": r.tag_id} for r in rows]
+
+
 def _rows(obj, *fields: str) -> dict:
     return {name: _plain(getattr(obj, name, None)) for name in fields}
 
@@ -296,7 +350,10 @@ async def apply_import(db: AsyncSession, document: dict, only: list[str] | None 
     for name in wanted:
         stats = {"created": 0, "updated": 0, "skipped": 0, "failed": 0, "errors": []}
         for item in sections.get(name) or []:
-            label = str(item.get("name") or item.get("id") or "?")
+            if name == "entity_tags":
+                label = f"{item.get('entity_type')}:{item.get('entity_id')} → {item.get('tag_id')}"
+            else:
+                label = str(item.get("name") or item.get("id") or "?")
             try:
                 outcome, row_id = await _IMPORTERS[name](db, item, on_match, id_map)
             except Exception as exc:  # noqa: BLE001 — one bad item must not kill the import
@@ -828,7 +885,91 @@ async def _import_settings(db, item, on_match, id_map):
     return "created", key
 
 
+async def _import_tags(db, item, on_match, id_map):
+    """A tag definition — matched by name (case-insensitive), so a tag renamed
+    in the source still lands on the same tag in the target."""
+    name = _text(item, "name").strip()
+    if not name:
+        raise TransferError("a tag needs a name")
+    color = _text(item, "color")
+    if not color.startswith("#") or len(color) != 7:
+        color = "#6366f1"
+    old_id = str(item.get("id") or "")
+    row = None
+    if old_id:
+        row = await db.get(Tag, old_id)
+    if row is None:
+        row = (await db.execute(
+            sa.select(Tag).where(sa.func.lower(Tag.name) == name.lower()))).scalars().first()
+    if row is not None:
+        if on_match == "skip":
+            return "skipped", row.id
+        row.name = name
+        row.color = color
+        return "updated", row.id
+    tag = Tag(id=old_id or new_id(), name=name, color=color)
+    db.add(tag)
+    await db.flush()
+    return "created", tag.id
+
+
+async def _import_entity_tags(db, item, on_match, id_map):
+    """One tag assignment, remapped to the imported entity and tag ids.
+
+    Both endpoints are looked up through the id map: the entity must have been
+    imported (or already existed) and the tag must exist. Anything that dangles
+    is skipped — a backup that references an entity the target does not have
+    simply drops that assignment rather than failing the whole import.
+    """
+    entity_type = _text(item, "entity_type")
+    entity_id = _text(item, "entity_id")
+    tag_id = _text(item, "tag_id")
+    if not entity_type or not entity_id or not tag_id:
+        raise TransferError("a tag assignment needs entity_type, entity_id and tag_id")
+    if entity_type not in _ENTITY_TYPE_TO_SECTION:
+        # Sessions, chats and runs are history — not carried by the backup.
+        raise TransferError(f"unknown taggable entity type: {entity_type}")
+    # Map the public entity type to the section whose id_map holds its rows.
+    section = _entity_type_section(entity_type)
+    new_entity_id = _remap(id_map, section, entity_id) if section else entity_id
+    new_tag_id = _remap(id_map, "tags", tag_id)
+    if not new_entity_id or not new_tag_id:
+        return "skipped", ""
+    # Only keep the assignment when both sides resolved to a real row.
+    if section and not await db.get(_ENTITY_MODEL[entity_type], new_entity_id):
+        return "skipped", ""
+    if not await db.get(Tag, new_tag_id):
+        return "skipped", ""
+    exists = (await db.execute(sa.select(EntityTag).where(
+        EntityTag.entity_type == entity_type,
+        EntityTag.entity_id == new_entity_id,
+        EntityTag.tag_id == new_tag_id))).scalars().first()
+    if exists:
+        return "skipped", ""
+    db.add(EntityTag(entity_type=entity_type, entity_id=new_entity_id, tag_id=new_tag_id))
+    await db.flush()
+    return "created", ""
+
+
+# section name -> the public entity type its rows carry (for tag remapping)
+_ENTITY_TYPE_TO_SECTION = {
+    "project": "projects", "machine": "runners", "agent": "agents",
+    "command": "commands", "flow": "flows", "group": "node_groups",
+    "plan": "flow_chains", "provider": "model_providers", "prompt": "chat_prompts",
+}
+_ENTITY_MODEL = {
+    "project": Project, "machine": Runner, "agent": Agent, "command": CommandDef,
+    "flow": Flow, "group": GroupTemplate, "plan": FlowChain,
+    "provider": ModelProvider, "prompt": ChatPrompt,
+}
+
+
+def _entity_type_section(entity_type: str) -> str | None:
+    return _ENTITY_TYPE_TO_SECTION.get(entity_type)
+
+
 _IMPORTERS = {
+    "tags": _import_tags,
     "projects": _import_projects,
     "runners": _import_runners,
     "env_sets": _import_env_sets,
@@ -841,6 +982,7 @@ _IMPORTERS = {
     "model_providers": _import_model_providers,
     "chat_prompts": _import_chat_prompts,
     "settings": _import_settings,
+    "entity_tags": _import_entity_tags,
 }
 
 
@@ -848,7 +990,7 @@ _IMPORTERS = {
 #  Counts (the export form lists the sections with their sizes)
 # --------------------------------------------------------------------------- #
 async def section_counts(db: AsyncSession) -> dict[str, int]:
-    models = {"projects": Project, "runners": Runner, "env_sets": EnvSet,
+    models = {"tags": Tag, "projects": Project, "runners": Runner, "env_sets": EnvSet,
               "agents": Agent, "commands": CommandDef, "flows": Flow, "triggers": Trigger,
               "flow_chains": FlowChain, "model_providers": ModelProvider,
               "chat_prompts": ChatPrompt, "settings": AppSetting}

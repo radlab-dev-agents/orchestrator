@@ -508,10 +508,6 @@ export async function chatView(args, ctx) {
   const listEl = ctx.view.querySelector('#chat-list');
   const paneEl = ctx.view.querySelector('#chat-pane');
 
-  // The session/chat list is a grab-and-drag resizable side panel: drag its
-  // right edge to widen/narrow it to whatever the names need.
-  makeResizable(listEl, { storageKey: 'orch_chat_list_w', min: 200, max: 560 });
-
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
   // One session row — shared by the flat (chat) list and the run groups
   // (flow tab), so pick/select, filter and paintGenerating see the same shape.
@@ -594,6 +590,12 @@ export async function chatView(args, ctx) {
       : (origin === 'flow' ? flowSessionsHtml()
         : (sessions.length ? sessions.map(sessionItemHtml).join('')
           : `<div class="empty tiny" style="padding:20px">no sessions here</div>`))) + `</div>`;
+
+  // The session/chat list is a grab-and-drag resizable side panel: drag its
+  // right edge to widen/narrow it to whatever the names need. Must come
+  // AFTER the innerHTML above — that assignment replaces the list's children
+  // and would wipe a handle added before it.
+  makeResizable(listEl, { storageKey: 'orch_chat_list_w', min: 200, max: 560 });
 
   // Live "generating" dots: the list payloads flag the rows that are
   // mid-reply; while this list is open, re-check quietly every few seconds
