@@ -10,13 +10,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...models import Agent, Approval, ChatSession, Flow, FlowChain, FlowRun, NodeRun, Project, Turn
 from ...services import worktrees
 from .common import _log, _rows
 from .schemas import ProjectIn, ProjectPatchIn
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 
@@ -80,12 +81,20 @@ async def _enrich(item: dict) -> dict:
 #  Projects
 # --------------------------------------------------------------------------- #
 @router.get("/projects")
-async def list_projects():
+async def list_projects(tag_ids: list[str] | None = Query(default=None)):
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     async with session_scope() as db:
-        rows = (await db.execute(sa.select(Project).order_by(Project.created_at))).scalars().all()
+        stmt = sa.select(Project).order_by(Project.created_at)
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "project", tag_ids)
+        rows = (await db.execute(stmt)).scalars().all()
+        tags_by_id = await embed_many(db, "project", [p.id for p in rows])
         out = []
         for project in rows:
-            out.append(await _enrich(_rows(project)))
+            item = await _enrich(_rows(project))
+            item["tags"] = tags_by_id.get(project.id, [])
+            out.append(item)
         return out
 
 
@@ -95,13 +104,16 @@ async def get_project(project_id: str):
         project = await db.get(Project, project_id)
         if not project:
             raise HTTPException(404, "project does not exist")
-        return await _enrich(_rows(project))
+        item = await _enrich(_rows(project))
+        return await embed_tags(db, item, "project", project.id)
 
 
 @router.post("/projects")
 async def create_project(body: ProjectIn):
     path = Path(body.root_path).expanduser()
     async with session_scope() as db:
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         project = Project(
             name=body.name, root_path=str(path), description=body.description,
             website=body.website or "",
@@ -111,7 +123,9 @@ async def create_project(body: ProjectIn):
         db.add(project)
         _log(db, "project.created", "project", project.id, {"path": str(path)})
         await db.flush()
-        item = _rows(project)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "project", project.id, body.tag_ids)
+        item = await embed_tags(db, _rows(project), "project", project.id)
     return await _enrich(item)
 
 
@@ -121,15 +135,20 @@ async def update_project(project_id: str, body: ProjectPatchIn):
         project = await db.get(Project, project_id)
         if not project:
             raise HTTPException(404, "project does not exist")
-        changes = {key: value for key, value in body.model_dump(exclude_unset=True).items()
-                   if value is not None}
+        raw = body.model_dump(exclude_unset=True)
+        tag_ids = raw.pop("tag_ids", None)
+        if tag_ids is not None:
+            await require_tag_ids(db, tag_ids)
+        changes = {key: value for key, value in raw.items() if value is not None}
         if "root_path" in changes:
             changes["root_path"] = str(Path(changes["root_path"]).expanduser())
         for key, value in changes.items():
             setattr(project, key, value)
+        if tag_ids is not None:
+            await set_entity_tags(db, "project", project.id, tag_ids)
         _log(db, "project.updated", "project", project.id, {"fields": sorted(changes)})
         await db.flush()
-        item = _rows(project)
+        item = await embed_tags(db, _rows(project), "project", project.id)
     return await _enrich(item)
 
 
@@ -159,6 +178,7 @@ async def delete_project(project_id: str, detach_sessions: bool = True):
                                          .where(ChatSession.project_id == project_id))).scalar() or 0
             if sessions:
                 raise HTTPException(409, f"this project still holds {sessions} sessions")
+        await purge_entity_tags(db, "project", project_id)
         await db.delete(project)
         _log(db, "project.deleted", "project", project_id)
         return {"ok": True}

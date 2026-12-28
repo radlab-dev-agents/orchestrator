@@ -7,13 +7,14 @@ import logging
 from types import SimpleNamespace
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...models import ModelProvider, ProviderChat, ProviderMessage
 from ...services import model_providers as providers
 from .common import _log, _rows
 from .schemas import BulkDeleteIn, ModelProviderIn, ModelProviderPatchIn, ProviderTestIn
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 log = logging.getLogger("orchestrator.model_providers")
@@ -26,17 +27,23 @@ def _validate_kind(kind: str) -> str:
 
 
 @router.get("/model-providers")
-async def list_model_providers():
+async def list_model_providers(tag_ids: list[str] | None = Query(default=None)):
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     async with session_scope() as db:
-        rows = (await db.execute(
-            sa.select(ModelProvider).order_by(ModelProvider.created_at))).scalars().all()
+        stmt = sa.select(ModelProvider).order_by(ModelProvider.created_at)
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "provider", tag_ids)
+        rows = (await db.execute(stmt)).scalars().all()
         counts = dict((await db.execute(
             sa.select(ProviderChat.provider_id, sa.func.count())
             .group_by(ProviderChat.provider_id))).all())
+        tags_by_id = await embed_many(db, "provider", [provider.id for provider in rows])
         out = []
         for provider in rows:
             item = _rows(provider)
             item["chats"] = counts.get(provider.id, 0)
+            item["tags"] = tags_by_id.get(provider.id, [])
             out.append(item)
         return out
 
@@ -44,6 +51,8 @@ async def list_model_providers():
 @router.post("/model-providers")
 async def create_model_provider(body: ModelProviderIn):
     async with session_scope() as db:
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         provider = ModelProvider(
             name=body.name.strip(), kind=_validate_kind(body.kind),
             base_url=providers.normalize_host(body.base_url),
@@ -54,7 +63,9 @@ async def create_model_provider(body: ModelProviderIn):
         _log(db, "model_provider.created", "model_provider", provider.id,
              {"name": provider.name, "kind": provider.kind})
         await db.flush()
-        return _rows(provider)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "provider", provider.id, body.tag_ids)
+        return await embed_tags(db, _rows(provider), "provider", provider.id)
 
 
 @router.get("/model-providers/{provider_id}")
@@ -63,7 +74,7 @@ async def get_model_provider(provider_id: str):
         provider = await db.get(ModelProvider, provider_id)
         if not provider:
             raise HTTPException(404, "provider does not exist")
-        return _rows(provider)
+        return await embed_tags(db, _rows(provider), "provider", provider.id)
 
 
 @router.patch("/model-providers/{provider_id}")
@@ -72,6 +83,8 @@ async def update_model_provider(provider_id: str, body: ModelProviderPatchIn):
         provider = await db.get(ModelProvider, provider_id)
         if not provider:
             raise HTTPException(404, "provider does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         fields = body.model_fields_set
         if "kind" in fields and body.kind is not None:
             provider.kind = _validate_kind(body.kind)
@@ -85,10 +98,12 @@ async def update_model_provider(provider_id: str, body: ModelProviderPatchIn):
             provider.default_model = body.default_model.strip()
         if "timeout_s" in fields and body.timeout_s is not None:
             provider.timeout_s = max(0.0, body.timeout_s)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "provider", provider.id, body.tag_ids)
         _log(db, "model_provider.updated", "model_provider", provider.id,
              {"fields": sorted(fields)})
         await db.flush()
-        return _rows(provider)
+        return await embed_tags(db, _rows(provider), "provider", provider.id)
 
 
 @router.delete("/model-providers/{provider_id}")
@@ -101,10 +116,13 @@ async def delete_model_provider(provider_id: str):
             sa.select(ProviderChat.id)
             .where(ProviderChat.provider_id == provider_id))).scalars().all()
         if chat_ids:
+            for cid in chat_ids:
+                await purge_entity_tags(db, "chat", cid)
             await db.execute(sa.delete(ProviderMessage)
                              .where(ProviderMessage.chat_id.in_(chat_ids)))
             await db.execute(sa.delete(ProviderChat)
                              .where(ProviderChat.id.in_(chat_ids)))
+        await purge_entity_tags(db, "provider", provider_id)
         await db.delete(provider)
         _log(db, "model_provider.deleted", "model_provider", provider_id,
              {"chats": len(chat_ids)})
@@ -129,10 +147,14 @@ async def bulk_delete_model_providers(body: BulkDeleteIn):
                 .where(ProviderChat.provider_id.in_(existing)))).scalars().all()
             chats = len(chat_ids)
             if chat_ids:
+                for cid in chat_ids:
+                    await purge_entity_tags(db, "chat", cid)
                 await db.execute(sa.delete(ProviderMessage)
                                  .where(ProviderMessage.chat_id.in_(chat_ids)))
                 await db.execute(sa.delete(ProviderChat)
                                  .where(ProviderChat.id.in_(chat_ids)))
+            for pid in existing:
+                await purge_entity_tags(db, "provider", pid)
             await db.execute(sa.delete(ModelProvider)
                              .where(ModelProvider.id.in_(existing)))
             _log(db, "model_provider.bulk_deleted", "model_provider", "",

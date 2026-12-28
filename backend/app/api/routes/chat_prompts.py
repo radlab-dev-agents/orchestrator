@@ -14,12 +14,13 @@ start (services/chat_prompts.py); afterwards this CRUD is the whole story.
 from __future__ import annotations
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...models import ChatPrompt, Project
 from .common import _log, _rows
 from .schemas import BulkDeleteIn, ChatPromptIn
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 
@@ -29,11 +30,14 @@ def _order():
 
 
 @router.get("/chat-prompts")
-async def list_chat_prompts(project_id: str | None = None, strict: bool = False):
+async def list_chat_prompts(project_id: str | None = None, strict: bool = False,
+                            tag_ids: list[str] | None = Query(default=None)):
     """`project_id` — a project id = the global library plus that project's own
     prompts; `global` = only the global library; absent = everything.
     `strict` (the Prompts tab) lists only the scope's own prompts: a project
     gets its own, no `project_id` means the global library only."""
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     async with session_scope() as db:
         stmt = sa.select(ChatPrompt).order_by(*_order())
         if strict:
@@ -46,8 +50,11 @@ async def list_chat_prompts(project_id: str | None = None, strict: bool = False)
         elif project_id:
             stmt = stmt.where(sa.or_(ChatPrompt.project_id.is_(None),
                                      ChatPrompt.project_id == project_id))
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "prompt", tag_ids)
         rows = (await db.execute(stmt)).scalars().all()
-        return [_rows(row) for row in rows]
+        tags_by_id = await embed_many(db, "prompt", [row.id for row in rows])
+        return [{**_rows(row), "tags": tags_by_id.get(row.id, [])} for row in rows]
 
 
 @router.post("/chat-prompts")
@@ -55,6 +62,8 @@ async def create_chat_prompt(body: ChatPromptIn):
     async with session_scope() as db:
         if body.project_id and await db.get(Project, body.project_id) is None:
             raise HTTPException(422, "the project does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         last = (await db.execute(
             sa.select(sa.func.max(ChatPrompt.position)))).scalar() or 0
         row = ChatPrompt(
@@ -64,7 +73,9 @@ async def create_chat_prompt(body: ChatPromptIn):
         _log(db, "prompt.created", "chat_prompt", row.id,
              {"name": row.name, "project_id": row.project_id})
         await db.flush()
-        return _rows(row)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "prompt", row.id, body.tag_ids)
+        return await embed_tags(db, _rows(row), "prompt", row.id)
 
 
 @router.get("/chat-prompts/{prompt_id}")
@@ -73,7 +84,7 @@ async def get_chat_prompt(prompt_id: str):
         row = await db.get(ChatPrompt, prompt_id)
         if not row:
             raise HTTPException(404, "prompt does not exist")
-        return _rows(row)
+        return await embed_tags(db, _rows(row), "prompt", row.id)
 
 
 @router.patch("/chat-prompts/{prompt_id}")
@@ -82,6 +93,8 @@ async def update_chat_prompt(prompt_id: str, body: ChatPromptIn):
         row = await db.get(ChatPrompt, prompt_id)
         if not row:
             raise HTTPException(404, "prompt does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         # `project_id` only when the client sent it — a partial PATCH must not
         # silently turn a project prompt back into a global one.
         if "project_id" in body.model_fields_set:
@@ -91,9 +104,11 @@ async def update_chat_prompt(prompt_id: str, body: ChatPromptIn):
         row.name = body.name.strip()
         row.description = body.description
         row.body = body.body
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "prompt", row.id, body.tag_ids)
         _log(db, "prompt.updated", "chat_prompt", row.id, {"name": row.name})
         await db.flush()
-        return _rows(row)
+        return await embed_tags(db, _rows(row), "prompt", row.id)
 
 
 @router.post("/chat-prompts/bulk-delete")
@@ -105,6 +120,7 @@ async def bulk_delete_chat_prompts(body: BulkDeleteIn):
         rows = (await db.execute(
             sa.select(ChatPrompt).where(ChatPrompt.id.in_(ids)))).scalars().all()
         for row in rows:
+            await purge_entity_tags(db, "prompt", row.id)
             await db.delete(row)
         if rows:
             _log(db, "prompt.bulk_deleted", "chat_prompt", "",
@@ -119,6 +135,7 @@ async def delete_chat_prompt(prompt_id: str):
         row = await db.get(ChatPrompt, prompt_id)
         if not row:
             raise HTTPException(404, "prompt does not exist")
+        await purge_entity_tags(db, "prompt", prompt_id)
         _log(db, "prompt.deleted", "chat_prompt", row.id, {"name": row.name})
         await db.delete(row)
         await db.flush()

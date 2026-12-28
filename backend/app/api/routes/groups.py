@@ -13,13 +13,14 @@ This file covers the library API; the cleaning of `graph.groups` lives in
 from __future__ import annotations
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...models import Agent, CommandDef, Flow, GroupTemplate, Project
 from .common import _log, _rows
 from .flows import _graph
 from .schemas import GroupTemplateIn, GroupTemplatePatchIn
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 
@@ -140,10 +141,13 @@ def _row(template: GroupTemplate, *, full: bool = True) -> dict:
 
 
 @router.get("/node-groups")
-async def list_node_groups(project_id: str | None = None):
+async def list_node_groups(project_id: str | None = None,
+                           tag_ids: list[str] | None = Query(default=None)):
     """The library. `project_id` = the global groups plus the groups of that
     project (what a project's editor palette needs); `global` = only the global
     ones; absent = everything."""
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     async with session_scope() as db:
         stmt = sa.select(GroupTemplate).order_by(GroupTemplate.created_at)
         if project_id == "global":
@@ -151,8 +155,11 @@ async def list_node_groups(project_id: str | None = None):
         elif project_id:
             stmt = stmt.where(sa.or_(GroupTemplate.project_id.is_(None),
                                      GroupTemplate.project_id == project_id))
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "group", tag_ids)
         rows = (await db.execute(stmt)).scalars().all()
-        return [_row(t) for t in rows]
+        tags_by_id = await embed_many(db, "group", [t.id for t in rows])
+        return [{**_row(t), "tags": tags_by_id.get(t.id, [])} for t in rows]
 
 
 @router.get("/node-groups/{template_id}")
@@ -161,7 +168,7 @@ async def get_node_group(template_id: str):
         template = await db.get(GroupTemplate, template_id)
         if template is None:
             raise HTTPException(404, "group does not exist")
-        return _row(template)
+        return await embed_tags(db, _row(template), "group", template.id)
 
 
 @router.post("/node-groups")
@@ -176,6 +183,8 @@ async def create_node_group(body: GroupTemplateIn):
     async with session_scope() as db:
         if project_id and await db.get(Project, project_id) is None:
             raise HTTPException(422, "the project does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         if project_id is None:
             # Sharing the same group twice must not stack up global copies:
             # a global template with this name and this exact membership is
@@ -189,8 +198,10 @@ async def create_node_group(body: GroupTemplateIn):
                     existing.edges = edges
                     if body.description:
                         existing.description = body.description
+                    if body.tag_ids is not None:
+                        await set_entity_tags(db, "group", existing.id, body.tag_ids)
                     await db.flush()
-                    out = _row(existing)
+                    out = await embed_tags(db, _row(existing), "group", existing.id)
                     out["already_global"] = True
                     return out
         # A global share promotes project-local members (make_global), a
@@ -202,7 +213,9 @@ async def create_node_group(body: GroupTemplateIn):
         _log(db, "group.created", "group", template.id,
              {"name": template.name, "nodes": len(nodes), "project": project_id})
         await db.flush()
-        return _row(template)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "group", template.id, body.tag_ids)
+        return await embed_tags(db, _row(template), "group", template.id)
 
 
 @router.patch("/node-groups/{template_id}")
@@ -211,6 +224,8 @@ async def update_node_group(template_id: str, body: GroupTemplatePatchIn):
         template = await db.get(GroupTemplate, template_id)
         if template is None:
             raise HTTPException(404, "group does not exist")
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         if body.name is not None:
             template.name = body.name.strip()
         if body.description is not None:
@@ -235,9 +250,11 @@ async def update_node_group(template_id: str, body: GroupTemplatePatchIn):
                 or "project_id" in body.model_fields_set:
             await _check_scope(db, template.nodes, template.project_id,
                                make_global=body.make_global)
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "group", template.id, body.tag_ids)
         _log(db, "group.updated", "group", template.id)
         await db.flush()
-        return _row(template)
+        return await embed_tags(db, _row(template), "group", template.id)
 
 
 @router.delete("/node-groups/{template_id}")
@@ -246,5 +263,6 @@ async def delete_node_group(template_id: str):
         template = await db.get(GroupTemplate, template_id)
         if template is None:
             raise HTTPException(404, "group does not exist")
+        await purge_entity_tags(db, "group", template_id)
         await db.delete(template)
         return {"ok": True}

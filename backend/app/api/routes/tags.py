@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...models import Agent, ChatSession, Flow, FlowChain, ProviderChat, Tag
+from ...models import Tag
 from ...services import tags as tag_svc
 from ...services.tags import (
     DuplicateTagError,
@@ -30,13 +30,7 @@ from .schemas import EntityTagsIn, TagIn, TagPatch
 router = APIRouter()
 
 # entity_type (public string) -> model, for the generic write path.
-_ENTITY_MODELS = {
-    "agent": Agent,
-    "flow": Flow,
-    "plan": FlowChain,
-    "session": ChatSession,
-    "chat": ProviderChat,
-}
+_ENTITY_MODELS = tag_svc.ENTITY_TYPE_MODELS
 
 
 def _as_http(exc: Exception) -> HTTPException:

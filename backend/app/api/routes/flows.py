@@ -73,6 +73,7 @@ from .schemas import (
     FlowIn,
     FlowRerunIn,
     FlowRunIn,
+    FlowRunPatchIn,
     MergeCompleteIn,
     MergeIn,
     MergeProposeIn,
@@ -1081,6 +1082,8 @@ async def run_flow(flow_id: str, body: FlowRunIn):
             raise HTTPException(404, "flow does not exist")
         # A project's flow runs in its project; a global one where the caller says.
         project_id = flow.project_id or await _checked_project(db, body.project_id)
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         try:
             files = await run_files.for_run(
                 db, body.files.model_dump() if body.files else None, flow.graph)
@@ -1110,22 +1113,30 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         db.add(flow_run)
         _log(db, "flow_run.started", "flow_run", flow_run.id, {"flow": flow.name})
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "run", flow_run.id, body.tag_ids)
         await versions.stamp_run(db, flow_run, flow)
         await db.flush()
-        row = _run_row(flow_run)
+        row = await embed_tags(db, _run_row(flow_run), "run", flow_run.id)
     supervisor.launch(row["id"])
     return row
 
 
 @router.get("/flow-runs/mark-status-counts")
 async def mark_status_counts(flow_id: list[str] | None = Query(default=None),
-                             project_id: str | None = None):
+                             project_id: str | None = None,
+                             tag_ids: list[str] | None = Query(default=None)):
     """How many in-scope runs carry each human mark (`all` plus one key per
     mark) — the numbers on the runs list's status filter. Counted over the
     whole scope, not the page the list shows, so the marks always sum to `all`."""
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     async with session_scope() as db:
+        stmt = _scoped_runs_stmt(flow_id, project_id)
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "run", tag_ids)
         marks = (await db.execute(
-            _scoped_runs_stmt(flow_id, project_id).with_only_columns(FlowRun.mark_status)
+            stmt.with_only_columns(FlowRun.mark_status)
         )).scalars().all()
     counts = dict.fromkeys(MARK_STATUSES, 0)
     for mark in marks:
@@ -1136,23 +1147,29 @@ async def mark_status_counts(flow_id: list[str] | None = Query(default=None),
 @router.get("/flow-runs")
 async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit: int = 50,
                          project_id: str | None = None,
-                         mark_status: str | None = None):
+                         mark_status: str | None = None,
+                         tag_ids: list[str] | None = Query(default=None)):
     """Runs of one flow (or several, `?flow_id=a&flow_id=b`), or of every flow
     of one project (the project filter), optionally narrowed to one human
-    mark (`mark_status`, models.MARK_STATUSES).
+    mark (`mark_status`, models.MARK_STATUSES) and/or tags (`tag_ids`, OR).
 
     `Query(...)` on `flow_id` is load-bearing: a bare `list[str]` annotation is
     taken as a request body by FastAPI, and the parameter then silently
     disappears from this GET route."""
     if mark_status is not None and mark_status not in MARK_STATUSES:
         raise HTTPException(400, f"unknown mark status: {mark_status!r}")
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     async with session_scope() as db:
         stmt = _scoped_runs_stmt(flow_id, project_id)
         if mark_status is not None:
             stmt = stmt.where(_mark_status_condition(mark_status))
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "run", tag_ids)
         stmt = stmt.order_by(FlowRun.created_at.desc()).limit(limit)
         rows = (await db.execute(stmt)).scalars().all()
-        return [_run_row(r) for r in rows]
+        tags_by_id = await embed_many(db, "run", [r.id for r in rows])
+        return [{**_run_row(r), "tags": tags_by_id.get(r.id, [])} for r in rows]
 
 
 @router.get("/flow-runs/{flow_run_id}")
@@ -1181,7 +1198,8 @@ async def get_flow_run(flow_run_id: str):
         flow_row = _rows(flow) if flow else None
         if flow_row is not None:
             flow_row["graph"] = graph        # the launched graph, not today's edit
-        return {"flow_run": _run_row(flow_run), "node_runs": node_rows,
+        return {"flow_run": await embed_tags(db, _run_row(flow_run), "run", flow_run.id),
+                "node_runs": node_rows,
                 "flow": flow_row,
                 "execution_order": order, "steps": node_steps(graph),
                 "waiting_for": await supervisor.waiting_reason(db, flow_run)}
@@ -1271,17 +1289,21 @@ async def refresh_agent_in_run(flow_run_id: str, agent_id: str):
 
 
 @router.patch("/flow-runs/{flow_run_id}")
-async def move_flow_run(flow_run_id: str, body: ProjectMoveIn):
-    """Re-home a past run under another project (or Global) — the record of
-    where it worked, used by the runs list scope filter."""
+async def move_flow_run(flow_run_id: str, body: FlowRunPatchIn):
+    """Re-home a past run under another project (or Global) and/or replace its tags."""
     async with session_scope() as db:
         run = await db.get(FlowRun, flow_run_id)
         if not run:
             raise HTTPException(404, "run does not exist")
-        run.project_id = await _checked_project(db, body.project_id)
-        _log(db, "flow_run.moved", "flow_run", run.id, {"project_id": run.project_id})
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
+        if "project_id" in body.model_fields_set:
+            run.project_id = await _checked_project(db, body.project_id)
+            _log(db, "flow_run.moved", "flow_run", run.id, {"project_id": run.project_id})
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "run", run.id, body.tag_ids)
         await db.flush()
-        return _run_row(run)
+        return await embed_tags(db, _run_row(run), "run", run.id)
 
 
 @router.patch("/flow-runs/{flow_run_id}/git-status")
@@ -1299,7 +1321,7 @@ async def set_run_git_status(flow_run_id: str, body: RunGitStatusIn):
         _log(db, "flow_run.git_status_changed", "flow_run", run.id,
              {"git_status": run.git_status})
         await db.flush()
-        return _run_row(run)
+        return await embed_tags(db, _run_row(run), "run", run.id)
 
 
 @router.patch("/flow-runs/{flow_run_id}/mark-status")
@@ -1317,7 +1339,7 @@ async def set_run_mark_status(flow_run_id: str, body: RunMarkStatusIn):
         _log(db, "flow_run.mark_status_changed", "flow_run", run.id,
              {"mark_status": run.mark_status})
         await db.flush()
-        return _run_row(run)
+        return await embed_tags(db, _run_row(run), "run", run.id)
 
 
 @router.delete("/flow-runs/{flow_run_id}")
@@ -1345,6 +1367,7 @@ async def delete_flow_run(flow_run_id: str):
         for session_id in session_ids:
             session = await db.get(ChatSession, session_id)
             if session:
+                await purge_entity_tags(db, "session", session_id)
                 await db.delete(session)
         if node_ids:
             orphans = (await db.execute(sa.select(Turn)
@@ -1355,6 +1378,7 @@ async def delete_flow_run(flow_run_id: str):
         batch = ""
         if run:
             batch = ((run.context or {}).get("files") or {}).get("batch") or ""
+            await purge_entity_tags(db, "run", flow_run_id)
             await db.delete(run)
             _log(db, "flow_run.deleted", "flow_run", flow_run_id,
                  {"nodes": len(node_ids), "sessions": len(session_ids)})

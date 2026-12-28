@@ -1,6 +1,9 @@
 import { api, openSocket } from '../api.js';
 import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
          filterBox, wireFilter, infoButton } from '../ui.js';
+import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+
+let machineTagFilter = [];
 
 // The "Machines" view — remote computers on which the agents should run (workers).
 // The worker connects TO us (pull), so no ports need to be opened on the remote machine.
@@ -31,6 +34,7 @@ function card(runner) {
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
       ${runner.commands ? `<span class="chip">${runner.commands} command(s)</span>` : ''}
+      ${runner.tags?.length ? renderTags(runner.tags) : ''}
     </div>
     <p class="tiny faint" style="margin:0 0 10px">
       ${runner.online
@@ -38,6 +42,7 @@ function card(runner) {
         : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
     </p>
     <div class="row wrap card-foot">
+      <button class="btn small" data-rename="${runner.id}">Edit</button>
       ${runner.status !== 'revoked'
         ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
       <button class="btn small danger right" data-del="${runner.id}">Delete</button>
@@ -53,7 +58,8 @@ export async function machinesView(_args, ctx) {
       (no ports to open, it works through NAT too). The client secret is shown
       <b>once</b>, only its hash stays in the database; "Revoke" drops the connection instantly.`));
   wireViewToggle(() => machinesView(_args, ctx));
-  const runners = await api.get('/api/runners');
+  const tagQs = machineTagFilter.length ? `?${tagFilterQuery(machineTagFilter).slice(1)}` : '';
+  const runners = await api.get(`/api/runners${tagQs}`);
   if (ctx.stale) return;
 
   // The same machines as one row each — both action buttons live in the row,
@@ -61,7 +67,8 @@ export async function machinesView(_args, ctx) {
   const live = runners.filter((r) => r.status !== 'revoked');
   const listRows = live.map((runner) => `<tr data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
     <td><b>${esc(runner.name)}</b>
-      <div class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</div></td>
+      <div class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</div>
+      ${runner.tags?.length ? `<div style="margin-top:4px">${renderTags(runner.tags)}</div>` : ''}</td>
     <td>${statusPill(runner)}</td>
     <td class="tiny">${(runner.engines || []).map((e) =>
       `<span class="chip ${e.installed ? 'ok' : 'dim'}" title="${esc(e.version || '')}">${esc(e.name)}${e.installed ? '' : ' ✗'}</span>`).join(' ') || '<span class="chip dim">no engines reported</span>'}</td>
@@ -73,6 +80,7 @@ export async function machinesView(_args, ctx) {
       ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
       : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}</td>
     <td class="right" style="white-space:nowrap">
+      <button class="btn small" data-rename="${runner.id}">Edit</button>
       ${runner.status !== 'revoked'
         ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
       <button class="btn small danger" data-del="${runner.id}">Delete</button>
@@ -80,6 +88,7 @@ export async function machinesView(_args, ctx) {
   </tr>`).join('');
 
   ctx.view.innerHTML = `
+    <div class="tag-filter-bar" id="machine-tag-filter" hidden></div>
     ${live.length ? filterBox('machines') : ''}
     ${live.length
       ? (mode === 'list'
@@ -87,13 +96,18 @@ export async function machinesView(_args, ctx) {
             <thead><tr><th>Machine</th><th>Status</th><th>Engines</th><th>Load</th><th>Seen</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${live.map(card).join('')}</div>`)
-      : emptyState('No remote machines', 'Everything runs locally. Add a machine if you want to dispatch work to another computer.')}
+      : emptyState(machineTagFilter.length ? 'No matching machines' : 'No remote machines',
+        machineTagFilter.length ? 'No machines carry the selected tag(s).' : 'Everything runs locally. Add a machine if you want to dispatch work to another computer.')}
     ${runners.some((r) => r.status === 'revoked')
       ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
          <div class="row wrap">${runners.filter((r) => r.status === 'revoked')
             .map((r) => `<span class="chip" data-filter-name="${esc(r.name)}">${esc(r.name)}</span>`).join('')}</div>` : ''}
   `;
 
+  wireTagFilterBar(ctx.view.querySelector('#machine-tag-filter'), {
+    selected: machineTagFilter,
+    onChange: (next) => { machineTagFilter = next; machinesView(_args, ctx); },
+  });
   document.getElementById('new-machine').onclick = () => openNewMachine(ctx);
   wireFilter(ctx.view, 'machines');
 
@@ -121,17 +135,31 @@ export async function machinesView(_args, ctx) {
   ctx.view.querySelectorAll('[data-rename]').forEach((btn) => {
     btn.onclick = () => {
       const runner = runners.find((r) => r.id === btn.dataset.rename);
+      let tagPicker = null;
       modal({
-        title: 'Rename machine',
+        title: 'Edit machine',
         body: `<label class="field"><span class="lbl">Name</span>
-          <input type="text" id="m-name" value="${esc(runner.name)}"></label>`,
+          <input type="text" id="m-name" value="${esc(runner.name)}"></label>
+          <div class="field"><span class="lbl">Tags</span>
+            <div id="m-tags"></div>
+            <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>`,
+        onMount: (overlay) => {
+          const host = overlay.querySelector('#m-tags');
+          if (host) tagPicker = mountTagPicker(host, { initial: runner.tags || [] });
+          overlay.querySelector('#m-name').focus();
+        },
+        onClose: () => tagPicker?.destroy(),
         actions: [
           { label: 'Cancel', kind: 'ghost' },
           {
             label: 'Save', kind: 'primary',
             onClick: async (overlay) => {
-              await api.patch(`/api/runners/${runner.id}`,
-                { name: overlay.querySelector('#m-name').value.trim() });
+              const name = overlay.querySelector('#m-name').value.trim();
+              if (!name) throw new Error('Name is required');
+              const payload = { name };
+              const tagIds = tagPicker ? tagPicker.getIds() : (runner.tags || []).map((t) => t.id);
+              if (!sameIdSet(tagIds, (runner.tags || []).map((t) => t.id))) payload.tag_ids = tagIds;
+              await api.patch(`/api/runners/${runner.id}`, payload);
               toast('Saved', 'ok');
               machinesView([], ctx);
             },
@@ -154,12 +182,21 @@ export async function machinesView(_args, ctx) {
 }
 
 function openNewMachine(ctx) {
+  let tagPicker = null;
   modal({
     title: 'New machine',
     body: `<label class="field"><span class="lbl">Name</span>
         <input type="text" id="m-name" placeholder="e.g. MacBook / GPU server" autofocus>
         <span class="hint">After creating it you get a command to paste on that machine.</span>
-      </label>`,
+      </label>
+      <div class="field"><span class="lbl">Tags</span>
+        <div id="m-tags"></div>
+        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>`,
+    onMount: (overlay) => {
+      const host = overlay.querySelector('#m-tags');
+      if (host) tagPicker = mountTagPicker(host, { initial: [] });
+    },
+    onClose: () => tagPicker?.destroy(),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
@@ -168,7 +205,8 @@ function openNewMachine(ctx) {
         onClick: async (overlay) => {
           const name = overlay.querySelector('#m-name').value.trim();
           if (!name) throw new Error('Name is required');
-          const created = await api.post('/api/runners', { name });
+          const tagIds = tagPicker ? tagPicker.getIds() : [];
+          const created = await api.post('/api/runners', { name, tag_ids: tagIds });
           machinesView([], ctx);      // the list under the modal is up to date immediately
           showSecret(created, ctx);
           // `false` = do not close the modal after this action — otherwise `modal()`

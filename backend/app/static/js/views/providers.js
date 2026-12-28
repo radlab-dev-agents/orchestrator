@@ -3,6 +3,9 @@ import { esc, icon, modal, toast, confirmAction, emptyState, infoButton,
          viewMode, viewToggle, wireViewToggle, filterBox, wireFilter,
          bulkBarHtml, wireBulkBar } from '../ui.js';
 import { currentProjectId } from '../context.js';
+import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+
+let providerTagFilter = [];
 
 // The "Providers" view — model endpoints chats talk to directly (no agent, no
 // CLI runner): a local Ollama server, or any OpenAI-compatible API. Providers
@@ -27,6 +30,7 @@ function card(p) {
       <span class="chip" data-default-for="${p.id}" style="${p.default_model ? '' : 'display:none'}">default: ${esc(p.default_model || '')}</span>
       ${p.timeout_s ? `<span class="chip">timeout ${Math.round(p.timeout_s)}s</span>` : ''}
       <span class="chip">${p.chats || 0} chat(s)</span>
+      ${p.tags?.length ? renderTags(p.tags) : ''}
     </div>
     <div class="row wrap card-foot">
       <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
@@ -75,14 +79,20 @@ function providerForm(p) {
       ${p?.default_model ? `<option value="${esc(p.default_model)}" selected>${esc(p.default_model)}</option>` : ''}
     </select>
     <span class="hint">Fetch the models above (or run the connection test) to pick from the host's list.</span>
-  </label>`;
+  </label>
+  <div class="field"><span class="lbl">Tags</span>
+    <div id="p-tags"></div>
+    <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span>
+  </div>`;
 }
 
 function openProviderModal(ctx, p) {
   const editing = Boolean(p);
+  let tagPicker = null;
   modal({
     title: editing ? `Edit provider — ${p.name}` : 'New model provider',
     body: providerForm(p),
+    onClose: () => tagPicker?.destroy(),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
@@ -97,15 +107,17 @@ function openProviderModal(ctx, p) {
           if (!base_url) { toast('Give the host address', 'err'); return false; }
           const timeout_s = Math.max(0, Number(overlay.querySelector('#p-timeout').value) || 0);
           const default_model = overlay.querySelector('#p-default-model').value;
+          const tagIds = tagPicker ? tagPicker.getIds() : (p?.tags || []).map((t) => t.id);
           if (editing) {
             const body = { name, kind, base_url, timeout_s, default_model };
             if (clear) body.api_key = '';
             else if (key) body.api_key = key;
+            if (!sameIdSet(tagIds, (p?.tags || []).map((t) => t.id))) body.tag_ids = tagIds;
             await api.patch(`/api/model-providers/${p.id}`, body);
             toast('Saved', 'ok');
           } else {
             await api.post('/api/model-providers',
-              { name, kind, base_url, api_key: key, timeout_s, default_model });
+              { name, kind, base_url, api_key: key, timeout_s, default_model, tag_ids: tagIds });
             toast('Provider created', 'ok');
           }
           providersView([], ctx);
@@ -113,6 +125,8 @@ function openProviderModal(ctx, p) {
       },
     ],
     onMount: (overlay) => {
+      const host = overlay.querySelector('#p-tags');
+      if (host) tagPicker = mountTagPicker(host, { initial: p?.tags || [] });
       if (!editing) {
         // a fresh provider starts from the Settings-wide request timeout
         api.get('/api/system').then((info) => {
@@ -227,7 +241,8 @@ function rowHtml(p) {
   return `<tr data-provider="${p.id}" data-filter-name="${esc(p.name)}">
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider"></td>
     <td><b>${esc(p.name)}</b>
-      <div class="tiny faint mono">${esc(p.base_url || 'no host')}${p.api_key ? ' · key set' : ''}</div></td>
+      <div class="tiny faint mono">${esc(p.base_url || 'no host')}${p.api_key ? ' · key set' : ''}</div>
+      ${p.tags?.length ? `<div style="margin-top:4px">${renderTags(p.tags)}</div>` : ''}</td>
     <td><span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span></td>
     <td><span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span></td>
     <td><span data-default-for="${p.id}">${p.default_model
@@ -297,17 +312,25 @@ export async function providersView(_args, ctx) {
       Providers are for chats only — engine CLIs never read them; for local
       engine setups see <a href="#/howto">Help</a>.`));
   wireViewToggle(() => providersView([], ctx));
-  const providers = await api.get('/api/model-providers');
+  const tagQs = providerTagFilter.length ? `?${tagFilterQuery(providerTagFilter).slice(1)}` : '';
+  const providers = await api.get(`/api/model-providers${tagQs}`);
   if (ctx.stale) return;
-  ctx.view.innerHTML = providers.length
-    ? `${filterBox('providers') + bulkBarHtml({ movable: false })}
-       ${mode === 'list'
-         ? `<table class="table">
-             <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
-             <tbody>${providers.map(rowHtml).join('')}</tbody></table>`
-         : `<div class="grid">${providers.map(card).join('')}</div>`}`
-    : emptyState('No model providers yet',
-        'Add an Ollama or OpenAI-compatible endpoint — nothing is created by default.');
+  ctx.view.innerHTML = `<div class="tag-filter-bar" id="provider-tag-filter" hidden></div>`
+    + (providers.length
+      ? `${filterBox('providers') + bulkBarHtml({ movable: false })}
+         ${mode === 'list'
+           ? `<table class="table">
+               <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
+               <tbody>${providers.map(rowHtml).join('')}</tbody></table>`
+           : `<div class="grid">${providers.map(card).join('')}</div>`}`
+      : emptyState(providerTagFilter.length ? 'No matching providers' : 'No model providers yet',
+          providerTagFilter.length
+            ? 'No providers carry the selected tag(s).'
+            : 'Add an Ollama or OpenAI-compatible endpoint — nothing is created by default.'));
+  wireTagFilterBar(ctx.view.querySelector('#provider-tag-filter'), {
+    selected: providerTagFilter,
+    onChange: (next) => { providerTagFilter = next; providersView([], ctx); },
+  });
   wireFilter(ctx.view, 'providers');
   wireBulkBar(ctx.view, {
     selected: new Set(),

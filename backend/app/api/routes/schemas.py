@@ -56,6 +56,7 @@ class ProjectIn(BaseModel):
     repos: list[dict] = Field(default_factory=list)
     extra_paths: list[str] = Field(default_factory=list)
     default_cwd: str = ""
+    tag_ids: list[str] | None = None
 
     @field_validator("website")
     @classmethod
@@ -71,6 +72,7 @@ class ProjectPatchIn(BaseModel):
     repos: list[dict] | None = None
     extra_paths: list[str] | None = None
     default_cwd: str | None = None
+    tag_ids: list[str] | None = None
 
     @field_validator("website")
     @classmethod
@@ -194,6 +196,13 @@ class ToolDecisionIn(BaseModel):
 class RunnerIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = ""
+    tag_ids: list[str] | None = None
+
+
+class RunnerPatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = None
+    tag_ids: list[str] | None = None
 
 
 class CommandIn(BaseModel):
@@ -204,6 +213,7 @@ class CommandIn(BaseModel):
     timeout_s: int = Field(default=900, ge=1, le=86400)
     runner_id: str | None = None      # NULL = the local machine
     project_id: str | None = None     # NULL = global (usable in every project)
+    tag_ids: list[str] | None = None
 
 
 class ChatPromptIn(BaseModel):
@@ -212,6 +222,7 @@ class ChatPromptIn(BaseModel):
     description: str = ""
     body: str = Field(min_length=1, max_length=20000)
     project_id: str | None = None     # NULL = global (offered in every project)
+    tag_ids: list[str] | None = None
 
 
 class EnvSetIn(BaseModel):
@@ -323,6 +334,7 @@ class ModelProviderIn(BaseModel):
     api_key: str = ""
     default_model: str = ""
     timeout_s: float = 0
+    tag_ids: list[str] | None = None
 
 
 class ModelProviderPatchIn(BaseModel):
@@ -332,6 +344,7 @@ class ModelProviderPatchIn(BaseModel):
     api_key: str | None = None            # present = set ("" clears the key)
     default_model: str | None = None      # present = set ("" unsets it)
     timeout_s: float | None = None        # present = set (0 = Settings default)
+    tag_ids: list[str] | None = None
 
 
 class ProviderChatIn(BaseModel):
@@ -490,6 +503,7 @@ class GroupTemplateIn(BaseModel):
     # of a group with project-local members promotes those members to global
     # too (see groups.py) — the client asks first, this flag is the "yes".
     make_global: bool = False
+    tag_ids: list[str] | None = None
 
 
 class GroupTemplatePatchIn(BaseModel):
@@ -499,6 +513,7 @@ class GroupTemplatePatchIn(BaseModel):
     edges: list[dict] | None = None
     project_id: str | None = None
     make_global: bool = False
+    tag_ids: list[str] | None = None
 
 
 class RunFilesIn(BaseModel):
@@ -648,6 +663,12 @@ class ProjectMoveIn(BaseModel):
     project_id: str | None = None
 
 
+class FlowRunPatchIn(BaseModel):
+    """Update a run's project scope and/or assigned tags."""
+    project_id: str | None = None
+    tag_ids: list[str] | None = None
+
+
 class FlowRunIn(BaseModel):
     """Start a flow run. `isolate` is opt-in: by default the run works in the project's
     own tree, so a chain of runs never piles up worktrees."""
@@ -668,6 +689,7 @@ class FlowRunIn(BaseModel):
     files: RunFilesIn | None = None
     # [[KEY]] values typed for this run: {"<flow id>:<node key>": {KEY: value}}.
     vars: dict[str, dict[str, str]] = Field(default_factory=dict)
+    tag_ids: list[str] | None = None
 
 
 class RunFormIn(BaseModel):
