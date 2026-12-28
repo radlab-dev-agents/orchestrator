@@ -19,6 +19,7 @@ import { plannedView } from './views/planned.js';
 import { projectsView } from './views/projects.js';
 import { howtoView } from './views/howto.js';
 import { definitionsView } from './views/definitions.js';
+import { launchOnboarding, getOnboardingCompleted } from './views/onboarding.js';
 
 const viewEl = document.getElementById('view');
 
@@ -250,6 +251,16 @@ window.addEventListener('hashchange', route);
 route();
 refreshProjects();          // fills the project switcher as soon as the API answers
 bootFooter();
+
+// First-run onboarding: the wizard launches on boot unless it has been
+// completed (or switched off) — the state lives in the database.
+(async () => {
+  try {
+    if (!(await getOnboardingCompleted())) launchOnboarding();
+  } catch (err) {
+    console.debug('[onboarding] not launched:', err);
+  }
+})();
 setInterval(bootFooter, 60000);
 window.addEventListener('orch:system-changed', bootFooter);
 // The Projects view creates/deletes projects — keep the switcher's list fresh.

@@ -14,7 +14,7 @@ from ...models import AppSetting, AuditLog
 from ...services.limits import get_limits, set_limits
 from ...services.model_providers import get_default_timeout, set_default_timeout
 from .common import _log, _rows
-from .schemas import LimitsIn, ProviderSettingsIn, ThinkingSettingsIn
+from .schemas import LimitsIn, OnboardingIn, ProviderSettingsIn, ThinkingSettingsIn
 
 router = APIRouter()
 
@@ -133,6 +133,48 @@ async def save_provider_settings(body: ProviderSettingsIn):
         _log(db, "provider_settings.changed", "settings", "model_providers",
              {"timeout_s": value})
     return {"timeout_s": value}
+
+
+ONBOARDING_KEY = "onboarding"
+
+
+async def _onboarding_completed(db) -> bool:
+    """Has the onboarding wizard been finished (or switched off)?
+    A fresh database without the row counts as not completed — the wizard
+    launches on the first app start."""
+    row = await db.get(AppSetting, ONBOARDING_KEY)
+    if row is None:
+        return False
+    return bool((row.value or {}).get("completed"))
+
+
+async def _set_onboarding_completed(db, value: bool) -> bool:
+    row = await db.get(AppSetting, ONBOARDING_KEY)
+    if row is None:
+        row = AppSetting(key=ONBOARDING_KEY, value={})
+        db.add(row)
+    row.value = {**(row.value or {}), "completed": value}
+    await db.flush()
+    return value
+
+
+@router.get("/system/onboarding")
+async def get_onboarding():
+    """The wizard's state — the app asks this on boot to decide whether to
+    launch the first-run tour."""
+    async with session_scope() as db:
+        return {"completed": await _onboarding_completed(db)}
+
+
+@router.patch("/system/onboarding")
+async def save_onboarding(body: OnboardingIn):
+    """Finish (or switch off) the onboarding wizard from Settings, or re-arm
+    it (completed=false) so it launches on the next start."""
+    async with session_scope() as db:
+        value = await _set_onboarding_completed(db, body.completed)
+        _log(db, "onboarding.changed", "settings", ONBOARDING_KEY,
+             {"completed": value})
+    return {"completed": value}
 
 
 @router.get("/system")

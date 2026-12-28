@@ -2,6 +2,7 @@ import { api, setToken, token } from '../api.js';
 import { esc, icon, toast, fmtTime, infoButton } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 import { copilotInvalidate } from '../copilot.js';
+import { launchOnboarding } from './onboarding.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
 const LIMITS = [
@@ -316,6 +317,54 @@ async function saveCopilotSettings(card) {
   }
 }
 
+// --- onboarding -------------------------------------------------------------
+// The first-run tour. `completed` true = it will not launch on startup;
+// the toggle re-arms it (completed=false), the button runs it right now.
+function onboardingSummary(completed) {
+  return completed
+    ? '<span class="badge">finished</span>'
+    : '<span class="badge warn">will launch on next start</span>';
+}
+
+function onboardingCard(completed) {
+  return `<div class="card settings-card" id="onboarding-card" data-settings-card="onboarding"
+      data-icon="sparkles" data-subtitle="The first-run tour of the whole app">
+    <b>Onboarding tour</b>
+    <span class="settings-summary-src" hidden>${onboardingSummary(completed)}</span>
+    <p class="tiny faint settings-card-intro">An interactive walkthrough of every area —
+      projects, agents, sessions, flows, machines, environments and more. It launches
+      automatically on the first app start, and can be replayed whenever you like.</p>
+    <label class="settings-feat-row">
+      <input type="checkbox" id="onboarding-toggle" ${!completed ? 'checked' : ''}>
+      <span>Launch the tour automatically on app startup</span>
+    </label>
+    <p class="tiny faint" id="onboarding-hint" style="margin:6px 0 0">
+      ${completed
+        ? 'The tour is finished. Turn the switch on to see it again on the next start — or run it now.'
+        : 'The tour will open the next time the app starts.'}
+    </p>
+    <div class="settings-card-foot">
+      <button class="btn" id="onboarding-replay">Run the tour now</button>
+    </div>
+  </div>`;
+}
+
+async function saveOnboardingToggle(card, enabled) {
+  try {
+    await api.patch('/api/system/onboarding', { completed: !enabled });
+    setCardSummary('onboarding', onboardingSummary(!enabled));
+    const hint = card.querySelector('#onboarding-hint');
+    hint.textContent = enabled
+      ? 'The tour will open the next time the app starts.'
+      : 'The tour is switched off. Turn the switch on to see it again on the next start — or run it now.';
+    toast(enabled ? 'Onboarding re-armed for the next start' : 'Onboarding tour switched off', 'ok');
+    window.dispatchEvent(new Event('orch:system-changed'));
+  } catch (err) {
+    card.querySelector('#onboarding-toggle').checked = !enabled;   // revert
+    toast(err.message || 'Could not save the onboarding setting', 'err');
+  }
+}
+
 // Settings cards collapse by clicking their title row. The per-card choice
 // is remembered in localStorage; until the user touches a card, only CLI
 // engines starts open and every other card starts collapsed.
@@ -427,6 +476,7 @@ export async function settingsView(_args, ctx) {
       api.get('/api/system/audit?limit=40'),
       api.get('/api/copilot/settings').catch(() => null),
       api.get('/api/model-providers').catch(() => []),
+      api.get('/api/system/onboarding').catch(() => null),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -436,7 +486,7 @@ export async function settingsView(_args, ctx) {
     if (err && err.status === 401) { tokenGate(ctx); return; }
     throw err;
   }
-  const [info, engines, audit, copilotInfo, providers] = fetched;
+  const [info, engines, audit, copilotInfo, providers, onboardingInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];
   const installedCount = engineList.filter((e) => e.installed).length;
@@ -535,6 +585,8 @@ export async function settingsView(_args, ctx) {
               </table>
             </div>` : '<div class="stat-empty settings-audit-empty"><b>No entries yet</b><span>Administrative actions will appear here.</span></div>'}
           </div>
+
+          ${onboardingCard(!!onboardingInfo?.completed)}
         </div>
 
         <div class="settings-col">
@@ -575,6 +627,17 @@ export async function settingsView(_args, ctx) {
     saveThinkingSettings(document.getElementById('thinking-card'));
   document.getElementById('save-copilot-settings').onclick = () =>
     saveCopilotSettings(document.getElementById('copilot-card'));
+  const onboardingCardEl = document.getElementById('onboarding-card');
+  if (onboardingCardEl) {
+    onboardingCardEl.querySelector('#onboarding-toggle').onchange = (event) =>
+      saveOnboardingToggle(onboardingCardEl, event.target.checked);
+    onboardingCardEl.querySelector('#onboarding-replay').onclick = async () => {
+      try {
+        await api.patch('/api/system/onboarding', { completed: false });
+      } catch { /* offline: the tour still opens */ }
+      launchOnboarding();
+    };
+  }
   document.getElementById('copilot-fetch-models').onclick = () =>
     fillCopilotModels(document.getElementById('copilot-card'), true);
   document.getElementById('copilot-provider').onchange = () =>
