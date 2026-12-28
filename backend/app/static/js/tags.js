@@ -392,6 +392,44 @@ export function mountTagPicker(container, options = {}) {
 }
 
 // --------------------------------------------------------------------------- //
+//  List tag-filter bar helpers (shared by list views)
+// --------------------------------------------------------------------------- //
+/** Build repeatable `&tag_ids=...` query string (empty when none selected). */
+export function tagFilterQuery(ids = []) {
+  return ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
+}
+
+/** Order-independent equality check for two arrays of tag ids. */
+export function sameIdSet(a = [], b = []) {
+  return a.length === b.length && a.every((id) => b.includes(id));
+}
+
+/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
+ *  A failed or empty tag load leaves the bar hidden and the list untouched. */
+export async function wireTagFilterBar(bar, { selected = [], onChange } = {}) {
+  let tags = [];
+  try { tags = await fetchTags(); } catch { return; }
+  if (!bar?.isConnected || !Array.isArray(tags) || !tags.length) {
+    if (bar) bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = `<span class="tiny faint">Tags</span>`
+    + tags.map((t) => `<button type="button" class="chip tag-filter-chip${selected.includes(t.id) ? ' on' : ''}" `
+      + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${selected.includes(t.id)}" `
+      + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
+    + (selected.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
+  bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.tagFilterId;
+      onChange?.(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
+    };
+  });
+  const clear = bar.querySelector('[data-tag-filter-clear]');
+  if (clear) clear.onclick = () => onChange?.([]);
+}
+
+// --------------------------------------------------------------------------- //
 //  Spec §10 export names (aliases over the implementations above)
 // --------------------------------------------------------------------------- //
 /** GET /api/tags, cached. `force` refetches. */
