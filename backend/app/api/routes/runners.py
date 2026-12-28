@@ -4,14 +4,15 @@ from __future__ import annotations
 import contextlib
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...models import Agent, CommandDef, Runner, utcnow
 from ...runners.hub import hub, new_secret
 from ...services import versions
 from .common import _log
-from .schemas import RunnerIn
+from .schemas import RunnerIn, RunnerPatchIn
+from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 
@@ -41,10 +42,15 @@ def _runner_out(row: Runner, online: dict) -> dict:
 
 
 @router.get("/runners")
-async def list_runners():
+async def list_runners(tag_ids: list[str] | None = Query(default=None)):
+    if not isinstance(tag_ids, list):
+        tag_ids = None
     online = hub.snapshot()
     async with session_scope() as db:
-        rows = (await db.execute(sa.select(Runner).order_by(Runner.created_at))).scalars().all()
+        stmt = sa.select(Runner).order_by(Runner.created_at)
+        if tag_ids is not None:
+            stmt = await filter_by_tags(db, stmt, "machine", tag_ids)
+        rows = (await db.execute(stmt)).scalars().all()
         counts = dict((await db.execute(
             sa.select(Agent.runner_id, sa.func.count()).where(Agent.runner_id.is_not(None))
             .group_by(Agent.runner_id))).all())
@@ -52,11 +58,13 @@ async def list_runners():
             sa.select(CommandDef.runner_id, sa.func.count())
             .where(CommandDef.runner_id.is_not(None))
             .group_by(CommandDef.runner_id))).all())
+        tags_by_id = await embed_many(db, "machine", [row.id for row in rows])
         out = []
         for row in rows:
             item = _runner_out(row, online)
             item["agents"] = counts.get(row.id, 0)
             item["commands"] = command_counts.get(row.id, 0)
+            item["tags"] = tags_by_id.get(row.id, [])
             out.append(item)
         return out
 
@@ -65,31 +73,41 @@ async def list_runners():
 async def create_runner(body: RunnerIn):
     secret, secret_hash, hint = new_secret()
     async with session_scope() as db:
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
         row = Runner(name=body.name.strip(), secret_hash=secret_hash, secret_hint=hint)
         db.add(row)
         _log(db, "runner.created", "runner", row.id, {"name": row.name})
         await db.flush()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "machine", row.id, body.tag_ids)
         name = row.name
         runner_id = row.id
-    return {
-        "id": runner_id,
-        "name": name,
-        "secret": secret,        # shown ONLY now — we never store it in plain text anywhere
-        "command": (f"./run-worker.sh --url http://<address-of-this-computer>:8080 "
-                    f"--id {runner_id} --secret {secret}"),
-    }
+        out = {
+            "id": runner_id,
+            "name": name,
+            "secret": secret,        # shown ONLY now — we never store it in plain text anywhere
+            "command": (f"./run-worker.sh --url http://<address-of-this-computer>:8080 "
+                        f"--id {runner_id} --secret {secret}"),
+        }
+        return await embed_tags(db, out, "machine", runner_id)
 
 
 @router.patch("/runners/{runner_id}")
-async def rename_runner(runner_id: str, body: RunnerIn):
+async def rename_runner(runner_id: str, body: RunnerPatchIn):
     async with session_scope() as db:
         row = await db.get(Runner, runner_id)
         if row is None:
             raise HTTPException(404, "machine does not exist")
-        row.name = body.name.strip()
+        if body.tag_ids is not None:
+            await require_tag_ids(db, body.tag_ids)
+        if body.name is not None:
+            row.name = body.name.strip()
+        if body.tag_ids is not None:
+            await set_entity_tags(db, "machine", row.id, body.tag_ids)
         _log(db, "runner.renamed", "runner", runner_id)
         await db.flush()
-        return _runner_out(row, hub.snapshot())
+        return await embed_tags(db, _runner_out(row, hub.snapshot()), "machine", row.id)
 
 
 @router.post("/runners/{runner_id}/revoke")
@@ -137,6 +155,7 @@ async def delete_runner(runner_id: str):
             await versions.record_version(db, "agent", agent.id,
                                           await versions.agent_payload(db, agent),
                                           label="machine removed")
+        await purge_entity_tags(db, "machine", runner_id)
         await db.delete(row)
         _log(db, "runner.deleted", "runner", runner_id)
     return {"ok": True}
