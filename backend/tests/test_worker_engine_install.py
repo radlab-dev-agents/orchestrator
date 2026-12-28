@@ -131,3 +131,28 @@ def test_engine_install_jobs_accept_cwd_and_ignore_it(monkeypatch):
                                                   "manager": "nash", "verify": []}]}))
     assert result["status"] == "succeeded"
     assert result["engines_out"][0]["skipped"] == "already installed"
+
+
+
+def test_cli_exposes_allow_install_off_by_default(monkeypatch):
+    """The worker CLI has `--allow-install`, off by default, on when passed —
+    parsed by the real `main()` parser (the run loop is stubbed out)."""
+    worker_mod = load_worker()
+    seen = []
+
+    async def fake_main_async(args):
+        seen.append(bool(getattr(args, "allow_install", None)))
+        return 0
+
+    monkeypatch.setattr(worker_mod, "main_async", fake_main_async)
+    base = ["worker.py", "--url", "http://x", "--id", "r", "--secret", "s"]
+    argv = sys.argv
+    try:
+        sys.argv = base
+        assert worker_mod.main() == 0
+        sys.argv = base + ["--allow-install"]
+        assert worker_mod.main() == 0
+    finally:
+        sys.argv = argv
+    assert seen == [False, True]
+
