@@ -14,12 +14,15 @@ Rules (see docs/tags-acceptance-criteria.md):
   `None`, a color is picked randomly from the frozen `TAG_COLOR_PALETTE`.
 - Assignments live in `entity_tags`, keyed by the polymorphic pair
   `(entity_type, entity_id)`. `entity_type` is one of `agent`, `flow`,
-  `plan`, `session`, `chat`; `plan` is a `FlowChain`, `session` a
-  `ChatSession` and `chat` a `ProviderChat`.
+  `plan`, `session`, `chat`, `project`, `prompt`, `machine`, `provider`,
+  `command`, `group`, `run`; `plan` is a `FlowChain`, `session` a
+  `ChatSession`, `chat` a `ProviderChat`, `prompt` a `ChatPrompt`,
+  `machine` a `Runner`, `provider` a `ModelProvider`, `command` a
+  `CommandDef`, `group` a `GroupTemplate`, and `run` a `FlowRun`.
 - `set_entity_tags` validates the entity type, the entity and every tag id
   *before* touching any assignment, so a bad id changes nothing.
-- Usage is computed live from `entity_tags`, zero-filled for all five
-  entity types.
+- Usage is computed live from `entity_tags`, zero-filled for all
+  `ENTITY_TYPES`.
 """
 from __future__ import annotations
 
@@ -35,11 +38,18 @@ from sqlalchemy.exc import IntegrityError
 from ..models import (
     TAG_COLOR_PALETTE,
     Agent,
+    ChatPrompt,
     ChatSession,
+    CommandDef,
     EntityTag,
     Flow,
     FlowChain,
+    FlowRun,
+    GroupTemplate,
+    ModelProvider,
+    Project,
     ProviderChat,
+    Runner,
     Tag,
 )
 
@@ -150,7 +160,10 @@ DEFAULT_COLOR_PALETTE = TAG_COLOR_PALETTE
 TAG_PALETTE = TAG_COLOR_PALETTE
 DEFAULT_PALETTE = TAG_COLOR_PALETTE
 
-ENTITY_TYPES: tuple[str, ...] = ("agent", "flow", "plan", "session", "chat")
+ENTITY_TYPES: tuple[str, ...] = (
+    "agent", "flow", "plan", "session", "chat",
+    "project", "prompt", "machine", "provider", "command", "group", "run",
+)
 
 ENTITY_TYPE_MODELS: dict[str, type] = {
     "agent": Agent,
@@ -158,6 +171,13 @@ ENTITY_TYPE_MODELS: dict[str, type] = {
     "plan": FlowChain,
     "session": ChatSession,
     "chat": ProviderChat,
+    "project": Project,
+    "prompt": ChatPrompt,
+    "machine": Runner,
+    "provider": ModelProvider,
+    "command": CommandDef,
+    "group": GroupTemplate,
+    "run": FlowRun,
 }
 ENTITY_MODELS = ENTITY_TYPE_MODELS
 
