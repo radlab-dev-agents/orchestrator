@@ -42,7 +42,7 @@ from ..services.notifications import notify
 from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable, sccs
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
-log = logging.getLogger("orchestrator.flows")
+log = logging.getLogger("syqenza.flows")
 
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
 # Conditional cycles: a node may run again when a predecessor produced a newer

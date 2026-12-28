@@ -60,7 +60,7 @@ def test_notify_posts_the_documented_shape(webhook):
     assert payload["kind"] == "flow.finished"
     assert payload["title"] == "Flow «demo» succeeded"
     assert payload["data"] == {"flow_run_id": "f1", "status": "succeeded"}
-    assert payload["app"] == "Agent Orchestrator"
+    assert payload["app"] == "Syqenza"
     assert payload["at"] and isinstance(payload["url"], str)
 
 

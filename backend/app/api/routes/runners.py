@@ -29,7 +29,7 @@ from .common import _log
 from .schemas import EngineInstallIn, RunnerIn, RunnerPatchIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
-log = logging.getLogger("orchestrator.runners")
+log = logging.getLogger("syqenza.runners")
 
 # Background dispatch tasks of install jobs — referenced so the GC cannot drop one.
 _install_tasks: set[asyncio.Task] = set()

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..config import settings
 
-log = logging.getLogger("orchestrator.worktrees")
+log = logging.getLogger("syqenza.worktrees")
 
 _SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
 

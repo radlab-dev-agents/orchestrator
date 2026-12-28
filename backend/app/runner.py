@@ -63,7 +63,7 @@ from .services.capabilities import attachment_hints, deliver_attachments
 from .services.envs import resolve_agent_env
 from .services.limits import Limits, get_limits
 
-log = logging.getLogger("orchestrator.runner")
+log = logging.getLogger("syqenza.runner")
 
 TERMINAL = {"succeeded", "failed", "cancelled", "timeout"}
 
@@ -1182,7 +1182,7 @@ class Runner:
                 base = project.root_path if project else ""
         if not base and settings.global_workdir:
             # Global agent/session without a project: the deployment-wide
-            # default from .env (ORCH_GLOBAL_WORKDIR) is its working directory.
+            # default from .env (SYQENZA_GLOBAL_WORKDIR) is its working directory.
             base = settings.global_workdir
         if not base:
             return None, None, (

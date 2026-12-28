@@ -56,7 +56,7 @@ native **PowerShell**, create `.worker-venv` and invoke `worker/worker.py`
 directly:
 
 ```powershell
-cd C:\path\to\orchestrator
+cd C:\path\to\syqenza
 py -3.12 -m venv .worker-venv
 .\.worker-venv\Scripts\python.exe -m pip install -q --upgrade pip
 .\.worker-venv\Scripts\python.exe -m pip install -q -r worker\requirements.txt

@@ -12,7 +12,7 @@ from .db import session_scope
 from .models import Job, RunEvent, utcnow
 from .services import agent_files, capabilities, run_files
 
-log = logging.getLogger("orchestrator.maintenance")
+log = logging.getLogger("syqenza.maintenance")
 
 
 async def purge_once() -> dict:

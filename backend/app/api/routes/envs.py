@@ -16,7 +16,7 @@ router = APIRouter()
 # --------------------------------------------------------------------------- #
 #  Environment variable library
 # --------------------------------------------------------------------------- #
-RESERVED_PREFIXES = ("ORCH_",)
+RESERVED_PREFIXES = ("SYQENZA_",)
 
 
 def _is_reserved(key: str) -> bool:

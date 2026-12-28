@@ -44,9 +44,9 @@ def test_env_carries_prompt_and_session_ref():
     env = engine.build_env(make_request(
         engine_opts={"command": "x"}, session_ref="sess-9",
         output_schema={"type": "object"}))
-    assert env["ORCH_PROMPT"] == "say hello"
-    assert env["ORCH_SESSION_REF"] == "sess-9"
-    assert json.loads(env["ORCH_OUTPUT_SCHEMA"]) == {"type": "object"}
+    assert env["SYQENZA_PROMPT"] == "say hello"
+    assert env["SYQENZA_SESSION_REF"] == "sess-9"
+    assert json.loads(env["SYQENZA_OUTPUT_SCHEMA"]) == {"type": "object"}
 
 
 def test_jsonl_lines_follow_the_demo_convention():

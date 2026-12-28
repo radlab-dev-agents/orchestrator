@@ -23,7 +23,7 @@ from ..models import Flow, FlowChain, FlowRun, Trigger, utcnow
 from ..realtime import bus
 from . import run_check, versions
 
-log = logging.getLogger("orchestrator.triggers")
+log = logging.getLogger("syqenza.triggers")
 
 _RANGES = {          # field -> (min, max)
     "minute": (0, 59),

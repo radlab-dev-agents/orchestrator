@@ -12,7 +12,7 @@ the format the CLI expects:
 Protocol: JSON-RPC 2.0 over stdio (one message per line), as in the MCP specification.
 Environment variables (set by the orchestrator in the MCP configuration file):
 
-    ORCH_BASE_URL, ORCH_TOKEN, ORCH_TURN_ID
+    SYQENZA_BASE_URL, SYQENZA_TOKEN, SYQENZA_TURN_ID
 """
 from __future__ import annotations
 
@@ -26,10 +26,10 @@ import urllib.request
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "orchestrator-approvals", "version": "1.0"}
 
-BASE_URL = os.environ.get("ORCH_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
-TOKEN = os.environ.get("ORCH_TOKEN", "")
-TURN_ID = os.environ.get("ORCH_TURN_ID", "")
-WAIT_TIMEOUT = float(os.environ.get("ORCH_APPROVAL_TIMEOUT", "600"))
+BASE_URL = os.environ.get("SYQENZA_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+TOKEN = os.environ.get("SYQENZA_TOKEN", "")
+TURN_ID = os.environ.get("SYQENZA_TURN_ID", "")
+WAIT_TIMEOUT = float(os.environ.get("SYQENZA_APPROVAL_TIMEOUT", "600"))
 
 
 def log(message: str) -> None:
@@ -151,7 +151,7 @@ def handle(message: dict) -> dict | None:
 
 def main() -> int:
     if not TURN_ID:
-        log("ORCH_TURN_ID is missing — the bridge cannot tell which turn the request belongs to")
+        log("SYQENZA_TURN_ID is missing — the bridge cannot tell which turn the request belongs to")
     for line in sys.stdin:
         line = line.strip()
         if not line:

@@ -17,7 +17,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from .config import settings
 
-log = logging.getLogger("orchestrator.db")
+log = logging.getLogger("syqenza.db")
 
 
 class Base(DeclarativeBase):

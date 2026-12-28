@@ -4,7 +4,7 @@
   progress, not the turn error: adapters emit it as an info/reconnecting
   event and the turn can still succeed (the chat drops the notice when the
   next real event arrives).
-* `ORCH_GLOBAL_WORKDIR` is the working directory of Global things: chat
+* `SYQENZA_GLOBAL_WORKDIR` is the working directory of Global things: chat
   turns without a project resolve to it, and project-less flow runs get it
   as their base root instead of a scratch dir.
 * Flows and flow runs can be re-homed to a project (or back to Global) —

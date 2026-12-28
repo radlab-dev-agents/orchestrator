@@ -46,7 +46,7 @@ from .capabilities import (
     takes_files,
 )
 
-log = logging.getLogger("orchestrator.agent_files")
+log = logging.getLogger("syqenza.agent_files")
 
 FOLDER = "agent-files"             # inside the working directory
 UNUSED_KEEP_S = 7 * 86400          # an editor left open keeps its uploads this long

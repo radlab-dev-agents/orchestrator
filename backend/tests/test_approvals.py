@@ -32,8 +32,8 @@ def test_config_file_is_valid_mcp_json(tmp_path, monkeypatch):
     server = config["mcpServers"]["orchestrator"]
     assert server["command"] == "/usr/bin/python3"
     assert server["args"] == [str(svc.BRIDGE_SCRIPT)]
-    assert server["env"]["ORCH_BASE_URL"] == "http://orch.local:8080"
-    assert server["env"]["ORCH_TURN_ID"] == "turn-123"
+    assert server["env"]["SYQENZA_BASE_URL"] == "http://orch.local:8080"
+    assert server["env"]["SYQENZA_TURN_ID"] == "turn-123"
     target.unlink()
 
 
@@ -89,7 +89,7 @@ def test_bridge_script_speaks_mcp(tmp_path):
         [sys.executable, str(script)],
         input="\n".join(json.dumps(m) for m in messages) + "\n",
         capture_output=True, text=True, timeout=20,
-        env={"ORCH_TURN_ID": "t1", "ORCH_BASE_URL": "http://127.0.0.1:1",
+        env={"SYQENZA_TURN_ID": "t1", "SYQENZA_BASE_URL": "http://127.0.0.1:1",
              "PATH": "/usr/bin:/bin"})
     lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
     by_id = {line["id"]: line for line in lines}

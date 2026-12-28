@@ -14,7 +14,7 @@ def test_the_engine_environment_reaches_the_remote_cli(tmp_path):
     worker_mod = load_worker()
     args = SimpleNamespace(path_map=[], name="box", keep_worktrees=False)
     worker = worker_mod.Worker(ws=None, args=args)
-    command = f'{sys.executable} -c "import os; print(os.environ[\'ORCH_TURN_ID\'])"'
+    command = f'{sys.executable} -c "import os; print(os.environ[\'SYQENZA_TURN_ID\'])"'
 
     async def scenario():
         await worker.run_job({

@@ -52,14 +52,14 @@ def test_scrub_removes_orchestrator_config():
         "HOME": "/home/you",
         "APP_TOKEN": "secret-app-token",
         "DATABASE_URL": "postgresql://x",
-        "ORCH_SECRET_KEY": "key",
+        "SYQENZA_SECRET_KEY": "key",
         "DATA_DIR": "/tmp/data",
         "ANTHROPIC_API_KEY": "sk-ant-xxx",
     }
     clean = scrub_base_env(base)
     assert clean["ANTHROPIC_API_KEY"] == "sk-ant-xxx"     # not our business — it stays
     assert clean["PATH"] == "/usr/bin"
-    for blocked in ("APP_TOKEN", "DATABASE_URL", "ORCH_SECRET_KEY", "DATA_DIR"):
+    for blocked in ("APP_TOKEN", "DATABASE_URL", "SYQENZA_SECRET_KEY", "DATA_DIR"):
         assert blocked not in clean
     assert not any(key in clean for key in BLOCKED_KEYS)
 

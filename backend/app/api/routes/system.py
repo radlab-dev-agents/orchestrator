@@ -142,7 +142,7 @@ async def system_info():
         provider_timeout_s = await get_default_timeout(db)
         thinking_max_chars = await _thinking_max_chars(db)
     return {
-        "app": "Agent Orchestrator",
+        "app": "Syqenza",
         "provider_timeout_s": provider_timeout_s,
         "thinking_max_chars": thinking_max_chars,
         "version": app_version(),

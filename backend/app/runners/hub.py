@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-log = logging.getLogger("orchestrator.hub")
+log = logging.getLogger("syqenza.hub")
 
 
 def new_secret() -> tuple[str, str, str]:

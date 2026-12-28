@@ -48,7 +48,7 @@ def main() -> int:
     if args:
         BASE = args[0].rstrip("/")
 
-    print(f"-> orchestrator: {BASE}")
+    print(f"-> syqenza: {BASE}")
     call("GET", "/api/health") if False else None
 
     runner = call("POST", "/api/runners", {"name": "Worker-test"})

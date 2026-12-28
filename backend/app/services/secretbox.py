@@ -1,6 +1,6 @@
 """Encryption of secrets at rest (the env library).
 
-The key comes from `ORCH_SECRET_KEY` (any string — we derive 32 bytes from it with
+The key comes from `SYQENZA_SECRET_KEY` (any string — we derive 32 bytes from it with
 scrypt); when it is missing, from the `DATA_DIR/secret.key` file created automatically
 with 0600 permissions. That way values in the database are **never** stored in plain
 text, and the user does not have to configure anything for it to work.
@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from ..config import settings
 
-log = logging.getLogger("orchestrator.secrets")
+log = logging.getLogger("syqenza.secrets")
 
 _PREFIX = "enc:v1:"
 _SALT = b"agent-orchestrator:env-vault:v1"
@@ -65,7 +65,7 @@ def decrypt(stored: str) -> str:
     try:
         return fernet().decrypt(stored[len(_PREFIX):].encode("ascii")).decode("utf-8")
     except InvalidToken:
-        log.error("cannot decrypt the secret — the key changed (ORCH_SECRET_KEY/"
+        log.error("cannot decrypt the secret — the key changed (SYQENZA_SECRET_KEY/"
                   "secret.key)?")
         raise ValueError("cannot decrypt the secret (encryption key changed)") from None
 

@@ -17,7 +17,7 @@ from .schemas import BulkDeleteIn, ModelProviderIn, ModelProviderPatchIn, Provid
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
-log = logging.getLogger("orchestrator.model_providers")
+log = logging.getLogger("syqenza.model_providers")
 
 
 def _validate_kind(kind: str) -> str:

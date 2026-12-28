@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **Agent Orchestrator** are documented in this file.
+All notable changes to **Syqenza** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -460,7 +460,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   disconnected...)" line no longer fails the turn or sticks in the transcript: adapters
   emit it as a transient notice that the chat removes as soon as the next real event
   arrives. The chat **Inspector** panel starts hidden and remembers open/closed between
-  visits (localStorage). `ORCH_GLOBAL_WORKDIR` in `.env` names the working directory
+  visits (localStorage). `SYQENZA_GLOBAL_WORKDIR` in `.env` names the working directory
   Global things use by default — chat turns of global agents and project-less flow runs
   (shown in Settings → Environment via `/api/system`) instead of erroring out or falling
   back to a per-run scratch dir. Agents, Projects, Flows and Runs lists get per-item
@@ -746,7 +746,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - **Custom engine, defined in the UI.** The agent form's engine select offers
   **Custom CLI (bring your own)** with a *Command* field: any shell command run per turn
   (`{prompt}` / `{model}` / `{session_ref}` / `{cwd}` substituted shell-quoted,
-  `ORCH_PROMPT` & friends in the environment). Output is JSONL following the demo
+  `SYQENZA_PROMPT` & friends in the environment). Output is JSONL following the demo
   engine's line convention or plain text — both stream into the chat.
 - **Approval rules in the UI.** The chat header has a **rules** button: the "remember for
   this session" rules of that conversation, listed with their session and forgettable one
@@ -934,7 +934,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - **Reasoning effort:** an env set or host `CLAUDE_CODE_EFFORT_LEVEL` no longer overrides the
   level chosen on the agent or node; unknown node levels are ignored; a remote worker now
   builds the engine's environment like a local turn (this also gives remote custom engines
-  their `ORCH_*` variables) and keeps "unlimited" turns unlimited (`WORKER_VERSION` 1.6 —
+  their `SYQENZA_*` variables) and keeps "unlimited" turns unlimited (`WORKER_VERSION` 1.6 —
   **update and restart `run-worker.sh` on every machine**).
 - Attachment names with spaces were refused at send time.
 - **Merge** answered "cannot tell which repository to merge into" for a chat or a flow run
@@ -1042,7 +1042,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - **The README said the approval bridge waits `900 s`; the code waits `600`.**
   `APPROVAL_TIMEOUT_S` defaults to 600 in `config.py` — the description follows the code.
   `.env.example` also documents the four settings it was missing: `APPROVAL_TIMEOUT_S`,
-  `ORCH_PUBLIC_URL`, `EVENT_RETENTION_DAYS`, `EVENT_FLUSH_MS`.
+  `SYQENZA_PUBLIC_URL`, `EVENT_RETENTION_DAYS`, `EVENT_FLUSH_MS`.
 - **One worker script instead of two.** `run-worker-py312.sh` differed from
   `run-worker.sh` by a single line (the `python3.12` fallback); `run-worker.sh` now walks
   `python3`, `python3.13`, `python3.12`, `python3.11` and takes the first that is Python
@@ -1511,9 +1511,9 @@ wired into the UI and covered by the test suite.
   `{"behavior":"allow","updatedInput":…}` / `{"behavior":"deny","message":…}`, and a timeout or
   a broken link always means *deny* (fail-closed). "Remember" rules are stored per session.
 - Environment library: named env sets attached to agents in order, stored with Fernet
-  encryption (`ORCH_SECRET_KEY` or a generated `data/secret.key` with `0600`), values never
+  encryption (`SYQENZA_SECRET_KEY` or a generated `data/secret.key` with `0600`), values never
   returned by the API (masked `••••abc`), the base environment scrubbed of `APP_TOKEN`,
-  `DATABASE_URL`, `ORCH_*`, `DATA_DIR`, and only key **names** recorded in the turn output.
+  `DATABASE_URL`, `SYQENZA_*`, `DATA_DIR`, and only key **names** recorded in the turn output.
 
 **Remote machines**
 - Worker client (`worker/worker.py` + `run-worker.sh`) that connects to the orchestrator over

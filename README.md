@@ -1,4 +1,6 @@
-# Agent Orchestrator
+# Syqenza
+
+**SY**nergistic specification · **Q**ueued orchestration · **E**xecution · **N**etworked agents · **Z**ero-friction runtime · **A**utomation — collaborative specification, coordinated workflows and distributed agent execution.
 
 A local web application for running, chatting with and **orchestrating CLI agents** —
 starting with **Claude Code** and **Codex**. One process, SQLite (with a ready switch to
@@ -209,8 +211,8 @@ change (`orch-demo-report.md` in the working directory), a structured result and
 
 The agent form's engine select offers **Custom CLI** with a *Command* field — any shell
 command, run once per turn. `{prompt}`, `{model}`, `{session_ref}` and `{cwd}` are
-substituted into it (shell-quoted); the prompt also arrives as `ORCH_PROMPT`, the session
-reference as `ORCH_SESSION_REF`, and an output schema as `ORCH_OUTPUT_SCHEMA`. Two output
+substituted into it (shell-quoted); the prompt also arrives as `SYQENZA_PROMPT`, the session
+reference as `SYQENZA_SESSION_REF`, and an output schema as `SYQENZA_OUTPUT_SCHEMA`. Two output
 styles work without a switch: **JSONL** lines following the demo engine's convention
 (`delta`, `message`, `reasoning`, `tool.call`, `turn.completed` with `structured_output`,
 `error` — streaming, thinking blocks, tool cards and structured output all light up), or
@@ -1013,7 +1015,7 @@ to an agent. Tab **🔐 Environments**.
 
 What happens underneath:
 
-* the values are **encrypted** (Fernet; the key comes from `ORCH_SECRET_KEY` or a generated
+* the values are **encrypted** (Fernet; the key comes from `SYQENZA_SECRET_KEY` or a generated
   `data/secret.key` with `0600` permissions) — the database holds no plaintext secrets;
 * the API **never** returns a secret value — only a preview `••••abc`;
 * on every run the agent process receives the variables as environment variables (it works
@@ -1022,7 +1024,7 @@ What happens underneath:
 * `turn.output` records **only the names** of the injected keys and sets (an audit without
   leaking values);
 * the base environment is scrubbed: the agent receives no `APP_TOKEN`, `DATABASE_URL`,
-  `ORCH_*`, `DATA_DIR` or other orchestrator configuration variables — unless you add them to
+  `SYQENZA_*`, `DATA_DIR` or other orchestrator configuration variables — unless you add them to
   a set yourself (the UI then shows ⚠ *reserved*).
 
 A set can be attached to many agents and detached at any time. Deleting a set detaches it from

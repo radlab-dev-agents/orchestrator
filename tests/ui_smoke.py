@@ -265,7 +265,7 @@ def main() -> int:
         shortcut.click()
         page.wait_for_timeout(400)
         page.click("#dir-pick")
-        assert page.input_value("#f-cwd").endswith("orchestrator")
+        assert page.input_value("#f-cwd").endswith("syqenza")
 
         # turn limit: "unlimited"
         page.check("#f-unlimited")

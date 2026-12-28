@@ -68,7 +68,7 @@ from .schemas import (
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
-log = logging.getLogger("orchestrator.sessions")
+log = logging.getLogger("syqenza.sessions")
 
 ACTIVE_TURNS = ("queued", "running", "waiting_approval")
 

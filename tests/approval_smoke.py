@@ -38,8 +38,8 @@ class Bridge:
 
     def __init__(self, turn_id: str) -> None:
         env = dict(os.environ)
-        env.update({"ORCH_BASE_URL": BASE, "ORCH_TURN_ID": turn_id,
-                    "ORCH_APPROVAL_TIMEOUT": "120"})
+        env.update({"SYQENZA_BASE_URL": BASE, "SYQENZA_TURN_ID": turn_id,
+                    "SYQENZA_APPROVAL_TIMEOUT": "120"})
         self.proc = subprocess.Popen(
             [PY, str(ROOT / "tools/mcp_approval.py")],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

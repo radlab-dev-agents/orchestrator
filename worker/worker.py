@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Worker: the remote machine client of Agent Orchestrator.
+"""Worker: the remote machine client of Syqenza.
 
 You start it on the computer that is supposed to host the "agents". The worker connects to
 the orchestrator over WebSocket itself (no ports need to be opened on that machine),
@@ -136,10 +136,10 @@ def write_bridge_config(bridge: dict) -> Path:
                 "command": sys.executable,
                 "args": [bridge["script"]],
                 "env": {
-                    "ORCH_BASE_URL": bridge["base_url"],
-                    "ORCH_TOKEN": bridge.get("token", ""),
-                    "ORCH_TURN_ID": bridge["turn_id"],
-                    "ORCH_APPROVAL_TIMEOUT": str(bridge.get("timeout_s", 600)),
+                    "SYQENZA_BASE_URL": bridge["base_url"],
+                    "SYQENZA_TOKEN": bridge.get("token", ""),
+                    "SYQENZA_TURN_ID": bridge["turn_id"],
+                    "SYQENZA_APPROVAL_TIMEOUT": str(bridge.get("timeout_s", 600)),
                 },
             },
         },
@@ -668,7 +668,7 @@ class Worker:
             )
             argv = engine.build_command(request)
             # The engine's own environment (effort level, non-interactive switches,
-            # the custom engine's ORCH_* variables) — the same as a local turn gets.
+            # the custom engine's SYQENZA_* variables) — the same as a local turn gets.
             env = engine.build_env(request)
 
             state = ParserState()
@@ -901,7 +901,7 @@ async def main_async(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Remote machine worker for Agent Orchestrator")
+        description="Remote machine worker for Syqenza")
     parser.add_argument("--url", required=True, help="orchestrator address, e.g. http://192.168.0.10:8080")
     parser.add_argument("--id", required=True, help="machine id from the UI (Machines tab)")
     parser.add_argument("--secret", required=True, help="client secret from the UI (shown once)")

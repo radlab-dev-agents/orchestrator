@@ -56,7 +56,7 @@ def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if args:
         BASE = args[0].rstrip("/")
-    print(f"-> orchestrator: {BASE}")
+    print(f"-> syqenza: {BASE}")
 
     # 1) a machine + a worker process (the "remote" side)
     runner = call("POST", "/api/runners", {"name": "commands-smoke"})

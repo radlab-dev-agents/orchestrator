@@ -66,7 +66,7 @@ from ..services import run_check, versions, worktrees
 from ..services.triggers import outcome_matches
 from .engine import supervisor as flow_supervisor
 
-log = logging.getLogger("orchestrator.plans")
+log = logging.getLogger("syqenza.plans")
 
 # A step, or the whole plan, is finished — nothing will change it again.
 STEP_DONE = {"succeeded", "failed", "skipped", "cancelled"}

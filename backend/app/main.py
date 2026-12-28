@@ -28,7 +28,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
     datefmt="%H:%M:%S")
-log = logging.getLogger("orchestrator")
+log = logging.getLogger("syqenza")
 
 BASE = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
@@ -189,7 +189,7 @@ async def lifespan(app: FastAPI):
         await dispose_db()
 
 
-app = FastAPI(title="Agent Orchestrator", version=app_version(), lifespan=lifespan)
+app = FastAPI(title="Syqenza", version=app_version(), lifespan=lifespan)
 
 # The sandbox iframe preview has a foreign origin — without this the UI fetch is blocked.
 # No credentials are accepted cross-origin (allow_credentials=False), and /api still

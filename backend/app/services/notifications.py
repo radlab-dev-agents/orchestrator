@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 
 from ..config import settings
 
-log = logging.getLogger("orchestrator.notify")
+log = logging.getLogger("syqenza.notify")
 
 TIMEOUT_S = 8.0
 
@@ -35,7 +35,7 @@ async def notify(kind: str, title: str, data: dict | None = None) -> bool:
     payload = {
         "kind": kind,                    # approval.pending | flow.finished | plan.finished
         "title": title,
-        "app": "Agent Orchestrator",
+        "app": "Syqenza",
         "at": datetime.now(UTC).isoformat(),
         "url": settings.base_url,
         "data": data or {},

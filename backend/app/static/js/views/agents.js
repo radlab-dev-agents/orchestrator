@@ -350,7 +350,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <span class="mono">{prompt}</span>, <span class="mono">{model}</span>,
         <span class="mono">{session_ref}</span> and <span class="mono">{cwd}</span>
         are substituted (shell-quoted); the prompt also arrives as
-        <span class="mono">ORCH_PROMPT</span>. Output may be JSONL (the
+        <span class="mono">SYQENZA_PROMPT</span>. Output may be JSONL (the
         <span class="mono">demo</span> engine's line convention) or plain text —
         both stream into the chat.</span>
     </label>

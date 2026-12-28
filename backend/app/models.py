@@ -440,7 +440,7 @@ class AuditLog(Base):
 class EnvSet(Base, TimestampMixin):
     """A named set of environment variables that we attach to agents.
 
-    Values are encrypted (key from ORCH_SECRET_KEY or from a file in DATA_DIR)
+    Values are encrypted (key from SYQENZA_SECRET_KEY or from a file in DATA_DIR)
     and never travel back to the browser in plain text.
     """
     __tablename__ = "env_sets"

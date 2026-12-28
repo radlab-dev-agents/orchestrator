@@ -22,7 +22,7 @@ from .schemas import ActivateVariantIn, BulkDeleteIn, ProviderChatIn, ProviderCh
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
-log = logging.getLogger("orchestrator.provider_chats")
+log = logging.getLogger("syqenza.provider_chats")
 HISTORY_CAP = 100
 
 # Replies currently generating, by chat id. Each entry is a state dict with

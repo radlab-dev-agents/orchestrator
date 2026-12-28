@@ -20,7 +20,7 @@ from .model_providers import EFFORTS, stream_chat_events
 
 KEY = "copilot"
 
-_BASE = ("You are Helper, a built-in helper inside Agent Orchestrator. "
+_BASE = ("You are Helper, a built-in helper inside Syqenza. "
          "Be concise and concrete. Answer in the language of the user's "
          "input unless the task says otherwise.")
 
@@ -74,7 +74,7 @@ INSTRUCTIONS = {
         "honours the user's description when given. Output ONLY the merged "
         "file content — no markers, no commentary, no fences."),
     "draft_flow": (
-        "You design flows for Agent Orchestrator, under the same contract as "
+        "You design flows for Syqenza, under the same contract as "
         "the Draft-flow chat mode. Reply with ONLY one JSON object (no code "
         "fences, no commentary) shaped: "
         '{"name": str, "description": str, '
@@ -129,7 +129,7 @@ INSTRUCTIONS = {
         "FIXED_PROMPT:\n"
         "<the original instruction rewritten so the failure is avoided>"),
     "add_step": (
-        "You add ONE step to a flow in Agent Orchestrator. The user "
+        "You add ONE step to a flow in Syqenza. The user "
         "describes what the step should do, in Polish or English. Choose "
         "the ONE kind that matches the intent: \"agent\" (an existing "
         "catalog agent, or a NEW specialized agent definition only when "

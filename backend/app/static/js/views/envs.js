@@ -47,7 +47,7 @@ export async function envsView(args, ctx) {
   ctx.setChrome('Environments', viewToggle('envs', mode)
     + '<button class="btn primary" id="new-env-set">+ New set</button>', infoButton(`Environment variable library. You attach a set to an agent in the agent form —
       on every run its process receives these variables. Values are encrypted
-      (key: <span class="mono">ORCH_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)
+      (key: <span class="mono">SYQENZA_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)
       and never travel back to the browser in plain text. For engine
       variables (local models, gateways), see <a href="#/howto/principles">Help → Principles</a>.`));
   wireViewToggle(() => envsView(args, ctx));

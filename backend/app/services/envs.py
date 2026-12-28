@@ -18,7 +18,7 @@ from .secretbox import decrypt
 
 # What we never leak into agent processes: our own configuration and infrastructure
 # secrets. The agent needs neither APP_TOKEN nor a database connection string.
-BLOCKED_PREFIXES = ("ORCH_", "APP_TOKEN", "DATABASE_URL", "UVICORN_", "PLAYWRIGHT_")
+BLOCKED_PREFIXES = ("SYQENZA_", "APP_TOKEN", "DATABASE_URL", "UVICORN_", "PLAYWRIGHT_")
 BLOCKED_KEYS = {"DATA_DIR", "APP_HOST", "APP_PORT", "ALLOW_YOLO", "DEMO_ENGINE"}
 
 

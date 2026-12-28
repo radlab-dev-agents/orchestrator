@@ -29,7 +29,7 @@ from . import models  # noqa: F401  (registers the tables in the metadata)
 from .config import settings
 from .db import Base, engine
 
-log = logging.getLogger("orchestrator.migrate")
+log = logging.getLogger("syqenza.migrate")
 
 _LOG_TABLE = "schema_migrations"
 
@@ -185,7 +185,7 @@ async def _run(dry_run: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Orchestrator schema migrations")
+    parser = argparse.ArgumentParser(description="Syqenza schema migrations")
     parser.add_argument("--dry-run", action="store_true", help="show the plan without changes")
     parser.add_argument("--json", action="store_true", help="report as JSON")
     args = parser.parse_args(argv)

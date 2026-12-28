@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..models import ChatSession, SearchDoc, Turn
 
-log = logging.getLogger("orchestrator.search")
+log = logging.getLogger("syqenza.search")
 
 MAX_TEXT = 200_000        # a transcript is searchable, not archive-grade
 SNIPPET_BEFORE = 80

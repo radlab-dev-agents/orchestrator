@@ -12,7 +12,7 @@ order and the scrubbing are in `backend/app/services/envs.py`.
   only as previews. This is the right home for engine variables such as
   `ANTHROPIC_BASE_URL`, `COPILOT_PROVIDER_BASE_URL`, or a gateway key.
 - The process **base env is scrubbed** of the orchestrator's own secrets
-  (`ORCH_*`, `APP_TOKEN`, `DATABASE_URL`, `UVICORN_*`, `PLAYWRIGHT_*`,
+  (`SYQENZA_*`, `APP_TOKEN`, `DATABASE_URL`, `UVICORN_*`, `PLAYWRIGHT_*`,
   `DATA_DIR`, `APP_HOST`, `APP_PORT`, `ALLOW_YOLO`, `DEMO_ENGINE`) — but
   everything else in the shell passes through to **every** agent. An
   `export ANTHROPIC_API_KEY=...` in your profile therefore reaches all

@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent      # .../orchestrator
+BASE_DIR = Path(__file__).resolve().parent.parent      # .../syqenza
 REPO_DIR = BASE_DIR.parent
 
 
@@ -82,11 +82,11 @@ class Settings:
     # failing ("no working directory and no project") or using a per-run
     # scratch dir. Empty = unset (previous behaviour).
     global_workdir: str = field(default_factory=lambda: os.environ.get(
-        "ORCH_GLOBAL_WORKDIR", "").strip())
+        "SYQENZA_GLOBAL_WORKDIR", "").strip())
     # --- security ----------------------------------------------------------
     auth_token: str = field(default_factory=lambda: os.environ.get("APP_TOKEN", "").strip())
     # Key used to encrypt secrets at rest. Empty = use the key from DATA_DIR/secret.key
-    secret_key: str = field(default_factory=lambda: os.environ.get("ORCH_SECRET_KEY", "").strip())
+    secret_key: str = field(default_factory=lambda: os.environ.get("SYQENZA_SECRET_KEY", "").strip())
     allow_yolo: bool = field(default_factory=lambda: _flag("ALLOW_YOLO", False))
     # --- execution ---------------------------------------------------------
     max_concurrent_turns: int = field(default_factory=lambda: _int("MAX_CONCURRENT_TURNS", 3))
@@ -95,7 +95,7 @@ class Settings:
     # --- behavior ----------------------------------------------------------
     expose_demo_engine: bool = field(default_factory=lambda: _flag("DEMO_ENGINE", True))
     # Address at which workers and the MCP bridge reach this server (when it is not localhost)
-    public_url: str = field(default_factory=lambda: os.environ.get("ORCH_PUBLIC_URL", "").strip())
+    public_url: str = field(default_factory=lambda: os.environ.get("SYQENZA_PUBLIC_URL", "").strip())
     # How long to wait for a human decision before the MCP bridge denies (seconds)
     approval_timeout_s: float = field(default_factory=lambda: _float("APPROVAL_TIMEOUT_S", 600))
     # Outbound webhook for notifications (approval waiting, flow/plan finished).

@@ -13,7 +13,7 @@ WS_MAX_SIZE = 64 * 1024 * 1024
 if __name__ == "__main__":
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="Agent Orchestrator — server")
+    parser = argparse.ArgumentParser(description="Syqenza — server")
     parser.add_argument("--host", default=settings.host)
     parser.add_argument("--port", type=int, default=settings.port)
     parser.add_argument("--reload", action="store_true", help="autoreload (for development)")

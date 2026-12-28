@@ -1,8 +1,8 @@
 """The `custom` engine — bring your own CLI, defined per agent (no Python).
 
 The agent's `engine_opts.command` is a shell command; it receives the prompt both
-as `{prompt}` (shell-quoted where it appears) and as the `ORCH_PROMPT` environment
-variable, plus `ORCH_SESSION_REF` / `ORCH_CWD` / `ORCH_TURN_ID` for anything that
+as `{prompt}` (shell-quoted where it appears) and as the `SYQENZA_PROMPT` environment
+variable, plus `SYQENZA_SESSION_REF` / `SYQENZA_CWD` / `SYQENZA_TURN_ID` for anything that
 needs more. Two output styles work, without a mode switch:
 
   * **JSONL** — lines that parse as objects follow the demo-engine convention
@@ -49,16 +49,16 @@ class CustomEngine:
     def build_env(self, req: TurnRequest) -> dict[str, str]:
         env = {
             "PYTHONUNBUFFERED": "1",
-            "ORCH_PROMPT": req.prompt,
-            "ORCH_CWD": req.cwd,
-            "ORCH_TURN_ID": req.turn_id,
+            "SYQENZA_PROMPT": req.prompt,
+            "SYQENZA_CWD": req.cwd,
+            "SYQENZA_TURN_ID": req.turn_id,
         }
         if req.model:
-            env["ORCH_MODEL"] = req.model
+            env["SYQENZA_MODEL"] = req.model
         if req.session_ref:
-            env["ORCH_SESSION_REF"] = req.session_ref
+            env["SYQENZA_SESSION_REF"] = req.session_ref
         if req.output_schema:
-            env["ORCH_OUTPUT_SCHEMA"] = json.dumps(req.output_schema)
+            env["SYQENZA_OUTPUT_SCHEMA"] = json.dumps(req.output_schema)
         return compose_env(req, env)
 
     def parse_line(self, line: str, state: ParserState) -> list[NormalizedEvent]:

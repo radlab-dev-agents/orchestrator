@@ -122,7 +122,7 @@ installed CLI as missing, add its bin directory explicitly in the unit:
 ```ini
 [Service]
 Environment="PATH=/home/you/.local/bin:/home/you/.nvm/versions/node/v22.0.0/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart=/path/to/orchestrator/run-worker.sh --url http://server:8080 --id <id> --secret <secret>
+ExecStart=/path/to/syqenza/run-worker.sh --url http://server:8080 --id <id> --secret <secret>
 ```
 
 ## 7. Verify

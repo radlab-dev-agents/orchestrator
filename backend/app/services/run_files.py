@@ -41,7 +41,7 @@ from .capabilities import (
     upload_root,
 )
 
-log = logging.getLogger("orchestrator.run_files")
+log = logging.getLogger("syqenza.run_files")
 
 DEFAULT_FOLDER = "uploads"
 _BATCH = re.compile(r"run-[0-9a-f]{10}")
