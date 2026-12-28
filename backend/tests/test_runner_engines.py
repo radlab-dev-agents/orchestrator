@@ -288,3 +288,47 @@ def test_details_and_install_routes_are_registered():
     assert ("GET", "/runners/{runner_id}") in paths
     assert ("POST", "/runners/{runner_id}/engines/install") in paths
     assert ("GET", "/runners/{runner_id}/engines/install/{job_id}") in paths
+
+def test_machine_details_report_a_running_install_and_the_allowlist(tmp_path, monkeypatch):
+    """GET detail shows `install_in_progress` + `worker.allow_install`; POST rejects
+    an engine outside the allowlist (400), including `demo`/`custom` (even offline)."""
+    from app.api.routes import runners as routes
+    from app.api.routes.schemas import EngineInstallIn
+
+    class OfflineHub:
+        def snapshot(self):
+            return {}
+
+        def get(self, runner_id):
+            return None
+
+    async def run():
+        engine = await scenario_db(tmp_path, monkeypatch)
+        try:
+            runner_id = await create_runner()
+            monkeypatch.setattr(routes, "hub", OfflineHub())
+
+            job = routes.install_jobs.new(runner_id, ["claude"], None, 900.0)
+            detail = await routes.get_runner(runner_id)
+            assert detail["install_in_progress"] == {
+                "job_id": job.job_id, "engines": ["claude"], "started_at": job.started_at}
+            assert detail["engines_live"] is False
+
+            with pytest.raises(HTTPException) as demo:
+                await routes.install_runners_engines(runner_id, EngineInstallIn(engines=["demo"]))
+            assert demo.value.status_code == 400 and "demo" in demo.value.detail
+
+            with pytest.raises(HTTPException) as custom:
+                await routes.install_runners_engines(runner_id, EngineInstallIn(engines=["custom"]))
+            assert custom.value.status_code == 400 and "custom" in custom.value.detail
+
+            with pytest.raises(HTTPException) as offline:
+                await routes.install_runners_engines(runner_id, EngineInstallIn(engines=["claude"]))
+            assert offline.value.status_code == 409
+            assert "offline" in offline.value.detail
+
+            routes.install_jobs._jobs.pop(job.job_id, None)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())

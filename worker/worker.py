@@ -341,18 +341,24 @@ class Worker:
         with contextlib.suppress(Exception):
             await self.send("event", {"turn_id": turn_id, "events": [event]})
 
-    async def _install_one(self, turn_id: str, spec: dict, engines_out: list[dict],
+    @staticmethod
+    def _install_entry(spec: dict) -> dict:
+        """The per-engine result slot — every key present from the start, so an
+        engine that fails mid-way still reports a complete entry."""
+        text = lambda key: str(spec.get(key) or "")
+        return {"name": text("name"), "package": text("package"),
+                "version_requested": text("version"), "version_installed": "",
+                "exit_code": None, "skipped": "", "output_tail": "", "error": ""}
+
+    async def _install_one(self, turn_id: str, spec: dict, out: dict,
                            text_parts: list[str], deadline: float) -> None:
-        """One engine: check → `nash install` → verify. Sequential, never parallel."""
+        """One engine (into its `out` entry): check → `nash install` → verify. Sequential."""
         name = str(spec.get("name") or "")
         package = str(spec.get("package") or "")
         version_requested = str(spec.get("version") or "")
         manager = str(spec.get("manager") or "")
         verify = [str(a) for a in (spec.get("verify") or [])]
-        out = {"name": name, "package": package, "version_requested": version_requested,
-               "version_installed": "", "exit_code": None, "skipped": "",
-               "output_tail": "", "error": ""}
-        engines_out.append(out)
+        out.update({"name": name, "package": package, "version_requested": version_requested})
 
         await self._install_progress(turn_id, name, "checking", f"checking whether {name} is installed")
         path = shutil.which(name) if name else None
@@ -467,9 +473,7 @@ class Worker:
                     spec = spec or {}
                     if turn_id in self.cancelled or time.monotonic() >= deadline:
                         break
-                    entry = {"name": str(spec.get("name") or ""), "package": str(spec.get("package") or ""),
-                             "version_requested": str(spec.get("version") or ""), "version_installed": "",
-                             "exit_code": None, "skipped": "", "output_tail": "", "error": ""}
+                    entry = self._install_entry(spec)
                     engines_out.append(entry)
                     try:
                         await self._install_one(turn_id, spec, entry, text_parts, deadline)
