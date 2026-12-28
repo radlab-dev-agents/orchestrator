@@ -205,6 +205,20 @@ class RunnerPatchIn(BaseModel):
     tag_ids: list[str] | None = None
 
 
+class EngineInstallIn(BaseModel):
+    """Install CLIs on a remote machine (see docs/worker-engines-api.md §2).
+
+    `engines`: 1..8 names from the server-side install allowlist
+    (`engines.registry.installable_names()`); the allowlist and the
+    no-duplicates rule are checked in the route (the registry owns the list).
+    `version`: empty or null = latest. `timeout_s`: default 900, valid range
+    [60, 3600] — outside it (or non-numeric) is a 422 from pydantic.
+    """
+    engines: list[str] = Field(min_length=1, max_length=8)
+    version: str | None = None
+    timeout_s: float | None = Field(default=None, ge=60, le=3600)
+
+
 class CommandIn(BaseModel):
     """A predefined command: the text, the timeout and the machine it runs on."""
     name: str = Field(min_length=1, max_length=120)
