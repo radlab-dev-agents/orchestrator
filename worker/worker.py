@@ -35,7 +35,10 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.6"   # 1.6 engine environment as for a local turn, session id sent at once
+WORKER_VERSION = "1.7"   # 1.7 engine_install jobs behind --allow-install; 1.6 session id sent at once
+
+INSTALL_TEXT_CAP = 20_000
+INSTALL_VERIFY_TIMEOUT = 20.0
 
 # A single stream-json line (a big tool result, a base64 image, a long reasoning
 # item) can be many megabytes; `readline()` stops at asyncio's stream limit and
@@ -186,6 +189,7 @@ class Worker:
         self.mapper = PathMapper(args.path_map)
         self.cancelled: set[str] = set()
         self._procs: dict[str, asyncio.subprocess.Process] = {}   # turn_id -> CLI process
+        self.allow_install = bool(getattr(args, "allow_install", False))   # old args ⇒ off
         self._outbox: asyncio.Queue = asyncio.Queue()
         self.name = args.name or socket.gethostname()
 
@@ -310,9 +314,211 @@ class Worker:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self.send("result", result)
 
+    # ------------------------------------------------------------------ #
+    #  engine_install — installing a CLI on this machine with `nash`
+    # ------------------------------------------------------------------ #
+    def _install_result(self, turn_id: str) -> dict:
+        return {"turn_id": turn_id, "kind": "engine_install", "runner_name": self.name,
+                "status": "failed", "exit_code": None, "error": "", "text": "",
+                "duration_s": 0.0, "engines_out": []}
+
+    def _install_summary(self, result: dict, engines_out: list[dict], text_parts: list[str],
+                         started: float) -> None:
+        """Rolls the per-engine entries into the envelope (status, exit_code, text, duration)."""
+        bad = [e for e in engines_out if e["error"]]
+        if engines_out:
+            result["status"] = ("succeeded" if not bad
+                                else "failed" if len(bad) == len(engines_out) else "partial")
+        result["engines_out"] = engines_out
+        result["exit_code"] = 0 if result["status"] == "succeeded" else next(
+            (e["exit_code"] for e in bad if e["exit_code"] is not None), 1)
+        result["text"] = "".join(text_parts)[-INSTALL_TEXT_CAP:]
+        result["duration_s"] = round(time.monotonic() - started, 2)
+
+    async def _install_progress(self, turn_id: str, engine: str, phase: str, message: str) -> None:
+        event = {"kind": "engine_install_progress", "engine": engine, "phase": phase,
+                 "message": message, "at": datetime.now(UTC).isoformat()}
+        with contextlib.suppress(Exception):
+            await self.send("event", {"turn_id": turn_id, "events": [event]})
+
+    async def _install_one(self, turn_id: str, spec: dict, engines_out: list[dict],
+                           text_parts: list[str], deadline: float) -> None:
+        """One engine: check → `nash install` → verify. Sequential, never parallel."""
+        name = str(spec.get("name") or "")
+        package = str(spec.get("package") or "")
+        version_requested = str(spec.get("version") or "")
+        manager = str(spec.get("manager") or "")
+        verify = [str(a) for a in (spec.get("verify") or [])]
+        out = {"name": name, "package": package, "version_requested": version_requested,
+               "version_installed": "", "exit_code": None, "skipped": "",
+               "output_tail": "", "error": ""}
+        engines_out.append(out)
+
+        await self._install_progress(turn_id, name, "checking", f"checking whether {name} is installed")
+        path = shutil.which(name) if name else None
+        if path:
+            _, version = await self._install_verify(path, verify)
+            out.update({"skipped": "already installed", "version_installed": version,
+                        "exit_code": 0})
+            await self._install_progress(
+                turn_id, name, "done",
+                f"{name} is already installed" + (f" ({version})" if version else ""))
+            return
+        if manager != "nash":
+            out["error"] = "unsupported install manager"
+            await self._install_progress(turn_id, name, "error", "unsupported install manager")
+            return
+
+        spec_arg = f"{package}@{version_requested}" if (package and version_requested) else package
+        command = f"nash install {spec_arg}"
+        await self._install_progress(turn_id, name, "installing", command)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        proc = await asyncio.create_subprocess_shell(
+            command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True)
+        self._procs[turn_id] = proc     # so `cancel` kills the current install
+        try:
+            raw, _ = await asyncio.wait_for(proc.communicate(), timeout=remaining)
+        except TimeoutError:
+            self._kill_group(proc)
+            raise
+        finally:
+            if self._procs.get(turn_id) is proc:
+                self._procs.pop(turn_id, None)
+        text = (raw or b"").decode("utf-8", "replace")
+        out["exit_code"] = proc.returncode
+        out["output_tail"] = text[-INSTALL_TEXT_CAP:]
+        text_parts.append(f"\n=== {name}: {command} ===\n{text}")
+        if turn_id in self.cancelled:
+            out["error"] = "cancelled by the user"
+            await self._install_progress(turn_id, name, "error", "cancelled by the user")
+            return
+        if proc.returncode != 0:
+            out["error"] = f"exit code {proc.returncode}"
+            await self._install_progress(turn_id, name, "error",
+                                          f"{name}: install failed (exit code {proc.returncode})")
+            return
+
+        await self._install_progress(turn_id, name, "verifying",
+                                     " ".join(verify) or "verifying installation")
+        installed_path = shutil.which(name)
+        _, version = await self._install_verify(installed_path, verify) if installed_path else ("", "")
+        out["version_installed"] = version
+        # A binary outside this worker's (frozen) PATH reports "" — not a failure;
+        # the install's exit code decides.
+        await self._install_progress(
+            turn_id, name, "done",
+            f"{name} installed" + (f" ({version})" if version else ""))
+
+    async def _install_verify(self, path: str | None, argv: list[str]) -> tuple[int, str]:
+        """Re-probe after install: (exit code, version line). Never raises."""
+        if not argv:
+            return 0, ""
+        program = path if Path(argv[0]).is_absolute() or "/" in argv[0] else (
+            shutil.which(argv[0]) or argv[0])
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                program, *argv[1:], stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT)
+        except (OSError, ValueError) as exc:
+            return 127, f"{type(exc).__name__}: {exc}"
+        try:
+            raw, _ = await asyncio.wait_for(proc.communicate(), timeout=INSTALL_VERIFY_TIMEOUT)
+        except TimeoutError:
+            self._kill_group(proc)
+            return 124, ""
+        lines = [ln for ln in (raw or b"").decode("utf-8", "replace").strip().splitlines() if ln.strip()]
+        return (proc.returncode or 0), (lines[0][:120] if lines else "")
+
+    @staticmethod
+    def _kill_group(proc: asyncio.subprocess.Process) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+
+    async def run_install_job(self, payload: dict) -> None:
+        """Install engine CLIs on this machine — `nash install <package>[@version]` per engine.
+
+        The server resolves the recipe allowlist (INSTALL_RECIPES) and sends the
+        resolved `engines` list; this side only executes what it is given. Gated
+        by the `--allow-install` CLI flag: without it the job is refused loudly.
+        """
+        turn_id = payload["turn_id"]
+        started = time.monotonic()
+        timeout = float(payload.get("timeout_s") or 900)
+        engines_out: list[dict] = []
+        text_parts: list[str] = []
+        result = self._install_result(turn_id)
+        timed_out = False
+        try:
+            if not self.allow_install:
+                result.update({"status": "refused",
+                               "error": "install is disabled on this worker — restart it with --allow-install"})
+            elif turn_id in self.cancelled:
+                result["status"], result["error"] = "cancelled", "cancelled by the user"
+            elif not (payload.get("engines") or []):
+                result["error"] = "no engines to install"
+            else:
+                deadline = started + timeout
+                for spec in payload["engines"]:
+                    spec = spec or {}
+                    if turn_id in self.cancelled or time.monotonic() >= deadline:
+                        break
+                    entry = {"name": str(spec.get("name") or ""), "package": str(spec.get("package") or ""),
+                             "version_requested": str(spec.get("version") or ""), "version_installed": "",
+                             "exit_code": None, "skipped": "", "output_tail": "", "error": ""}
+                    engines_out.append(entry)
+                    try:
+                        await self._install_one(turn_id, spec, entry, text_parts, deadline)
+                    except TimeoutError:
+                        timed_out = True
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 — one bad engine must not kill the rest
+                        entry["error"] = f"{type(exc).__name__}: {exc}"
+                        text_parts.append(f"\n=== {entry['name']}: {entry['error']} ===\n")
+                self._install_summary(result, engines_out, text_parts, started)
+                if timed_out:
+                    result["status"] = "timeout"
+                    result["error"] = f"timeout exceeded ({int(timeout)} s)"
+                elif turn_id in self.cancelled:
+                    result["status"] = "cancelled"
+                if result["status"] in ("partial", "failed"):
+                    result["error"] = next((f"{e['name']}: {e['error']}" for e in engines_out
+                                            if e["error"]), "install failed")
+        except asyncio.CancelledError:
+            proc = self._procs.get(turn_id)
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            result.update({"status": "cancelled", "error": "cancelled (connection lost)"})
+            self._install_summary(result, engines_out, text_parts, started)
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.send("result", result)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = f"{type(exc).__name__}: {exc}"
+            result["status"] = "failed" if engines_out else result["status"]
+        finally:
+            self._procs.pop(turn_id, None)
+            if result["status"] not in ("refused", "cancelled", "timeout"):
+                self._install_summary(result, engines_out, text_parts, started)
+            else:
+                result["engines_out"] = engines_out
+                result["text"] = "".join(text_parts)[-INSTALL_TEXT_CAP:]
+                result["duration_s"] = round(time.monotonic() - started, 2)
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.send("result", result)
+
     async def run_job(self, payload: dict) -> None:
         if payload.get("kind") == "script":
             return await self.run_script_job(payload)
+        if payload.get("kind") == "engine_install":
+            return await self.run_install_job(payload)
         turn_id = payload["turn_id"]
         started = time.monotonic()
         result = {
@@ -538,6 +744,7 @@ async def session(args) -> None:
             "python": platform.python_version(),
             "version": WORKER_VERSION,
             "max_concurrency": args.max_concurrency,
+            "allow_install": worker.allow_install,
             "engines": await engine_capabilities(),
             "scope": [str(Path(p).expanduser()) for p in (args.scope or [os.getcwd()])],
         })
@@ -561,6 +768,10 @@ async def session(args) -> None:
                     worker.cancelled.discard(payload.get("turn_id", ""))
                     if payload.get("kind") == "script":
                         log(f"command {payload.get('turn_id', '')[:8]}")
+                    elif payload.get("kind") == "engine_install":
+                        names = ", ".join(str(e.get("name")) for e in (payload.get("engines") or [])
+                                          if isinstance(e, dict))
+                        log(f"install {payload.get('turn_id', '')[:8]}: {names}")
                     else:
                         log(f"job {payload.get('turn_id', '')[:8]} "
                             f"(engine {payload.get('engine')})")
@@ -612,6 +823,8 @@ def main() -> int:
                         help="directories the worker may work in (a safety control)")
     parser.add_argument("--max-concurrency", type=int, default=1,
                         help="how many turns run in parallel on this machine")
+    parser.add_argument("--allow-install", action="store_true",
+                        help="let this machine run engine_install jobs (`nash install …`); off by default")
     parser.add_argument("--keep-worktrees", action="store_true",
                         help="keep the worktree after a turn (for debugging)")
     parser.add_argument("--insecure", action="store_true", help="do not verify the TLS certificate")
