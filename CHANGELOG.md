@@ -11,6 +11,28 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Remote engines install with the vendor's own installer script — and you can watch
+  it.** `Install` on a machine used to run `nash install <package>` (an npm-style
+  package manager that does not exist); it now runs the CLI's official installer,
+  exactly as the Help pages document it: `curl -fsSL
+  https://chatgpt.com/codex/install.sh | sh`, `…/claude.ai/install.sh | bash`,
+  `…/gh.io/copilot-install | bash`, `…/opencode.ai/v2/install | bash`, the Qwen
+  standalone installer — and `npm` **only** for Gemini CLI, which Google publishes
+  as an npm package (or a brew formula) and nothing else. The recipe lives in
+  `engines/registry.py` and stays the single source of truth: the server resolves
+  the finished command (version pinning per installer — `bash -s -- 1.2.3`,
+  `sh -s -- --release 0.40.0`, `VERSION=1.0.0 bash`, `--version 0.33.1`) and the
+  worker executes it verbatim, so it can never invent a package name or a URL. The
+  confirmation window shows the command before it runs, and the panel streams the
+  installer's own output line by line while it works (`phase=output`, ANSI stripped,
+  capped per engine) — an install is no longer a spinner and a wait. A CLI that lands
+  outside the worker's frozen PATH (`~/.local/bin`, `~/.opencode/bin`) is found and
+  its directory put in front of PATH, and the worker re-announces its capabilities
+  afterwards, so the engines table stops showing ✗ for something that is now
+  installed. `WORKER_VERSION` **1.8** — update `run-worker.sh` on every machine; an
+  older worker is refused with a 409 that says so instead of failing with
+  "unsupported install manager".
+
 - **Hand-set marks on runs.** Each run now carries a manual `mark_status`
   (`not-run` | `in-progress` | `running` | `done` | `failed`), separate from
   the execution `status` the engine owns. It is set from a picker in the runs
@@ -806,6 +828,23 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   was waiting for, and the plan simply keeps waiting for it.
 
 ### Fixed
+
+- **A failed remote install now says why — and keeps saying it.** Three places used to
+  swallow the reason. The worker reported `exit code N` with no context; it now adds the
+  installer's last output line, so the panel shows `exit code 1: Error: no such release`
+  instead of a bare number. The finish frame on the global WS carried only a status; it
+  now carries `error`, `finished_at` and a trimmed `result`. And the panel replaced its
+  log with the poll's `progress[]` on every update — the finish frame has no `progress`
+  at all, so the log went **blank** in the same instant the error appeared, which is
+  exactly when it was needed. The log is merged now (`mergeInstallProgress`, pinned by
+  `backend/tests/test_install_log_js.py`), the panel renders a `Reason:` notice plus one
+  line per engine (version, path, `✗` error), the toast carries the same text, the
+  machine list shows a `✗ install failed` chip, and `install_last` on
+  `GET /api/runners/{id}` keeps the outcome readable after the panel was closed — or
+  after the job finished before the panel re-opened. A dispatch that never reached the
+  machine records the transport error (`the machine is offline …`) instead of an empty
+  result, and a job the store has forgotten is a 404 → `unknown_job` with that reason
+  attached.
 
 - **Laying out a plan twice no longer doubles its triggers — and a scheduled
   line no longer runs every flow twice.** Saving a chain used to create a
