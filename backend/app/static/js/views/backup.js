@@ -1,36 +1,15 @@
 import { api } from '../api.js';
-import { esc, fmtTime, toast, confirmAction, infoButton } from '../ui.js';
+import { esc, toast, confirmAction, infoButton } from '../ui.js';
+import {
+  backupGridHtml, importPreviewHtml, importReportHtml,
+  SECTIONS, LABELS,
+} from '../templates/backup.js';
 
 // The "Backup" view — the whole configuration as one JSON file.
 // Export: pick sections, download. Import: pick a file, preview, merge it back.
 // The matching lives on the server (same id → same name → insert), so a file
 // exported from one instance merges into another without duplicates.
-
-const SECTIONS = [
-  ['tags', 'Tags', 'colored labels — exported so projects, agents, machines and the rest keep their tags'],
-  ['projects', 'Projects', 'registered repositories'],
-  ['agents', 'Agents', 'definitions: prompts, limits, machine, env attachments'],
-  ['commands', 'Commands', 'the predefined command library'],
-  ['runners', 'Machines', 'remote workers — they travel as a secret hash'],
-  ['env_sets', 'Environments', 'variable sets — values optional'],
-  ['flows', 'Flows', 'definitions with the whole graph'],
-  ['node_groups', 'Node groups', 'the group library — reusable pieces of a flow'],
-  ['triggers', 'Triggers', 'cron / webhook rules of the flows'],
-  ['model_providers', 'Model providers', 'LLM endpoints for provider chats — API keys travel when Secret values is on'],
-  ['chat_prompts', 'Prompts', 'the Draft-flow prompt library'],
-  ['settings', 'Settings', 'limits and the provider timeout from the Settings page'],
-];
-const LABELS = Object.fromEntries([...SECTIONS, ['entity_tags', 'Tag assignments']]);
-
-function sectionRow([key, label, hint], count, forImport) {
-  const checked = forImport ? (count > 0 ? 'checked' : '') : 'checked';
-  const disabled = forImport && !count ? 'disabled' : '';
-  return `<label class="check-row ${forImport && !count ? 'off' : ''}">
-    <input type="checkbox" ${forImport ? 'data-import-sec' : 'data-sec'}="${key}" ${checked} ${disabled}>
-    <span><b>${esc(label)}</b> <small class="faint">— ${esc(hint)}</small></span>
-    <span class="badge right">${count}</span>
-  </label>`;
-}
+// The markup lives in templates/backup.js; this file holds the wiring.
 
 export async function backupView(_args, ctx) {
   ctx.setChrome('Backup', '',
@@ -41,58 +20,7 @@ export async function backupView(_args, ctx) {
   let parsed = null;      // the document read from the chosen file
   let fileName = '';
 
-  ctx.view.innerHTML = `
-    <div class="backup-grid">
-      <div class="card">
-        <b>Export</b>
-        <p class="tiny faint mt-4 mb-10">
-          One JSON file with the selected definitions — tags, agents, machines, commands,
-          projects, environments, flows and triggers. History (chats, runs, events)
-          stays in the database.
-        </p>
-        <div>${SECTIONS.map((row) => sectionRow(row, counts[row[0]] ?? 0, false)).join('')}</div>
-        <div class="backup-secrets">
-          <label class="check-row">
-            <input type="checkbox" id="inc-secrets" checked>
-            <span><b>Secret values</b> <small class="faint">— environment variable values in plain text</small></span>
-          </label>
-        </div>
-        <div class="notice warn tiny mt-8" id="secrets-note">
-          With this on, the file carries the env secrets readable — store it where you
-          store passwords. Turn it off and the sets travel as keys only; importing
-          then keeps the values already in the target database.
-        </div>
-        <div class="row mt-12">
-          <button class="btn primary" id="do-export">Export to JSON</button>
-          <span class="tiny faint" id="export-hint"></span>
-        </div>
-      </div>
-
-      <div class="card">
-        <b>Import</b>
-        <p class="tiny faint mt-4 mb-10">
-          Pick a file from <b>Export</b>. Entities are matched by id, then by name:
-          existing ones are updated or skipped, references (agent → project / machine /
-          env set, flow node → agent / command, trigger → flow) are remapped — nothing
-          gets duplicated. Tags are matched by name, and every exported entity keeps
-          the tags it carries.
-        </p>
-        <input type="file" id="import-file" accept=".json,application/json" class="hidden">
-        <div class="row">
-          <button class="btn" id="pick-file">Choose a JSON file…</button>
-          <span class="tiny faint" id="file-name"></span>
-        </div>
-        <div id="import-preview"><div class="tiny faint mt-10">No file selected yet.</div></div>
-        <div class="row mt-12">
-          <select id="on-match" class="hidden">
-            <option value="update">On conflict: update</option>
-            <option value="skip">On conflict: skip</option>
-          </select>
-          <button class="btn primary" id="do-import" disabled>Import</button>
-          <span class="tiny faint" id="import-status"></span>
-        </div>
-      </div>
-    </div>`;
+  ctx.view.innerHTML = backupGridHtml(counts);
 
   const el = (id) => ctx.view.querySelector(`#${id}`);
   const exportHint = el('export-hint');
@@ -175,23 +103,7 @@ export async function backupView(_args, ctx) {
   };
 
   function renderPreview() {
-    const doc = parsed;
-    const sections = doc.sections || {};
-    const rows = SECTIONS.filter(([key]) => key in sections);
-    const withSecrets = Boolean(doc.options && doc.options.include_secrets);
-    el('import-preview').innerHTML = `
-      <div class="tiny faint mt-10 mb-6">
-        exported ${esc(fmtTime(doc.exported_at))} by app ${esc(doc.app_version || '?')}
-        · format v${esc(doc.version)}
-        ${withSecrets ? '· <span class="chip warn">contains secret values</span>' : ''}
-      </div>
-      <div>
-        ${rows.map((row) => sectionRow(row, (sections[row[0]] || []).length, true)).join('')}
-        ${'entity_tags' in sections ? '<div class="tiny faint mt-8">Tag assignments: '
-          + (sections.entity_tags || []).length + ' — these come in together with their entities.</div>' : ''}
-      </div>
-      ${'runners' in sections ? '<div class="tiny faint mt-8">Machines keep their secret hash — a worker that still has its secret file keeps working.</div>' : ''}
-      ${'triggers' in sections ? '<div class="tiny faint mt-4">Webhook triggers keep their hash too — outside callers keep working; cron rules start firing on their own.</div>' : ''}`;
+    el('import-preview').innerHTML = importPreviewHtml(parsed);
     el('on-match').style.display = '';
     el('do-import').disabled = false;
   }
@@ -236,31 +148,6 @@ export async function backupView(_args, ctx) {
   };
 
   function renderReport(report) {
-    const rows = Object.entries(report.sections || {});
-    el('import-preview').innerHTML = `
-      <div class="tiny faint mt-10 mb-6">
-        import finished ${esc(fmtTime(report.imported_at))}
-        · source exported ${esc(fmtTime(report.source && report.source.exported_at))}
-      </div>
-      <table class="table"><tbody>
-        ${rows.map(([key, stats]) => `
-          <tr>
-            <td><b>${esc(LABELS[key] || key)}</b></td>
-            <td class="tiny">
-              ${stats.created ? `<span class="badge ok">${stats.created} created</span> ` : ''}
-              ${stats.updated ? `<span class="badge accent">${stats.updated} updated</span> ` : ''}
-              ${stats.skipped ? `<span class="badge">${stats.skipped} skipped</span> ` : ''}
-              ${stats.failed ? `<span class="badge err">${stats.failed} failed</span>` : ''}
-            </td>
-            <td class="tiny faint">${(stats.errors || []).map(esc).join('<br>')}</td>
-          </tr>`).join('')}
-      </tbody></table>${filesLine(report.files)}`;
-  }
-
-  /** What happened to the files attached to agents and flow steps. */
-  function filesLine(files) {
-    if (!files) return '';
-    return `<div class="tiny faint mt-6">Attached files: ${files.restored} restored, `
-      + `${files.kept} already here${files.failed ? `, <b>${files.failed} failed</b>` : ''}</div>`;
+    el('import-preview').innerHTML = importReportHtml(report);
   }
 }
