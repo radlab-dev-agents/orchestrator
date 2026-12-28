@@ -20,8 +20,12 @@ INSTALL_RECIPES: dict[str, dict] = {
     "gemini":   {"manager": "nash", "package": "gemini-cli",    "verify": ["gemini", "--version"]},
 }
 
+INSTALL_TIMEOUT_DEFAULT = 900.0     # POST /engines/install default `timeout_s`
+INSTALL_TIMEOUT_MIN = 60.0
+INSTALL_TIMEOUT_MAX = 3600.0
+
 def install_recipe(name: str) -> dict | None: ...     # None -> not installable (demo, custom)
-def installable_names() -> list[str]: ...
+def installable_names() -> list[str]: ...             # the 6 keys above, in order
 ```
 
 `demo` and `custom` are **never** installable. The worker builds the command as
@@ -59,7 +63,7 @@ Request body:
 |---|---|---|
 | `engines` | `list[str]` (1..8) | required; every name **must** be in `installable_names()`; duplicates rejected |
 | `version` | `str` \| null | optional, empty/`null` = latest; applied to every engine in the request |
-| `timeout_s` | `float` \| null | optional, default 900, clamped to [60, 3600] |
+| `timeout_s` | `float` \| null | optional, default 900; outside [60, 3600] → 422 (pydantic) |
 
 Behaviour (order matters):
 
@@ -92,7 +96,7 @@ Response:
 | field | type |
 |---|---|
 | `job_id`, `runner_id`, `engines` (list of names), `version` | echo of the request |
-| `status` | `dispatched` \| `running` \| `succeeded` \| `partial` \| `failed` \| `refused` \| `timeout` \| `unknown_job` (job vanished, e.g. worker disconnect) |
+| `status` | `dispatched` \| `running` \| `succeeded` \| `partial` \| `failed` \| `refused` \| `timeout` \| `unknown_job` (the job never ran or its connection was lost, e.g. dispatch error, worker disconnect; polling a job the store no longer knows — restart or ring eviction — is a 404) |
 | `progress` | `list[{engine, phase, message, at}]` — `phase` ∈ `checking` \| `installing` \| `verifying` \| `done` \| `error`; appended from worker events |
 | `result` | `object|null` — the worker's final `result` payload (WORKER_SPEC §2) once the job finished |
 | `started_at`, `finished_at` | ISO timestamps (`finished_at` null while running) |
