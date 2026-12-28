@@ -28,11 +28,11 @@ function promptCard(prompt, projects) {
       <div class="agent-avatar">${icon('prompt', 18)}</div>
       <div class="flex1">
         <b>${esc(prompt.name)}</b>
-        <div class="tiny faint" style="min-height:30px">${esc(prompt.description || 'no description')}</div>
+        <div class="tiny faint minh-30">${esc(prompt.description || 'no description')}</div>
       </div>
     </div>
     <div class="tiny faint prompt-body">${esc(bodyPreview(prompt.body))}</div>
-    <div class="row wrap card-tags" style="margin-bottom:10px">
+    <div class="row wrap card-tags mb-10">
       ${scopeChip(prompt.project_id, { projects })}
       <span class="chip">${prompt.body.length} chars</span>
       ${prompt.tags?.length ? renderTags(prompt.tags) : ''}
@@ -68,13 +68,13 @@ export async function promptsView(_args, ctx) {
   const listRows = prompts.map((p) => `<tr data-prompt="${p.id}" data-filter-name="${esc(p.name)}">
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select prompt"></td>
     <td><b>${esc(p.name)}</b>
-      <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(p.description || 'no description')}</div>
-      ${p.tags?.length ? `<div style="margin-top:4px">${renderTags(p.tags)}</div>` : ''}</td>
-    <td class="tiny faint" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+      <div class="tiny faint truncate maxw-240">${esc(p.description || 'no description')}</div>
+      ${p.tags?.length ? `<div class="mt-4">${renderTags(p.tags)}</div>` : ''}</td>
+    <td class="tiny faint maxw-340 truncate"
       title="${esc(bodyPreview(p.body))}">${esc(bodyPreview(p.body))}</td>
-    <td class="tiny" style="white-space:nowrap">${scopeChip(p.project_id, { projects })}
+    <td class="tiny nowrap">${scopeChip(p.project_id, { projects })}
       <span class="chip">${p.body.length} chars</span></td>
-    <td class="right" style="white-space:nowrap">
+    <td class="right nowrap">
       <button class="btn small" data-act="edit">Edit</button>
       <button class="btn small danger" data-act="delete">Delete</button>
     </td>
@@ -86,7 +86,7 @@ export async function promptsView(_args, ctx) {
     ${prompts.length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Prompt</th><th>Body</th><th>Scope</th><th></th></tr></thead>
+            <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Prompt</th><th>Body</th><th>Scope</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${prompts.map((p) => promptCard(p, projects)).join('')}</div>`)
       : emptyState(promptTagFilter.length ? 'No matching prompts' : 'No prompts yet',
@@ -162,8 +162,8 @@ export function openPromptForm(prompt, ctx, projects = []) {
         <div id="p-tags"></div>
         <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
       <label class="field"><span class="lbl">Prompt (the instruction)</span>
-        <textarea id="p-body" style="min-height:260px"
-          placeholder="Describe the recipe: the flow shape, gates, loops, commands, what to propose when the catalog lacks a fit...">${esc(prompt?.body || '')}</textarea>
+        <textarea id="p-body"
+          placeholder="Describe the recipe: the flow shape, gates, loops, commands, what to propose when the catalog lacks a fit..." class="minh-260">${esc(prompt?.body || '')}</textarea>
         <span class="hint">Inserted into the message box while Draft flow is on — the user
           edits it before sending. Speak to the drafting agent: it already receives the
           catalog (agents, commands, flows, maps) in its system prompt.</span>

@@ -27,12 +27,12 @@ function commandCard(cmd, runners, projects) {
       <div class="agent-avatar">${icon('script', 18)}</div>
       <div class="flex1">
         <b>${esc(cmd.name)}</b>
-        <div class="tiny faint" style="min-height:30px">${esc(cmd.description || 'no description')}</div>
+        <div class="tiny faint minh-30">${esc(cmd.description || 'no description')}</div>
       </div>
       ${machineBadge(cmd, runners)}
     </div>
     <div class="mono tiny cmd-code">${esc(cmd.command)}</div>
-    <div class="row wrap card-tags" style="margin-bottom:10px">
+    <div class="row wrap card-tags mb-10">
       ${scopeChip(cmd.project_id, { projects })}
       <span class="chip">timeout ${cmd.timeout_s}s</span>
       <span class="chip">${cmd.flows} flow node(s)</span>
@@ -72,15 +72,15 @@ export async function commandsView(_args, ctx) {
   // so the bindings below work in either layout.
   const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}">
     <td><b>${esc(c.name)}</b>
-      <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(c.description || 'no description')}</div>
-      ${c.tags?.length ? `<div style="margin-top:4px">${renderTags(c.tags)}</div>` : ''}</td>
-    <td class="mono tiny" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+      <div class="tiny faint truncate maxw-240">${esc(c.description || 'no description')}</div>
+      ${c.tags?.length ? `<div class="mt-4">${renderTags(c.tags)}</div>` : ''}</td>
+    <td class="mono tiny maxw-320 truncate"
       title="${esc(c.command)}">${esc(c.command)}</td>
-    <td class="tiny" style="white-space:nowrap">${machineBadge(c, runners)}
+    <td class="tiny nowrap">${machineBadge(c, runners)}
       ${scopeChip(c.project_id, { projects })}
       <span class="chip">timeout ${c.timeout_s}s</span>
       <span class="chip">${c.flows} flow node(s)</span></td>
-    <td class="right" style="white-space:nowrap">
+    <td class="right nowrap">
       <button class="btn small" data-act="edit">Edit</button>
       <button class="btn small danger" data-act="delete">Delete</button>
     </td>
@@ -165,7 +165,7 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
         <div id="c-tags"></div>
         <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
       <label class="field"><span class="lbl">Command (shell)</span>
-        <textarea id="c-command" class="mono" style="min-height:110px"
+        <textarea id="c-command" class="mono minh-110"
           placeholder="python -m pytest -q">${esc(cmd?.command || '')}</textarea>
         <span class="hint">Runs in the working tree of the flow run.
           Templates work: <span class="mono">{{ inputs.task }}</span>,

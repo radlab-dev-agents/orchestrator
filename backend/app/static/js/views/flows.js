@@ -121,12 +121,12 @@ export async function flowsView(args, ctx) {
       return `<div class="card" data-filter-name="${esc(flow.name)}">
         <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"><b>${esc(flow.name)}</b>
           <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
-        <p class="muted tiny" style="min-height:32px;margin:8px 0">${esc(flow.description || 'no description')}</p>
-        <div class="row wrap card-tags" style="margin-bottom:10px">
+        <p class="muted tiny minh-32 my-8">${esc(flow.description || 'no description')}</p>
+        <div class="row wrap card-tags mb-10">
           ${chip(flow)}
           ${run ? `${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
-        ${flow.tags?.length ? `<div style="margin:-2px 0 10px">${renderTags(flow.tags)}</div>` : ''}
+        ${flow.tags?.length ? `<div class="mt-n2 mb-10">${renderTags(flow.tags)}</div>` : ''}
         <div class="row wrap card-foot">
           <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
           <button class="btn small" data-open="${flow.id}">Edit</button>
@@ -142,7 +142,7 @@ export async function flowsView(args, ctx) {
   // The same flows as one row each — same buttons, so every binding below
   // keeps working in either layout.
   const listHtml = `<table class="table">
-    <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Size</th><th></th></tr></thead>
     <tbody>${flows.map((flow) => {
       const run = lastRun[flow.id];
       const nodes = (flow.graph?.nodes || []).length;
@@ -151,14 +151,14 @@ export async function flowsView(args, ctx) {
         <td><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"></td>
         <td><b>${esc(flow.name)}</b>
           ${chip(flow)}
-          <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">${esc(flow.description || '')}</div>
-          ${flow.tags?.length ? `<div style="margin-top:4px">${renderTags(flow.tags)}</div>` : ''}</td>
+          <div class="tiny faint truncate maxw-440">${esc(flow.description || '')}</div>
+          ${flow.tags?.length ? `<div class="mt-4">${renderTags(flow.tags)}</div>` : ''}</td>
         <td>${run
-          ? `<div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}</div>
+          ? `<div class="row gap-6">${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}</div>
              <span class="tiny faint">${fmtTime(run.created_at)}</span>`
           : '<span class="chip">never run</span>'}</td>
-        <td class="tiny" style="white-space:nowrap">${nodes} nodes / ${edges} edges</td>
-        <td class="right" style="white-space:nowrap">
+        <td class="tiny nowrap">${nodes} nodes / ${edges} edges</td>
+        <td class="right nowrap">
           <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
           <button class="btn small" data-open="${flow.id}">Edit</button>
           ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
@@ -171,7 +171,7 @@ export async function flowsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="tag-filter-bar" style="margin-bottom:10px"></div>
+    <div class="tag-filter-bar mb-10" id="tag-filter-bar"></div>
     ${flows.length
       ? filterBox('flows') + bulkBarHtml() + (mode === 'list' ? listHtml : gridHtml)
       : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
@@ -281,7 +281,7 @@ async function runFlowModal(flowId, allFlows, ctx) {
         <span class="hint">One field per input the flow reads; empty ones are not sent.</span>
       </div>` : ''}
       <div id="r-keys">${keysHtml(form)}</div>
-      <div class="notice warn" id="r-keys-note" style="margin-bottom:12px" hidden></div>
+      <div class="notice warn mb-12" id="r-keys-note" hidden></div>
       ${flowFilesHtml(form)}
       ${form.takes_files ? `<div id="r-files">${runFilesHtml()}</div>` : ''}
       ${flow.project_id ? '' : `<label class="field" id="r-project-row">
@@ -290,19 +290,19 @@ async function runFlowModal(flowId, allFlows, ctx) {
           <option value="">— none (each agent uses its own working directory) —</option>
           ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === currentProjectId() ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>`}
-      <label class="field" style="display:flex;gap:9px;align-items:center">
-        <input type="checkbox" id="r-isolate" style="width:auto">
+      <label class="field flex gap-9 items-center">
+        <input type="checkbox" id="r-isolate" class="w-auto">
         <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
           default — a chain of runs then never piles up worktrees)</span></span></label>
-      <label class="field" style="display:flex;gap:9px;align-items:center">
-        <input type="checkbox" id="r-isolate-agents" style="width:auto">
+      <label class="field flex gap-9 items-center">
+        <input type="checkbox" id="r-isolate-agents" class="w-auto">
         <span>Isolate each agent node in its own worktree <span class="muted tiny">(implies
           whole-run isolation — each agent merges back into the run's worktree)</span></span></label>
       <label class="field" id="r-target-row">
         <span class="lbl">Target branch — fork from and merge back into</span>
         <input type="text" id="r-target-branch" placeholder="empty = flow default / current HEAD"></label>
-      <label class="field" style="display:flex;gap:9px;align-items:center">
-        <input type="checkbox" id="r-merge-on-finish" style="width:auto">
+      <label class="field flex gap-9 items-center">
+        <input type="checkbox" id="r-merge-on-finish" class="w-auto">
         <span>Merge into the target branch when the run succeeds <span class="muted tiny">(implies
           isolation; refused if the target moved or the repo is not on it — merge by hand then)</span></span></label>
       <div class="field">
@@ -312,9 +312,9 @@ async function runFlowModal(flowId, allFlows, ctx) {
           <option value="after">When a run of another flow finishes…</option>
         </select>
       </div>
-      <div id="r-after" style="display:none">
-        <div class="row wrap" style="gap:8px">
-          <select id="r-src" style="flex:2;min-width:200px">
+      <div id="r-after" class="hidden">
+        <div class="row wrap gap-8">
+          <select id="r-src" class="flex2 minw-200">
             <option value="">— pick the flow it waits for —</option>
             ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
           </select>
@@ -324,7 +324,7 @@ async function runFlowModal(flowId, allFlows, ctx) {
             <option value="failed">only when it failed</option>
           </select>
         </div>
-        <p class="muted tiny" id="r-after-hint" style="margin-top:6px"></p>
+        <p class="muted tiny mt-6" id="r-after-hint"></p>
       </div>`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
@@ -458,7 +458,7 @@ async function triggersModal(flowId, ctx) {
   if (ctx.stale) return;
   const others = flows.filter((f) => f.id !== flowId);      // a flow cannot wait for itself
   const listHtml = triggers.length ? triggers.map((t) => `
-    <div class="row" style="gap:8px;padding:8px 0;border-bottom:1px solid var(--border-soft)">
+    <div class="row gap-8 py-8 border-b-soft">
       <span class="badge">${t.kind === 'flow_run' ? 'after flow' : esc(t.kind)}</span>
       <a href="#/planned/${esc(t.id)}" title="Open this trigger"><b>${esc(t.name || t.id.slice(0, 8))}</b></a>
       <span class="muted tiny">${describeTrigger(t)}</span>
@@ -476,24 +476,24 @@ async function triggersModal(flowId, ctx) {
   modal({
     title: 'Flow triggers',
     body: `
-      <p class="muted tiny" style="margin-bottom:8px">
+      <p class="muted tiny mb-8">
         Three ways to start this flow without pressing Run: on a schedule, from the outside,
         or <b>when a run of another flow finishes</b>. The third one is a trigger, not a lock —
         you can still start this flow by hand at any time, and while that other flow has
         nothing running the trigger just <b>waits</b> for its next finished run.
       </p>
       <div id="trig-list">${listHtml}</div>
-      <h3 style="margin:16px 0 8px">Add trigger</h3>
-      <div class="row wrap" style="gap:8px">
+      <h3 class="mt-16 mb-8">Add trigger</h3>
+      <div class="row wrap gap-8">
         <select id="trig-kind">
           <option value="flow_run">when another flow finishes</option>
           <option value="cron">cron (schedule)</option>
           <option value="webhook">webhook (HTTP)</option>
         </select>
-        <input id="trig-name" placeholder="name" style="flex:1;min-width:120px">
+        <input id="trig-name" placeholder="name" class="flex1 minw-120">
       </div>
-      <div class="row wrap" id="trig-flow-row" style="gap:8px;margin-top:8px">
-        <select id="trig-src" style="flex:2;min-width:200px">
+      <div class="row wrap gap-8 mt-8" id="trig-flow-row">
+        <select id="trig-src" class="flex2 minw-200">
           <option value="">— pick the flow it waits for —</option>
           ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
         </select>
@@ -503,15 +503,15 @@ async function triggersModal(flowId, ctx) {
           <option value="failed">only when it failed</option>
         </select>
       </div>
-      <div class="row wrap" id="trig-cron-row" style="gap:8px;margin-top:8px">
+      <div class="row wrap gap-8 mt-8" id="trig-cron-row">
         <input id="trig-sched" placeholder="cron: */30 * * * *  (min hour dom mon dow)"
-               style="flex:2;min-width:200px">
+               class="flex2 minw-200">
       </div>
-      <label class="field" style="display:flex;gap:9px;align-items:center;margin-top:8px">
-        <input type="checkbox" id="trig-isolate" style="width:auto">
+      <label class="field flex gap-9 items-center mt-8">
+        <input type="checkbox" id="trig-isolate" class="w-auto">
         <span>Every run this trigger starts gets its own git worktree
           <span class="muted tiny">(off by default)</span></span></label>
-      <p class="muted tiny" id="trig-hint" style="margin-top:6px"></p>`,
+      <p class="muted tiny mt-6" id="trig-hint"></p>`,
     actions: [
       { label: 'Add', kind: 'primary', onClick: async (overlay) => {
         const kind = overlay.querySelector('#trig-kind').value;
@@ -668,17 +668,17 @@ async function editor(flowId, ctx) {
         ${icon('chevronDown', 14, 'fc-details-chevron')}</summary>
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
-        <span class="row" style="gap:6px"><input type="text" id="f-name" style="flex:1" value="${esc(flow.name)}">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Helper: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row gap-6"><input type="text" id="f-name" value="${esc(flow.name)}" class="flex1">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Helper: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <label class="field"><span class="lbl">Project</span>
         <select id="f-project">
           <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
       <label class="field"><span class="lbl">Target branch</span>
-        <input type="text" id="f-target-branch" style="flex:1" value="${esc(flow.target_branch || '')}" placeholder="e.g. main — empty = current HEAD">
+        <input type="text" id="f-target-branch" value="${esc(flow.target_branch || '')}" placeholder="e.g. main — empty = current HEAD" class="flex1">
         <span class="hint">Default branch an isolated run forks from and merges back into; a run may override it.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
-        <span class="row" style="gap:6px;align-items:flex-start"><textarea id="f-desc" rows="2" style="flex:1" placeholder="What this flow does">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row gap-6 items-start"><textarea id="f-desc" rows="2" placeholder="What this flow does" class="flex1">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field"><span class="lbl">Tags</span>
         <div id="f-tags"></div>
         <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
@@ -693,10 +693,10 @@ async function editor(flowId, ctx) {
     <div class="fc-shell" id="fc-host"></div>
     </div>
     <div id="problems"></div>
-    ${usedIn.length ? `<div class="row wrap tiny" style="margin-top:12px;gap:14px">
+    ${usedIn.length ? `<div class="row wrap tiny mt-12 gap-14">
       <span class="faint">Used in:</span> ${usedIn.join('')}</div>` : ''}
-    <div class="card" style="margin-top:14px">
-      <div class="row" style="margin-bottom:8px"><b>Runs of this flow</b>
+    <div class="card mt-14">
+      <div class="row mb-8"><b>Runs of this flow</b>
         <button class="btn small ghost right" id="refresh-runs">refresh</button></div>
       <div id="runs"></div>
     </div>
@@ -940,7 +940,7 @@ async function editor(flowId, ctx) {
   function renderRuns() {
     const box = ctx.view.querySelector('#runs');
     box.innerHTML = runs.length ? runs.slice(0, 12).map((r) => `
-      <div class="row" style="padding:6px 0;border-bottom:1px solid var(--border-soft);cursor:pointer" data-goto="${r.id}">
+      <div class="row py-6 border-b-soft pointer" data-goto="${r.id}">
         ${statusBadge(r.status)}
         <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
         <span class="tiny mono faint right">${esc((r.inputs?.task || '').slice(0, 34))}</span>
@@ -1015,11 +1015,11 @@ async function editor(flowId, ctx) {
     const result = await api.post(`/api/flows/${flowId}/validate`);
     const box = ctx.view.querySelector('#problems');
     if (result.ok) {
-      box.innerHTML = '<div class="notice" style="margin:12px 0 0">The graph is valid.</div>';
+      box.innerHTML = '<div class="notice mt-12">The graph is valid.</div>';
       toast('Flow is valid', 'ok');
     } else {
-      box.innerHTML = `<div class="notice err" style="margin:12px 0 0"><b>Problems:</b>
-        <ul style="margin:6px 0 0">${result.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
+      box.innerHTML = `<div class="notice err mt-12"><b>Problems:</b>
+        <ul class="mt-6">${result.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
     }
   };
 

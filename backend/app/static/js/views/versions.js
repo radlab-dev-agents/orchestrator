@@ -116,7 +116,7 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
 
   const itemHtml = (v) => `
     <button class="ver-item ${selected && v.id === selected.id ? 'sel' : ''}" data-ver="${esc(v.id)}">
-      <span class="row wrap" style="gap:6px;align-items:center">
+      <span class="row wrap gap-6 items-center">
         <span class="ver-no">v${v.version_no}</span>
         ${v.current ? '<span class="badge ok">current</span>' : ''}
         ${versionId && v.id === versionId ? '<span class="badge accent">this run</span>' : ''}
@@ -133,7 +133,7 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
     title: `Versions · ${name || (kind === 'agent' ? 'agent' : 'flow')}`,
     wide: true,
     body: `
-      <p class="hint" style="margin:0 0 12px">History keeps the current definition and every version
+      <p class="hint mb-12">History keeps the current definition and every version
         a run launched with — every save in between is kept too, so any earlier state can be viewed, compared and rolled back to. Rolling back applies
         an old version as a new one; history is never rewritten.</p>
       <div class="ver-layout">
@@ -141,12 +141,12 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
         <div class="ver-detail" id="ver-detail"><p class="hint">Loading…</p></div>
       </div>
       <div class="ver-diffbar">
-        <div class="row wrap" style="gap:8px;align-items:center">
-          <b style="font-size:13px">Compare</b>
+        <div class="row wrap gap-8 items-center">
+          <b class="fs-13">Compare</b>
           ${selectHtml('ver-a')} <span class="faint">→</span> ${selectHtml('ver-b')}
           <button class="btn small" id="ver-compare">Compare</button>
         </div>
-        <div id="ver-diff-out" style="margin-top:6px"></div>
+        <div id="ver-diff-out" class="mt-6"></div>
       </div>`,
     onMount: async (overlay) => {
       const listEl = overlay.querySelector('#ver-list');
@@ -176,8 +176,8 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
         const payload = full.payload || {};
         const isCurrent = version.version_no === currentNo;
         detailEl.innerHTML = `
-          <div class="row wrap" style="gap:8px;align-items:center">
-            <b style="font-size:14px">v${full.version_no}</b>
+          <div class="row wrap gap-8 items-center">
+            <b class="fs-14">v${full.version_no}</b>
             ${isCurrent ? '<span class="badge ok">current</span>' : ''}
             ${versionId && full.id === versionId ? '<span class="badge accent">this run</span>' : ''}
             ${full.runs ? `<span class="badge" title="${full.runs} run(s) launched with this version">${icon('play', 10)} ${full.runs} run${full.runs === 1 ? '' : 's'}</span>` : ''}
@@ -185,11 +185,11 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
               ${isCurrent ? '' : `<button class="btn small" id="ver-rollback">${icon('rerun', 12)} Roll back to v${full.version_no}</button>`}
             </span>
           </div>
-          <div class="tiny faint" style="margin:2px 0 10px">
+          <div class="tiny faint mt-2 mb-10">
             ${esc(fmtTime(full.created_at))} · ${esc(SOURCE_LABEL[full.source] || full.source)}${full.label ? ` · ${esc(full.label)}` : ''} · <span class="mono">#${esc(full.hash || '')}</span>
           </div>
           ${kind === 'agent' ? definitionRows(payload, AGENT_FIELDS) : flowPayloadHtml(payload)}
-          <details class="tool" style="margin-top:10px"><summary>raw definition (JSON)</summary>
+          <details class="tool mt-10"><summary>raw definition (JSON)</summary>
             <div class="tools-body">${esc(JSON.stringify(payload, null, 2))}</div></details>`;
         if (kind === 'flow') {
           const host = detailEl.querySelector('#ver-diagram');

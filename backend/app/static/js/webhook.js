@@ -9,8 +9,8 @@ export function showHookSecret({ title, hookPath, secret, onClose }) {
     title,
     body: `<p class="muted tiny">Point your git host at this URL and pass the secret
       in <code>X-Trigger-Secret</code> (or <code>?secret=</code>):</p>
-      <input readonly value="${esc(location.origin + hookPath)}" style="width:100%" onclick="this.select()">
-      <input readonly value="${esc(secret)}" style="width:100%;margin-top:8px" onclick="this.select()">`,
+      <input readonly value="${esc(location.origin + hookPath)}" onclick="this.select()" class="w-full">
+      <input readonly value="${esc(secret)}" onclick="this.select()" class="w-full mt-8">`,
     actions: [{ label: 'OK', kind: 'primary' }],
     onClose,
   });

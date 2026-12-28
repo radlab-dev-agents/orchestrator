@@ -197,7 +197,7 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
   const actionHtml = actions.map((a, i) =>
     `<button class="btn ${a.kind || ''}" data-action="${i}">${esc(a.label)}</button>`).join('');
   const overlay = h(`<div class="overlay">
-    <div class="modal${size === 'xl' ? ' modal-xl' : ''}" ${wide ? 'style="max-width:960px"' : ''}>
+    <div class="modal${size === 'xl' ? ' modal-xl' : ''}${wide ? ' maxw-960' : ''}">
       <header><h2>${esc(title)}</h2><div class="right"></div></header>
       <div class="body"></div>
       <footer>${actionHtml}</footer>

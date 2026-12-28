@@ -92,14 +92,14 @@ export async function agentsView(_args, ctx) {
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
           <b>${esc(agent.name)}</b>
-          <div class="tiny faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(agent.slug)}</div>
+          <div class="tiny faint mono truncate">${esc(agent.slug)}</div>
         </div>
         ${ready ? '<span class="badge ok dot">ready</span>' : '<span class="badge err dot">no CLI</span>'}
       </div>
-      <p class="muted" style="font-size:12.5px;min-height:34px;margin:8px 0">
+      <p class="muted fs-12-5 minh-34 my-8">
         ${esc(agent.description || 'no description')}
       </p>
-      <div class="row wrap card-tags" style="margin-bottom:10px">
+      <div class="row wrap card-tags mb-10">
         ${scopeChip(agent.project_id, { projects })}
         <span class="badge accent">${esc(engine.label || agent.engine)}</span>
         ${agent.model ? `<span class="badge mono">${esc(agent.model)}</span>` : ''}
@@ -118,7 +118,7 @@ export async function agentsView(_args, ctx) {
           : ''}
         <span class="badge">${agent.sessions} ${agent.sessions === 1 ? 'session' : 'sessions'}</span>
       </div>
-      ${agent.tags?.length ? `<div style="margin:-2px 0 10px">${renderTags(agent.tags)}</div>` : ''}
+      ${agent.tags?.length ? `<div class="mt-n2 mb-10">${renderTags(agent.tags)}</div>` : ''}
       <div class="row wrap card-foot">
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
@@ -138,23 +138,23 @@ export async function agentsView(_args, ctx) {
     const preset = PRESets[agent.permission_preset] || { label: agent.permission_preset };
     return `<tr data-agent="${agent.id}" data-filter-name="${esc(agent.name)}">
       <td><input type="checkbox" class="bulk-check" data-bulk-id="${agent.id}" title="Select agent"></td>
-      <td><div class="row" style="gap:8px;align-items:center">
+      <td><div class="row gap-8 items-center">
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
         <div><b>${esc(agent.name)}</b>
           <div class="tiny faint mono">${esc(agent.slug)}</div>
-          ${agent.tags?.length ? `<div style="margin-top:4px">${renderTags(agent.tags)}</div>` : ''}</div>
+          ${agent.tags?.length ? `<div class="mt-4">${renderTags(agent.tags)}</div>` : ''}</div>
       </div></td>
-      <td class="tiny" style="white-space:nowrap">
+      <td class="tiny nowrap">
         ${engine.installed ? '<span class="badge ok dot">ready</span>' : '<span class="badge err dot">no CLI</span>'}
         <span class="badge accent">${esc(engine.label || agent.engine)}</span>
         ${agent.model ? `<span class="badge mono">${esc(agent.model)}</span>` : ''}
         <span class="badge${preset.warn ? ' warn' : ''}">${esc(preset.label)}</span>
         ${scopeChip(agent.project_id, { projects })}
       </td>
-      <td class="tiny faint" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+      <td class="tiny faint maxw-300 truncate"
         title="${esc(agent.description || '')}">${esc(agent.description || 'no description')}</td>
-      <td class="tiny" style="white-space:nowrap">${agent.sessions} session(s)</td>
-      <td class="right" style="white-space:nowrap">
+      <td class="tiny nowrap">${agent.sessions} session(s)</td>
+      <td class="right nowrap">
         <button class="btn small primary" data-act="chat">Open chat</button>
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="test">Test</button>
@@ -167,19 +167,19 @@ export async function agentsView(_args, ctx) {
   }).join('');
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="tag-filter-bar" style="margin-bottom:10px"></div>
+    <div class="tag-filter-bar mb-10" id="tag-filter-bar"></div>
     ${agents.length ? filterBox('agents') + bulkBarHtml() : ''}
     ${agents.filter((a) => !a.is_archived).length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Agent</th><th>Engine</th><th>Description</th><th>Sessions</th><th></th></tr></thead>
+            <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Agent</th><th>Engine</th><th>Description</th><th>Sessions</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${cards}</div>`)
       : emptyState('No agents yet', 'Create your first agent — e.g. "Implementer" on the demo engine, to try the app without tokens.')}
     ${agents.some((a) => a.is_archived)
-      ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Archived (${agents.filter((a) => a.is_archived).length})</h3>
+      ? `<h3 class="faint mt-22 mb-8 fs-13">Archived (${agents.filter((a) => a.is_archived).length})</h3>
          <div class="row wrap">${agents.filter((a) => a.is_archived)
-            .map((a) => `<span class="chip" data-filter-name="${esc(a.name)}" data-unarchive="${a.id}" title="Click to unarchive" style="cursor:pointer">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
+            .map((a) => `<span class="chip pointer" data-filter-name="${esc(a.name)}" data-unarchive="${a.id}" title="Click to unarchive">${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
       : ''}
   `;
 
@@ -307,8 +307,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <input type="text" id="f-name" value="${esc(a.name)}" placeholder="e.g. Implementer">
       </label>
       <label class="field"><span class="lbl">Emoji</span>
-        <div class="row" style="gap:6px">
-          <input type="text" id="f-emoji" value="${esc(a.emoji)}" maxlength="4" style="flex:1">
+        <div class="row gap-6">
+          <input type="text" id="f-emoji" value="${esc(a.emoji)}" maxlength="4" class="flex1">
           <button type="button" class="btn small ghost" id="emoji-open" title="Pick from the list">${icon('grid', 14)} Pick</button>
         </div>
         <div class="emoji-panel" id="emoji-panel" hidden>
@@ -344,7 +344,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     <label class="field" id="custom-engine-field"
       style="${a.engine === 'custom' ? '' : 'display:none'}">
       <span class="lbl">Command (custom engine)</span>
-      <textarea id="f-command" class="mono" style="min-height:70px"
+      <textarea id="f-command" class="mono minh-70"
         placeholder="mycli --prompt {prompt}">${esc((a.engine_opts || {}).command || '')}</textarea>
       <span class="hint">A shell command run for every turn.
         <span class="mono">{prompt}</span>, <span class="mono">{model}</span>,
@@ -363,22 +363,22 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <span class="mono">--variant</span>; other engines ignore it).</span>
     </label>
     <label class="field"><span class="lbl">Working directory</span>
-      <div class="row" style="gap:6px">
-        <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" style="flex:1">
+      <div class="row gap-6">
+        <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" class="flex1">
         <button type="button" class="btn small ghost" id="cwd-open" title="Browse directories">${icon('folder', 13)} Choose…</button>
       </div>
       <span class="hint">Absolute path — where this agent's global chats work. A session
         created inside a project uses the project's directory instead.</span>
       <div class="dir-picker" id="dir-picker" hidden>
-        <div class="row" style="gap:6px;align-items:center">
+        <div class="row gap-6 items-center">
           <button type="button" class="btn small ghost" id="dir-up" title="Parent directory">↑</button>
-          <input type="text" id="dir-path" class="mono" style="flex:1;font-size:12px" placeholder="/">
+          <input type="text" id="dir-path" class="mono flex1 fs-12" placeholder="/">
           <button type="button" class="btn small ghost" id="dir-go">Go</button>
           <button type="button" class="btn small ghost" id="dir-hidden" title="Show hidden directories">${icon('eye', 13)}</button>
         </div>
         <div class="dir-shortcuts" id="dir-shortcuts"></div>
         <div class="dir-list" id="dir-list"></div>
-        <div class="row" style="gap:6px;margin-top:6px">
+        <div class="row gap-6 mt-6">
           <button type="button" class="btn small primary" id="dir-pick">Use this directory</button>
           <span class="tiny faint flex1" id="dir-status"></span>
         </div>
@@ -394,19 +394,19 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       </div>
     </label>
     <label class="field"><span class="lbl">System prompt (role)</span>
-      <textarea id="f-system" style="min-height:110px">${esc(a.system_prompt)}</textarea>
+      <textarea id="f-system" class="minh-110">${esc(a.system_prompt)}</textarea>
       <span class="hint">Prepended to every call, before the task itself.</span>
     </label>
     <label class="field"><span class="lbl">Extra context (optional)</span>
-      <textarea id="f-skill" style="min-height:70px">${esc(a.skill_prompt)}</textarea>
+      <textarea id="f-skill" class="minh-70">${esc(a.skill_prompt)}</textarea>
     </label>
     <div class="three">
       <label class="field"><span class="lbl">Max turns</span>
         <input type="number" id="f-maxturns" value="${turnsUnlimited ? '' : (a.max_turns || 40)}"
                placeholder="${turnsUnlimited ? '∞' : ''}" min="1" max="10000"
                ${turnsUnlimited ? 'disabled' : ''}>
-        <label class="tiny" style="display:flex;gap:6px;align-items:center;margin-top:6px">
-          <input type="checkbox" id="f-unlimited" ${turnsUnlimited ? 'checked' : ''} style="width:auto">
+        <label class="tiny flex gap-6 items-center mt-6">
+          <input type="checkbox" id="f-unlimited" ${turnsUnlimited ? 'checked' : ''} class="w-auto">
           <span>unlimited</span>
         </label>
       </label>
@@ -419,37 +419,37 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     </div>
     <label class="field"><span class="lbl">Chats working at once</span>
       <input type="number" id="f-concurrency" value="${a.concurrency_limit || 1}" min="1" max="100"
-             style="max-width:140px">
+             class="maxw-140">
       <span class="hint">How many chats of this agent may run a turn at the same time. Flow steps
         are not held back by this — their limits are in Settings → Parallel work.</span>
     </label>
-    <label class="field" style="display:flex;gap:9px;align-items:flex-start">
-      <input type="checkbox" id="f-bridge" ${a.approval_bridge ? 'checked' : ''} style="width:auto;margin-top:3px">
+    <label class="field flex gap-9 items-start">
+      <input type="checkbox" id="f-bridge" ${a.approval_bridge ? 'checked' : ''} class="w-auto mt-3">
       <span>Ask me before every new command <span class="tiny faint">(MCP bridge, Claude Code only)</span>
-        <span class="hint" style="display:block">When the agent wants a tool outside the allowlist, an
+        <span class="hint block">When the agent wants a tool outside the allowlist, an
           "Allow / Deny" card appears in the chat. Without this the CLI follows the permission preset.</span></span>
     </label>
-    <label class="field" style="display:flex;gap:9px;align-items:center">
-      <input type="checkbox" id="f-isolate" ${a.isolate_worktree ? 'checked' : ''} style="width:auto">
+    <label class="field flex gap-9 items-center">
+      <input type="checkbox" id="f-isolate" ${a.isolate_worktree ? 'checked' : ''} class="w-auto">
       <span>Isolate the work in a git worktree (recommended)</span>
     </label>
     <div class="field">
       <span class="lbl">Capabilities <span class="tiny faint">— optional, composed freely</span></span>
-      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start">
-        <input type="checkbox" id="f-cap-vars" ${caps.input_vars ? 'checked' : ''} style="width:auto;margin-top:2px">
+      <label class="tiny flex gap-6 items-start">
+        <input type="checkbox" id="f-cap-vars" ${caps.input_vars ? 'checked' : ''} class="w-auto mt-2">
         <span><b>[[KEY]] variables</b>
-          <span class="hint" style="display:block">The composer shows a variables button; every [[KEY]]
+          <span class="hint block">The composer shows a variables button; every [[KEY]]
             in the prompt is bound from the session map, and an unbound key refuses the turn.</span></span>
       </label>
-      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
-        <input type="checkbox" id="f-cap-ingest" ${caps.ingest ? 'checked' : ''} style="width:auto;margin-top:2px">
+      <label class="tiny flex gap-6 items-start mt-7">
+        <input type="checkbox" id="f-cap-ingest" ${caps.ingest ? 'checked' : ''} class="w-auto mt-2">
         <span><b>Attachments</b>
-          <span class="hint" style="display:block">Files picked next to Send are copied into the working
+          <span class="hint block">Files picked next to Send are copied into the working
             directory (the folder below, created when missing) before the turn runs. Only an agent
             with this on gets files at all: its own attached files and those of a flow or a run.</span></span>
       </label>
       <div id="ingest-fields" style="display:${caps.ingest ? '' : 'none'}">
-        <label class="field" style="margin-top:4px">
+        <label class="field mt-4">
           <span class="lbl">…inside folder (empty = the working directory itself)</span>
           <input id="f-ingest-folder" value="${esc(caps.ingest ? (caps.ingest.folder || '') : '')}" placeholder="docs">
         </label>
@@ -462,10 +462,10 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             them.</span>
         </div>
       </div>
-      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
-        <input type="checkbox" id="f-cap-review" ${caps.review ? 'checked' : ''} style="width:auto;margin-top:2px">
+      <label class="tiny flex gap-6 items-start mt-7">
+        <input type="checkbox" id="f-cap-review" ${caps.review ? 'checked' : ''} class="w-auto mt-2">
         <span><b>PR review</b>
-          <span class="hint" style="display:block">The git diff against the base ref rides along as
+          <span class="hint block">The git diff against the base ref rides along as
             [[DIFF]] / [[BASE]] / [[HEAD]]; the answer must end with a JSON verdict — stored on the
             turn and pushed to the notification webhook.</span></span>
       </label>
@@ -473,17 +473,17 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         <span class="lbl">Base ref</span>
         <input id="f-review-base" value="${esc(caps.review ? (caps.review.base || 'main') : 'main')}" placeholder="main">
       </label>
-      <label class="tiny" style="display:flex;gap:6px;align-items:flex-start;margin-top:7px">
-        <input type="checkbox" id="f-cap-output" ${caps.output ? 'checked' : ''} style="width:auto;margin-top:2px">
+      <label class="tiny flex gap-6 items-start mt-7">
+        <input type="checkbox" id="f-cap-output" ${caps.output ? 'checked' : ''} class="w-auto mt-2">
         <span><b>Structured output</b>
-          <span class="hint" style="display:block">A JSON schema — enforced natively where the engine can,
+          <span class="hint block">A JSON schema — enforced natively where the engine can,
             via an instruction everywhere else; the parsed object merges into the session variables
             (so the next turn binds [[field]]) and lands as an artifact.</span></span>
       </label>
       <label class="field" id="output-schema-field" style="display:${caps.output ? '' : 'none'};margin-top:4px">
         <span class="lbl">JSON Schema (object)</span>
-        <textarea id="f-output-schema" rows="4" style="font-family:var(--mono,monospace);font-size:12px"
-          placeholder='{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}'>${esc(schemaText)}</textarea>
+        <textarea id="f-output-schema" rows="4"
+          placeholder='{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}' class="mono fs-12">${esc(schemaText)}</textarea>
       </label>
     </div>
     <label class="field"><span class="lbl">Where this agent should run</span>
@@ -500,7 +500,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       <span class="lbl">Environment variables (library)</span>
       ${envSets.length ? `<div class="env-pick">
         ${envSets.map((set) => `<label class="env-opt ${attached.has(set.id) ? 'sel' : ''}">
-          <input type="checkbox" value="${set.id}" ${attached.has(set.id) ? 'checked' : ''} style="width:auto">
+          <input type="checkbox" value="${set.id}" ${attached.has(set.id) ? 'checked' : ''} class="w-auto">
           <span><b>${esc(set.name)}</b>
             <small class="dim">${set.vars.length} vars · ${esc((set.vars || []).map((v) => v.key).join(', ') || 'empty')}</small></span>
         </label>`).join('')}
@@ -659,7 +659,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       let showHidden = false;
 
       const load = async (path) => {
-        listEl.innerHTML = '<p class="hint" style="padding:8px">loading…</p>';
+        listEl.innerHTML = '<p class="hint p-8">loading…</p>';
         try {
           const data = await api.get(`/api/fs/browse?path=${encodeURIComponent(path || '')}`
             + `&show_hidden=${showHidden ? 'true' : 'false'}`);
@@ -676,7 +676,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
                 <span class="flex1 mono">${esc(entry.name)}</span>
                 ${entry.is_git ? '<span class="badge ok dot tiny">git</span>' : ''}
               </div>`).join('')
-            : '<p class="hint" style="padding:8px">no subdirectories</p>';
+            : '<p class="hint p-8">no subdirectories</p>';
           listEl.querySelectorAll('[data-dir]').forEach((row) => {
             row.onclick = () => load(row.dataset.dir);
             row.ondblclick = () => { cwdInput.value = row.dataset.dir; picker.hidden = true; };
@@ -687,7 +687,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             data.writable ? 'writable' : 'not writable'].join(' · ');
           statusEl.className = `tiny flex1 ${data.is_git && data.writable ? 'faint' : 'warn'}`;
         } catch (err) {
-          listEl.innerHTML = `<p class="notice err" style="margin:8px">${esc(err.message || 'failed to load')}</p>`;
+          listEl.innerHTML = `<p class="notice err m-8">${esc(err.message || 'failed to load')}</p>`;
         }
       };
 

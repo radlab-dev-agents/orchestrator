@@ -26,8 +26,8 @@ function stopPoll() {
 function websiteHtml(p) {
   const website = (p?.website || '').trim();
   if (!website) return '';
-  return `<a class="proj-website tiny faint mono" href="${esc(website)}" target="_blank"
-    rel="noopener noreferrer" title="Website: ${esc(website)}" style="text-decoration:none">${icon('globe', 11)} ${esc(website)}</a>`;
+  return `<a class="proj-website tiny faint mono no-underline" href="${esc(website)}" target="_blank"
+    rel="noopener noreferrer" title="Website: ${esc(website)}">${icon('globe', 11)} ${esc(website)}</a>`;
 }
 
 function runStatusChip(counts = {}) {
@@ -109,21 +109,21 @@ export async function projectsView(args, ctx) {
     const counts = p.counts || {};
     const firstRepo = (p.repos || [])[0];
     const isActive = p.id === active;
-    return `<div class="card" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}" style="cursor:pointer">
+    return `<div class="card pointer" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
       <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"><b>${esc(p.name)}</b>
         ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
-      <p class="muted tiny" style="margin:6px 0 8px;min-height:18px">${esc(p.description || 'no description')}</p>
-      <div class="row wrap card-tags" style="margin-bottom:8px">
+      <p class="muted tiny my-6 minh-18">${esc(p.description || 'no description')}</p>
+      <div class="row wrap card-tags mb-8">
         ${runStatusChip(counts)}
         ${approvalChip(counts.waiting_approvals)}
         ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
         ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
       </div>
-      ${p.tags?.length ? `<div style="margin:-2px 0 8px">${renderTags(p.tags)}</div>` : ''}
-      <div class="tiny faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+      ${p.tags?.length ? `<div class="mt-n2 mb-8">${renderTags(p.tags)}</div>` : ''}
+      <div class="tiny faint mono truncate"
         title="${esc(p.root_path)}">${esc(p.root_path)}</div>
-      ${websiteHtml(p) ? `<div class="row card-tags" style="margin:8px 0;min-width:0">${websiteHtml(p)}</div>` : ''}
-      ${firstRepo && firstRepo.url ? `<div class="row card-tags" style="margin:8px 0;min-width:0">
+      ${websiteHtml(p) ? `<div class="row card-tags my-8 minw-0">${websiteHtml(p)}</div>` : ''}
+      ${firstRepo && firstRepo.url ? `<div class="row card-tags my-8 minw-0">
         <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
         ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
         ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1} repo</span>` : ''}
@@ -135,7 +135,7 @@ export async function projectsView(args, ctx) {
         <span class="chip">${counts.runs ?? 0} runs</span>
         <span class="chip">${counts.agents ?? 0} agents</span>
       </div>
-      <div class="row" style="margin-top:10px">
+      <div class="row mt-10">
         ${isActive
           ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
           : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
@@ -239,9 +239,9 @@ async function projectDetail(projectId, ctx) {
 
   // One row of the "Awaiting approval" section — reused by the live refresh.
   const approvalRow = (a) => `
-    <div class="row" style="gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-soft)">
+    <div class="row gap-8 items-center py-8 border-b-soft">
       <span class="badge wait">${a.kind === 'gate' ? 'gate' : 'tool'}</span>
-      <span class="tiny" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+      <span class="tiny flex1 truncate"
         title="${esc(a.kind === 'gate' ? `${a.flow_name || 'flow'} · ${a.label}` : (a.tool_name || ''))}">
         <b>${esc(a.kind === 'gate' ? (a.flow_name || 'flow') : (a.tool_name || 'tool call'))}</b>
         · ${esc(a.kind === 'gate' ? a.label : (a.session_title || a.flow_name || 'chat'))}
@@ -272,8 +272,8 @@ async function projectDetail(projectId, ctx) {
       <div class="proj-ico">${icon('folder', 22)}</div>
       <div class="flex1">
         <h2>${esc(project.name)}</h2>
-        ${project.description ? `<div class="muted tiny" style="margin-top:2px">${esc(project.description)}</div>` : ''}
-        <div class="row wrap card-tags" style="margin-top:8px">
+        ${project.description ? `<div class="muted tiny mt-2">${esc(project.description)}</div>` : ''}
+        <div class="row wrap card-tags mt-8">
           <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
           ${websiteHtml(project)}
           ${runStatusChip(counts)}
@@ -297,7 +297,7 @@ async function projectDetail(projectId, ctx) {
     </div>
 
     <div class="card" id="p-approvals" ${pending.length ? '' : 'hidden'}>
-      <div class="row" style="margin-bottom:6px">
+      <div class="row mb-6">
         <b>${icon('approval', 14)}&nbsp;Awaiting approval</b>
         <span class="tiny faint right">the work stops until a human decides</span>
       </div>
@@ -305,9 +305,9 @@ async function projectDetail(projectId, ctx) {
     </div>
 
     <div class="proj-grid2">
-      <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <div class="flex flex-col gap-14 minw-0">
         <div class="card">
-          <div class="row" style="margin-bottom:8px"><b>Repositories</b>
+          <div class="row mb-8"><b>Repositories</b>
             <button class="btn small ghost right" id="p-repos">Edit</button></div>
           <table class="table"><tbody>
             ${repos.map((r) => `<tr>
@@ -317,14 +317,14 @@ async function projectDetail(projectId, ctx) {
             </tr>`).join('')}
           </tbody></table>
           ${(project.extra_paths || []).length ? `
-            <div class="tiny faint" style="margin-top:8px">extra paths</div>
-            <div class="row wrap card-tags" style="margin-top:4px">
+            <div class="tiny faint mt-8">extra paths</div>
+            <div class="row wrap card-tags mt-4">
               ${project.extra_paths.map((p) => `<span class="proj-path">${esc(p)}</span>`).join('')}
             </div>` : ''}
         </div>
 
         <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Flows</b>
+          <div class="row mb-6"><b>Flows</b>
             <button class="btn small ghost right" id="p-all-flows">open in Flows →</button></div>
           ${ownFlows.length ? ownFlows.slice(0, 6).map((f) => `
             <div class="proj-list-row" data-flow="${esc(f.id)}">
@@ -334,61 +334,61 @@ async function projectDetail(projectId, ctx) {
         </div>
 
         <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Plans</b></div>
+          <div class="row mb-6"><b>Plans</b></div>
           ${chains.length ? chains.slice(0, 5).map((c) => `
-            <div class="proj-list-row" style="cursor:default">
+            <div class="proj-list-row cursor-default">
               ${icon('clock', 14)} <b class="tiny">${esc(c.name)}</b>
               <span class="tiny faint right">${(c.steps || []).length} steps</span>
             </div>`).join('') : '<div class="tiny faint">no plans yet</div>'}
         </div>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <div class="flex flex-col gap-14 minw-0">
         <div class="card">
           <b>In this project</b>
-          <div class="row wrap card-tags" style="margin-top:10px">
+          <div class="row wrap card-tags mt-10">
             <span class="chip">${counts.sessions ?? 0} sessions</span>
             <span class="chip">${counts.flows ?? 0} flows</span>
             <span class="chip">${counts.plans ?? 0} plans</span>
             <span class="chip">${counts.runs ?? 0} runs</span>
             <span class="chip">${counts.agents ?? 0} agents</span>
           </div>
-          <div class="tiny faint" style="margin-top:10px">
+          <div class="tiny faint mt-10">
             This project uses its own agents and commands plus every global one.
           </div>
         </div>
 
         <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Agents of this project</b>
+          <div class="row mb-6"><b>Agents of this project</b>
             <button class="btn small ghost right" id="p-all-agents">all →</button></div>
           ${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
             <div class="proj-list-row" data-agent="${esc(a.id)}">
               <span class="tiny">${a.emoji ? esc(a.emoji) : icon('agent', 13)}</span>
-              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(a.name)}</b></span>
+              <span class="tiny flex1 truncate"><b>${esc(a.name)}</b></span>
               <span class="tiny faint">${esc(a.engine)}</span>
             </div>`).join('') : '<div class="tiny faint">no agents bound to this project</div>'}
-          <div class="tiny faint" style="margin-top:8px">
+          <div class="tiny faint mt-8">
             ${scopedAgents.length - ownAgents.length} global agent(s) available here as well.
           </div>
         </div>
 
         <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Recent sessions</b>
+          <div class="row mb-6"><b>Recent sessions</b>
             <button class="btn small ghost right" id="p-all-sessions">all →</button></div>
           ${sessions.length ? sessions.map((s) => `
             <div class="proj-list-row" data-session="${esc(s.id)}">
-              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.title)}</span>
+              <span class="tiny flex1 truncate">${esc(s.title)}</span>
               <span class="tiny faint">${fmtTime(s.last_activity_at || s.created_at)}</span>
             </div>`).join('') : '<div class="tiny faint">no sessions</div>'}
         </div>
 
         <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Recent runs</b>
+          <div class="row mb-6"><b>Recent runs</b>
             <button class="btn small ghost right" id="p-all-runs">all →</button></div>
           ${runs.length ? runs.map((r) => `
             <div class="proj-list-row" data-run="${esc(r.id)}">
               ${statusBadge(r.status)}
-              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(flowsById[r.flow_id]?.name || 'flow')}</span>
+              <span class="tiny flex1 truncate">${esc(flowsById[r.flow_id]?.name || 'flow')}</span>
               <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
             </div>`).join('') : '<div class="tiny faint">no runs</div>'}
         </div>
@@ -589,11 +589,11 @@ function projectFormModal(project, ctx, onDone = null) {
         <input type="text" id="p-path" class="mono" value="${esc(project?.root_path || '')}"
                placeholder="/home/you/repos/my-project">
         <span class="hint">A git repository works best — then runs work in isolated worktrees.</span></label>
-      <div class="row" style="gap:8px;align-items:flex-start">
-        <label class="field" style="flex:2"><span class="lbl">Repository URL</span>
+      <div class="row gap-8 items-start">
+        <label class="field flex2"><span class="lbl">Repository URL</span>
           <input type="text" id="p-url" class="mono" value="${esc(repos.url || '')}"
                  placeholder="https://github.com/you/repo.git"></label>
-        <label class="field" style="flex:1"><span class="lbl">Branch</span>
+        <label class="field flex1"><span class="lbl">Branch</span>
           <input type="text" id="p-branch" class="mono" value="${esc(repos.branch || '')}" placeholder="main"></label>
       </div>
       <label class="field"><span class="lbl">Default working directory</span>
@@ -651,8 +651,8 @@ function reposModal(project, ctx, onDone) {
     title: `Repositories — ${project.name}`,
     body: `
       <div id="repo-rows">${repos.map((r, i) => repoRow(r, i)).join('')}</div>
-      <button class="btn small" id="repo-add" style="margin-top:8px">+ Add repository</button>
-      <p class="tiny faint" style="margin-top:8px">
+      <button class="btn small mt-8" id="repo-add">+ Add repository</button>
+      <p class="tiny faint mt-8">
         The first repository is the primary working tree (the local path above).</p>`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
@@ -690,13 +690,13 @@ function reposModal(project, ctx, onDone) {
 }
 
 function repoRow(repo, i) {
-  return `<div class="repo-row card" style="padding:10px;margin-bottom:8px;display:flex;gap:8px;align-items:flex-end">
-    <label class="field" style="flex:2;margin:0"><span class="lbl">URL</span>
+  return `<div class="repo-row card p-10 mb-8 flex gap-8 items-end">
+    <label class="field flex2 m-0"><span class="lbl">URL</span>
       <input type="text" class="r-url mono" value="${esc(repo.url || '')}" placeholder="https://…"></label>
-    <label class="field" style="flex:2;margin:0"><span class="lbl">Local path</span>
+    <label class="field flex2 m-0"><span class="lbl">Local path</span>
       <input type="text" class="r-path mono" value="${esc(repo.path || '')}" placeholder="/home/you/…"></label>
-    <label class="field" style="flex:1;margin:0"><span class="lbl">Branch</span>
+    <label class="field flex1 m-0"><span class="lbl">Branch</span>
       <input type="text" class="r-branch mono" value="${esc(repo.branch || '')}" placeholder="main"></label>
-    <button class="btn small danger" data-del-row="${i}" title="Remove" style="margin-bottom:1px">×</button>
+    <button class="btn small danger mb-1" data-del-row="${i}" title="Remove">×</button>
   </div>`;
 }

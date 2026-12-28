@@ -133,7 +133,7 @@ function planProgress(chain) {
   const step = plan.total ? `${Math.min(plan.position + 1, plan.total)}/${plan.total}` : '';
   const title = [plan.current ? `on “${plan.current}”` : '', plan.error || '']
     .filter(Boolean).join(' — ');
-  return `<span class="tiny" data-plan="${esc(plan.id)}" style="cursor:pointer"
+  return `<span class="tiny pointer" data-plan="${esc(plan.id)}"
                  title="${esc(title)}">${statusBadge(plan.status)}
     <span class="faint">${esc(step)}${plan.current ? ` · ${esc(plan.current)}` : ''}</span></span>`;
 }
@@ -142,10 +142,10 @@ function planProgress(chain) {
 function plansCard(plans) {
   if (!plans.length) return '';
   return `
-    <div class="card" style="margin-bottom:14px">
-      <div class="row" style="margin-bottom:6px"><b>Plan runs</b>
+    <div class="card mb-14">
+      <div class="row mb-6"><b>Plan runs</b>
         <span class="badge right">${plans.length}</span></div>
-      <p class="tiny faint" style="margin:0 0 8px">
+      <p class="tiny faint mb-8">
         Plans that were executed — the flows of the line, top to bottom, each with its own
         run. Click one to watch it; a run in flight keeps going on its own.
       </p>
@@ -154,9 +154,9 @@ function plansCard(plans) {
           <th>Duration</th></tr></thead>
         <tbody>${plans.map((plan) => `
           <tr data-plan="${esc(plan.id)}" data-filter-name="${esc(plan.chain_name || 'a deleted plan')}"
-              style="cursor:pointer">
+              class="pointer">
             <td><b>${esc(plan.chain_name || 'a deleted plan')}</b>
-              ${plan.isolated ? '<span class="chip" style="margin-left:6px">worktree</span>' : ''}</td>
+              ${plan.isolated ? '<span class="chip ml-6">worktree</span>' : ''}</td>
             <td>${statusBadge(plan.status)}</td>
             <td class="tiny">${plan.total
               ? `${Math.min(plan.position + 1, plan.total)} / ${plan.total}` : '—'}
@@ -206,7 +206,7 @@ async function runChainDialog(chain) {
       title: `Run “${chain.name}”`,
       wide: true,
       body: `
-        <p class="tiny faint" style="margin-top:0">
+        <p class="tiny faint mt-0">
           The ${(chain.steps || []).length} flows of this line run one after another. Every
           arrow decides whether the next one starts, and the result of the flow that
           finished is handed to the next one as <code>inputs.upstream</code>.
@@ -218,7 +218,7 @@ async function runChainDialog(chain) {
         ${keysHtml(form)}
         ${flowFilesHtml(form, 'From the flows of the plan')}
         ${form.takes_files ? runFilesHtml() : ''}
-        <label class="row" style="gap:8px;align-items:center;margin-top:8px">
+        <label class="row gap-8 items-center mt-8">
           <input type="checkbox" id="plan-run-isolate">
           <span class="tiny">Isolate the whole plan in one git worktree
             <span class="faint">— every flow works in the same tree, so the second one
@@ -277,12 +277,12 @@ function stepRow(step, index) {
     <td>${step.flow_id && !step.missing
       ? `<a href="#/flows/${esc(step.flow_id)}" title="Open the flow"><b>${esc(name)}</b></a>`
       : `<b>${esc(name)}</b>`}
-      ${step.status === 'running' ? '<span class="live-dot ok" style="margin-left:6px"></span>' : ''}</td>
+      ${step.status === 'running' ? '<span class="live-dot ok ml-6"></span>' : ''}</td>
     <td class="tiny">${esc(arrowLabel(step, index))}</td>
     <td>${statusBadge(step.status)}
-      ${step.error ? `<div class="tiny faint" style="margin-top:2px">${esc(step.error)}</div>` : ''}</td>
+      ${step.error ? `<div class="tiny faint mt-2">${esc(step.error)}</div>` : ''}</td>
     <td class="tiny">${step.flow_run_id
-      ? `<span data-open="${esc(step.flow_run_id)}" style="cursor:pointer">open run →</span>`
+      ? `<span data-open="${esc(step.flow_run_id)}" class="pointer">open run →</span>`
       : '<span class="faint">—</span>'}</td>
     <td class="tiny faint">${step.started_at ? fmtTime(step.started_at) : '—'}
       ${step.finished_at ? `<br>${fmtDuration(step.started_at, step.finished_at)}` : ''}</td>
@@ -329,8 +329,8 @@ async function planRunView(planRunId, ctx) {
     const active = plan.status === 'pending' || plan.status === 'running';
     const done = Math.min(plan.position + 1, plan.total || 0);
     ctx.view.innerHTML = `
-      <div class="card" style="margin-bottom:14px">
-        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+      <div class="card mb-14">
+        <div class="row gap-8 flex-wrap items-center">
           <b>${esc(plan.chain_name || 'chain')}</b>
           ${statusBadge(plan.status)}
           <span class="chip">${plan.total ? `${done} / ${plan.total}` : '0'} steps</span>
@@ -340,10 +340,10 @@ async function planRunView(planRunId, ctx) {
             ${plan.finished_at ? ` · took ${fmtDuration(plan.started_at, plan.finished_at)}` : ''}
           </span>
         </div>
-        ${plan.error ? `<div class="notice err" style="margin-top:8px">${esc(plan.error)}</div>` : ''}
+        ${plan.error ? `<div class="notice err mt-8">${esc(plan.error)}</div>` : ''}
         ${plan.worktree?.worktree_error
-          ? `<div class="notice" style="margin-top:8px">No worktree: ${esc(plan.worktree.worktree_error)}</div>` : ''}
-        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+          ? `<div class="notice mt-8">No worktree: ${esc(plan.worktree.worktree_error)}</div>` : ''}
+        <div class="row gap-8 mt-10 flex-wrap">
           ${active ? '<button class="btn small danger" id="btn-cancel">Cancel the plan</button>' : ''}
           ${!active && plan.chain_id
             ? '<button class="btn small" id="btn-rerun" title="Run the same line again, with the same inputs">↻ Run again</button>'
@@ -360,13 +360,13 @@ async function planRunView(planRunId, ctx) {
         </div>
         <div id="plan-diff"></div>
         ${plan.inputs && Object.keys(plan.inputs).length ? `
-        <details style="margin-top:10px"><summary class="tiny faint">inputs</summary>
+        <details class="mt-10"><summary class="tiny faint">inputs</summary>
           ${jsonBlock(plan.inputs)}</details>` : ''}
       </div>
       <div class="card">
-        <div class="row" style="margin-bottom:6px"><b>Steps</b>
+        <div class="row mb-6"><b>Steps</b>
           <span class="badge right">${(plan.steps || []).length}</span></div>
-        <p class="tiny faint" style="margin:0 0 8px">
+        <p class="tiny faint mb-8">
           The flows of the line in order. A step starts only after the one before it
           finished the way its arrow asked; when it does not, the rest is skipped and the
           plan says which arrow held it.
@@ -394,7 +394,7 @@ async function planRunView(planRunId, ctx) {
           const diff = await api.get(`/api/plan-runs/${planRunId}/diff`);
           const host = ctx.view.querySelector('#plan-diff');
           if (host) {
-            host.innerHTML = `<details open style="margin-top:10px">
+            host.innerHTML = `<details open class="mt-10">
               <summary class="tiny faint">diff of the whole plan</summary>
               <pre class="tiny">${esc(diff.stat || 'no changes')}</pre>
               ${diff.patch ? `<details><summary class="tiny faint">patch</summary>
@@ -430,7 +430,7 @@ async function planRunView(planRunId, ctx) {
             title: 'Merge failed',
             wide: true,
             body: `<p class="tiny faint">The repository was left untouched — resolve the conflicts and merge again.</p>
-              <pre style="white-space:pre-wrap;font-size:12px">${esc(err.message || 'Merge failed')}</pre>`,
+              <pre class="prewrap fs-12">${esc(err.message || 'Merge failed')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
           mergeBtn.disabled = false;
@@ -507,13 +507,13 @@ function showWebhookSecrets(...chains) {
   });
   if (!steps.length) return;
   const rows = steps.map((step) => `
-    <p class="tiny" style="margin:10px 0 2px"><b>${esc(step.flow_name || step.flow_id)}</b></p>
-    <p class="tiny mono faint" style="margin:0 0 4px">POST ${esc(location.origin)}/hooks/${esc(
+    <p class="tiny mt-10 mb-2"><b>${esc(step.flow_name || step.flow_id)}</b></p>
+    <p class="tiny mono faint mb-4">POST ${esc(location.origin)}/hooks/${esc(
       step.trigger_id)} · X-Trigger-Secret: ${esc(step.secret)}</p>`).join('');
   modal({
     title: 'The webhook of this plan',
     wide: true,
-    body: `<p class="tiny faint" style="margin-top:0">Copy it now — it is shown once,
+    body: `<p class="tiny faint mt-0">Copy it now — it is shown once,
       only a hash of it is stored. Call the hook with the <code>X-Trigger-Secret</code>
       header (or <code>?secret=</code>) and whatever JSON the flow should get as its
       inputs.</p>${rows}`,
@@ -552,17 +552,17 @@ export async function plannedView(args, ctx) {
 
   ctx.view.innerHTML = `
     ${projectId ? '' : `
-    <div class="notice warn" style="margin-bottom:14px">
+    <div class="notice warn mb-14">
       <b>Global index</b> — plans live inside projects. Pick a project in the
       switcher (top right) to draw, run or edit one; this page shows what exists where.
     </div>`}
     ${chains.length || items.length || planRuns.length ? filterBox('planned') : ''}
-    <div class="tag-filter-bar" id="tag-filter-bar" style="margin-bottom:10px"></div>
+    <div class="tag-filter-bar mb-10" id="tag-filter-bar"></div>
     ${chains.length ? `
-    <div class="card" style="margin-bottom:14px">
-      <div class="row" style="margin-bottom:6px"><b>Plans</b>
+    <div class="card mb-14">
+      <div class="row mb-6"><b>Plans</b>
         <span class="badge right">${chains.length}</span></div>
-      <p class="tiny faint" style="margin:0 0 8px">
+      <p class="tiny faint mb-8">
         Lines of flows, flow after flow — every arrow is the trigger that starts the flow
         it leads into. <b>Run</b> executes the whole line now (watch it in <i>Plan runs</i>
         below); the triggers keep doing the scheduled half, until you switch the plan off.
@@ -570,18 +570,18 @@ export async function plannedView(args, ctx) {
         where they come back.
       </p>
       ${chains.map((chain) => `
-      <div class="chain-row" data-chain="${esc(chain.id)}" data-filter-name="${esc(chain.name)}"
-        style="padding:8px 0;border-bottom:1px solid var(--border-soft)">
-        <div class="row" style="gap:8px">
+      <div class="chain-row py-8 border-b-soft" data-chain="${esc(chain.id)}" data-filter-name="${esc(chain.name)}"
+       >
+        <div class="row gap-8">
           <span class="chain-ico">${icon('flow', 14)}</span>
-          <b class="chain-title" ${projectId ? `data-draw="${esc(chain.id)}" style="cursor:pointer"` : ''}>${esc(chain.name)}</b>
+          <b class="chain-title pointer" ${projectId ? `data-draw="${esc(chain.id)}"` : ''}>${esc(chain.name)}</b>
           ${projectId ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(chain.project_id))}</span></span>`}
           <span class="chain-line tiny">${chainLine(chain)}</span>
           ${chain.enabled ? '<span class="chip ok">on</span>'
             : '<span class="chip" title="Its triggers start nothing — Run still works">off</span>'}
           ${planProgress(chain)}
           ${projectId ? `
-          <span class="right" style="display:flex;gap:6px">
+          <span class="right flex gap-6">
             <button class="btn small primary" data-run="${esc(chain.id)}"
               title="Run this line now: its flows, top to bottom">${icon('play', 11)} Run</button>
             <button class="btn small" data-draw="${esc(chain.id)}">Draw</button>
@@ -592,14 +592,14 @@ export async function plannedView(args, ctx) {
           </span>` : ''}
         </div>
         ${chain.description
-          ? `<div class="tiny faint" style="margin:4px 0 0 22px;white-space:pre-line">${esc(chain.description)}</div>`
+          ? `<div class="tiny faint mt-4 ml-22 preline">${esc(chain.description)}</div>`
           : ''}
         ${chain.tags?.length
-          ? `<div style="margin:4px 0 0 22px">${renderTags(chain.tags)}</div>` : ''}
+          ? `<div class="mt-4 ml-22">${renderTags(chain.tags)}</div>` : ''}
       </div>`).join('')}
     </div>` : `
-    <div class="card" style="margin-bottom:14px">
-      <div class="row" style="margin-bottom:6px"><b>Plans</b></div>
+    <div class="card mb-14">
+      <div class="row mb-6"><b>Plans</b></div>
       ${emptyState('No plans yet', projectId
         ? 'A plan is a line of flows: flow → flow → … Press “+ New plan” to draw one with '
           + 'blocks on the canvas.'
@@ -607,22 +607,22 @@ export async function plannedView(args, ctx) {
     </div>`}
     ${plansCard(planRuns)}
     <div class="card">
-      <div class="row" style="margin-bottom:6px"><b>Triggers</b>
+      <div class="row mb-6"><b>Triggers</b>
         <span class="badge right">${items.length}</span></div>
       ${items.length ? `
       <table class="table">
         <thead><tr><th>Flow</th><th>Trigger</th><th>Next</th><th>Enabled</th><th>Last run</th><th>Last fired</th><th></th></tr></thead>
         <tbody>${items.map((item) => `
           <tr data-trigger="${esc(item.id)}" data-filter-name="${esc(`${item.flow_name || 'flow'} ${item.name || ''}`)}"
-              style="cursor:pointer">
+              class="pointer">
             <td><b>${esc(item.flow_name || 'flow')}</b></td>
             <td><span class="badge">${KIND_LABEL[item.kind] || esc(item.kind)}</span>
-                <span class="tiny faint" style="margin-left:6px">${esc(item.name || '')}</span></td>
+                <span class="tiny faint ml-6">${esc(item.name || '')}</span></td>
             <td class="tiny">${esc(describeNext(item))}</td>
             <td>${triggerChip(item)}</td>
             <td>${item.last_run ? statusBadge(item.last_run.status) : '<span class="tiny faint">—</span>'}</td>
             <td class="tiny">${item.last_fired_at ? fmtTime(item.last_fired_at) : '<span class="faint">never</span>'}</td>
-            <td style="text-align:right;white-space:nowrap">
+            <td class="text-right nowrap">
               ${item.kind === 'webhook' ? `<button class="btn small" data-secret="${esc(item.id)}"
                 title="Replace the secret of this webhook">New secret</button>` : ''}
               <button class="btn small danger" data-del-trigger="${esc(item.id)}"
@@ -810,8 +810,8 @@ async function editor(ctx, chainId = null) {
           + 'flow on another one of its plan to reorder it, or on an arrow to insert it '
           + '(a block already on the canvas goes between the two the same way).'));
   ctx.view.innerHTML = `
-    ${singlePlan ? `<div class="card" style="margin-bottom:10px">
-      <div class="field" style="margin:0"><span class="lbl">Tags</span>
+    ${singlePlan ? `<div class="card mb-10">
+      <div class="field m-0"><span class="lbl">Tags</span>
         <div id="plan-tags"></div>
         <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
           pick existing ones or type a new name to create it. Saved with the plan.</span>
@@ -1078,15 +1078,15 @@ async function detail(triggerId, ctx) {
     .filter((chain) => (chain.steps || []).some((step) => step.trigger_id === item.id));
   const source = esc(item.source_flow_name || 'a deleted flow');
   ctx.view.innerHTML = `
-    <div class="card" style="margin-bottom:14px">
-      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+    <div class="card mb-14">
+      <div class="row gap-8 flex-wrap items-center">
         <span class="badge">${KIND_LABEL[item.kind] || esc(item.kind)}</span>
         <b>${esc(item.name || item.flow_name || 'trigger')}</b>
         ${triggerChip(item)}
         ${item.isolate ? '<span class="chip">worktree</span>' : ''}
         <span class="muted tiny right">last fired: ${item.last_fired_at ? fmtTime(item.last_fired_at) : 'never'}</span>
       </div>
-      <div class="tiny" style="margin-top:8px">
+      <div class="tiny mt-8">
         ${item.kind === 'cron' ? `schedule <code>${esc(item.schedule)}</code>` : ''}
         ${item.kind === 'flow_run'
           ? (item.source_flow_id
@@ -1098,21 +1098,21 @@ async function detail(triggerId, ctx) {
         ${item.kind === 'webhook' ? `called with <code>POST ${esc(location.origin)}/hooks/${esc(item.id)}</code>` : ''}
       </div>
       ${item.enabled && item.plan_off?.length ? `
-      <div class="tiny" style="margin-top:6px">Its plan “${esc(item.plan_off.join('”, “'))}” is
+      <div class="tiny mt-6">Its plan “${esc(item.plan_off.join('”, “'))}” is
         switched off, so this trigger starts nothing by itself until the plan is on again.</div>` : ''}
       ${nextTimes.length ? `
-      <div class="tiny" style="margin-top:6px">
+      <div class="tiny mt-6">
         <span class="faint">next:</span> ${nextTimes.map((time) => `<span class="chip">${esc(fmtTime(time))}</span>`).join(' ')}
       </div>` : ''}
       ${item.last_run ? `
-      <div class="tiny" style="margin-top:6px">
+      <div class="tiny mt-6">
         <span class="faint">latest run:</span> ${statusBadge(item.last_run.status)}
         ${item.last_run.started_at ? `<span class="faint">${fmtTime(item.last_run.started_at)}</span>` : ''}
-        <a href="#/runs/${esc(item.last_run.id)}" style="margin-left:6px">open run →</a>
+        <a href="#/runs/${esc(item.last_run.id)}" class="ml-6">open run →</a>
       </div>` : ''}
       ${item.inputs && Object.keys(item.inputs).length ? `
-      <details style="margin-top:8px"><summary class="tiny faint">inputs</summary>${jsonBlock(item.inputs)}</details>` : ''}
-      <div class="row wrap tiny" style="margin-top:10px;gap:14px">
+      <details class="mt-8"><summary class="tiny faint">inputs</summary>${jsonBlock(item.inputs)}</details>` : ''}
+      <div class="row wrap tiny mt-10 gap-14">
         ${item.flow_name
           ? `<a href="#/flows/${esc(item.flow_id)}">open flow “${esc(item.flow_name)}” →</a>` : ''}
         ${plans.map((chain) =>
@@ -1120,14 +1120,14 @@ async function detail(triggerId, ctx) {
       </div>
     </div>
     <div class="card">
-      <div class="tiny faint" style="padding:10px 12px 0">
+      <div class="tiny faint pt-10 px-12 pb-0">
         The scheduled network — ${icon('flow', 12)} a flow, an arrow a trigger that starts one when the other finishes.
         Nodes are coloured by their latest run${(data.chains || []).length
           ? `, the frames the chains were drawn with (${data.chains.length} ${data.chains.length === 1 ? 'line' : 'lines'})` : ''}.
         Scroll zooms, drag pans. Double-click a flow to open its latest run —
         or the flow itself when it has not run yet.
       </div>
-      <div class="tiny" id="fd-picked" style="padding:6px 12px 0"></div>
+      <div class="tiny pt-6 px-12 pb-0" id="fd-picked"></div>
       <div id="fd-host"></div>
     </div>`;
 

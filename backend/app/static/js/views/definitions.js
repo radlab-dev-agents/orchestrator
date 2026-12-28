@@ -29,7 +29,7 @@ export async function definitionsView(args, ctx) {
 
   ctx.setChrome('Definitions');
   ctx.view.innerHTML = `
-    <div class="proj-tabs" id="def-tabs" style="margin-top:0">${tabsHtml}</div>
+    <div class="proj-tabs mt-0" id="def-tabs">${tabsHtml}</div>
     <div id="def-section"></div>`;
 
   ctx.view.querySelectorAll('[data-def-tab]').forEach((tab) => {

@@ -3151,3 +3151,111 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
   cursor: pointer; border-radius: 3px; line-height: 0;
 }
 .tag-chip-x:hover { color: var(--text); }
+
+/* ==========================================================================
+   Utility classes
+   Small, single-purpose helpers so view templates stop carrying inline
+   `style="..."` attributes. Generated to mirror the declarations that used
+   to be inline across the views — behavior is identical, markup is cleaner.
+   ========================================================================== */
+
+/* margins */
+.mt-0 { margin-top: 0; } .mt-2 { margin-top: 2px; } .mt-3 { margin-top: 3px; }
+.mt-4 { margin-top: 4px; } .mt-5 { margin-top: 5px; } .mt-6 { margin-top: 6px; }
+.mt-7 { margin-top: 7px; } .mt-8 { margin-top: 8px; } .mt-9 { margin-top: 9px; } .mt-10 { margin-top: 10px; }
+.mt-12 { margin-top: 12px; } .mt-14 { margin-top: 14px; } .mt-16 { margin-top: 16px; }
+.mt-22 { margin-top: 22px; } .mt-n2 { margin-top: -2px; }
+.mb-1 { margin-bottom: 1px; } .mb-2 { margin-bottom: 2px; } .mb-4 { margin-bottom: 4px; }
+.mb-6 { margin-bottom: 6px; } .mb-8 { margin-bottom: 8px; } .mb-10 { margin-bottom: 10px; }
+.mb-12 { margin-bottom: 12px; } .mb-14 { margin-bottom: 14px; }
+.ml-5 { margin-left: 5px; } .ml-6 { margin-left: 6px; } .ml-16 { margin-left: 16px; }
+.ml-22 { margin-left: 22px; } .mr-auto { margin-right: auto; }
+.m-0 { margin: 0; } .m-8 { margin: 8px; } .m-10 { margin: 10px; }
+.my-4 { margin-top: 4px; margin-bottom: 4px; }
+.my-6 { margin-top: 6px; margin-bottom: 6px; }
+.my-8 { margin-top: 8px; margin-bottom: 8px; }
+.my-10 { margin-top: 10px; margin-bottom: 10px; }
+
+/* display + flex */
+.hidden { display: none; }
+.block { display: block; }
+.flex { display: flex; }
+.inline-flex { display: inline-flex; }
+.flex-col { flex-direction: column; }
+.flex-wrap { flex-wrap: wrap; }
+.flex1 { flex: 1; min-width: 0; }
+.flex2 { flex: 2; }
+.items-center { align-items: center; }
+.items-start { align-items: flex-start; }
+.items-end { align-items: flex-end; }
+.justify-start { justify-content: flex-start; }
+.gap-2 { gap: 2px; } .gap-4 { gap: 4px; } .gap-5 { gap: 5px; } .gap-6 { gap: 6px; }
+.gap-7 { gap: 7px; } .gap-8 { gap: 8px; } .gap-9 { gap: 9px; } .gap-10 { gap: 10px; }
+.gap-14 { gap: 14px; } .gap-18 { gap: 18px; }
+
+/* text */
+.nowrap { white-space: nowrap; }
+.prewrap { white-space: pre-wrap; }
+.preline { white-space: pre-line; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.text-right { text-align: right; }
+.text-left { text-align: left; }
+.text-white { color: #fff; }
+.text-green { color: var(--green); }
+.text-amber { color: var(--amber); }
+.text-faint { color: var(--text-faint); }
+.no-underline { text-decoration: none; }
+.fs-11 { font-size: 11px; } .fs-12 { font-size: 12px; } .fs-12-5 { font-size: 12.5px; }
+.fs-13 { font-size: 13px; } .fs-14 { font-size: 14px; }
+.mono { font-family: var(--mono, monospace); }
+.lh-1 { line-height: 1; }
+
+/* sizing */
+.w-auto { width: auto; } .w-full { width: 100%; }
+.w-30 { width: 30px; } .w-44 { width: 44px; } .w-88 { width: 88px; }
+.w-92 { width: 92px; } .w-96 { width: 96px; } .w-110 { width: 110px; }
+.w-150 { width: 150px; }
+.h-32 { height: 32px; }
+.minw-0 { min-width: 0; } .minw-120 { min-width: 120px; }
+.minw-200 { min-width: 200px; } .minw-260 { min-width: 260px; }
+.minh-18 { min-height: 18px; } .minh-30 { min-height: 30px; }
+.minh-32 { min-height: 32px; } .minh-34 { min-height: 34px; }
+.minh-70 { min-height: 70px; } .minh-80 { min-height: 80px; }
+.minh-90 { min-height: 90px; } .minh-98 { min-height: 98px; }
+.minh-110 { min-height: 110px; } .minh-130 { min-height: 130px; }
+.minh-150 { min-height: 150px; } .minh-260 { min-height: 260px; }
+.maxw-140 { max-width: 140px; } .maxw-240 { max-width: 240px; }
+.maxw-260 { max-width: 260px; } .maxw-300 { max-width: 300px; }
+.maxw-320 { max-width: 320px; } .maxw-340 { max-width: 340px; }
+.maxw-440 { max-width: 440px; } .maxw-580 { max-width: 580px; }
+.maxw-960 { max-width: 960px; }
+.maxh-120 { max-height: 120px; } .maxh-220 { max-height: 220px; }
+.maxh-58vh { max-height: 58vh; }
+
+/* padding */
+.p-2 { padding: 2px; } .p-8 { padding: 8px; } .p-10 { padding: 10px; }
+.p-16 { padding: 16px; } .p-20 { padding: 20px; }
+.pt-0 { padding-top: 0; } .pb-0 { padding-bottom: 0; }
+.px-10 { padding-left: 10px; padding-right: 10px; }
+.px-12 { padding-left: 12px; padding-right: 12px; }
+.pl-5 { padding-left: 5px; }
+.pt-2 { padding-top: 2px; } .pt-4 { padding-top: 4px; } .pt-6 { padding-top: 6px; }
+.pt-8 { padding-top: 8px; } .pt-10 { padding-top: 10px; }
+.pb-2 { padding-bottom: 2px; } .pb-4 { padding-bottom: 4px; } .pb-6 { padding-bottom: 6px; }
+.py-6 { padding-top: 6px; padding-bottom: 6px; }
+.pb-8 { padding-bottom: 8px; }
+.py-7 { padding-top: 7px; padding-bottom: 7px; }
+.py-8 { padding-top: 8px; padding-bottom: 8px; }
+
+/* cursor */
+.pointer { cursor: pointer; }
+.cursor-default { cursor: default; }
+
+/* borders + background */
+.b-0 { border: 0; }
+.bg-none { background: none; }
+.border-b-soft { border-bottom: 1px solid var(--border-soft); }
+
+/* overflow */
+.overflow-auto { overflow: auto; }
+.overflow-x-auto { overflow-x: auto; }

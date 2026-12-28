@@ -133,7 +133,7 @@ async function openImageLightbox({ name, size, blobUrl, fetchUrl }) {
   modal({
     title: name || 'Image',
     body: `<img class="attach-preview-img" src="${esc(url)}" alt="${esc(name || '')}">`
-      + (size ? `<p class="tiny faint" style="margin:6px 0 0">${esc(fmtBytes(size))}</p>` : ''),
+      + (size ? `<p class="tiny faint mt-6">${esc(fmtBytes(size))}</p>` : ''),
     actions: [{
       label: 'Download', kind: 'primary',
       onClick: () => {
@@ -199,9 +199,9 @@ const chipLabel = (item) => (item.dir
   ? `${item.name} · ${item.count} file${item.count === 1 ? '' : 's'}` : item.name);
 
 function attachChipsHtml(state) {
-  const remove = (item) => `<button class="btn small ghost" ${item.dir
+  const remove = (item) => `<button class="btn small ghost b-0 bg-none pl-5 fs-11 lh-1" ${item.dir
     ? `data-att-dir="${esc(item.dir)}"` : `data-att-del="${esc(item.id)}"`}
-    title="Remove" style="border:0;background:none;padding:0 0 0 5px;font-size:11px;line-height:1">✕</button>`;
+    title="Remove">✕</button>`;
   const pending = (state.pendingAttachments || []).map((item) => `
     <span class="chip attach-chip-img"><img class="attach-thumb pending"
       src="${esc(item.previewUrl)}" alt="">
@@ -334,7 +334,7 @@ function openVarsModal(state, syncVars) {
       <input data-var-key="${esc(key)}" value="${esc(stored[key] === undefined ? '' : stored[key])}"></label>`).join('');
   const body = `
     ${rows || '<p class="hint">No variables yet — type <span class="mono">[[KEY]]</span> into the prompt or add one below.</p>'}
-    <div class="row" style="gap:6px;align-items:flex-end">
+    <div class="row gap-6 items-end">
       <label class="field flex1"><span class="lbl">new key</span>
         <input id="var-new-key" placeholder="KEY" autocomplete="off"></label>
       <label class="field flex1"><span class="lbl">value</span>
@@ -386,7 +386,7 @@ function attachChipsForTurn(turn) {
         artifactPath: item.path || '', copiedTo: meta.copied_to || '' };
     });
   if (!files.length) return '';
-  return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:5px">${chipItems(files).map((item) => {
+  return `<div class="row gap-5 flex-wrap mt-5">${chipItems(files).map((item) => {
     if (!item.dir && item.file?.is_image) {
       // Before delivery the file is staged (served by the uploads endpoint);
       // after `deliver_attachments` it lives in the turn's directories.
@@ -440,21 +440,21 @@ function structuredArtifactsHtml(turn) {
     const meta = item.meta || {};
     const ok = meta.verdict === 'approve';
     const issues = (meta.issues || []).map((issue) => `<li>${esc(issue)}</li>`).join('');
-    return `<details class="tiny" style="margin-top:5px">
+    return `<details class="tiny mt-5">
       <summary><span class="badge dot ${ok ? 'ok' : 'err'}">${esc(meta.verdict || 'verdict')}</span>
         <span class="faint">${esc((meta.summary || '').slice(0, 140))}</span></summary>
-      ${meta.summary ? `<div style="margin-top:4px">${esc(meta.summary)}</div>` : ''}
-      ${issues ? `<ul style="margin:4px 0 0 16px">${issues}</ul>` : ''}
+      ${meta.summary ? `<div class="mt-4">${esc(meta.summary)}</div>` : ''}
+      ${issues ? `<ul class="mt-4 ml-16">${issues}</ul>` : ''}
       ${meta.base ? `<div class="faint">base ${esc(meta.base)}</div>` : ''}
     </details>`;
   }).join('');
   const extractHtml = items.filter((item) => item.kind === 'extract').map((item) => {
     const meta = item.meta || {};
     const errors = (meta.errors || []).map((error) => `<li>${esc(error)}</li>`).join('');
-    return `<details class="tiny" style="margin-top:5px">
+    return `<details class="tiny mt-5">
       <summary>${icon('search', 11)} extracted → session variables
         <span class="faint">${esc((meta.fields || []).join(', '))}</span></summary>
-      ${errors ? `<ul style="margin:4px 0 0 16px">${errors}</ul>`
+      ${errors ? `<ul class="mt-4 ml-16">${errors}</ul>`
         : '<div class="faint">merged into the session map — bind them as [[KEY]] in the next turn.</div>'}
     </details>`;
   }).join('');
@@ -525,7 +525,7 @@ export async function chatView(args, ctx) {
   // kept — groups newest first, sessions newest first, no-run sessions last).
   // Child/subflow runs are separate groups; parent_run_id is informational.
   const flowSessionsHtml = () => {
-    if (!sessions.length) return `<div class="empty tiny" style="padding:20px">no sessions here</div>`;
+    if (!sessions.length) return `<div class="empty tiny p-20">no sessions here</div>`;
     const { groups, ungrouped } = groupFlowSessions(sessions);
     const header = (group) => {
       const first = group.sessions[0] || {};
@@ -557,13 +557,13 @@ export async function chatView(args, ctx) {
     return html;
   };
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}${tab('chats', 'Chats')}</div>
-    <div style="padding:8px 10px 2px">
+    <div class="pt-8 px-10 pb-2">
       <span class="tiny faint">${pcMode ? (projectId ? 'model chats of this project' : 'model chats without a project') : (projectId ? 'sessions of this project' : 'chats without a project')}</span></div>
-    ${pcMode ? (providerChats.length ? filterBox('provider-chats') : '') : `<div style="padding:6px 10px 8px">
+    ${pcMode ? (providerChats.length ? filterBox('provider-chats') : '') : `<div class="pt-6 px-10 pb-8">
       <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>
     ${sessions.length ? filterBox('sessions') : ''}`}
-    <div class="tag-filter-bar" style="padding:4px 10px 6px"></div>
+    <div class="tag-filter-bar pt-4 px-10 pb-6"></div>
     ${pcMode ? `<div class="pick-bar" id="pick-bar" ${providerChats.length ? '' : 'hidden'}>
       <button class="btn small ghost" id="pick-toggle" title="Pick several model chats to delete">Select</button>
       <span class="right" id="pick-actions" hidden>
@@ -586,10 +586,10 @@ export async function chatView(args, ctx) {
       <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
       <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
       ${c.tags?.length ? `<div class="item-tags">${renderTags(c.tags)}</div>` : ''}
-    </div>`).join('') : `<div class="empty tiny" style="padding:20px">no model chats here</div>`)
+    </div>`).join('') : `<div class="empty tiny p-20">no model chats here</div>`)
       : (origin === 'flow' ? flowSessionsHtml()
         : (sessions.length ? sessions.map(sessionItemHtml).join('')
-          : `<div class="empty tiny" style="padding:20px">no sessions here</div>`))) + `</div>`;
+          : `<div class="empty tiny p-20">no sessions here</div>`))) + `</div>`;
 
   // The session/chat list is a grab-and-drag resizable side panel: drag its
   // right edge to widen/narrow it to whatever the names need. Must come
@@ -652,7 +652,7 @@ export async function chatView(args, ctx) {
               <b>${esc(r.session_title || 'Chat')}</b>
               <small>${esc(r.snippet || '')}</small>
             </div>`).join('')
-            : `<div class="empty tiny" style="padding:16px">nothing matches “${esc(q)}”</div>`;
+            : `<div class="empty tiny p-16">nothing matches “${esc(q)}”</div>`;
           hitsEl.querySelectorAll('[data-hit-session]').forEach((item) => {
             item.onclick = () => ctx.navigate(`#/sessions/${item.dataset.hitSession}`);
           });
@@ -812,7 +812,7 @@ export async function chatView(args, ctx) {
     setPicking(false);
     refilter?.();
     if (!rows().length) {
-      itemsEl.innerHTML = '<div class="empty tiny" style="padding:20px">no sessions here</div>';
+      itemsEl.innerHTML = '<div class="empty tiny p-20">no sessions here</div>';
       pickBar.hidden = true;
     }
   };
@@ -1029,7 +1029,7 @@ export async function chatView(args, ctx) {
       <div class="chat-head">
         <div class="chat-head-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
-          <b style="font-size:13px" id="sess-title">${esc(session.title || 'Chat')}</b>
+          <b id="sess-title" class="fs-13">${esc(session.title || 'Chat')}</b>
           <button class="btn small" id="sess-edit" title="Rename this session">Edit</button>
           <div class="tiny faint">
             ${esc(agent.name || '')} · ${esc(agent.engine || '')}${agent.model ? ` / ${esc(agent.model)}` : ''}
@@ -1055,7 +1055,7 @@ export async function chatView(args, ctx) {
         <button class="btn small ghost" id="btn-collapse-all"
           title="Collapse every finished turn to a one-line preview">Collapse all</button>
         <button class="btn small ghost" id="btn-expand-all" title="Expand every turn">Expand all</button>
-        <span class="right row" style="gap:6px;align-items:center">
+        <span class="right row gap-6 items-center">
           ${copilotFeature('summarize') ? `<button class="btn small ghost" id="btn-summarize"
             title="Helper: summarize this conversation into a brief for a fresh chat">${icon('sparkles', 12)} Summarize</button>` : ''}
           <button class="btn small ghost" id="btn-checkpoint"
@@ -1219,7 +1219,7 @@ export async function chatView(args, ctx) {
       + `<div class="side-row side-draft-head"><span class="side-row-lbl"><b>${esc(draft.name || 'Draft')}</b></span>`
       + `<span class="badge ${bad ? 'warn' : 'ok'}">${ok}/${total}</span></div>`
       + lines.join('')
-      + `<div class="tiny faint" style="margin-top:4px">Definitions: ${(defs.agents || []).length} agent(s), `
+      + `<div class="tiny faint mt-4">Definitions: ${(defs.agents || []).length} agent(s), `
       + `${(defs.commands || []).length} command(s), ${(defs.maps || []).length} map(s)`
       + `${bad ? ` · <b>${bad} unresolved</b>` : ''}</div></div>`;
   }
@@ -1303,9 +1303,9 @@ export async function chatView(args, ctx) {
       + `<button class="btn tiny ghost" data-file-map="${esc(f)}">map it</button></div>`).join('');
     const more = files.length > 14 ? `<div class="tiny faint">…and ${files.length - 14} more</div>` : '';
     return `<div class="side-sec"><h4>Files in this conversation</h4>${rows}${more}`
-      + `<button class="btn tiny" data-side-map-all style="margin-top:6px">`
+      + `<button class="btn tiny mt-6" data-side-map-all>`
       + `Create/update map “conversation-files” from all</button>`
-      + `${state.convMapNote ? `<div class="tiny" style="margin-top:6px">${esc(state.convMapNote)}</div>` : ''}</div>`;
+      + `${state.convMapNote ? `<div class="tiny mt-6">${esc(state.convMapNote)}</div>` : ''}</div>`;
   }
 
   function sideMemorySection() {
@@ -1320,7 +1320,7 @@ export async function chatView(args, ctx) {
       .flatMap((a) => (a.agents || []).map((x) => x.name));
     return `<div class="side-sec"><h4>Session memory</h4>`
       + `${rows || '<div class="tiny faint">No turns yet.</div>'}`
-      + `<div class="tiny faint" style="margin-top:4px">Saved drafts: ${state.savedDrafts.size}`
+      + `<div class="tiny faint mt-4">Saved drafts: ${state.savedDrafts.size}`
       + `${applied.length ? ` · definitions created here: ${applied.map(esc).join(', ')}` : ''}`
       + `${failed ? ` · <b>${failed} failed turn(s)</b>` : ''}</div></div>`;
   }
@@ -1365,7 +1365,7 @@ ${turn.result_text || ''}`.toLowerCase();
   function renderTranscriptInto(transcript) {
     const visible = visibleTurns();
     if (!visible.length) {
-      transcript.innerHTML = `<div class="empty tiny" style="padding:20px">No turns match the current filter — clear the search or the pinned filter.</div>`;
+      transcript.innerHTML = `<div class="empty tiny p-20">No turns match the current filter — clear the search or the pinned filter.</div>`;
       return;
     }
     transcript.innerHTML = visible.map((turn) => turnShell(turn)).join('');
@@ -1514,9 +1514,9 @@ ${turn.result_text || ''}`.toLowerCase();
       title: `Compare turn #${turn.seq} with another branch`,
       wide: true,
       body: `<p class="tiny faint">These branches hold another answer to the same prompt — pick one to read side by side.</p>
-        <div class="row wrap" style="gap:6px;margin-top:8px">${branches.map((b) =>
+        <div class="row wrap gap-6 mt-8">${branches.map((b) =>
           `<button type="button" class="btn small ghost" data-cmp-branch="${esc(b.id)}">${esc(labels[b.id] || b.name)}</button>`).join('')}</div>
-        <div id="cmp-out" style="margin-top:12px"></div>`,
+        <div id="cmp-out" class="mt-12"></div>`,
       actions: [{ label: 'Close', kind: 'ghost' }],
       onMount: (overlay) => {
         const out = overlay.querySelector('#cmp-out');
@@ -1533,10 +1533,10 @@ ${turn.result_text || ''}`.toLowerCase();
                 out.innerHTML = '<p class="tiny faint">That branch has no alternative answer to this prompt.</p>';
                 return;
               }
-              const col = (label, t) => `<div class="flex1" style="min-width:260px">
-                <div class="tiny faint" style="margin-bottom:6px">${esc(label)}</div>
+              const col = (label, t) => `<div class="flex1 minw-260">
+                <div class="tiny faint mb-6">${esc(label)}</div>
                 <div class="body-text">${md(t.result_text || '_(no reply)_')}</div></div>`;
-              out.innerHTML = `<div class="row" style="gap:18px;align-items:flex-start;flex-wrap:wrap">${col(`This branch · turn #${turn.seq} · ${turn.status}`, turn)}${col(`Alternative · turn #${alt.seq} · ${alt.status}`, alt)}</div>`;
+              out.innerHTML = `<div class="row gap-18 items-start flex-wrap">${col(`This branch · turn #${turn.seq} · ${turn.status}`, turn)}${col(`Alternative · turn #${alt.seq} · ${alt.status}`, alt)}</div>`;
             } catch (err) {
               out.innerHTML = `<p class="notice err">${esc(err.message || 'Could not load the branch')}</p>`;
             }
@@ -1601,19 +1601,19 @@ ${turn.result_text || ''}`.toLowerCase();
         : row.status === 'denied' ? '<span class="badge err dot">denied</span>'
           : '<span class="badge warn dot">waiting for approval</span>';
       return `<div class="approval-card ${pending ? 'pending' : ''}">
-        <div class="row wrap" style="gap:8px">
-          <b class="row" style="gap:6px">${icon('approval', 15)} The agent asks for approval</b>
+        <div class="row wrap gap-8">
+          <b class="row gap-6">${icon('approval', 15)} The agent asks for approval</b>
           <span class="chip mono">${esc(row.tool_name)}</span>
           ${badge}
         </div>
-        ${row.note ? `<p class="tiny faint" style="margin:6px 0 0">${esc(row.note)}</p>` : ''}
-        <details style="margin-top:6px"><summary class="tiny faint">arguments</summary>
-          <pre class="tools-body" style="margin-top:6px">${esc(input)}</pre></details>
-        ${pending ? `<div class="row wrap" style="gap:8px;margin-top:9px">
+        ${row.note ? `<p class="tiny faint mt-6">${esc(row.note)}</p>` : ''}
+        <details class="mt-6"><summary class="tiny faint">arguments</summary>
+          <pre class="tools-body mt-6">${esc(input)}</pre></details>
+        ${pending ? `<div class="row wrap gap-8 mt-9">
           <button class="btn small primary" data-approve="${row.id}">Allow</button>
           <button class="btn small danger" data-deny="${row.id}">Deny</button>
-          <label class="tiny faint row" style="gap:6px;align-items:center">
-            <input type="checkbox" data-remember="${row.id}" style="width:auto">
+          <label class="tiny faint row gap-6 items-center">
+            <input type="checkbox" data-remember="${row.id}" class="w-auto">
             remember for this session
           </label>
         </div>` : ''}
@@ -1786,7 +1786,7 @@ ${turn.result_text || ''}`.toLowerCase();
         if (!items.length) { pre.textContent = acc || '(no steps found)'; return; }
         const box = document.createElement('div');
         box.innerHTML = items.map((s) =>
-          `<label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" data-task value="${esc(s)}" checked> <span>${esc(s)}</span></label>`).join('');
+          `<label class="row gap-8 my-6"><input type="checkbox" data-task value="${esc(s)}" checked> <span>${esc(s)}</span></label>`).join('');
         pre.replaceWith(box);
       },
     });
@@ -1877,11 +1877,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     catch { /* private mode */ }
     const body = document.createElement('div');
     body.innerHTML = `
-      <div class="row" style="gap:6px;margin-bottom:10px">
+      <div class="row gap-6 mb-10">
         <button type="button" class="btn small ghost" data-tut-lang="en">English</button>
         <button type="button" class="btn small ghost" data-tut-lang="pl">Polski</button>
       </div>
-      <div class="planning-tutorial" style="max-height:58vh;overflow:auto"></div>`;
+      <div class="planning-tutorial maxh-58vh overflow-auto"></div>`;
     const content = body.querySelector('.planning-tutorial');
     const paint = () => {
       body.querySelectorAll('[data-tut-lang]').forEach((b) =>
@@ -1915,7 +1915,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     if (!card) return;
     card.hidden = false;
     card.innerHTML = `<b>Helper — what likely went wrong</b>
-      <div style="margin:4px 0 8px">${esc(explanation)}</div>
+      <div class="mt-4 mb-8">${esc(explanation)}</div>
       <div class="row">
         <button class="btn small primary" id="copilot-use-fixed" ${fixed ? '' : 'disabled'}>Use fixed prompt</button>
         <button class="btn small ghost" id="copilot-err-dismiss">Dismiss</button>
@@ -1937,7 +1937,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const box = paneEl.querySelector('#copilot-chips');
     if (!box) return;
     box.hidden = false;
-    box.innerHTML = `<span class="row tiny faint" style="gap:6px;align-items:center"><span class="spinner"></span>${icon('sparkles', 12)} Thinking of next steps…</span>`;
+    box.innerHTML = `<span class="row tiny faint gap-6 items-center"><span class="spinner"></span>${icon('sparkles', 12)} Thinking of next steps…</span>`;
   }
 
   function hideCopilotBusy() {
@@ -1996,7 +1996,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const card = paneEl.querySelector('#copilot-error-card');
         if (card) {
           card.hidden = false;
-          card.innerHTML = `<span class="row tiny" style="gap:6px;align-items:center"><span class="spinner"></span>${icon('sparkles', 12)} Helper is looking at what went wrong…</span>`;
+          card.innerHTML = `<span class="row tiny gap-6 items-center"><span class="spinner"></span>${icon('sparkles', 12)} Helper is looking at what went wrong…</span>`;
         }
         const res = await copilotComplete('error_help', {
           prompt: userTextOf(turn.prompt),
@@ -2580,12 +2580,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         text = text.trim() ? `${text.replace(/\s+$/, '')}\n\n${section}` : section;
       }
       return text.trim()
-        ? `<details class="draft-step-detail" style="margin-left:22px"><summary>final skill_prompt preview</summary><pre class="draft-prompt prose">${esc(text)}</pre></details>` : '';
+        ? `<details class="draft-step-detail ml-22"><summary>final skill_prompt preview</summary><pre class="draft-prompt prose">${esc(text)}</pre></details>` : '';
     };
     const defsHtml = hasDefs ? `<div class="draft-defs">
       <div class="draft-sec-title">Missing definitions · ${scope === 'project' ? 'created in the chosen project' : 'created in the global library'} on save</div>
       ${defMaps.map((m) => `<div class="draft-def">
-        <span class="draft-step-kind" style="color:var(--text-faint);margin-top:2px">${icon('link', 13)}</span>
+        <span class="draft-step-kind text-faint mt-2">${icon('link', 13)}</span>
         <span class="draft-def-body">
           <span class="draft-def-title"><b>${esc(m.key)}</b><span class="chip">shared map</span>${existingMapKeys.has(m.key) ? '<span class="chip ok">existing</span>' : ''}</span>
           <span class="draft-def-meta">${esc(m.path || '—')} · ${Object.keys(m.entries || {}).length} entries · used by ${mapUsers(m.key).map(esc).join(', ') || '—'}${existingMapKeys.has(m.key) ? ' · stored version will be reused' : ''}</span>
@@ -2765,7 +2765,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const card = item.card;
         return `<details class="tool">
           <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
-            <span class="faint mono" style="font-size:11px">${esc(summarizeInput(card.input))}</span>
+            <span class="faint mono fs-11">${esc(summarizeInput(card.input))}</span>
           </summary>
           <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── result ──\n${esc(card.result)}` : ''}</div>
         </details>`;
@@ -2812,11 +2812,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       <div class="msg">
         <div class="who agent-who"${state.agent.color ? ` style="border-color:${esc(state.agent.color)}66"` : ''}>${state.agent.emoji ? esc(state.agent.emoji) : icon('agent', 14)}</div>
         <div class="bubble">
-          <div class="tiny faint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(preview || '(no reply text)')}</div>
+          <div class="tiny faint truncate">${esc(preview || '(no reply text)')}</div>
           <div class="msg-foot row wrap">
             ${statusBadge(turn.status)}
             ${turn.checkpoint ? `<span class="chip on">checkpoint</span>` : ''}
-            <div class="right row" style="gap:6px">
+            <div class="right row gap-6">
               <button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Expand this turn">${icon('chevronUp', 12)} Expand</button>
               <button class="btn small ghost${turn.pinned ? ' on' : ''}" data-act="pin" data-turn="${turn.id}" title="${turn.pinned ? 'Unpin this turn' : 'Pin this turn'}">${icon('pin', 12)}</button>
             </div>
@@ -2847,11 +2847,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           ${structuredArtifactsHtml(turn)}
           <div class="turn-flow">
             ${flowHtml}
-            ${state.draftMode && isDraftTurn && !isActive && !hasDraft ? `<div class="notice warn" style="margin-top:8px">No flow draft in this reply — the agent did not print a draft block. Ask it to print the full draft now (and check the target catalog has usable agents/commands).</div>` : ''}
+            ${state.draftMode && isDraftTurn && !isActive && !hasDraft ? `<div class="notice warn mt-8">No flow draft in this reply — the agent did not print a draft block. Ask it to print the full draft now (and check the target catalog has usable agents/commands).</div>` : ''}
             ${isActive && !anyText ? (waitingHtml || `<div class="thinking">${
               turn.status === 'queued' ? 'waiting to start…' : 'agent is working…'}</div>`) : ''}
           </div>
-          ${changes.length ? `<div class="tiny faint" style="margin-top:8px">file changes: ${changes.length}</div>` : ''}
+          ${changes.length ? `<div class="tiny faint mt-8">file changes: ${changes.length}</div>` : ''}
           <div class="msg-foot row wrap">
             ${statusBadge(turn.status)}
             ${turn.cost_usd ? `<span class="chip">${money(turn.cost_usd)}</span>` : ''}
@@ -2860,7 +2860,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             ${turn.engine_version ? `<span class="chip mono">${esc(turn.engine_version)}</span>` : ''}
           </div>
           <div class="turn-actions row wrap">
-            ${variants ? `<span class="row" style="gap:2px;align-items:center;margin-right:auto" title="All answers to this prompt — including regenerations of regenerations">
+            ${variants ? `<span class="row gap-2 items-center mr-auto" title="All answers to this prompt — including regenerations of regenerations">
               <button class="btn small ghost" data-act="variant-prev" data-turn="${turn.id}" title="Previous answer">‹</button>
               <span class="tiny faint">${variants.index + 1}/${variants.total}</span>
               <button class="btn small ghost" data-act="variant-next" data-turn="${turn.id}" title="Next answer">›</button>
@@ -2887,7 +2887,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             ${!isActive ? `<button class="btn small danger" data-act="delete-turn" data-turn="${turn.id}" title="Delete this turn from the transcript (files already changed stay changed)">Delete</button>` : ''}
             ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
           </div>
-          ${turn.error ? `<div class="notice err" style="margin-top:8px">${esc(turn.error)}</div>` : ''}
+          ${turn.error ? `<div class="notice err mt-8">${esc(turn.error)}</div>` : ''}
         </div>
       </div>`;
   }
@@ -3473,7 +3473,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         return;
       }
       const listHtml = () => rows.length ? rows.map((r) => `
-        <div class="row" style="gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border-soft)">
+        <div class="row gap-8 items-center py-7 border-b-soft">
           <span class="chip mono">${esc(r.tool_name)}</span>
           <span class="tiny">${r.decision === 'deny' ? 'deny' : 'allow'} automatically</span>
           <div class="right"><button class="btn small ghost" data-forget="${esc(r.id)}">forget</button></div>
@@ -3601,7 +3601,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           const diff = await api.get(`/api/turns/${turnId}/diff`);
           modal({
             title: 'Changes in this turn', wide: true,
-            body: `<pre style="white-space:pre-wrap;font-family:var(--mono);font-size:12px">${esc(diff.patch || diff.stat || 'no changes')}</pre>`,
+            body: `<pre class="prewrap mono fs-12">${esc(diff.patch || diff.stat || 'no changes')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } else if (btn.dataset.act === 'retry') {
@@ -3623,7 +3623,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             title: 'Edit the queued prompt',
             body: `<p class="tiny faint">Only a turn that has not started yet can be
               changed — once the CLI ran, its input is history.</p>
-              <textarea id="edit-prompt" style="width:100%;min-height:150px;margin-top:6px">${esc(turn.prompt)}</textarea>`,
+              <textarea id="edit-prompt" class="w-full minh-150 mt-6">${esc(turn.prompt)}</textarea>`,
             actions: [
               { label: 'Cancel', kind: 'ghost' },
               { label: 'Save', kind: 'primary', onClick: async (overlay) => {
@@ -3673,9 +3673,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               stays untouched on the current one, and later messages continue on the new
               branch. Switch back any time with the branch selector above the transcript.
               Edit the prompt first if you want a variant.</p>
-              <textarea id="regen-prompt" style="width:100%;min-height:150px;margin-top:6px">${esc(clean)}</textarea>
-              <label class="tiny row" style="gap:6px;align-items:center;margin-top:8px">
-                <input type="checkbox" id="regen-draft" style="width:auto" ${state.draftMode ? 'checked' : ''}>
+              <textarea id="regen-prompt" class="w-full minh-150 mt-6">${esc(clean)}</textarea>
+              <label class="tiny row gap-6 items-center mt-8">
+                <input type="checkbox" id="regen-draft" ${state.draftMode ? 'checked' : ''} class="w-auto">
                 Draft flow — attach the flow-builder catalog section</label>`,
             actions: [
               { label: 'Cancel', kind: 'ghost' },
@@ -3897,7 +3897,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               title: 'Merged into the repository',
               wide: true,
               body: `<p class="tiny faint mono">${esc(result.repo)} ← ${esc(result.branch)}</p>
-                <pre style="white-space:pre-wrap;font-size:12px">${esc(result.output || 'done')}</pre>`,
+                <pre class="prewrap fs-12">${esc(result.output || 'done')}</pre>`,
               actions: [{ label: 'Close', kind: 'ghost' }],
             });
           } catch (err) {
@@ -3909,7 +3909,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             const log = await api.get(`/api/turns/${turnId}/log`);
             modal({
               title: 'Raw process log', wide: true,
-              body: `<div class="tiny faint mono">${esc(log.path)}</div><pre style="white-space:pre-wrap;font-size:11.5px">${esc(log.content)}</pre>`,
+              body: `<div class="tiny faint mono">${esc(log.path)}</div><pre class="prewrap fs-12-5">${esc(log.content)}</pre>`,
               actions: [{ label: 'Close', kind: 'ghost' }],
             });
           } catch (err) {
@@ -4140,7 +4140,7 @@ function pchatSlotHtml(slot) {
       <div class="who">${icon('user', 14)}</div>
       <div class="pchat-body">${bubble}
         <div class="turn-actions row wrap">
-          <span class="tiny faint pchat-time" style="margin-right:auto">${fmtTime(root.created_at)}</span>
+          <span class="tiny faint pchat-time mr-auto">${fmtTime(root.created_at)}</span>
           <button class="btn small ghost" data-pact="copy" data-msg="${root.id}">Copy</button>
           <button class="btn small ghost" data-pact="delete" data-msg="${root.id}">Delete</button>
         </div>
@@ -4155,7 +4155,7 @@ function pchatSlotHtml(slot) {
     <div class="who">${icon('brain', 14)}</div>
     <div class="pchat-body">${bubble}
       <div class="turn-actions row wrap">
-        <span class="tiny faint pchat-time" style="margin-right:auto">${fmtTime(active.created_at)}</span>
+        <span class="tiny faint pchat-time mr-auto">${fmtTime(active.created_at)}</span>
         ${pager}
         <button class="btn small ghost" data-pact="regenerate" data-root="${root.id}">Regenerate</button>
         <button class="btn small ghost" data-pact="copy" data-msg="${active.id}">Copy</button>
@@ -4169,7 +4169,7 @@ function pchatTranscriptHtml(messages) {
   const slots = pchatSlots(messages);
   return slots.length
     ? slots.map(pchatSlotHtml).join('')
-    : '<div class="empty tiny" style="padding:20px">No messages yet — say hello.</div>';
+    : '<div class="empty tiny p-20">No messages yet — say hello.</div>';
 }
 
 async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx }) {
@@ -4252,7 +4252,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     refilter?.();
     if (!rows().length) {
       const itemsEl = listEl.querySelector('#session-items');
-      if (itemsEl) itemsEl.innerHTML = '<div class="empty tiny" style="padding:20px">no model chats here</div>';
+      if (itemsEl) itemsEl.innerHTML = '<div class="empty tiny p-20">no model chats here</div>';
       if (pickBar) pickBar.hidden = true;
     }
   };
@@ -4820,7 +4820,7 @@ function newSessionModal(agents, ctx) {
     </label>
     <div class="field">
       <span class="lbl">Project</span>
-      <div class="row" style="gap:8px">
+      <div class="row gap-8">
         ${projectId
           ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(project?.name || 'project')}</span></span>
              <span class="tiny faint">created in the current context</span>`
@@ -4834,8 +4834,8 @@ function newSessionModal(agents, ctx) {
         ? 'Defaults to the project path — override it only for a special case.'
         : 'A chat without a project needs a directory to work in (the agent’s own, if set).'}</span>
     </label>
-    <label class="field" style="display:flex;gap:9px;align-items:center">
-      <input type="checkbox" id="s-isolate" style="width:auto">
+    <label class="field flex gap-9 items-center">
+      <input type="checkbox" id="s-isolate" class="w-auto">
       <span>Isolate the agent's work in a git worktree</span>
     </label>
     <div class="tiny faint" id="s-isolate-hint"></div>

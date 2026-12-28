@@ -25,7 +25,7 @@ function card(p) {
       <span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span>
       <span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span>
     </div>
-    <div class="row wrap card-tags" style="margin:10px 0">
+    <div class="row wrap card-tags my-10">
       <span class="chip ${p.api_key ? 'ok' : 'dim'}">${p.api_key ? 'API key set' : 'no API key'}</span>
       <span class="chip" data-default-for="${p.id}" style="${p.default_model ? '' : 'display:none'}">default: ${esc(p.default_model || '')}</span>
       ${p.timeout_s ? `<span class="chip">timeout ${Math.round(p.timeout_s)}s</span>` : ''}
@@ -61,13 +61,13 @@ function providerForm(p) {
     ${editing ? '<span class="tiny faint">(blank = keep the current one)</span>' : '<span class="tiny faint">(optional)</span>'}</span>
     <input type="password" id="p-key" class="mono" value="" autocomplete="off"
       placeholder="${editing && p.api_key ? '••••••••' : ''}"></label>
-  ${editing && p.api_key ? `<label class="field" style="display:flex;gap:9px;align-items:center">
-      <input type="checkbox" id="p-key-clear" style="width:auto"> <span>Clear the stored key</span></label>` : ''}
+  ${editing && p.api_key ? `<label class="field flex gap-9 items-center">
+      <input type="checkbox" id="p-key-clear" class="w-auto"> <span>Clear the stored key</span></label>` : ''}
   <label class="field"><span class="lbl">Request timeout <span class="tiny faint">(seconds; 0 = the Settings default)</span></span>
     <input type="number" id="p-timeout" class="mono" min="0" step="1" value="${esc(p?.timeout_s || 0)}"></label>
   <div class="field">
     <span class="lbl">Connection</span>
-    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+    <div class="row gap-8 items-center flex-wrap">
       <button type="button" class="btn small" id="p-test">Test connection</button>
       <button type="button" class="btn small ghost" id="p-fetch">Fetch models</button>
       <span class="tiny faint" id="p-test-result"></span>
@@ -216,7 +216,7 @@ async function showModels(p) {
   const overlay = modal({
     title: `Models — ${p.name} (${models.length})`,
     body: `<div id="model-list-wrap">${renderList()}</div>
-      <p class="tiny faint" style="margin-top:8px">The default model is preselected when you
+      <p class="tiny faint mt-8">The default model is preselected when you
         create a chat with this provider (in Sessions → Chats).</p>`,
     actions: [{ label: 'Close', kind: 'primary' }],
   });
@@ -242,14 +242,14 @@ function rowHtml(p) {
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider"></td>
     <td><b>${esc(p.name)}</b>
       <div class="tiny faint mono">${esc(p.base_url || 'no host')}${p.api_key ? ' · key set' : ''}</div>
-      ${p.tags?.length ? `<div style="margin-top:4px">${renderTags(p.tags)}</div>` : ''}</td>
+      ${p.tags?.length ? `<div class="mt-4">${renderTags(p.tags)}</div>` : ''}</td>
     <td><span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span></td>
     <td><span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span></td>
     <td><span data-default-for="${p.id}">${p.default_model
       ? `<span class="chip mono">${esc(p.default_model)}</span>`
       : '<span class="tiny faint">—</span>'}</span></td>
     <td class="tiny">${p.chats || 0}</td>
-    <td class="right" style="white-space:nowrap">
+    <td class="right nowrap">
       <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
       <button class="btn small ghost" data-test="${p.id}">Test</button>
       <button class="btn small ghost" data-models="${p.id}">Models</button>
@@ -320,7 +320,7 @@ export async function providersView(_args, ctx) {
       ? `${filterBox('providers') + bulkBarHtml({ movable: false })}
          ${mode === 'list'
            ? `<table class="table">
-               <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
+               <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
                <tbody>${providers.map(rowHtml).join('')}</tbody></table>`
            : `<div class="grid">${providers.map(card).join('')}</div>`}`
       : emptyState(providerTagFilter.length ? 'No matching providers' : 'No model providers yet',

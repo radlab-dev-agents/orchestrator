@@ -160,7 +160,7 @@ function showFile(turnId, data, line, up) {
   modal({
     title: data.name,
     wide: true,
-    body: `<div class="tiny faint" style="margin-bottom:8px">${sizeLabel(data.size)}${
+    body: `<div class="tiny faint mb-8">${sizeLabel(data.size)}${
       data.truncated ? ' · only the beginning is shown — download for the whole file' : ''}</div>
       <div id="file-body"></div>`,
     actions,

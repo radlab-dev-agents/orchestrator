@@ -848,7 +848,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
-    host.innerHTML = '<p class="hint" style="padding:10px">This flow has no stored nodes.</p>';
+    host.innerHTML = '<p class="hint p-10">This flow has no stored nodes.</p>';
     return null;
   }
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));

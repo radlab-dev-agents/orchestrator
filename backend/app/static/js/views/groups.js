@@ -36,7 +36,7 @@ function members(template) {
   const nodes = template.nodes || [];
   const shown = nodes.slice(0, 6);
   const rest = nodes.length - shown.length;
-  return `<div class="row wrap card-tags" style="margin:10px 0 8px">${shown.map((node) => `
+  return `<div class="row wrap card-tags mt-10 mb-8">${shown.map((node) => `
     <span class="chip" title="${esc(node.kind || 'agent')}">
       ${KIND_ICON[node.kind] || ''} ${esc((node.label || node.key || '').slice(0, 24))}
     </span>`).join('')}
@@ -58,7 +58,7 @@ function groupCard(template, projectName = null) {
       </div>
     </div>
     ${members(template)}
-    <div class="row wrap card-tags" style="margin-bottom:10px">
+    <div class="row wrap card-tags mb-10">
       ${scope}
       <span class="chip">${template.node_count} node(s)</span>
       <span class="chip">${template.edge_count} edge(s)</span>
@@ -99,14 +99,14 @@ async function openFlowPicker(template, ctx) {
     toast('No flows yet — create one first', 'err');
     return;
   }
-  const list = flows.map((flow) => `<button type="button" class="btn" data-flow="${esc(flow.id)}"
-      style="justify-content:flex-start;text-align:left;margin-bottom:6px;width:100%">
+  const list = flows.map((flow) => `<button type="button" class="btn justify-start text-left mb-6 w-full" data-flow="${esc(flow.id)}"
+     >
       ${icon('flow', 13)} <span class="flex1">${esc(flow.name)}</span>
       <span class="tiny faint">${flow.nodes ?? ''}</span>
     </button>`).join('');
   modal({
     title: `Put “${template.name}” into a flow`,
-    body: `<p class="hint" style="margin-bottom:10px">Pick the flow — its editor opens with the
+    body: `<p class="hint mb-10">Pick the flow — its editor opens with the
       group waiting under <b>Groups</b> in the left column.</p>${list}`,
     actions: [{ label: 'Cancel', kind: 'ghost' }],
     onMount: (root) => {
@@ -154,14 +154,14 @@ export async function groupsView(_args, ctx) {
       : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
     return `<tr data-group="${esc(t.id)}" data-filter-name="${esc(t.name)}">
       <td><b>${esc(t.name)}</b>
-        <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px">${esc(t.description || 'no description')}</div>
-        ${t.tags?.length ? `<div style="margin-top:4px">${renderTags(t.tags)}</div>` : ''}</td>
-      <td class="tiny" style="white-space:nowrap">${esc((t.kinds || []).join(' · ') || 'agent')}
+        <div class="tiny faint truncate maxw-260">${esc(t.description || 'no description')}</div>
+        ${t.tags?.length ? `<div class="mt-4">${renderTags(t.tags)}</div>` : ''}</td>
+      <td class="tiny nowrap">${esc((t.kinds || []).join(' · ') || 'agent')}
         <span class="chip">${t.node_count} node(s)</span>
         <span class="chip">${t.edge_count} edge(s)</span></td>
-      <td class="tiny" style="white-space:nowrap">${scope}
+      <td class="tiny nowrap">${scope}
         <span class="chip" title="Created">${esc(when(t.created_at))}</span></td>
-      <td class="right" style="white-space:nowrap">
+      <td class="right nowrap">
         <button class="btn small" data-act="rename">Edit</button>
         <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
         <button class="btn small danger" data-act="delete">Delete</button>
@@ -170,7 +170,7 @@ export async function groupsView(_args, ctx) {
   }).join('');
 
   ctx.view.innerHTML = `
-    ${projectId ? '' : '<div class="notice warn" style="margin-bottom:14px"><b>Global library</b> — project groups are visible inside their project.</div>'}
+    ${projectId ? '' : '<div class="notice warn mb-14"><b>Global library</b> — project groups are visible inside their project.</div>'}
     <div class="tag-filter-bar" id="group-tag-filter" hidden></div>
     ${templates.length ? filterBox('groups') : ''}
     ${templates.length

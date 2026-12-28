@@ -45,7 +45,7 @@ export async function backupView(_args, ctx) {
     <div class="backup-grid">
       <div class="card">
         <b>Export</b>
-        <p class="tiny faint" style="margin:4px 0 10px">
+        <p class="tiny faint mt-4 mb-10">
           One JSON file with the selected definitions — tags, agents, machines, commands,
           projects, environments, flows and triggers. History (chats, runs, events)
           stays in the database.
@@ -57,12 +57,12 @@ export async function backupView(_args, ctx) {
             <span><b>Secret values</b> <small class="faint">— environment variable values in plain text</small></span>
           </label>
         </div>
-        <div class="notice warn tiny" id="secrets-note" style="margin-top:8px">
+        <div class="notice warn tiny mt-8" id="secrets-note">
           With this on, the file carries the env secrets readable — store it where you
           store passwords. Turn it off and the sets travel as keys only; importing
           then keeps the values already in the target database.
         </div>
-        <div class="row" style="margin-top:12px">
+        <div class="row mt-12">
           <button class="btn primary" id="do-export">Export to JSON</button>
           <span class="tiny faint" id="export-hint"></span>
         </div>
@@ -70,21 +70,21 @@ export async function backupView(_args, ctx) {
 
       <div class="card">
         <b>Import</b>
-        <p class="tiny faint" style="margin:4px 0 10px">
+        <p class="tiny faint mt-4 mb-10">
           Pick a file from <b>Export</b>. Entities are matched by id, then by name:
           existing ones are updated or skipped, references (agent → project / machine /
           env set, flow node → agent / command, trigger → flow) are remapped — nothing
           gets duplicated. Tags are matched by name, and every exported entity keeps
           the tags it carries.
         </p>
-        <input type="file" id="import-file" accept=".json,application/json" style="display:none">
+        <input type="file" id="import-file" accept=".json,application/json" class="hidden">
         <div class="row">
           <button class="btn" id="pick-file">Choose a JSON file…</button>
           <span class="tiny faint" id="file-name"></span>
         </div>
-        <div id="import-preview"><div class="tiny faint" style="margin-top:10px">No file selected yet.</div></div>
-        <div class="row" style="margin-top:12px">
-          <select id="on-match" style="display:none">
+        <div id="import-preview"><div class="tiny faint mt-10">No file selected yet.</div></div>
+        <div class="row mt-12">
+          <select id="on-match" class="hidden">
             <option value="update">On conflict: update</option>
             <option value="skip">On conflict: skip</option>
           </select>
@@ -168,7 +168,7 @@ export async function backupView(_args, ctx) {
     } catch (err) {
       parsed = null;
       el('import-preview').innerHTML =
-        `<div class="notice err tiny" style="margin-top:10px">${esc(err.message)}</div>`;
+        `<div class="notice err tiny mt-10">${esc(err.message)}</div>`;
       el('on-match').style.display = 'none';
       el('do-import').disabled = true;
     }
@@ -180,18 +180,18 @@ export async function backupView(_args, ctx) {
     const rows = SECTIONS.filter(([key]) => key in sections);
     const withSecrets = Boolean(doc.options && doc.options.include_secrets);
     el('import-preview').innerHTML = `
-      <div class="tiny faint" style="margin:10px 0 6px">
+      <div class="tiny faint mt-10 mb-6">
         exported ${esc(fmtTime(doc.exported_at))} by app ${esc(doc.app_version || '?')}
         · format v${esc(doc.version)}
         ${withSecrets ? '· <span class="chip warn">contains secret values</span>' : ''}
       </div>
       <div>
         ${rows.map((row) => sectionRow(row, (sections[row[0]] || []).length, true)).join('')}
-        ${'entity_tags' in sections ? '<div class="tiny faint" style="margin-top:8px">Tag assignments: '
+        ${'entity_tags' in sections ? '<div class="tiny faint mt-8">Tag assignments: '
           + (sections.entity_tags || []).length + ' — these come in together with their entities.</div>' : ''}
       </div>
-      ${'runners' in sections ? '<div class="tiny faint" style="margin-top:8px">Machines keep their secret hash — a worker that still has its secret file keeps working.</div>' : ''}
-      ${'triggers' in sections ? '<div class="tiny faint" style="margin-top:4px">Webhook triggers keep their hash too — outside callers keep working; cron rules start firing on their own.</div>' : ''}`;
+      ${'runners' in sections ? '<div class="tiny faint mt-8">Machines keep their secret hash — a worker that still has its secret file keeps working.</div>' : ''}
+      ${'triggers' in sections ? '<div class="tiny faint mt-4">Webhook triggers keep their hash too — outside callers keep working; cron rules start firing on their own.</div>' : ''}`;
     el('on-match').style.display = '';
     el('do-import').disabled = false;
   }
@@ -238,7 +238,7 @@ export async function backupView(_args, ctx) {
   function renderReport(report) {
     const rows = Object.entries(report.sections || {});
     el('import-preview').innerHTML = `
-      <div class="tiny faint" style="margin:10px 0 6px">
+      <div class="tiny faint mt-10 mb-6">
         import finished ${esc(fmtTime(report.imported_at))}
         · source exported ${esc(fmtTime(report.source && report.source.exported_at))}
       </div>
@@ -260,7 +260,7 @@ export async function backupView(_args, ctx) {
   /** What happened to the files attached to agents and flow steps. */
   function filesLine(files) {
     if (!files) return '';
-    return `<div class="tiny faint" style="margin-top:6px">Attached files: ${files.restored} restored, `
+    return `<div class="tiny faint mt-6">Attached files: ${files.restored} restored, `
       + `${files.kept} already here${files.failed ? `, <b>${files.failed} failed</b>` : ''}</div>`;
   }
 }

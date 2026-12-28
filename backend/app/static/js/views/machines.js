@@ -39,7 +39,7 @@ function card(runner) {
       </div>
       ${statusPill(runner)}
     </div>
-    <div class="row wrap card-tags" style="margin:10px 0">
+    <div class="row wrap card-tags my-10">
       ${engines || '<span class="chip dim">no engines reported</span>'}
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
@@ -47,7 +47,7 @@ function card(runner) {
       ${installStatusChip(runner)}
       ${runner.tags?.length ? renderTags(runner.tags) : ''}
     </div>
-    <p class="tiny faint" style="margin:0 0 10px">
+    <p class="tiny faint mb-10">
       ${runner.online
         ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
         : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
@@ -80,19 +80,19 @@ export async function machinesView(_args, ctx) {
   const listRows = live.map((runner) => `<tr data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
     <td><b>${esc(runner.name)}</b>
       <div class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</div>
-      ${runner.tags?.length ? `<div style="margin-top:4px">${renderTags(runner.tags)}</div>` : ''}</td>
+      ${runner.tags?.length ? `<div class="mt-4">${renderTags(runner.tags)}</div>` : ''}</td>
     <td>${statusPill(runner)}</td>
     <td class="tiny">${(runner.engines || []).map((e) =>
       `<span class="chip ${e.installed ? 'ok' : 'dim'}" title="${esc(e.version || '')}">${esc(e.name)}${e.installed ? '' : ' ✗'}</span>`).join(' ') || '<span class="chip dim">no engines reported</span>'}</td>
-    <td class="tiny" style="white-space:nowrap">
+    <td class="tiny nowrap">
       <span class="chip">${runner.agents} agent(s)</span>
       ${runner.commands ? `<span class="chip">${runner.commands} command(s)</span>` : ''}
       ${runner.online ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : ''}
       ${installStatusChip(runner)}</td>
-    <td class="tiny faint" style="white-space:nowrap">${runner.online
+    <td class="tiny faint nowrap">${runner.online
       ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
       : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}</td>
-    <td class="right" style="white-space:nowrap">
+    <td class="right nowrap">
       <button class="btn small" data-info="${runner.id}">Info</button>
       <button class="btn small" data-rename="${runner.id}">Edit</button>
       ${runner.status !== 'revoked'
@@ -113,7 +113,7 @@ export async function machinesView(_args, ctx) {
       : emptyState(machineTagFilter.length ? 'No matching machines' : 'No remote machines',
         machineTagFilter.length ? 'No machines carry the selected tag(s).' : 'Everything runs locally. Add a machine if you want to dispatch work to another computer.')}
     ${runners.some((r) => r.status === 'revoked')
-      ? `<h3 style="margin:22px 0 8px;font-size:13px" class="faint">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
+      ? `<h3 class="faint mt-22 mb-8 fs-13">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
          <div class="row wrap">${runners.filter((r) => r.status === 'revoked')
             .map((r) => `<span class="chip" data-filter-name="${esc(r.name)}">${esc(r.name)}</span>`).join('')}</div>` : ''}
   `;
@@ -263,10 +263,10 @@ function enginesTableHtml(engines, runner) {
     return `<tr data-engine-row="${esc(eng.name)}">
       <td><b>${esc(eng.name)}</b>${eng.label ? ` <span class="faint tiny">${esc(eng.label)}</span>` : ''}</td>
       <td>${eng.installed
-        ? `<span style="color:var(--green)" title="installed">${icon('check', 13)}</span>`
+        ? `<span title="installed" class="text-green">${icon('check', 13)}</span>`
         : `<span class="faint" title="not installed">${icon('x', 13)}</span>`}</td>
       <td class="mono tiny">${esc(eng.version || '—')}</td>
-      <td class="tiny">${eng.auth_hint ? `<span style="color:var(--amber)" title="${esc(eng.auth_hint)}">${esc(eng.auth_hint)}</span>` : ''}</td>
+      <td class="tiny">${eng.auth_hint ? `<span title="${esc(eng.auth_hint)}" class="text-amber">${esc(eng.auth_hint)}</span>` : ''}</td>
       <td class="right">${action}</td>
     </tr>`;
   }).join('');
@@ -282,7 +282,7 @@ function installLogHtml(entries, id = 'm-install-log') {
     const label = PHASE_LABEL[p.phase] || p.phase || '?';
     return `${p.engine ? `[${p.engine}] ` : ''}${label}${p.message ? ' — ' + p.message : ''}`;
   });
-  return `<pre class="mono tiny" id="${id}" style="margin:8px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap">${lines.map(esc).join('\n')}</pre>`;
+  return `<pre class="mono tiny mt-8 maxh-220 overflow-auto prewrap" id="${id}">${lines.map(esc).join('\n')}</pre>`;
 }
 
 // Why it failed, in the worker's own words: the job's error plus one line per
@@ -304,13 +304,13 @@ function installOutcomeHtml(job) {
     return `<div class="tiny${entry.error ? '' : ' faint'}"><b>${esc(entry.name || '?')}</b>`
          + `${bits.length ? ' — ' + esc(bits.join(' · ')) : ''}</div>`;
   }).join('');
-  return `<div style="margin-top:10px">
-      <div class="row" style="gap:8px">${pill}
+  return `<div class="mt-10">
+      <div class="row gap-8">${pill}
         <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
       </div>
-      ${error ? `<div class="notice ${failed ? 'err' : 'warn'}" style="margin-top:8px">
+      ${error ? `<div class="notice ${failed ? 'err' : 'warn'} mt-8">
           <b class="tiny">Reason:</b> <span class="mono tiny">${esc(error)}</span></div>` : ''}
-      ${rows ? `<div style="margin-top:6px">${rows}</div>` : ''}
+      ${rows ? `<div class="mt-6">${rows}</div>` : ''}
     </div>`;
 }
 
@@ -320,11 +320,11 @@ function installerCommandsHtml(runner) {
   const methods = runner.install_methods || {};
   const names = Object.keys(methods);
   if (!names.length) return '';
-  return `<details class="tiny" style="margin:10px 0 0">
-    <summary style="cursor:pointer" class="faint">how installs run (${names.length} engines)</summary>
-    <div style="margin-top:6px">${names.map((name) => {
+  return `<details class="tiny mt-10">
+    <summary class="faint pointer">how installs run (${names.length} engines)</summary>
+    <div class="mt-6">${names.map((name) => {
       const method = methods[name] || {};
-      return `<div style="margin:4px 0"><b>${esc(name)}</b> `
+      return `<div class="my-4"><b>${esc(name)}</b> `
         + `<span class="chip">${esc(method.method || '')}</span> `
         + `<span class="mono faint">${esc(method.command || '')}</span>`
         + `${method.note ? `<div class="faint">${esc(method.note)}</div>` : ''}</div>`;
@@ -355,7 +355,7 @@ async function openMachineInfo(ctx, runnerId) {
   const overlay = modal({
     title: `Machine — ${runner.name}`,
     wide: true,
-    body: `<div class="row wrap" style="margin-bottom:10px">
+    body: `<div class="row wrap mb-10">
         ${statusPill(runner)}
         <span class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</span>
         <span class="chip">worker ${esc(runner.version || '—')}</span>
@@ -365,12 +365,12 @@ async function openMachineInfo(ctx, runnerId) {
         ${runner.online ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : ''}
         ${installBadge}
       </div>
-      ${runner.tags?.length ? `<div style="margin:0 0 10px">${renderTags(runner.tags)}</div>` : ''}
-      ${scopeItems.length ? `<details class="mono tiny" style="margin:0 0 12px">
-        <summary style="cursor:pointer" class="faint">scope (${scopeItems.length})</summary>
-        <div style="margin-top:6px">${scopeItems.map((s) => `<div>${esc(typeof s === 'string' ? s : JSON.stringify(s))}</div>`).join('')}</div>
+      ${runner.tags?.length ? `<div class="mb-10">${renderTags(runner.tags)}</div>` : ''}
+      ${scopeItems.length ? `<details class="mono tiny mb-12">
+        <summary class="faint pointer">scope (${scopeItems.length})</summary>
+        <div class="mt-6">${scopeItems.map((s) => `<div>${esc(typeof s === 'string' ? s : JSON.stringify(s))}</div>`).join('')}</div>
       </details>` : ''}
-      <h3 style="margin:14px 0 8px;font-size:13px"${enginesStale}>Engines</h3>
+      <h3${enginesStale} class="mt-14 mb-8 fs-13">Engines</h3>
       <div id="m-engines">${enginesTableHtml(runner.engines, runner)}</div>
       ${installerCommandsHtml(runner)}
       <div id="m-install-status"></div>`,
@@ -394,11 +394,11 @@ async function openMachineInfo(ctx, runnerId) {
     const last = runner.install_last;
     if (!last) return '';
     const log = Array.isArray(last.progress) ? last.progress : [];
-    return `<div style="margin-top:14px">
-        <h3 style="margin:0;font-size:13px" class="faint">Last install
+    return `<div class="mt-14">
+        <h3 class="faint m-0 fs-13">Last install
           ${last.finished_at ? `<span class="tiny">${esc(fmtTime(last.finished_at))}</span>` : ''}</h3>
         ${installOutcomeHtml(last)}
-        ${log.length ? `<details style="margin-top:6px"><summary class="tiny faint" style="cursor:pointer">log (${log.length} lines)</summary>
+        ${log.length ? `<details class="mt-6"><summary class="tiny faint pointer">log (${log.length} lines)</summary>
           ${installLogHtml(log, 'm-install-log-last')}</details>` : ''}
       </div>`;
   };
@@ -407,7 +407,7 @@ async function openMachineInfo(ctx, runnerId) {
     const { job } = modalState;
     if (!job) { statusHost.innerHTML = renderLastInstall(); return; }
     const running = !job.finished_at && !TERMINAL_STATUSES.includes(job.status);
-    statusHost.innerHTML = `<div class="row wrap" style="gap:8px;margin-top:10px">
+    statusHost.innerHTML = `<div class="row wrap gap-8 mt-10">
         ${running ? '<span class="spinner"></span>' : ''}
         <b class="tiny">${esc(job.status || 'dispatched')}</b>
         <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
@@ -517,8 +517,8 @@ async function openMachineInfo(ctx, runnerId) {
       title: `Install ${name}`,
       body: `<p class="tiny">This runs on <b>${esc(runner.name)}</b> as the worker's own user;
         its output streams into the machine panel while it works.</p>
-        <pre class="mono tiny" style="margin:0;max-height:120px;overflow:auto;white-space:pre-wrap">${esc(method?.command || '(command unknown — refresh the page)')}</pre>
-        ${method?.note ? `<p class="hint" style="margin-top:8px">${esc(method.note)}</p>` : ''}
+        <pre class="mono tiny m-0 maxh-120 overflow-auto prewrap">${esc(method?.command || '(command unknown — refresh the page)')}</pre>
+        ${method?.note ? `<p class="hint mt-8">${esc(method.note)}</p>` : ''}
         ${method?.source ? `<p class="hint">Source: <a href="${esc(method.source)}" target="_blank" rel="noreferrer">${esc(method.source)}</a></p>` : ''}`,
       actions: [
         { label: 'Cancel', kind: 'ghost', onClick: () => resolve(false) },
@@ -608,13 +608,13 @@ function showSecret(created, ctx) {
   modal({
     title: 'Save this secret now',
     wide: true,
-    body: `<div class="notice warn" style="margin-bottom:12px">
+    body: `<div class="notice warn mb-12">
         This is the only moment you see the client secret. Only its hash stays in the database —
         after closing this window (including the <b>Esc</b> key or a click on the backdrop) it cannot
         be recovered. Your only option then is to revoke the secret and create a new one.
       </div>
       <label class="field"><span class="lbl">Command to run on the machine "${esc(created.name)}"</span>
-        <textarea id="cmd" readonly style="min-height:98px;font-family:var(--mono);font-size:12px">${esc(command)}</textarea>
+        <textarea id="cmd" readonly class="minh-98 mono fs-12">${esc(command)}</textarea>
       </label>
       <p class="hint">The worker needs Python 3.11+ and <span class="mono">websockets</span> — <span class="mono">run-worker.sh</span>
         creates the environment itself. If the repository lives under a different path on that machine,

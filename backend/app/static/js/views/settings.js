@@ -213,7 +213,7 @@ function copilotCard(copilot, providers) {
     </div>
     <label class="field"><span class="lbl">Model</span>
       <span class="row settings-model-row">
-        <select id="copilot-model" style="flex:1;min-width:0">
+        <select id="copilot-model" class="flex1 minw-0">
           ${copilot.model
             ? `<option value="${esc(copilot.model)}" selected>${esc(copilot.model)}</option>`
             : '<option value="">— fetch models first —</option>'}
@@ -338,7 +338,7 @@ function onboardingCard(completed) {
       <input type="checkbox" id="onboarding-toggle" ${!completed ? 'checked' : ''}>
       <span>Launch the tour automatically on app startup</span>
     </label>
-    <p class="tiny faint" id="onboarding-hint" style="margin:6px 0 0">
+    <p class="tiny faint mt-6" id="onboarding-hint">
       ${completed
         ? 'The tour is finished. Turn the switch on to see it again on the next start — or run it now.'
         : 'The tour will open the next time the app starts.'}
@@ -565,7 +565,7 @@ export async function settingsView(_args, ctx) {
               <button class="btn" id="save-token">Save</button>
               <button class="btn ghost" id="clear-token">Clear</button>
             </div>
-            ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:10px">The server requires a token (APP_TOKEN is set).</div>' : ''}
+            ${info.auth_required ? '<div class="notice warn tiny mt-10">The server requires a token (APP_TOKEN is set).</div>' : ''}
           </div>
 
           <div class="card settings-card" data-settings-card="eventlog"
@@ -574,10 +574,10 @@ export async function settingsView(_args, ctx) {
             <span class="settings-summary-src" hidden><span class="badge">${audit.length} ${audit.length === 1 ? 'entry' : 'entries'}</span></span>
             ${audit.length ? `<div class="settings-audit-scroll">
               <table class="table settings-audit-table">
-                <thead><tr><th style="width:96px">Time</th><th>Action</th><th class="right" style="width:92px">Entity</th></tr></thead>
+                <thead><tr><th class="w-96">Time</th><th>Action</th><th class="right w-92">Entity</th></tr></thead>
                 <tbody>
                   ${audit.map((row) => `<tr>
-                    <td class="tiny faint" style="white-space:nowrap">${fmtTime(row.ts)}</td>
+                    <td class="tiny faint nowrap">${fmtTime(row.ts)}</td>
                     <td class="tiny">${esc(row.action)}</td>
                     <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
                   </tr>`).join('')}
@@ -677,7 +677,7 @@ function tokenGate(ctx) {
   ctx.setChrome('Settings', '',
     infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
   ctx.view.innerHTML = `
-    <div class="card settings-card" style="max-width:580px">
+    <div class="card settings-card maxw-580">
       <div class="settings-card-head settings-card-head-static">
         <span class="stat-section-icon">${icon('env', 15)}</span>
         <span class="settings-card-title">
@@ -697,7 +697,7 @@ function tokenGate(ctx) {
           <button class="btn primary" id="save-token">Save</button>
           <button class="btn ghost" id="clear-token">Clear</button>
         </div>
-        <p class="tiny faint" style="margin:12px 0 0">
+        <p class="tiny faint mt-12">
           Running only on localhost? Set <span class="mono">APP_HOST=127.0.0.1</span> and clear
           <span class="mono">APP_TOKEN</span> in <span class="mono">.env</span>, then restart —
           no token is needed on loopback.

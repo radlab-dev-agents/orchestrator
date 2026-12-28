@@ -108,10 +108,10 @@ function tagFormHtml({ name = '', color = randomColor() } = {}) {
       <span class="hint">Names are unique case-insensitively and are trimmed.</span>
     </label>
     <div class="field"><span class="lbl">Color</span>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <input type="color" id="tag-color" value="${esc(color)}" style="width:44px;height:32px;padding:2px">
-        <input type="text" id="tag-color-hex" class="mono" value="${esc(color)}"
-          placeholder="#6366f1" style="width:110px" aria-label="Color as hex">
+      <div class="flex gap-8 items-center flex-wrap">
+        <input type="color" id="tag-color" value="${esc(color)}" class="w-44 h-32 p-2">
+        <input type="text" id="tag-color-hex" class="mono w-110" value="${esc(color)}"
+          placeholder="#6366f1" aria-label="Color as hex">
         <button type="button" class="btn small" id="tag-color-random" title="Pick another random palette color">Random</button>
       </div>
       <span class="hint">A <b>#RRGGBB</b> value. Defaults to a random palette color.</span>
@@ -230,7 +230,7 @@ export async function tagsDefinitionSection(ctx) {
   } catch (err) {
     if (ctx.stale) return;
     ctx.view.innerHTML = `<div class="notice err">Could not load the tags: ${esc(err.message)}</div>
-      <p style="margin-top:12px"><button class="btn" id="retry-tags">Retry</button></p>`;
+      <p class="mt-12"><button class="btn" id="retry-tags">Retry</button></p>`;
     ctx.view.querySelector('#retry-tags').onclick = () => tagsDefinitionSection(ctx);
     return;
   }
@@ -239,11 +239,11 @@ export async function tagsDefinitionSection(ctx) {
   const rows = tags.map((tag) => {
     const usage = usageOf(tag);
     return `<tr data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}">
-      <td><span style="display:inline-flex;align-items:center;gap:8px">${dotHtml(tag)}<b>${esc(tag.name)}</b>${chipHtml(tag)}</span>
+      <td><span class="inline-flex items-center gap-8">${dotHtml(tag)}<b>${esc(tag.name)}</b>${chipHtml(tag)}</span>
         <div class="tiny faint mono">${esc(tag.color)}</div></td>
       ${ENTITY_TYPES.map(([key]) => `<td class="right">${usage[key]}</td>`).join('')}
       <td class="right"><b>${usageTotal(tag)}</b></td>
-      <td class="right" style="white-space:nowrap">
+      <td class="right nowrap">
         <button class="btn small" data-act="edit">Edit</button>
         <button class="btn small danger" data-act="delete">Delete</button>
       </td>
@@ -252,7 +252,7 @@ export async function tagsDefinitionSection(ctx) {
 
   ctx.view.innerHTML = tags.length
     ? `${filterBox('definitions', 'Search tags…')}
-       <div style="overflow-x:auto">
+       <div class="overflow-x-auto">
          <table class="table">
            <thead><tr><th>Tag</th>${ENTITY_TYPES.map(([, label]) => `<th class="right">${label}</th>`).join('')}<th class="right">Total</th><th></th></tr></thead>
            <tbody>${rows}</tbody>

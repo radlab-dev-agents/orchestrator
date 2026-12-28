@@ -27,7 +27,7 @@ function varRow(v, setId) {
     <td class="mono">${esc(v.key)}</td>
     <td>${value}</td>
     <td>${badges}</td>
-    <td class="right" style="width:88px">
+    <td class="right w-88">
       <button class="btn ghost sm ico-only" data-edit-var="${v.id}" data-var-key="${esc(v.key)}" data-set-id="${setId}" title="Edit value" aria-label="Edit value">${icon('settings', 13)}</button>
       <button class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete variable" aria-label="Delete variable">${icon('x', 13)}</button>
     </td>
@@ -39,7 +39,7 @@ function setCard(set, collapsed) {
   return `<section class="card env-set${collapsed ? ' collapsed' : ''}" data-set="${set.id}" data-filter-name="${esc(set.name)}">
     <header class="card-head">
       <div>
-        <h3 class="row" style="gap:7px">
+        <h3 class="row gap-7">
           <button class="btn ghost sm ico-only env-chev" data-collapse-set="${set.id}" title="${collapsed ? 'Expand' : 'Collapse'} set" aria-label="${collapsed ? 'Expand' : 'Collapse'} set">${icon('chevronDown', 14)}</button>
           ${icon('env', 15)} ${esc(set.name)}
         </h3>
@@ -82,18 +82,18 @@ export async function envsView(args, ctx) {
       return `<tr data-set="${set.id}" data-filter-name="${esc(set.name)}">
         <td><b><span class="env-chev" data-collapse-set="${set.id}" title="${isCollapsed ? 'Expand' : 'Collapse'} set" role="button" tabindex="0">${icon('chevronDown', 13)}</span> ${icon('env', 13)} ${esc(set.name)}</b>
           <div class="tiny faint">${esc(set.description || 'no description')}</div></td>
-        <td class="tiny" style="white-space:nowrap">${vars.length} var.
-          <button class="btn small ghost" data-add-var="${set.id}" style="margin-left:6px">+ variable</button></td>
+        <td class="tiny nowrap">${vars.length} var.
+          <button class="btn small ghost ml-6" data-add-var="${set.id}">+ variable</button></td>
         <td class="tiny">${set.agents} agent(s)</td>
         <td class="right">
           <button class="btn small ghost" data-edit-set="${set.id}" title="Edit set">Edit</button>
           <button class="btn small danger" data-del-set="${set.id}">Delete set</button>
         </td>
       </tr>
-      ${vars.length ? `<tr data-filter-name="${esc(set.name)}" data-filter-extra><td colspan="4" style="padding-top:0">
-        <details style="margin:0 0 8px"${isCollapsed ? '' : ' open'}>
-          <summary class="tiny faint" style="cursor:pointer">${isCollapsed ? 'show' : 'hide'} ${vars.length} variable(s)</summary>
-          <table class="table" style="margin-top:6px">
+      ${vars.length ? `<tr data-filter-name="${esc(set.name)}" data-filter-extra><td colspan="4" class="pt-0">
+        <details${isCollapsed ? '' : ' open'} class="mb-8">
+          <summary class="tiny faint pointer">${isCollapsed ? 'show' : 'hide'} ${vars.length} variable(s)</summary>
+          <table class="table mt-6">
             <thead><tr><th>Key</th><th>Value</th><th>Kind</th><th></th></tr></thead>
             <tbody>${vars.map((v) => varRow(v, set.id)).join('')}</tbody>
           </table>
@@ -232,8 +232,8 @@ export function openVarForm(setId, ctx) {
           <input type="password" id="v-value" placeholder="••••••" class="mono" autocomplete="new-password">
         </label>
       </div>
-      <label class="field" style="display:flex;gap:9px;align-items:center">
-        <input type="checkbox" id="v-secret" checked style="width:auto">
+      <label class="field flex gap-9 items-center">
+        <input type="checkbox" id="v-secret" checked class="w-auto">
         <span>Secret (value hidden, never returned by the API)</span>
       </label>
       <p class="hint">Saving the same key again overwrites it.
@@ -274,8 +274,8 @@ export function openEditVarForm(setId, key, ctx) {
         <input type="password" id="v-value" class="mono" placeholder="••••••" autocomplete="new-password">
         <span class="hint">Leave empty to keep the current value.</span>
       </label>
-      <label class="field" style="display:flex;gap:9px;align-items:center">
-        <input type="checkbox" id="v-secret" style="width:auto">
+      <label class="field flex gap-9 items-center">
+        <input type="checkbox" id="v-secret" class="w-auto">
         <span>Secret (value hidden, never returned by the API)</span>
       </label>`,
     actions: [

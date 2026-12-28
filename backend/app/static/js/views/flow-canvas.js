@@ -196,7 +196,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       <div class="fc-legend">
         ${plannedMode ? `
         <div class="fc-legend-row">${icon('flow', 12)} <span>A flow; each arrow sets its trigger</span></div>
-        <div class="tiny faint" style="margin-top:8px">
+        <div class="tiny faint mt-8">
           Drag a flow onto the canvas — drop it <b>on another flow</b> to connect:
           the arrow says what starts the second one (after the first finishes, on a
           cron, on a webhook). Drag a flow onto an empty spot to start a new chain.
@@ -209,7 +209,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <div><span class="fc-badge par">⟂</span> parallel branches</div>
         <div><span class="fc-badge">Σ all</span> waits for every input</div>
         <div><span class="fc-badge">Σ any</span> starts on the first one</div>
-        <div class="tiny faint" style="margin-top:8px">
+        <div class="tiny faint mt-8">
           Drag from a dot on any side of a node to connect — the arrow
           marks the flow direction. Click an edge to change its condition.
           Drop a node <b>on another node</b> to change the order.
@@ -218,7 +218,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           <b>Drag an arrow</b> (or its head) to another node to move it.
           Scroll zooms; dragging the background pans.
         </div>`}
-        <div class="tiny faint" style="margin-top:8px">
+        <div class="tiny faint mt-8">
           <b>Right-click</b> anything for its menu · <b>Ctrl+click</b> marks several
           nodes · <b>Shift+drag</b> marks a rectangle${plannedMode ? '' : ' · <b>Ctrl+G</b> groups them'} ·
           <b>Ctrl+Z</b> undoes.
@@ -237,7 +237,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             </marker>
           </defs>
           <g id="fc-edge-layer"></g>
-          <path id="fc-temp" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 4" style="display:none"/>
+          <path id="fc-temp" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 4"/ class="hidden">
         </svg>
       </div>
       </div>
@@ -5364,8 +5364,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ${field('Cron', `<input type="text" id="fc-head-cron-in" class="mono"
             value="${esc(headTrig.schedule || '')}" placeholder="0 3 * * *">`)}
         </div>` : ''}
-        <label class="row" style="gap:8px;align-items:center;margin:6px 0 10px">
-          <input type="checkbox" id="fc-chain-enabled" ${chain.enabled ? 'checked' : ''} style="width:auto">
+        <label class="row gap-8 items-center mt-6 mb-10">
+          <input type="checkbox" id="fc-chain-enabled" ${chain.enabled ? 'checked' : ''} class="w-auto">
           <span class="tiny">Enabled <span class="faint">(its triggers fire)</span></span>
         </label>
         <p class="fc-arrow-kind">
@@ -5380,7 +5380,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             ? (kind === 'cron' ? `cron ${trigger.schedule || ''}`.trim()
                : kind === 'webhook' ? 'on a webhook' : 'by hand')
             : arrowLabel(step);
-          return `<div class="fc-chain-step" data-pick-step="${index}" style="cursor:pointer" title="Click to inspect — ${esc(said)}">
+          return `<div class="fc-chain-step pointer" data-pick-step="${index}" title="Click to inspect — ${esc(said)}">
             <span class="fc-chain-step-n">${index + 1}</span>
             <span class="fc-chain-step-name">${
               esc((flowsById[step.flow_id] || {}).name || node?.label || '—')}</span>
@@ -5393,7 +5393,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             </span>` : ''}
           </div>`;
         }).join('')}
-        <p class="tiny faint" style="margin-top:8px">
+        <p class="tiny faint mt-8">
           ${String(chain.id).startsWith('new:')
             ? 'Drawn here — press <b>Save</b> to store it (the triggers of its arrows are made then).'
             : 'Saved — every arrow points at a real trigger; edit one to change what starts its flow.'}
@@ -5605,7 +5605,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           line is only a dashed hint that the two belong together — no direction, no
           condition, and the flow does not pass through it. Connect the nodes directly
           if you want a real dependency.</p>
-          <button class="btn small danger" id="fc-del-link" style="margin-top:10px">Delete the link</button>`;
+          <button class="btn small danger mt-10" id="fc-del-link">Delete the link</button>`;
         inspector.querySelector('#fc-del-link').onclick = deleteSelected;
         return;
       }
@@ -5633,7 +5633,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
               placeholder="nodes.review.output.verdict == 'changes'">`,
             'Available: <span class="mono">nodes.&lt;key&gt;.output</span>, <span class="mono">inputs.…</span>')}
         </div>
-        <button class="btn small danger" id="fc-del-edge" style="margin-top:10px">Delete transition</button>`;
+        <button class="btn small danger mt-10" id="fc-del-edge">Delete transition</button>`;
 
       const condSelect = inspector.querySelector('#fc-cond');
       const customBox = inspector.querySelector('#fc-cond-custom');
@@ -5679,7 +5679,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ${flowsList.map((f) => `<option value="${esc(f.id)}" ${node.flow_id === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
         </select>`)}
         ${chain ? `
-          <p class="tiny faint" style="margin:4px 0 8px">
+          <p class="tiny faint mt-4 mb-8">
             Step <b>${stepIdx + 1}</b> of <a href="#" id="fc-jump-chain"><b>${esc(chain.name)}</b></a>.
           </p>
           ${stepIdx === 0 ? `
@@ -5694,7 +5694,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                 'Five fields: minute hour day month weekday.')}
             </div>
           ` : `
-            <p class="tiny faint" style="margin:0 0 8px">
+            <p class="tiny faint mb-8">
               Follows <b>${esc(prevName)}</b>.
             </p>
             ${field('Trigger', `<select id="fc-node-trig-kind">
@@ -5716,7 +5716,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             </div>
           `}
         ` : `
-          <p class="tiny faint" style="margin:4px 0 8px">
+          <p class="tiny faint mt-4 mb-8">
             Not connected to a plan yet — drag from one of this block's dots onto another
             flow to connect it (or remove it before saving).
           </p>
@@ -5834,11 +5834,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ? 'The agent\'s own prompt from its definition fills in "Prompt".'
           : 'This agent has no prompt — the node keeps its own text.')}
         ${fileFields(node)}
-        ${field('Prompt', `<textarea id="fc-prompt" style="min-height:130px">${esc(node.prompt || '')}</textarea>`,
+        ${field('Prompt', `<textarea id="fc-prompt" class="minh-130">${esc(node.prompt || '')}</textarea>`,
           'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
           + (others.length ? `<div class="fc-vars">${others.map((o) =>
             `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
-        ${(copilotFeature('node_prompt') || copilotFeature('node_review')) ? `<div class="row" style="margin:2px 0 8px">
+        ${(copilotFeature('node_prompt') || copilotFeature('node_review')) ? `<div class="row mt-2 mb-8">
           ${copilotFeature('node_prompt') ? `<button type="button" class="btn small ghost" id="fc-prompt-ai">${icon('sparkles', 12)} Write with helper</button>` : ''}
           ${copilotFeature('node_review') ? `<button type="button" class="btn small ghost" id="fc-prompt-review">Review prompt</button>` : ''}
         </div>` : ''}
@@ -5854,7 +5854,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           + 'into it before the next node starts. An isolated node implies '
           + 'whole-run isolation.')}
         ${field('Structured output (JSON Schema, optional)',
-          `<textarea id="fc-schema" class="mono" style="min-height:90px">${esc(
+          `<textarea id="fc-schema" class="mono minh-90">${esc(
             node.output_schema ? JSON.stringify(node.output_schema, null, 2) : '')}</textarea>`,
           'When set, the <span class="mono">output</span> of this node is an object available to the following steps.'
           + (agentCaps.output ? ' The agent’s own schema applies when this is empty.' : ''))}
@@ -5882,11 +5882,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
               'The diff <span class="mono">base..HEAD</span> computed when the run starts — '
               + 'empty keeps the agent’s base.'));
           }
-          return `<div class="tiny faint" style="margin:10px 0 2px">`
+          return `<div class="tiny faint mt-10 mb-2">`
             + `Capabilities of the agent — per-run overrides</div>${rows.join('')}`;
         })()}
     ` : node.kind === 'approval' ? `
-        ${field('Message', `<textarea id="fc-message" style="min-height:80px">${esc(node.message || '')}</textarea>`,
+        ${field('Message', `<textarea id="fc-message" class="minh-80">${esc(node.message || '')}</textarea>`,
           'The flow stops here until a human clicks "Approve".')}
     ` : node.kind === 'script' ? (() => {
       const def = node.command_id ? commandsById[node.command_id] : null;
@@ -5905,7 +5905,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ? 'The text, the timeout and <b>the machine</b> come from the definition.'
           : 'Pick a command from the library — or type an ad-hoc one below.')}
         ${field('Command', def
-          ? `<textarea id="fc-command" readonly style="min-height:90px">${esc(def.command)}</textarea>`
+          ? `<textarea id="fc-command" readonly class="minh-90">${esc(def.command)}</textarea>`
           : `<input type="text" id="fc-command" class="mono" value="${esc(node.command || '')}">`,
           machineHint)}
       `;
@@ -5955,12 +5955,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           + '<span class="mono">label</span> as their condition (or <span class="mono">default</span> '
           + 'when nothing matches). No agent runs — this is pure routing.')}
     ` : `
-        ${field('Note text', `<textarea id="fc-note" style="min-height:80px">${esc(node.note || '')}</textarea>`,
+        ${field('Note text', `<textarea id="fc-note" class="minh-80">${esc(node.note || '')}</textarea>`,
           'The node is skipped during execution — it only documents the graph.')}
     `;
 
     inspector.innerHTML = `<h4>Node</h4>
-      ${field('Label', `<span class="row" style="gap:6px"><input type="text" id="fc-label" style="flex:1" value="${esc(node.label || '')}">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="fc-label-ai" title="Helper: suggest a label from the prompt">${icon('sparkles', 12)}</button>` : ''}</span>`)}
+      ${field('Label', `<span class="row gap-6"><input type="text" id="fc-label" value="${esc(node.label || '')}" class="flex1">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="fc-label-ai" title="Helper: suggest a label from the prompt">${icon('sparkles', 12)}</button>` : ''}</span>`)}
       ${field('Key (used in templates)', `<input type="text" id="fc-key" class="mono" value="${esc(node.key)}">`,
         'Renaming the key rewires the references in the edges.')}
       ${kindFields}

@@ -277,43 +277,43 @@ export async function runsView(args, ctx) {
 
   const listTable = `
     <table class="table">
-      <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Mark</th><th>Git</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
+      <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Mark</th><th>Git</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
-        <tr data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
+        <tr data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" class="pointer">
           <td><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"></td>
           <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
             ${projectId ? '' : runChip(run, '', 'margin-left:6px')}
             ${run.context?.plan_run_id
-              ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
+              ? `<span class="chip ml-6" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
               : ''}
-            ${run.tags?.length ? `<div style="margin-top:4px">${renderTags(run.tags)}</div>` : ''}</td>
-          <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
+            ${run.tags?.length ? `<div class="mt-4">${renderTags(run.tags)}</div>` : ''}</td>
+          <td><div class="row gap-6">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
           <td>${markMenu(run)}</td>
           <td>${gitMenu(run)}</td>
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
-          <td class="tiny" style="text-align:right;white-space:nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-edit-tags="${run.id}" title="Edit tags">Tags</button> <button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
+          <td class="tiny text-right nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-edit-tags="${run.id}" title="Edit tags">Tags</button> <button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
         </tr>`).join('')}</tbody>
     </table>`;
 
   // Tiles: the same runs as cards — data-run opens, data-del deletes, exactly
   // like the rows above (the delete handler stops the propagation itself).
   const gridHtml = `<div class="grid">${runs.map((run) => `
-    <div class="card" data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" style="cursor:pointer">
+    <div class="card pointer" data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}">
       <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
         ${projectId ? '' : runChip(run, 'right')}
         ${run.context?.plan_run_id
           ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
           : ''}</div>
-      <div class="row wrap card-tags" style="margin:8px 0 10px">
-        <div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markMenu(run)}${gitMenu(run)}</div>
+      <div class="row wrap card-tags mt-8 mb-10">
+        <div class="row gap-6">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markMenu(run)}${gitMenu(run)}</div>
         <span class="chip">${fmtTime(run.started_at || run.created_at)}</span>
         <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
         ${run.error ? '<span class="badge err">error</span>' : ''}
         ${run.tags?.length ? renderTags(run.tags) : ''}
       </div>
-      <p class="tiny faint" style="margin:0 0 10px;min-height:30px">${esc((run.inputs?.task || '').slice(0, 140))}</p>
+      <p class="tiny faint mb-10 minh-30">${esc((run.inputs?.task || '').slice(0, 140))}</p>
       <div class="row wrap card-foot">
         <span class="tiny faint">click to open the run</span>
         <button class="btn small ghost right" data-edit-tags="${run.id}" title="Edit tags">Tags</button>
@@ -624,7 +624,7 @@ async function detail(runId, ctx) {
 
     const diagramView = diagram?.view();    // read before the redraw drops the old one
     ctx.view.innerHTML = `
-      <div class="card" style="margin-bottom:14px">
+      <div class="card mb-14">
         <div class="row wrap">
           ${statusBadge(run.status)}${approvalChip(pending.length)}${markMenu(run)}${gitMenu(run)}
           ${run.tags?.length ? renderTags(run.tags) : ''}
@@ -640,7 +640,7 @@ async function detail(runId, ctx) {
           ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
           ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
           ${ctxInfo.worktree_path && run.status === 'succeeded'
-            ? `<input type="text" id="merge-target" class="mono" style="width:150px"
+            ? `<input type="text" id="merge-target" class="mono w-150"
                  value="${esc(ctxInfo.target_branch || '')}" placeholder="target branch"
                  title="Branch to merge into — prefilled from the run's start; empty = flow default / main">
                <button class="btn small" id="merge-run" title="Merge the worktree of this run into the typed target branch">merge into →</button>` : ''}
@@ -661,18 +661,18 @@ async function detail(runId, ctx) {
             <button class="btn small ghost" id="reload-btn">Refresh</button>
           </div>
         </div>
-        ${run.error ? `<div class="notice err" style="margin-top:10px">${esc(run.error)}</div>` : ''}
-        ${data.waiting_for ? `<div class="notice warn" style="margin-top:10px">${esc(data.waiting_for)}</div>` : ''}
-        ${Object.keys(run.inputs || {}).length ? `<details class="tool" style="margin-top:10px">
+        ${run.error ? `<div class="notice err mt-10">${esc(run.error)}</div>` : ''}
+        ${data.waiting_for ? `<div class="notice warn mt-10">${esc(data.waiting_for)}</div>` : ''}
+        ${Object.keys(run.inputs || {}).length ? `<details class="tool mt-10">
             <summary>flow inputs</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
-        ${ctxInfo.worktree_error ? `<div class="notice warn" style="margin-top:10px">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
+        ${ctxInfo.worktree_error ? `<div class="notice warn mt-10">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
       </div>
 
-      <div class="card" style="margin-bottom:14px">
-        <div class="row wrap" style="margin-bottom:8px">
-          <b style="font-size:13px">Flow timeline</b>
+      <div class="card mb-14">
+        <div class="row wrap mb-8">
+          <b class="fs-13">Flow timeline</b>
           <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command; scroll over the diagram to zoom, drag it to pan, double-click an agent node to open it in the flow editor</span>
-          <div class="right row wrap" style="gap:10px">
+          <div class="right row wrap gap-10">
             ${Object.entries({
               succeeded: icon('check', 12), running: icon('runs', 12),
               waiting: icon('approval', 12), failed: icon('x', 12),
@@ -680,7 +680,7 @@ async function detail(runId, ctx) {
             })
               .filter(([key]) => nodes.some((node) => node.status === key
                 || (key === 'pending' && node.status === 'queued')))
-              .map(([key, ico]) => `<span class="tiny faint row" style="gap:4px">${ico} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
+              .map(([key, ico]) => `<span class="tiny faint row gap-4">${ico} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
               .join('')}
           </div>
         </div>
@@ -740,16 +740,16 @@ async function detail(runId, ctx) {
                 ${node.session_id ? ` · session <span class="mono">${esc(node.session_id.slice(0, 8))}</span>` : ''}
               </div>
               ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
-              ${node.kind === 'foreach' && children.length ? `<div class="row wrap tiny faint" style="gap:4px;margin-top:6px">
+              ${node.kind === 'foreach' && children.length ? `<div class="row wrap tiny faint gap-4 mt-6">
                 item runs: ${children.map((child) => `<a class="chip" href="#/runs/${esc(child.id)}"
                   title="The run of item ${child.index + 1}">#${child.index + 1}${
                     child.status ? ` · ${esc(child.status)}` : ''} →</a>`).join('')}
               </div>` : ''}
               ${preview ? `<div class="tl-preview" hidden>${preview}</div>` : ''}
-              ${definition.message && node.kind === 'approval' ? `<div class="notice warn" style="margin-top:8px">${esc(definition.message)}</div>` : ''}
-              ${structured ? `<details class="tool" style="margin-top:8px"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
-              ${text ? `<details class="tool" style="margin-top:8px"><summary>answer (${text.length} characters)</summary><div class="tools-body">${esc(text.slice(0, 6000))}</div></details>` : ''}
-              ${node.error ? `<div class="notice err" style="margin-top:8px">${esc(node.error)}</div>` : ''}
+              ${definition.message && node.kind === 'approval' ? `<div class="notice warn mt-8">${esc(definition.message)}</div>` : ''}
+              ${structured ? `<details class="tool mt-8"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
+              ${text ? `<details class="tool mt-8"><summary>answer (${text.length} characters)</summary><div class="tools-body">${esc(text.slice(0, 6000))}</div></details>` : ''}
+              ${node.error ? `<div class="notice err mt-8">${esc(node.error)}</div>` : ''}
             </div>
           </div>`;
         }).join('') || '<div class="tiny faint">no nodes</div>'}
@@ -871,7 +871,7 @@ async function detail(runId, ctx) {
       modal({
         title: `Update agent in this run · ${name}`,
         wide: true,
-        body: `<p class="hint" style="margin:0 0 12px">The run launched with
+        body: `<p class="hint mb-12">The run launched with
           <b>v${entry?.version?.version_no ?? '?'}</b>; the current definition is
           <b>v${entry?.current_version_no ?? entry?.current_version?.version_no ?? '?'}</b>.
           Updating moves this run's stamp to the current definition — the graph,
@@ -914,11 +914,11 @@ async function detail(runId, ctx) {
       modal({
         title: 'Update all agents in this run',
         wide: true,
-        body: `<p class="hint" style="margin:0 0 12px">${staleEntries.length} agent(s)
+        body: `<p class="hint mb-12">${staleEntries.length} agent(s)
           changed since this run launched. Updating moves each of their stamps to
           the current definition; the graph and everything already executed stay
           as they are.</p>
-          ${staleEntries.map((entry) => `<details class="tool" style="margin-bottom:8px">
+          ${staleEntries.map((entry) => `<details class="tool mb-8">
             <summary><b>${esc(agentsById[entry.entity_id]?.name || 'agent')}</b>
               <span class="mono tiny">v${entry.version?.version_no ?? '?'} → v${
                 entry.current_version_no ?? entry.current_version?.version_no ?? '?'}</span></summary>
@@ -975,7 +975,7 @@ async function detail(runId, ctx) {
             title: 'Merged into the repository',
             wide: true,
             body: `<p class="tiny faint mono">${esc(result.repo)} (${esc(result.target || 'target')}) ← ${esc(result.branch)}</p>
-              <pre style="white-space:pre-wrap;font-size:12px">${esc(result.output || 'done')}</pre>`,
+              <pre class="prewrap fs-12">${esc(result.output || 'done')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } catch (err) {
@@ -983,7 +983,7 @@ async function detail(runId, ctx) {
             title: 'Merge failed',
             wide: true,
             body: `<p class="tiny faint">The repository was left untouched — resolve the conflicts and merge again.</p>
-              <pre style="white-space:pre-wrap;font-size:12px">${esc(err.message || 'Merge failed')}</pre>`,
+              <pre class="prewrap fs-12">${esc(err.message || 'Merge failed')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         }
@@ -1018,8 +1018,8 @@ async function detail(runId, ctx) {
       const diff = await api.get(`/api/flow-runs/${runId}/diff`);
       modal({
         title: 'Run diff', wide: true,
-        body: `<pre style="white-space:pre-wrap;font-size:11.5px">${esc(diff.stat || '')}</pre>
-          <pre style="white-space:pre-wrap;font-size:11.5px">${esc(diff.patch || 'no changes')}</pre>`,
+        body: `<pre class="prewrap fs-12-5">${esc(diff.stat || '')}</pre>
+          <pre class="prewrap fs-12-5">${esc(diff.patch || 'no changes')}</pre>`,
         actions: [{ label: 'Close', kind: 'ghost' }],
       });
     };
@@ -1119,7 +1119,7 @@ async function detail(runId, ctx) {
     modal({
       title: `Turn ${turnId.slice(0, 8)} — ${turn.status}`,
       wide: true,
-      body: `<pre style="white-space:pre-wrap;font-size:11.5px">${esc(lines || 'no events')}</pre>`,
+      body: `<pre class="prewrap fs-12-5">${esc(lines || 'no events')}</pre>`,
       actions: [{ label: 'Close', kind: 'ghost' }],
     });
   }
