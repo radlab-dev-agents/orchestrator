@@ -1,6 +1,6 @@
 import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
 import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
-         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu } from '../ui.js';
+         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu, makeResizable } from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
@@ -590,6 +590,12 @@ export async function chatView(args, ctx) {
       : (origin === 'flow' ? flowSessionsHtml()
         : (sessions.length ? sessions.map(sessionItemHtml).join('')
           : `<div class="empty tiny" style="padding:20px">no sessions here</div>`))) + `</div>`;
+
+  // The session/chat list is a grab-and-drag resizable side panel: drag its
+  // right edge to widen/narrow it to whatever the names need. Must come
+  // AFTER the innerHTML above — that assignment replaces the list's children
+  // and would wipe a handle added before it.
+  makeResizable(listEl, { storageKey: 'orch_chat_list_w', min: 200, max: 560 });
 
   // Live "generating" dots: the list payloads flag the rows that are
   // mid-reply; while this list is open, re-check quietly every few seconds
