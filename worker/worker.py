@@ -20,6 +20,7 @@ import contextlib
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -35,10 +36,23 @@ except ImportError:  # pragma: no cover
     print("'websockets' is missing. Install it: pip install websockets", file=sys.stderr)
     raise SystemExit(2) from None
 
-WORKER_VERSION = "1.7"   # 1.7 engine_install jobs behind --allow-install; 1.6 session id sent at once
+WORKER_VERSION = "1.8"   # 1.8 engine_install runs the vendor's installer script and streams it;
+                         #     1.7 engine_install jobs behind --allow-install
 
 INSTALL_TEXT_CAP = 20_000
 INSTALL_VERIFY_TIMEOUT = 20.0
+# The installer's own output, streamed to the server while it runs: the tail we
+# keep per engine (sent with the final result) and how many lines we forward live
+# (a `curl | sh` run can print thousands; the UI needs the flow, not all of it).
+INSTALL_OUTPUT_TAIL_LINES = 400
+INSTALL_OUTPUT_EVENT_CAP = 300
+
+# Installer scripts colour their output; the log in the UI is plain text.
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text).replace("\r", " ")
 
 # A single stream-json line (a big tool result, a base64 image, a long reasoning
 # item) can be many megabytes; `readline()` stops at asyncio's stream limit and
@@ -215,6 +229,21 @@ class Worker:
     async def send(self, kind: str, payload: dict) -> None:
         await self._outbox.put({"type": kind, "payload": payload})
 
+    async def hello_payload(self) -> dict:
+        """The connect frame. Sent again after an install job, so the engines
+        table in the panel stops showing ✗ for a CLI that is now installed."""
+        return {
+            "name": self.name,
+            "host": socket.gethostname(),
+            "platform": f"{platform.system()} {platform.release()}",
+            "python": platform.python_version(),
+            "version": WORKER_VERSION,
+            "max_concurrency": self.args.max_concurrency,
+            "allow_install": self.allow_install,
+            "engines": await engine_capabilities(),
+            "scope": [str(Path(p).expanduser()) for p in (self.args.scope or [os.getcwd()])],
+        }
+
     async def flusher(self) -> None:
         """Batches events — fewer WS frames, the same smoothness in the UI.
 
@@ -315,7 +344,8 @@ class Worker:
                 await self.send("result", result)
 
     # ------------------------------------------------------------------ #
-    #  engine_install — installing a CLI on this machine with `nash`
+    #  engine_install — installing a CLI with the vendor's own installer
+    #  (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`), streamed
     # ------------------------------------------------------------------ #
     def _install_result(self, turn_id: str) -> dict:
         return {"turn_id": turn_id, "kind": "engine_install", "runner_name": self.name,
@@ -345,78 +375,134 @@ class Worker:
     def _install_entry(spec: dict) -> dict:
         """The per-engine result slot — every key present from the start, so an
         engine that fails mid-way still reports a complete entry."""
-        text = lambda key: str(spec.get(key) or "")
-        return {"name": text("name"), "package": text("package"),
-                "version_requested": text("version"), "version_installed": "",
+
+        def text(key: str) -> str:
+            return str(spec.get(key) or "")
+
+        return {"name": text("name"), "method": text("method"), "command": text("command"),
+                "source": text("source"), "version_requested": text("version"),
+                "version_installed": "", "path": "", "path_added": "",
                 "exit_code": None, "skipped": "", "output_tail": "", "error": ""}
+
+    @staticmethod
+    def _install_locate(name: str, dirs: list[str]) -> tuple[str, str]:
+        """(path, directory added to PATH) — a freshly installed CLI usually lands
+        outside this worker's frozen PATH (`~/.local/bin`, `~/.opencode/bin`), and
+        without this the install "succeeds" while the CLI stays unusable."""
+        if not name:
+            return "", ""
+        found = shutil.which(name)
+        if found:
+            return found, ""
+        for raw in dirs or []:
+            directory = os.path.expanduser(os.path.expandvars(str(raw or "")))
+            if not directory:
+                continue
+            candidate = Path(directory) / name
+            if not (candidate.is_file() and os.access(candidate, os.X_OK)):
+                continue
+            current = os.environ.get("PATH", "")
+            if directory not in current.split(os.pathsep):
+                os.environ["PATH"] = directory + os.pathsep + current
+                return str(candidate), directory
+            return str(candidate), ""
+        return "", ""
+
+    async def _install_stream(self, turn_id: str, name: str, proc,
+                              tail: list[str]) -> None:
+        """The installer's output, line by line: into the bounded tail (sent with
+        the result) and — up to a cap — to the server as `output` events, so the
+        panel shows the install while it happens instead of after it."""
+        sent = 0
+        async for raw in iter_lines(proc.stdout):
+            line = strip_ansi(raw.decode("utf-8", "replace")).strip()
+            if not line:
+                continue
+            tail.append(line)
+            if len(tail) > INSTALL_OUTPUT_TAIL_LINES:
+                del tail[0]
+            sent += 1
+            if sent <= INSTALL_OUTPUT_EVENT_CAP:
+                await self._install_progress(turn_id, name, "output", line[:1000])
 
     async def _install_one(self, turn_id: str, spec: dict, out: dict,
                            text_parts: list[str], deadline: float) -> None:
-        """One engine (into its `out` entry): check → `nash install` → verify. Sequential."""
+        """One engine (into its `out` entry): check → run the installer → verify.
+        Sequential. The command is already resolved by the server."""
         name = str(spec.get("name") or "")
-        package = str(spec.get("package") or "")
-        version_requested = str(spec.get("version") or "")
-        manager = str(spec.get("manager") or "")
+        command = str(spec.get("command") or "")
+        method = str(spec.get("method") or "")
         verify = [str(a) for a in (spec.get("verify") or [])]
-        out.update({"name": name, "package": package, "version_requested": version_requested})
+        dirs = [str(d) for d in (spec.get("dirs") or [])]
+        extra_env = {str(k): str(v) for k, v in (spec.get("env") or {}).items() if str(k)}
+        out.update({"name": name, "method": method, "command": command,
+                    "source": str(spec.get("source") or ""),
+                    "version_requested": str(spec.get("version") or "")})
 
-        await self._install_progress(turn_id, name, "checking", f"checking whether {name} is installed")
+        await self._install_progress(turn_id, name, "checking",
+                                     f"checking whether {name} is installed")
         path = shutil.which(name) if name else None
         if path:
             _, version = await self._install_verify(path, verify)
             out.update({"skipped": "already installed", "version_installed": version,
-                          "exit_code": 0})
+                        "path": path, "exit_code": 0})
             await self._install_progress(
                 turn_id, name, "done",
                 f"{name} is already installed" + (f" ({version})" if version else ""))
             return
-        if manager != "nash":
-            out["error"] = "unsupported install manager"
-            await self._install_progress(turn_id, name, "error", "unsupported install manager")
+        if method not in ("script", "package") or not command:
+            out["error"] = "unsupported install method"
+            await self._install_progress(turn_id, name, "error", "unsupported install method")
             return
 
-        spec_arg = f"{package}@{version_requested}" if (package and version_requested) else package
-        command = f"nash install {spec_arg}"
         await self._install_progress(turn_id, name, "installing", command)
+        log(f"install {turn_id[:8]} ({name}): {command[:160]}")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
+        env = dict(os.environ)
+        env.update(extra_env)
         proc = await asyncio.create_subprocess_shell(
             command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True)
+            start_new_session=True, env=env)
         self._procs[turn_id] = proc     # so `cancel` kills the current install
+        tail: list[str] = []
         try:
-            raw, _ = await asyncio.wait_for(proc.communicate(), timeout=remaining)
+            await asyncio.wait_for(self._install_stream(turn_id, name, proc, tail),
+                                   timeout=remaining)
+            left = deadline - time.monotonic()
+            await asyncio.wait_for(proc.wait(), timeout=max(1.0, left))
         except TimeoutError:
             self._kill_group(proc)
             raise
         finally:
             if self._procs.get(turn_id) is proc:
                 self._procs.pop(turn_id, None)
-        text = (raw or b"").decode("utf-8", "replace")
+        text = "\n".join(tail)
         out["exit_code"] = proc.returncode
         out["output_tail"] = text[-INSTALL_TEXT_CAP:]
-        text_parts.append(f"\n=== {name}: {command} ===\n{text}")
+        text_parts.append(f"\n=== {name}: {command} ===\n{text}\n")
         if turn_id in self.cancelled:
             out["error"] = "cancelled by the user"
             await self._install_progress(turn_id, name, "error", "cancelled by the user")
             return
         if proc.returncode != 0:
-            out["error"] = f"exit code {proc.returncode}"
-            await self._install_progress(turn_id, name, "error",
-                                          f"{name}: install failed (exit code {proc.returncode})")
+            reason = tail[-1][:300] if tail else ""
+            out["error"] = f"exit code {proc.returncode}" + (f": {reason}" if reason else "")
+            await self._install_progress(turn_id, name, "error", out["error"])
             return
 
         await self._install_progress(turn_id, name, "verifying",
                                      " ".join(verify) or "verifying installation")
-        installed_path = shutil.which(name)
+        installed_path, added = self._install_locate(name, dirs)
         _, version = await self._install_verify(installed_path, verify) if installed_path else ("", "")
-        out["version_installed"] = version
-        # A binary outside this worker's (frozen) PATH reports "" — not a failure;
-        # the install's exit code decides.
-        await self._install_progress(
-            turn_id, name, "done",
-            f"{name} installed" + (f" ({version})" if version else ""))
+        out.update({"path": installed_path, "path_added": added, "version_installed": version})
+        message = f"{name} installed" + (f" ({version})" if version else "")
+        if added:
+            message += f" — {added} added to this worker's PATH"
+        elif not installed_path:
+            message += " — the binary is not on this worker's PATH; add its directory and restart the worker"
+        await self._install_progress(turn_id, name, "done", message)
 
     async def _install_verify(self, path: str | None, argv: list[str]) -> tuple[int, str]:
         """Re-probe after install: (exit code, version line). Never raises."""
@@ -446,10 +532,12 @@ class Worker:
             os.killpg(proc.pid, signal.SIGKILL)
 
     async def run_install_job(self, payload: dict) -> None:
-        """Install engine CLIs on this machine — `nash install <package>[@version]` per engine.
+        """Install engine CLIs on this machine — the vendor's own installer script
+        per engine (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`).
 
         The server resolves the recipe allowlist (INSTALL_RECIPES) and sends the
-        resolved `engines` list; this side only executes what it is given. Gated
+        finished `engines` list, command included; this side only executes what it
+        is given and streams the installer's output back as `output` events. Gated
         by the `--allow-install` CLI flag: without it the job is refused loudly.
         """
         turn_id = payload["turn_id"]
@@ -517,6 +605,12 @@ class Worker:
                 result["duration_s"] = round(time.monotonic() - started, 2)
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self.send("result", result)
+            if result["status"] in ("succeeded", "partial"):
+                # A CLI appeared on this machine: the panel's engines table is
+                # built from the capabilities announced at connect time, so say
+                # them again — otherwise a successful install still reads "✗".
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await self.send("hello", await self.hello_payload())
 
     async def run_job(self, payload: dict) -> None:
         if payload.get("kind") == "script":
@@ -741,18 +835,9 @@ async def session(args) -> None:
         flusher = asyncio.create_task(worker.flusher())
         pinger = asyncio.create_task(heartbeat(worker))
 
-        await worker.send("hello", {
-            "name": worker.name,
-            "host": socket.gethostname(),
-            "platform": f"{platform.system()} {platform.release()}",
-            "python": platform.python_version(),
-            "version": WORKER_VERSION,
-            "max_concurrency": args.max_concurrency,
-            "allow_install": worker.allow_install,
-            "engines": await engine_capabilities(),
-            "scope": [str(Path(p).expanduser()) for p in (args.scope or [os.getcwd()])],
-        })
-        engines = await engine_capabilities()
+        hello = await worker.hello_payload()
+        await worker.send("hello", hello)
+        engines = hello["engines"]
         log(f"connected. Engines: "
             f"{', '.join(e['name'] + ('' if e['installed'] else ' (missing)') for e in engines)}")
 
@@ -828,7 +913,8 @@ def main() -> int:
     parser.add_argument("--max-concurrency", type=int, default=1,
                         help="how many turns run in parallel on this machine")
     parser.add_argument("--allow-install", action="store_true",
-                        help="let this machine run engine_install jobs (`nash install …`); off by default")
+                        help="let this machine run engine_install jobs (the vendor's installer script); "
+                             "off by default")
     parser.add_argument("--keep-worktrees", action="store_true",
                         help="keep the worktree after a turn (for debugging)")
     parser.add_argument("--insecure", action="store_true", help="do not verify the TLS certificate")
