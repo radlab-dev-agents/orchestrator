@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import runner as runner_mod
 from app.api.routes import agents as agents_routes
 from app.api.routes import flows as flows_routes
-from app.api.routes.schemas import ProjectMoveIn
+from app.api.routes.schemas import FlowRunPatchIn, ProjectMoveIn
 from app.config import settings
 from app.db import Base
 from app.engines.base import ParserState, is_reconnect_notice
@@ -212,7 +212,7 @@ def test_move_flow_between_project_and_global(temp_db):
 
 def test_move_flow_run_between_project_and_global(temp_db):
     project_id, _flow_id, run_id = asyncio.run(_seed_flow_and_run(temp_db))
-    asyncio.run(flows_routes.move_flow_run(run_id, ProjectMoveIn(project_id=project_id)))
+    asyncio.run(flows_routes.move_flow_run(run_id, FlowRunPatchIn(project_id=project_id)))
 
     async def verify():
         async with temp_db() as db:
@@ -220,7 +220,7 @@ def test_move_flow_run_between_project_and_global(temp_db):
 
     assert asyncio.run(verify()) == project_id
     with pytest.raises(HTTPException):
-        asyncio.run(flows_routes.move_flow_run(run_id, ProjectMoveIn(project_id="nope")))
+        asyncio.run(flows_routes.move_flow_run(run_id, FlowRunPatchIn(project_id="nope")))
 
 
 def test_move_agent_between_project_and_global(temp_db):
