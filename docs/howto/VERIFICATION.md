@@ -135,7 +135,24 @@ alternatives, all quoted from the vendor's own install docs:
 | OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash` | npm `@opencode/cli`, Homebrew `anomalyco/tap/opencode-v2` | <https://opencode.ai/docs/> |
 | Gemini CLI | npm `@google/gemini-cli` | Homebrew, `npx` one-off | <https://geminicli.com/docs/> |
 
+## Machine setup guides (2026-12-28)
+
+The OS guides (`install-ubuntu.md`, `install-windows.md`,
+`install-macos.md`) reuse the verified CLI install commands above plus
+standard OS package managers for the worker prerequisites
+(`worker/requirements.txt`, Python 3.11+, Git, Node.js 22+ LTS):
+
+| OS | Packages / tools | Notes |
+|---|---|---|
+| Ubuntu | `apt-get` (`python3`, `python3-venv`, `python3-pip`, `git`, `curl`, `ca-certificates`, `jq`), `nvm` (Node 22) | `build-essential libffi-dev libssl-dev python3-dev` only if `cryptography` fails to build from wheel. |
+| Windows | WSL2 (`wsl --install -d Ubuntu`) or WinGet (`Python.Python.3.12`, `Git.Git`, `OpenJS.NodeJS.LTS`) | `run-worker.sh` is Bash; native PowerShell invokes `.worker-venv\Scripts\python.exe worker\worker.py`. |
+| macOS | Xcode Command Line Tools, Homebrew (`python@3.12`, `git`, `jq`, `node@22`) | Apple Silicon prefix is `/opt/homebrew`; set `PATH` explicitly in `launchd` plists. |
+
 ## Not verified (deliberately not claimed in the recipes)
+
+- Live runs of the Windows and macOS setup commands (written from
+  official package IDs and the existing `run-worker.sh` /
+  `worker/requirements.txt` requirements).
 
 - Live smoke turns against a local model: `ollama list` was empty on the
   verification machine, so no model was pulled and no turn was run. Recipes

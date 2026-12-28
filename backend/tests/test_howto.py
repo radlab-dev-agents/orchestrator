@@ -30,7 +30,7 @@ def test_manifest_loads_and_engine_entries_are_complete(app_env):
     entries = response.json()["entries"]
     assert entries, "manifest is empty"
     assert [e["order"] for e in entries] == sorted(e["order"] for e in entries)
-    assert {e["kind"] for e in entries} <= {"guide", "gateway", "engine"}
+    assert {e["kind"] for e in entries} <= {"guide", "gateway", "setup", "engine"}
     for entry in entries:
         for key in ("slug", "file", "title", "kind", "order"):
             assert key in entry, f"{entry} missing {key}"
@@ -40,9 +40,22 @@ def test_manifest_loads_and_engine_entries_are_complete(app_env):
             for key in ("engine", "verdict", "verified_cli_version", "verified_on"):
                 assert key in entry, f"{entry['slug']} missing {key}"
             assert entry["verdict"] in ("local", "local-via-gateway", "hybrid-only")
+        if entry["kind"] == "setup":
+            for key in ("os", "verified_on"):
+                assert key in entry, f"{entry['slug']} missing {key}"
+            assert entry["os"] in ("ubuntu", "windows", "macos")
     # All six probed engines have a recipe.
     assert {e["engine"] for e in entries if e["kind"] == "engine"} == \
         {"claude", "codex", "copilot", "qwen", "opencode", "gemini"}
+    # All three OS machine-setup guides are present and readable.
+    setup = {e["os"]: e["slug"] for e in entries if e["kind"] == "setup"}
+    assert setup == {
+        "ubuntu": "install-ubuntu",
+        "windows": "install-windows",
+        "macos": "install-macos",
+    }
+    for slug in setup.values():
+        assert _get(f"/api/howto/{slug}").status_code == 200
 
 
 def test_article_returns_the_docs_bytes(app_env):
@@ -92,4 +105,17 @@ def test_engine_entry_without_verification_fields_fails_loudly(app_env, tmp_path
              "kind": "engine", "order": 1}
     (tmp_path / "claude.md").write_text("# Claude", encoding="utf-8")
     (tmp_path / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+    assert _get("/api/howto").status_code == 500
+
+
+def test_setup_entry_without_valid_os_fails_loudly(app_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(howto, "HOWTO_DIR", tmp_path)
+    (tmp_path / "install.md").write_text("# Install", encoding="utf-8")
+    missing_os = {"slug": "install", "file": "install.md", "title": "Install",
+                  "kind": "setup", "verified_on": "2026-12-28", "order": 1}
+    (tmp_path / "manifest.json").write_text(json.dumps([missing_os]), encoding="utf-8")
+    assert _get("/api/howto").status_code == 500
+
+    bad_os = {**missing_os, "os": "freebsd"}
+    (tmp_path / "manifest.json").write_text(json.dumps([bad_os]), encoding="utf-8")
     assert _get("/api/howto").status_code == 500

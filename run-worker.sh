@@ -44,7 +44,7 @@ fi
 PY="$WORKER_PY"        # from here on the script uses only this path
 
 echo "-> checking the available CLI engines"
-for bin in claude codex; do
+for bin in claude codex copilot qwen opencode gemini; do
   if command -v "$bin" >/dev/null; then echo "   ✓ $bin ($("$bin" --version 2>/dev/null | head -1))"
   else echo "   ✗ $bin — not in PATH (install it if you want to use it)"; fi
 done

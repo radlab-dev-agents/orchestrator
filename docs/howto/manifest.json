@@ -33,6 +33,42 @@
     "order": 3
   },
   {
+    "slug": "install-ubuntu",
+    "file": "install-ubuntu.md",
+    "title": "Machine setup — Linux (Ubuntu)",
+    "kind": "setup",
+    "os": "ubuntu",
+    "engine": null,
+    "verdict": null,
+    "verified_cli_version": null,
+    "verified_on": "2026-12-28",
+    "order": 4
+  },
+  {
+    "slug": "install-windows",
+    "file": "install-windows.md",
+    "title": "Machine setup — Windows",
+    "kind": "setup",
+    "os": "windows",
+    "engine": null,
+    "verdict": null,
+    "verified_cli_version": null,
+    "verified_on": "2026-12-28",
+    "order": 5
+  },
+  {
+    "slug": "install-macos",
+    "file": "install-macos.md",
+    "title": "Machine setup — macOS",
+    "kind": "setup",
+    "os": "macos",
+    "engine": null,
+    "verdict": null,
+    "verified_cli_version": null,
+    "verified_on": "2026-12-28",
+    "order": 6
+  },
+  {
     "slug": "claude",
     "file": "claude.md",
     "title": "Claude Code — local setup",

@@ -27,6 +27,9 @@ does not.
 
 ## How to use the recipes
 
+0. Prepare the host that will run the worker and agent CLIs using the
+   setup guide for your OS: [Ubuntu](install-ubuntu.md),
+   [Windows](install-windows.md), or [macOS](install-macos.md).
 1. Read [Principles](principles.md) once: where engine variables belong
    (EnvSets, not the shell), what the orchestrator scrubs, and why the
    **Providers** page is not where engine CLIs are configured.
@@ -38,6 +41,14 @@ does not.
    troubleshooting.
 4. Finish with the recipe's **Prove it** checklist. A recipe is done when
    you can show, from config files and logs, that the turn stayed local.
+
+## Machine setup
+
+| OS | Guide |
+|---|---|
+| Linux (Ubuntu / Debian) | [Machine setup — Linux (Ubuntu)](install-ubuntu.md) |
+| Windows (WSL2 / PowerShell) | [Machine setup — Windows](install-windows.md) |
+| macOS (Apple Silicon / Intel) | [Machine setup — macOS](install-macos.md) |
 
 ## Recipes
 

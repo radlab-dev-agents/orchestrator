@@ -16,7 +16,8 @@ from fastapi import APIRouter, HTTPException
 router = APIRouter()
 
 HOWTO_DIR = Path(__file__).resolve().parents[4] / "docs" / "howto"
-_KINDS = {"guide", "gateway", "engine"}
+_KINDS = {"guide", "gateway", "setup", "engine"}
+_SETUP_OS = {"ubuntu", "windows", "macos"}
 _REQUIRED = ("slug", "file", "title", "kind", "order")
 
 
@@ -43,6 +44,14 @@ def _load_manifest() -> list[dict]:
                 if key not in entry:
                     raise HTTPException(500, f"howto manifest entry {entry['slug']!r}: "
                                              f"engine entries need {key!r}")
+        if entry["kind"] == "setup":
+            for key in ("os", "verified_on"):
+                if key not in entry:
+                    raise HTTPException(500, f"howto manifest entry {entry['slug']!r}: "
+                                             f"setup entries need {key!r}")
+            if entry["os"] not in _SETUP_OS:
+                raise HTTPException(500, f"howto manifest entry {entry['slug']!r}: "
+                                         f"unknown setup os {entry['os']!r}")
     return data
 
 

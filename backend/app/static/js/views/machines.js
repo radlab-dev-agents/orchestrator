@@ -220,6 +220,11 @@ function openNewMachine(ctx) {
 
 function showSecret(created, ctx) {
   const command = created.command.replace('<address-of-this-computer>', window.location.hostname || 'localhost');
+  let setupOs = 'ubuntu';
+  try {
+    const saved = localStorage.getItem('orch_howto_setup_os');
+    if (['ubuntu', 'windows', 'macos'].includes(saved)) setupOs = saved;
+  } catch { /* storage unavailable */ }
   modal({
     title: 'Save this secret now',
     wide: true,
@@ -233,7 +238,9 @@ function showSecret(created, ctx) {
       </label>
       <p class="hint">The worker needs Python 3.11+ and <span class="mono">websockets</span> — <span class="mono">run-worker.sh</span>
         creates the environment itself. If the repository lives under a different path on that machine,
-        add <span class="mono">--path-map /server-path=/local-path</span>.</p>`,
+        add <span class="mono">--path-map /server-path=/local-path</span>.
+        Need host packages first? See <a href="#/howto/install-${setupOs}">Help → Machine setup</a>
+        (<a href="#/howto/install-ubuntu">Ubuntu</a> · <a href="#/howto/install-windows">Windows</a> · <a href="#/howto/install-macos">macOS</a>).</p>`,
     actions: [
       {
         label: 'Copy command', kind: 'primary',
