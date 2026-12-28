@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -162,17 +163,87 @@ async def engine_version(name: str) -> str:
 #  Remote install recipes (docs/worker-engines-api.md §0)
 # --------------------------------------------------------------------------- #
 # engine name -> how to install that CLI on a remote machine. The ONLY place
-# that knows the package name and how to verify the install. The worker runs
-# `nash install <package>` (plus `@<version>` when a version is requested);
-# `manager` is the contract for the worker — anything other than "nash" there
-# is reported as an unsupported install.
+# that knows the installer URL, how to pin a version and how to verify the
+# install. The worker runs the *resolved* `command` — it never builds one.
+#
+# Rule: the vendor's own installer script wins
+# (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`). A package manager is
+# used only where the vendor publishes no script at all — today that is Gemini
+# CLI, which Google ships as an npm package (or a brew formula) only.
+#
+#   `command`          the shell line for the latest release;
+#   `command_version`  the same line with `{version}` where a pinned release goes
+#                      (absent = this engine cannot be pinned);
+#   `env`              extra environment for the installer;
+#   `verify`           argv that proves the CLI is there afterwards;
+#   `dirs`             directories the installer puts the binary into — the
+#                      worker uses them to find a CLI that landed outside its
+#                      frozen PATH (and says so, instead of failing the job);
+#   `source`           where the command comes from (shown in the UI).
 INSTALL_RECIPES: dict[str, dict] = {
-    "claude":   {"manager": "nash", "package": "claude-code",   "verify": ["claude", "--version"]},
-    "codex":    {"manager": "nash", "package": "codex-cli",     "verify": ["codex", "--version"]},
-    "copilot":  {"manager": "nash", "package": "copilot-cli",   "verify": ["copilot", "--version"]},
-    "qwen":     {"manager": "nash", "package": "qwen-code",     "verify": ["qwen", "--version"]},
-    "opencode": {"manager": "nash", "package": "opencode-ai",   "verify": ["opencode", "--version"]},
-    "gemini":   {"manager": "nash", "package": "gemini-cli",    "verify": ["gemini", "--version"]},
+    "claude": {
+        "method": "script",
+        "command": "curl -fsSL https://claude.ai/install.sh | bash",
+        "command_version": "curl -fsSL https://claude.ai/install.sh | bash -s -- {version}",
+        "env": {},
+        "verify": ["claude", "--version"],
+        "dirs": ["$HOME/.local/bin"],
+        "source": "https://code.claude.com/docs/en/setup",
+    },
+    "codex": {
+        "method": "script",
+        "command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        "command_version": ("curl -fsSL https://chatgpt.com/codex/install.sh | "
+                            "sh -s -- --release {version}"),
+        "env": {"CODEX_NON_INTERACTIVE": "1"},
+        "verify": ["codex", "--version"],
+        "dirs": ["$HOME/.local/bin"],
+        "source": "https://learn.chatgpt.com/docs/codex/cli",
+    },
+    "copilot": {
+        "method": "script",
+        "command": "curl -fsSL https://gh.io/copilot-install | bash",
+        "command_version": "curl -fsSL https://gh.io/copilot-install | VERSION={version} bash",
+        "env": {},
+        "verify": ["copilot", "--version"],
+        "dirs": ["$HOME/.local/bin", "/usr/local/bin"],
+        "source": "https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli",
+    },
+    "qwen": {
+        "method": "script",
+        "command": ("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/"
+                    "installation/install-qwen-standalone.sh | bash"),
+        "command_version": ("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/"
+                            "installation/install-qwen-standalone.sh | bash -s -- --version {version}"),
+        "env": {},
+        "verify": ["qwen", "--version"],
+        "dirs": ["$HOME/.local/bin"],
+        "source": "https://github.com/QwenLM/qwen-code",
+    },
+    "opencode": {
+        "method": "script",
+        "command": "curl -fsSL https://opencode.ai/v2/install | bash",
+        "command_version": "curl -fsSL https://opencode.ai/v2/install | bash -s -- --version {version}",
+        "env": {},
+        "verify": ["opencode", "--version"],
+        "dirs": ["$HOME/.opencode/bin"],
+        "source": "https://opencode.ai/docs/",
+    },
+    # Google publishes no installer script for Gemini CLI — npm (or brew) is the
+    # only official path, so this single recipe stays on a package manager.
+    "gemini": {
+        "method": "package",
+        "manager": "npm",
+        "package": "@google/gemini-cli",
+        "command": "npm install -g @google/gemini-cli",
+        "command_version": "npm install -g @google/gemini-cli@{version}",
+        "env": {},
+        "verify": ["gemini", "--version"],
+        "dirs": [],
+        "source": "https://geminicli.com/docs/get-started/installation",
+        "note": ("Google ships Gemini CLI as an npm package (or a brew formula) only — "
+                 "there is no official install script, so this engine uses npm."),
+    },
 }
 
 # Budget for a `timeout_s` of 60..3600: the worker enforces the budget itself,
@@ -181,6 +252,14 @@ INSTALL_TIMEOUT_DEFAULT = 900.0
 INSTALL_TIMEOUT_MIN = 60.0
 INSTALL_TIMEOUT_MAX = 3600.0
 INSTALL_TIMEOUT_SLACK_S = 30.0
+
+# A pinned release goes into a shell line, so it may only ever be a bare version
+# token: no spaces, quotes or metacharacters (400 otherwise).
+INSTALL_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,48}$")
+
+# Worker protocol version that understands the resolved `command` (an older
+# worker only knows `nash install <package>` and would answer "unsupported").
+INSTALL_MIN_WORKER_VERSION = "1.8"
 
 
 def install_recipe(name: str) -> dict | None:
@@ -193,6 +272,68 @@ def install_recipe(name: str) -> dict | None:
 def installable_names() -> list[str]:
     """Every engine name a remote install job may ask for."""
     return list(INSTALL_RECIPES)
+
+
+def check_version(version: str) -> str:
+    """The validated release token ("" = latest). Raises ValueError on anything
+    that could not go into a shell line safely."""
+    token = (version or "").strip()
+    if not token:
+        return ""
+    if not INSTALL_VERSION_RE.match(token):
+        raise ValueError(
+            f"version must be a bare release token (e.g. 1.2.3, 0.178.0, latest), got {token[:60]!r}")
+    return token
+
+
+def resolve_install_spec(name: str, version: str = "") -> dict | None:
+    """One `engines[]` entry of an install job: the recipe with the command
+    already resolved for `version` (WORKER_SPEC §1). None when not installable."""
+    recipe = INSTALL_RECIPES.get(name or "")
+    if recipe is None:
+        return None
+    token = check_version(version)
+    template = recipe.get("command_version") if token else None
+    command = (template.format(version=token) if template else recipe["command"])
+    return {
+        "name": name,
+        "method": recipe.get("method", "script"),
+        "command": command,
+        "env": dict(recipe.get("env") or {}),
+        "verify": list(recipe.get("verify") or []),
+        "dirs": list(recipe.get("dirs") or []),
+        "source": str(recipe.get("source") or ""),
+        "version": token,
+        "note": str(recipe.get("note") or ""),
+    }
+
+
+def install_methods() -> dict[str, dict]:
+    """What the UI may show before an install: the exact command per engine."""
+    return {
+        name: {"method": recipe.get("method", "script"),
+               "command": recipe["command"],
+               "source": str(recipe.get("source") or ""),
+               "note": str(recipe.get("note") or ""),
+               "pinnable": bool(recipe.get("command_version"))}
+        for name, recipe in INSTALL_RECIPES.items()
+    }
+
+
+def worker_version_tuple(version: str) -> tuple[int, ...]:
+    """`"1.8"` -> `(1, 8)`; anything unparsable becomes `(0,)`."""
+    parts = []
+    for chunk in str(version or "").split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts) or (0,)
+
+
+def worker_supports_install(version: str) -> bool:
+    """True when the connected worker understands the resolved `command`."""
+    return worker_version_tuple(version) >= worker_version_tuple(INSTALL_MIN_WORKER_VERSION)
 
 
 def presets() -> dict[str, dict[str, str]]:
