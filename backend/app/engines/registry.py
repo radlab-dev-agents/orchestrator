@@ -158,5 +158,42 @@ async def engine_version(name: str) -> str:
     return resolved
 
 
+# --------------------------------------------------------------------------- #
+#  Remote install recipes (docs/worker-engines-api.md §0)
+# --------------------------------------------------------------------------- #
+# engine name -> how to install that CLI on a remote machine. The ONLY place
+# that knows the package name and how to verify the install. The worker runs
+# `nash install <package>` (plus `@<version>` when a version is requested);
+# `manager` is the contract for the worker — anything other than "nash" there
+# is reported as an unsupported install.
+INSTALL_RECIPES: dict[str, dict] = {
+    "claude":   {"manager": "nash", "package": "claude-code",   "verify": ["claude", "--version"]},
+    "codex":    {"manager": "nash", "package": "codex-cli",     "verify": ["codex", "--version"]},
+    "copilot":  {"manager": "nash", "package": "copilot-cli",   "verify": ["copilot", "--version"]},
+    "qwen":     {"manager": "nash", "package": "qwen-code",     "verify": ["qwen", "--version"]},
+    "opencode": {"manager": "nash", "package": "opencode-ai",   "verify": ["opencode", "--version"]},
+    "gemini":   {"manager": "nash", "package": "gemini-cli",    "verify": ["gemini", "--version"]},
+}
+
+# Budget for a `timeout_s` of 60..3600: the worker enforces the budget itself,
+# the server only adds slack for the dispatch and the final result frame.
+INSTALL_TIMEOUT_DEFAULT = 900.0
+INSTALL_TIMEOUT_MIN = 60.0
+INSTALL_TIMEOUT_MAX = 3600.0
+INSTALL_TIMEOUT_SLACK_S = 30.0
+
+
+def install_recipe(name: str) -> dict | None:
+    """The install recipe for `name`, or None when it cannot be installed
+    (`demo` is built in, `custom` is the agent's own command)."""
+    recipe = INSTALL_RECIPES.get(name or "")
+    return dict(recipe) if recipe else None
+
+
+def installable_names() -> list[str]:
+    """Every engine name a remote install job may ask for."""
+    return list(INSTALL_RECIPES)
+
+
 def presets() -> dict[str, dict[str, str]]:
     return PERMISSION_PRESETS

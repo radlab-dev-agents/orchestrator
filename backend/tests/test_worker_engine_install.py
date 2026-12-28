@@ -104,3 +104,30 @@ def test_cancel_before_start_yields_cancelled():
     worker.cancelled.add("t-5")
     result = result_of(run(worker, {"turn_id": "t-5", "kind": "engine_install", "engines": []}))
     assert result["status"] == "cancelled"
+
+
+def test_run_job_dispatches_the_install_kind_to_the_install_path(monkeypatch):
+    """`kind: engine_install` goes to run_install_job — not to the script or engine path."""
+    worker_mod = load_worker()
+    worker = make_worker(worker_mod, allow_install=False)
+    calls = []
+    monkeypatch.setattr(worker, "run_install_job",
+                        lambda payload: calls.append("install") or asyncio.sleep(0))
+    monkeypatch.setattr(worker, "run_script_job",
+                        lambda payload: calls.append("script") or asyncio.sleep(0))
+    asyncio.run(worker.run_job({"turn_id": "t-6", "kind": "engine_install", "engines": []}))
+    assert calls == ["install"]
+
+
+def test_engine_install_jobs_accept_cwd_and_ignore_it(monkeypatch):
+    """`cwd`/`project_root` are accepted (machine-wide install) and the path map is not applied."""
+    worker_mod = load_worker()
+    monkeypatch.setattr(worker_mod.shutil, "which",
+                        lambda name: "/usr/bin/" + name if name == "codex" else None)
+    worker = make_worker(worker_mod, allow_install=True)
+    result = result_of(run(worker, {"turn_id": "t-7", "kind": "engine_install",
+                                     "cwd": "/no/such/dir", "project_root": "/no/such/dir",
+                                     "engines": [{"name": "codex", "package": "codex-cli",
+                                                  "manager": "nash", "verify": []}]}))
+    assert result["status"] == "succeeded"
+    assert result["engines_out"][0]["skipped"] == "already installed"
