@@ -339,7 +339,14 @@ async function openMachineInfo(ctx, runnerId) {
     if (modalState.done || !job || modalState.finalized) return;
     if (job.job_id && job.job_id !== modalState.job.job_id) return;
     modalState.job = job;
-    appendProgress(job.progress);
+    // The server's `progress[]` is the authoritative, complete list — replace the
+    // log with it instead of appending (every poll returns ALL entries so far;
+    // appending would duplicate the log every 2 s). WS events only add the live
+    // tail ahead of the next poll, which then re-syncs the log.
+    if (Array.isArray(job.progress)) {
+      modalState.log = job.progress.slice();
+      renderInstallStatus();
+    }
     if (TERMINAL.includes(job.status) || job.finished_at) {
       modalState.finalized = true;
       if (job.status === 'succeeded') toast(`Install finished: ${(job.engines || []).join(', ')}`, 'ok');

@@ -341,31 +341,34 @@ class Worker:
         with contextlib.suppress(Exception):
             await self.send("event", {"turn_id": turn_id, "events": [event]})
 
-    async def _install_one(self, turn_id: str, spec: dict, engines_out: list[dict],
+    async def _install_one(self, turn_id: str, spec: dict, entry: dict,
                            text_parts: list[str], deadline: float) -> None:
-        """One engine: check → `nash install` → verify. Sequential, never parallel."""
+        """One engine: check → `nash install` → verify. Sequential, never parallel.
+
+        `entry` is the pre-built result row for this engine (already in
+        `engines_out` of the caller) — it is filled in place, never re-created
+        or appended (one row per engine, in request order).
+        """
         name = str(spec.get("name") or "")
         package = str(spec.get("package") or "")
         version_requested = str(spec.get("version") or "")
         manager = str(spec.get("manager") or "")
         verify = [str(a) for a in (spec.get("verify") or [])]
-        out = {"name": name, "package": package, "version_requested": version_requested,
-               "version_installed": "", "exit_code": None, "skipped": "",
-               "output_tail": "", "error": ""}
-        engines_out.append(out)
+        entry.update({"name": name, "package": package,
+                      "version_requested": version_requested})
 
         await self._install_progress(turn_id, name, "checking", f"checking whether {name} is installed")
         path = shutil.which(name) if name else None
         if path:
             _, version = await self._install_verify(path, verify)
-            out.update({"skipped": "already installed", "version_installed": version,
-                        "exit_code": 0})
+            entry.update({"skipped": "already installed", "version_installed": version,
+                          "exit_code": 0})
             await self._install_progress(
                 turn_id, name, "done",
                 f"{name} is already installed" + (f" ({version})" if version else ""))
             return
         if manager != "nash":
-            out["error"] = "unsupported install manager"
+            entry["error"] = "unsupported install manager"
             await self._install_progress(turn_id, name, "error", "unsupported install manager")
             return
 
@@ -388,15 +391,15 @@ class Worker:
             if self._procs.get(turn_id) is proc:
                 self._procs.pop(turn_id, None)
         text = (raw or b"").decode("utf-8", "replace")
-        out["exit_code"] = proc.returncode
-        out["output_tail"] = text[-INSTALL_TEXT_CAP:]
+        entry["exit_code"] = proc.returncode
+        entry["output_tail"] = text[-INSTALL_TEXT_CAP:]
         text_parts.append(f"\n=== {name}: {command} ===\n{text}")
         if turn_id in self.cancelled:
-            out["error"] = "cancelled by the user"
+            entry["error"] = "cancelled by the user"
             await self._install_progress(turn_id, name, "error", "cancelled by the user")
             return
         if proc.returncode != 0:
-            out["error"] = f"exit code {proc.returncode}"
+            entry["error"] = f"exit code {proc.returncode}"
             await self._install_progress(turn_id, name, "error",
                                           f"{name}: install failed (exit code {proc.returncode})")
             return
@@ -405,7 +408,7 @@ class Worker:
                                      " ".join(verify) or "verifying installation")
         installed_path = shutil.which(name)
         _, version = await self._install_verify(installed_path, verify) if installed_path else ("", "")
-        out["version_installed"] = version
+        entry["version_installed"] = version
         # A binary outside this worker's (frozen) PATH reports "" — not a failure;
         # the install's exit code decides.
         await self._install_progress(
