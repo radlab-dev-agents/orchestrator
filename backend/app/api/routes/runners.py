@@ -1,18 +1,33 @@
-"""Remote machines (workers): registration, secrets, revocation."""
+"""Remote machines (workers): registration, secrets, revocation, engine installs."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
+from ...engines.registry import (
+    INSTALL_TIMEOUT_DEFAULT,
+    INSTALL_TIMEOUT_SLACK_S,
+    install_recipe,
+    installable_names,
+)
 from ...models import Agent, CommandDef, Runner, utcnow
+from ...realtime import bus
 from ...runners.hub import hub, new_secret
+from ...runners.installs import install_jobs
 from ...services import versions
 from .common import _log
-from .schemas import RunnerIn, RunnerPatchIn
+from .schemas import EngineInstallIn, RunnerIn, RunnerPatchIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
+
+log = logging.getLogger("orchestrator.runners")
+
+# Background dispatch tasks of install jobs — referenced so the GC cannot drop one.
+_install_tasks: set[asyncio.Task] = set()
 
 router = APIRouter()
 
@@ -93,6 +108,35 @@ async def create_runner(body: RunnerIn):
         return await embed_tags(db, out, "machine", runner_id)
 
 
+@router.get("/runners/{runner_id}")
+async def get_runner(runner_id: str):
+    """One machine in full: `_runner_out()` plus live engines, counts, tags,
+    worker connection info and an install job in progress, if any."""
+    snapshot = hub.snapshot()
+    async with session_scope() as db:
+        row = await db.get(Runner, runner_id)
+        if row is None:
+            raise HTTPException(404, "machine does not exist")
+        live = snapshot.get(row.id) or {}
+        out = _runner_out(row, snapshot)
+        engines_live = bool(live)
+        if not engines_live:
+            # offline: fall back to what the worker reported on its last hello
+            out["engines"] = (row.capabilities or {}).get("engines") or []
+        out["engines_live"] = engines_live
+        out["agents"] = (await db.execute(
+            sa.select(sa.func.count()).where(Agent.runner_id == row.id))).scalar() or 0
+        out["commands"] = (await db.execute(
+            sa.select(sa.func.count()).where(CommandDef.runner_id == row.id))).scalar() or 0
+        out = await embed_tags(db, out, "machine", row.id)
+        caps = (live.get("capabilities") or row.capabilities or {})
+        # An old worker does not send `allow_install` at all — missing key = false.
+        out["worker"] = {"connected_at": live.get("connected_at"),
+                         "allow_install": bool(caps.get("allow_install", False))}
+        out["install_in_progress"] = _progress_out(install_jobs.progress_for(row.id))
+        return out
+
+
 @router.patch("/runners/{runner_id}")
 async def rename_runner(runner_id: str, body: RunnerPatchIn):
     async with session_scope() as db:
@@ -126,6 +170,106 @@ async def revoke_runner(runner_id: str):
         with contextlib.suppress(Exception):
             await conn.ws.close(code=4403)
     return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+#  Remote engine installation (docs/worker-engines-api.md §2-3)
+# --------------------------------------------------------------------------- #
+def _progress_out(job) -> dict | None:
+    """`install_in_progress` on the machine details — a compact snapshot."""
+    if job is None:
+        return None
+    return {"job_id": job.job_id, "engines": list(job.engines), "started_at": job.started_at}
+
+
+async def _run_install_job(runner_id: str, job_id: str) -> None:
+    """One `engine_install` dispatch: worker progress → the job record + the
+    global WS, the final result → the job's status."""
+    job = install_jobs.get(runner_id, job_id)
+    if job is None or job.done:
+        return
+    # The worker executes what it is given: package + manager + verify argv,
+    # resolved here from the server-side allowlist (WORKER_SPEC §1).
+    payload = {
+        "kind": "engine_install",
+        "turn_id": job_id,
+        "engines": [{"name": name, **(install_recipe(name) or {}), "version": job.version}
+                    for name in job.engines],
+        "timeout_s": job.timeout_s,
+    }
+
+    async def on_event(event: dict) -> None:
+        install_jobs.on_progress(job, event)
+        with contextlib.suppress(Exception):       # a dead global socket is no error
+            await bus.publish("global", {
+                "kind": "runner.engine_install", "job_id": job_id, "runner_id": runner_id,
+                "engine": event.get("engine"), "phase": event.get("phase"),
+                "message": event.get("message") or "", "at": event.get("at") or job.started_at,
+                "status": job.status})
+
+    try:
+        result = await hub.dispatch(runner_id, payload, on_event,
+                                    job.timeout_s + INSTALL_TIMEOUT_SLACK_S)
+    except TimeoutError:
+        result = None
+        status_out = "timeout"
+    except RuntimeError as exc:                    # offline, dropped connection, ...
+        result = {"error": str(exc)}
+        status_out = "unknown_job"
+    else:
+        result = result if isinstance(result, dict) else {"result": result}
+        worker_status = str(result.get("status") or "failed")
+        status_out = worker_status if worker_status in (
+            "succeeded", "partial", "failed", "refused", "cancelled", "timeout") else "failed"
+    install_jobs.finish(job, result, status_out)
+    log.info("engine install %s on %s -> %s", job_id, runner_id, status_out)
+    with contextlib.suppress(Exception):
+        await bus.publish("global", {
+            "kind": "runner.engine_install", "job_id": job_id, "runner_id": runner_id,
+            "status": status_out, "finished": True})
+
+
+@router.post("/runners/{runner_id}/engines/install", status_code=202)
+async def install_runners_engines(runner_id: str, body: EngineInstallIn):
+    """Asks an online machine to install CLIs with `nash` (allowlist only)."""
+    async with session_scope() as db:
+        row = await db.get(Runner, runner_id)
+        if row is None:
+            raise HTTPException(404, "machine does not exist")
+        requested = [str(name).strip() for name in body.engines]
+        unknown = [name for name in dict.fromkeys(requested) if install_recipe(name) is None]
+        if unknown:
+            raise HTTPException(400, f"unknown engine(s): {', '.join(unknown)} "
+                                     f"(installable: {', '.join(installable_names())})")
+        if len(set(requested)) != len(requested):          # API spec: duplicates rejected
+            raise HTTPException(400, f"duplicate engine(s): "
+                                     f"{', '.join(n for n in dict.fromkeys(requested) if requested.count(n) > 1)}")
+        if hub.get(runner_id) is None:
+            raise HTTPException(409, "machine is offline — start run-worker.sh on it")
+        if install_jobs.progress_for(runner_id) is not None:
+            raise HTTPException(409, "an install job is already running on this machine")
+        version = (body.version or "").strip()
+        timeout_s = float(body.timeout_s if body.timeout_s is not None
+                          else INSTALL_TIMEOUT_DEFAULT)
+        job = install_jobs.new(runner_id, requested, version or None, timeout_s)
+        _log(db, "runner.engine_install", "runner", runner_id,
+             {"job_id": job.job_id, "engines": job.engines, "version": job.version,
+              "timeout_s": job.timeout_s})
+    task = asyncio.get_running_loop().create_task(_run_install_job(runner_id, job.job_id))
+    _install_tasks.add(task)                    # keep a reference (the loop holds none)
+    task.add_done_callback(_install_tasks.discard)
+    return {"job_id": job.job_id, "runner_id": runner_id, "status": "dispatched",
+            "engines": list(job.engines), "version": job.version, "timeout_s": job.timeout_s}
+
+
+@router.get("/runners/{runner_id}/engines/install/{job_id}")
+async def get_runner_install_job(runner_id: str, job_id: str):
+    """Polls an install job's progress and result (in-memory; 404 once it is
+    forgotten — a restart or the ring pushing it out)."""
+    job = install_jobs.get(runner_id, job_id)
+    if job is None:
+        raise HTTPException(404, "unknown install job")
+    return job.out()
 
 
 @router.delete("/runners/{runner_id}")

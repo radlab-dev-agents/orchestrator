@@ -502,8 +502,15 @@ class Runner:
         if session is None:
             return ""
         agent = await db.get(Agent, session.agent_id)
-        return self._blocker(await get_limits(db), session.id, agent,
-                             await self._flow_of(db, turn))
+        reason = self._blocker(await get_limits(db), session.id, agent,
+                               await self._flow_of(db, turn))
+        # The awaits above hand the dispatch loop a chance to claim this very
+        # turn. A claimed turn is running, not waiting — yet its own session
+        # now sits in `_active_sessions`, which would read as "the previous
+        # turn of this chat is still running". The guard at the top went
+        # stale, so check once more (synchronously, right before answering)
+        # whether the turn was claimed in the meantime.
+        return "" if turn.id in self._active_sessions.values() else reason
 
     # ------------------------------------------------------------------ execution
     async def _run_job(self, job_id: str, turn_id: str,
