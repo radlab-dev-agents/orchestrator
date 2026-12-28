@@ -45,6 +45,8 @@ Instead of manually wiring every node and prompt from scratch, start from intent
 
 ![Draft flow & chat](docs/screens/02-chat.png)
 
+![Generated Draft Flow card in a session](docs/screens/09-draft-flow-chat.png)
+
 ### Built-in AI Helper
 
 Configure one provider and model under **Settings → Helper model** (`backend/app/services/copilot.py`).
