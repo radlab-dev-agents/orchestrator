@@ -2,6 +2,9 @@ import { api } from '../api.js';
 import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
          filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
+import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+
+let projectTagFilter = [];
 
 /**
  * Projects — the unit of work. The list shows every project with its
@@ -51,7 +54,8 @@ export async function projectsView(args, ctx) {
       or <b>bound to one project</b> — visible only while that project is the context.
       Environments stay a global library.`));
   wireViewToggle(() => projectsView(args, ctx));
-  const projects = await api.get('/api/projects');
+  const tagQs = projectTagFilter.length ? `?${tagFilterQuery(projectTagFilter).slice(1)}` : '';
+  const projects = await api.get(`/api/projects${tagQs}`);
   if (ctx.stale) return;
 
   const active = currentProjectId();
@@ -72,6 +76,7 @@ export async function projectsView(args, ctx) {
             ${approvalChip(counts.waiting_approvals)}
             ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
             ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
+            ${p.tags?.length ? renderTags(p.tags) : ''}
           </div>
           ${p.description ? `<div class="proj-row-desc muted tiny">${esc(p.description)}</div>` : ''}
           <div class="proj-row-meta">
@@ -114,6 +119,7 @@ export async function projectsView(args, ctx) {
         ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
         ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
       </div>
+      ${p.tags?.length ? `<div style="margin:-2px 0 8px">${renderTags(p.tags)}</div>` : ''}
       <div class="tiny faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
         title="${esc(p.root_path)}">${esc(p.root_path)}</div>
       ${websiteHtml(p) ? `<div class="row card-tags" style="margin:8px 0;min-width:0">${websiteHtml(p)}</div>` : ''}
@@ -139,9 +145,15 @@ export async function projectsView(args, ctx) {
   }).join('')}</div>`;
 
   ctx.view.innerHTML = `
-    ${projects.length ? filterBox('projects') + bulkBarHtml({ movable: false }) + (mode === 'list' ? listHtml : gridHtml) : emptyState('No projects yet',
-      'Create the first one — a directory with a git repository the agents work in.')}`;
+    <div class="tag-filter-bar" id="project-tag-filter" hidden></div>
+    ${projects.length ? filterBox('projects') + bulkBarHtml({ movable: false }) + (mode === 'list' ? listHtml : gridHtml) : emptyState(
+      projectTagFilter.length ? 'No matching projects' : 'No projects yet',
+      projectTagFilter.length ? 'No projects carry the selected tag(s).' : 'Create the first one — a directory with a git repository the agents work in.')}`;
 
+  wireTagFilterBar(ctx.view.querySelector('#project-tag-filter'), {
+    selected: projectTagFilter,
+    onChange: (next) => { projectTagFilter = next; projectsView(args, ctx); },
+  });
   wireFilter(ctx.view, 'projects');
   wireBulkBar(ctx.view, {
     selected: new Set(),
@@ -269,6 +281,7 @@ async function projectDetail(projectId, ctx) {
           ${project.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
           ${project.exists ? '' : '<span class="chip warn">path missing</span>'}
           ${project.default_cwd ? `<span class="chip">cwd: ${esc(project.default_cwd)}</span>` : ''}
+          ${project.tags?.length ? renderTags(project.tags) : ''}
         </div>
       </div>
     </div>
@@ -521,6 +534,7 @@ async function projectDetail(projectId, ctx) {
 function projectFormModal(project, ctx, onDone = null) {
   const editing = !!project;
   const repos = (project?.repos || [])[0] || {};
+  let tagPicker = null;
   // One save path for every action of this dialog; `silentToast` defers the
   // toast/navigation to callers that continue somewhere else (the
   // "Create & specify flows" path lands in a planning session instead).
@@ -542,6 +556,9 @@ function projectFormModal(project, ctx, onDone = null) {
         .split('\n').map((s) => s.trim()).filter(Boolean),
       repos: url ? [{ url, path: rootPath, branch }] : (project?.repos || []),
     };
+    const tagIds = tagPicker ? tagPicker.getIds() : (project?.tags || []).map((t) => t.id);
+    if (!editing) payload.tag_ids = tagIds;
+    else if (!sameIdSet(tagIds, (project?.tags || []).map((t) => t.id))) payload.tag_ids = tagIds;
     const saved = editing
       ? await api.patch(`/api/projects/${project.id}`, payload)
       : await api.post('/api/projects', payload);
@@ -562,6 +579,9 @@ function projectFormModal(project, ctx, onDone = null) {
         <input type="text" id="p-name" value="${esc(project?.name || '')}" placeholder="My project"></label>
       <label class="field"><span class="lbl">Description</span>
         <input type="text" id="p-desc" value="${esc(project?.description || '')}" placeholder="What is this project about"></label>
+      <div class="field"><span class="lbl">Tags</span>
+        <div id="p-tags"></div>
+        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
       <label class="field"><span class="lbl">Website</span>
         <input type="text" id="p-website" class="mono" value="${esc(project?.website || '')}" placeholder="https://example.com">
         <span class="hint">The project's public site — not the repository URL below.</span></label>
@@ -583,6 +603,11 @@ function projectFormModal(project, ctx, onDone = null) {
       <label class="field"><span class="lbl">Extra paths (one per line)</span>
         <textarea id="p-extra" rows="2" class="mono"
                   placeholder="/var/data/fixtures">${esc((project?.extra_paths || []).join('\n'))}</textarea></label>`,
+    onMount: (overlay) => {
+      const host = overlay.querySelector('#p-tags');
+      if (host) tagPicker = mountTagPicker(host, { initial: project?.tags || [] });
+    },
+    onClose: () => tagPicker?.destroy(),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       ...(editing ? [] : [{

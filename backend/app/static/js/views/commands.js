@@ -2,6 +2,9 @@ import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
          filterBox, wireFilter, infoButton } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
+import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+
+let commandTagFilter = [];
 
 // The "Commands" view — a library of predefined commands (shell scripts) that
 // script nodes of a flow can reuse. Same idea as agents: a definition you create
@@ -33,6 +36,7 @@ function commandCard(cmd, runners, projects) {
       ${scopeChip(cmd.project_id, { projects })}
       <span class="chip">timeout ${cmd.timeout_s}s</span>
       <span class="chip">${cmd.flows} flow node(s)</span>
+      ${cmd.tags?.length ? renderTags(cmd.tags) : ''}
     </div>
     <div class="row wrap card-foot">
       <button class="btn small" data-act="edit">Edit</button>
@@ -59,7 +63,7 @@ export async function commandsView(_args, ctx) {
   // The list shows only the context's own commands (strict), like agents:
   // a project lists its own, Global lists the global library only.
   const [commands, runners, projects] = await Promise.all([
-    api.get(`/api/commands?${ctxQuery()}&strict=true`), api.get('/api/runners'),
+    api.get(`/api/commands?${ctxQuery()}&strict=true${tagFilterQuery(commandTagFilter)}`), api.get('/api/runners'),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
@@ -68,7 +72,8 @@ export async function commandsView(_args, ctx) {
   // so the bindings below work in either layout.
   const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}">
     <td><b>${esc(c.name)}</b>
-      <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(c.description || 'no description')}</div></td>
+      <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(c.description || 'no description')}</div>
+      ${c.tags?.length ? `<div style="margin-top:4px">${renderTags(c.tags)}</div>` : ''}</td>
     <td class="mono tiny" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
       title="${esc(c.command)}">${esc(c.command)}</td>
     <td class="tiny" style="white-space:nowrap">${machineBadge(c, runners)}
@@ -82,6 +87,7 @@ export async function commandsView(_args, ctx) {
   </tr>`).join('');
 
   ctx.view.innerHTML = `
+    <div class="tag-filter-bar" id="command-tag-filter" hidden></div>
     ${commands.length ? filterBox('commands') : ''}
     ${commands.length
       ? (mode === 'list'
@@ -89,10 +95,16 @@ export async function commandsView(_args, ctx) {
             <thead><tr><th>Command</th><th>Shell</th><th>Where &amp; scope</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${commands.map((c) => commandCard(c, runners, projects)).join('')}</div>`)
-      : emptyState('No commands yet',
-        'Create your first command — e.g. "Run tests": python -m pytest -q — and attach it to a flow node.')}
+      : emptyState(commandTagFilter.length ? 'No matching commands' : 'No commands yet',
+        commandTagFilter.length
+          ? 'No commands carry the selected tag(s).'
+          : 'Create your first command — e.g. "Run tests": python -m pytest -q — and attach it to a flow node.')}
   `;
 
+  wireTagFilterBar(ctx.view.querySelector('#command-tag-filter'), {
+    selected: commandTagFilter,
+    onChange: (next) => { commandTagFilter = next; commandsView(_args, ctx); },
+  });
   document.getElementById('new-command').onclick = () => openCommandForm(null, ctx, runners, projects);
   wireFilter(ctx.view, 'commands');
 
@@ -119,6 +131,7 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
   const machines = (runners || []).filter((r) => r.status !== 'revoked');
   // A new command joins the current context; an existing one keeps its scope.
   const scopeDefault = cmd ? (cmd.project_id || '') : currentProjectId();
+  let tagPicker = null;
   modal({
     title: cmd ? 'Edit command' : 'New command',
     body: `<div class="two">
@@ -148,6 +161,9 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
       <label class="field"><span class="lbl">Description</span>
         <input type="text" id="c-desc" value="${esc(cmd?.description || '')}"
           placeholder="What is this command for"></label>
+      <div class="field"><span class="lbl">Tags</span>
+        <div id="c-tags"></div>
+        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
       <label class="field"><span class="lbl">Command (shell)</span>
         <textarea id="c-command" class="mono" style="min-height:110px"
           placeholder="python -m pytest -q">${esc(cmd?.command || '')}</textarea>
@@ -177,6 +193,9 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
             // null = global, an id = the one project this command belongs to
             project_id: overlay.querySelector('#c-project').value || null,
           };
+          const tagIds = tagPicker ? tagPicker.getIds() : (cmd?.tags || []).map((t) => t.id);
+          if (!cmd) body.tag_ids = tagIds;
+          else if (!sameIdSet(tagIds, (cmd?.tags || []).map((t) => t.id))) body.tag_ids = tagIds;
           if (cmd) await api.patch(`/api/commands/${cmd.id}`, body);
           else await api.post('/api/commands', body);
           toast(cmd ? 'Command saved' : 'Command created', 'ok');
@@ -184,6 +203,11 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
         },
       },
     ],
-    onMount: (overlay) => overlay.querySelector('#c-name').focus(),
+    onMount: (overlay) => {
+      const host = overlay.querySelector('#c-tags');
+      if (host) tagPicker = mountTagPicker(host, { initial: cmd?.tags || [] });
+      overlay.querySelector('#c-name').focus();
+    },
+    onClose: () => tagPicker?.destroy(),
   });
 }

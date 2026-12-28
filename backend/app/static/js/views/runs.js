@@ -5,6 +5,38 @@ import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDura
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
+import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+
+let runTagFilter = [];
+
+function openRunTagsModal(run, onSaved) {
+  let tagPicker = null;
+  modal({
+    title: 'Edit run tags',
+    body: `<div class="field"><span class="lbl">Tags</span>
+      <div id="r-tags"></div>
+      <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>`,
+    onMount: (overlay) => {
+      const host = overlay.querySelector('#r-tags');
+      if (host) tagPicker = mountTagPicker(host, { initial: run.tags || [] });
+    },
+    onClose: () => tagPicker?.destroy(),
+    actions: [
+      { label: 'Cancel', kind: 'ghost' },
+      {
+        label: 'Save', kind: 'primary',
+        onClick: async () => {
+          const tagIds = tagPicker ? tagPicker.getIds() : (run.tags || []).map((t) => t.id);
+          if (!sameIdSet(tagIds, (run.tags || []).map((t) => t.id))) {
+            await api.patch(`/api/flow-runs/${run.id}`, { tag_ids: tagIds });
+            toast('Tags saved', 'ok');
+          }
+          onSaved?.();
+        },
+      },
+    ],
+  });
+}
 
 // --- flows picker -----------------------------------------------------------
 // Which flows the runs list shows, kept between visits in localStorage. An
@@ -199,10 +231,11 @@ export async function runsView(args, ctx) {
   const limit = selectedFlows.length ? 200 : 80;
   const selectedMark = readMarkPick();
   const markQs = selectedMark === 'all' ? '' : `&mark_status=${encodeURIComponent(selectedMark)}`;
-  const countsQs = `${qs}${flowQs}`.replace(/^&/, '?');
+  const tagQs = tagFilterQuery(runTagFilter);
+  const countsQs = `${qs}${flowQs}${tagQs}`.replace(/^&/, '?');
   const [runs, counts] = await Promise.all([
-    api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}${markQs}`),
-    api.get(`/api/flow-runs/mark-status-counts${countsQs || ''}`),
+    api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}${markQs}${tagQs}`),
+    api.get(`/api/flow-runs/mark-status-counts${countsQs}`),
   ]);
   if (ctx.stale) return;
   const pendingByRun = {};
@@ -239,6 +272,7 @@ export async function runsView(args, ctx) {
           ${flows.map((f) => `<button type="button" class="chip flow-chip ${selectedFlows.includes(f.id) ? 'on' : ''}" data-pick="${f.id}" title="${esc(f.name)}"><span class="chip-lbl">${esc(f.name)}</span></button>`).join('')}
         </div>
       </div>` : ''}
+      <div class="tag-filter-bar" id="run-tag-filter" hidden></div>
     </div>`;
 
   const listTable = `
@@ -251,14 +285,15 @@ export async function runsView(args, ctx) {
             ${projectId ? '' : runChip(run, '', 'margin-left:6px')}
             ${run.context?.plan_run_id
               ? `<span class="chip" style="margin-left:6px" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
-              : ''}</td>
+              : ''}
+            ${run.tags?.length ? `<div style="margin-top:4px">${renderTags(run.tags)}</div>` : ''}</td>
           <td><div class="row" style="gap:6px">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
           <td>${markMenu(run)}</td>
           <td>${gitMenu(run)}</td>
           <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
           <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
           <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
-          <td class="tiny" style="text-align:right;white-space:nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
+          <td class="tiny" style="text-align:right;white-space:nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-edit-tags="${run.id}" title="Edit tags">Tags</button> <button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
         </tr>`).join('')}</tbody>
     </table>`;
 
@@ -276,24 +311,39 @@ export async function runsView(args, ctx) {
         <span class="chip">${fmtTime(run.started_at || run.created_at)}</span>
         <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
         ${run.error ? '<span class="badge err">error</span>' : ''}
+        ${run.tags?.length ? renderTags(run.tags) : ''}
       </div>
       <p class="tiny faint" style="margin:0 0 10px;min-height:30px">${esc((run.inputs?.task || '').slice(0, 140))}</p>
       <div class="row wrap card-foot">
         <span class="tiny faint">click to open the run</span>
-        <button class="btn small ghost right" data-del="${run.id}" title="Delete this run">Delete</button>
+        <button class="btn small ghost right" data-edit-tags="${run.id}" title="Edit tags">Tags</button>
+        <button class="btn small ghost" data-del="${run.id}" title="Delete this run">Delete</button>
       </div>
     </div>`).join('')}</div>`;
 
   ctx.view.innerHTML = filtersHtml +
     (runs.length
       ? filterBox('runs', 'Filter by flow name…') + bulkBarHtml() + (mode === 'list' ? listTable : gridHtml)
-      : selectedMark !== 'all'
-        ? emptyState(`No runs marked “${MARK_STATUSES.find((m) => m.key === selectedMark)?.label || selectedMark}”`,
-          'Pick another status above, or mark a run from the All list.')
-        : selectedFlows.length
-          ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
-          : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
+      : runTagFilter.length
+        ? emptyState('No matching runs', 'No runs carry the selected tag(s).')
+        : selectedMark !== 'all'
+          ? emptyState(`No runs marked “${MARK_STATUSES.find((m) => m.key === selectedMark)?.label || selectedMark}”`,
+            'Pick another status above, or mark a run from the All list.')
+          : selectedFlows.length
+            ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
+            : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
 
+  wireTagFilterBar(ctx.view.querySelector('#run-tag-filter'), {
+    selected: runTagFilter,
+    onChange: (next) => { runTagFilter = next; runsView([], ctx); },
+  });
+  ctx.view.querySelectorAll('[data-edit-tags]').forEach((btn) => {
+    btn.onclick = (event) => {
+      event.stopPropagation();
+      const run = runs.find((r) => r.id === btn.dataset.editTags);
+      if (run) openRunTagsModal(run, () => runsView([], ctx));
+    };
+  });
   wireFilter(ctx.view, 'runs');
   wireBulkBar(ctx.view, {
     selected: new Set(), projects,
@@ -577,6 +627,8 @@ async function detail(runId, ctx) {
       <div class="card" style="margin-bottom:14px">
         <div class="row wrap">
           ${statusBadge(run.status)}${approvalChip(pending.length)}${markMenu(run)}${gitMenu(run)}
+          ${run.tags?.length ? renderTags(run.tags) : ''}
+          <button class="btn small ghost" id="edit-run-tags" title="Edit tags">Tags</button>
           <span class="chip">start ${fmtTime(run.started_at)}</span>
           <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
             : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
@@ -893,6 +945,8 @@ async function detail(runId, ctx) {
 
     document.getElementById('back').onclick = () => ctx.navigate('#/runs');
     document.getElementById('reload-btn').onclick = () => load();
+    const editRunTagsBtn = document.getElementById('edit-run-tags');
+    if (editRunTagsBtn) editRunTagsBtn.onclick = () => openRunTagsModal(run, load);
     wireTagMenus(ctx.view, load);
     const upstreamBtn = document.getElementById('upstream-run');
     if (upstreamBtn) {

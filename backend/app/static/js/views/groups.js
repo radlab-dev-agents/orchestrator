@@ -1,7 +1,10 @@
 import { api } from '../api.js';
-import { esc, icon, modal, closeModal, promptText, confirmAction, emptyState, toast, viewMode, viewToggle, wireViewToggle,
+import { esc, icon, modal, closeModal, confirmAction, emptyState, toast, viewMode, viewToggle, wireViewToggle,
          filterBox, wireFilter, infoButton } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
+import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+
+let groupTagFilter = [];
 
 // The "Groups" view — the library of reusable pieces of a flow.
 //
@@ -61,9 +64,10 @@ function groupCard(template, projectName = null) {
       <span class="chip">${template.edge_count} edge(s)</span>
       <span class="chip">${esc(kinds)}</span>
       <span class="chip" title="Created">${esc(when(template.created_at))}</span>
+      ${template.tags?.length ? renderTags(template.tags) : ''}
     </div>
     <div class="row wrap card-foot">
-      <button class="btn small" data-act="rename">Rename</button>
+      <button class="btn small" data-act="rename">Edit</button>
       <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
       <button class="btn small danger right" data-act="delete">Delete</button>
     </div>
@@ -130,8 +134,12 @@ export async function groupsView(_args, ctx) {
   const projectId = currentProjectId();
   // The palette rule, mirrored: a project sees its own groups + the shared
   // library; Global shows the shared library only.
+  const tagQs = tagFilterQuery(groupTagFilter);
+  const groupsUrl = projectId
+    ? `/api/node-groups?project_id=${encodeURIComponent(projectId)}${tagQs}`
+    : `/api/node-groups${tagQs ? `?${tagQs.slice(1)}` : ''}`;
   const [templates, projects] = await Promise.all([
-    api.get(projectId ? `/api/node-groups?project_id=${encodeURIComponent(projectId)}` : '/api/node-groups'),
+    api.get(groupsUrl),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
@@ -146,14 +154,15 @@ export async function groupsView(_args, ctx) {
       : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
     return `<tr data-group="${esc(t.id)}" data-filter-name="${esc(t.name)}">
       <td><b>${esc(t.name)}</b>
-        <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px">${esc(t.description || 'no description')}</div></td>
+        <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px">${esc(t.description || 'no description')}</div>
+        ${t.tags?.length ? `<div style="margin-top:4px">${renderTags(t.tags)}</div>` : ''}</td>
       <td class="tiny" style="white-space:nowrap">${esc((t.kinds || []).join(' · ') || 'agent')}
         <span class="chip">${t.node_count} node(s)</span>
         <span class="chip">${t.edge_count} edge(s)</span></td>
       <td class="tiny" style="white-space:nowrap">${scope}
         <span class="chip" title="Created">${esc(when(t.created_at))}</span></td>
       <td class="right" style="white-space:nowrap">
-        <button class="btn small" data-act="rename">Rename</button>
+        <button class="btn small" data-act="rename">Edit</button>
         <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
         <button class="btn small danger" data-act="delete">Delete</button>
       </td>
@@ -162,6 +171,7 @@ export async function groupsView(_args, ctx) {
 
   ctx.view.innerHTML = `
     ${projectId ? '' : '<div class="notice warn" style="margin-bottom:14px"><b>Global library</b> — project groups are visible inside their project.</div>'}
+    <div class="tag-filter-bar" id="group-tag-filter" hidden></div>
     ${templates.length ? filterBox('groups') : ''}
     ${templates.length
       ? (mode === 'list'
@@ -169,10 +179,16 @@ export async function groupsView(_args, ctx) {
             <thead><tr><th>Group</th><th>Contents</th><th>Scope</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${templates.map((t) => groupCard(t, projectName(t.project_id))).join('')}</div>`)
-      : emptyState('The group library is empty',
-        'Open a flow, select a few nodes, right-click and save them as a group — it lands here and becomes insertable into every other flow.')}
+      : emptyState(groupTagFilter.length ? 'No matching groups' : 'The group library is empty',
+        groupTagFilter.length
+          ? 'No groups carry the selected tag(s).'
+          : 'Open a flow, select a few nodes, right-click and save them as a group — it lands here and becomes insertable into every other flow.')}
   `;
 
+  wireTagFilterBar(ctx.view.querySelector('#group-tag-filter'), {
+    selected: groupTagFilter,
+    onChange: (next) => { groupTagFilter = next; groupsView(_args, ctx); },
+  });
   document.getElementById('to-flows').onclick = () => ctx.navigate('#/flows');
   wireFilter(ctx.view, 'groups');
 
@@ -180,22 +196,42 @@ export async function groupsView(_args, ctx) {
     const template = templates.find((t) => t.id === card.dataset.group);
     if (!template) return;
 
-    card.querySelector('[data-act="rename"]').onclick = async () => {
-      const name = await promptText({
-        title: 'Rename group',
-        label: 'Group name',
-        value: template.name,
-        hint: 'Flows that already hold this group keep their own frame name.',
-        okLabel: 'Rename',
+    card.querySelector('[data-act="rename"]').onclick = () => {
+      let tagPicker = null;
+      modal({
+        title: 'Edit group',
+        body: `<label class="field"><span class="lbl">Group name</span>
+            <input type="text" id="g-name" value="${esc(template.name)}">
+            <span class="hint">Flows that already hold this group keep their own frame name.</span></label>
+          <label class="field"><span class="lbl">Description</span>
+            <input type="text" id="g-desc" value="${esc(template.description || '')}" placeholder="Optional description"></label>
+          <div class="field"><span class="lbl">Tags</span>
+            <div id="g-tags"></div>
+            <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>`,
+        onMount: (overlay) => {
+          const host = overlay.querySelector('#g-tags');
+          if (host) tagPicker = mountTagPicker(host, { initial: template.tags || [] });
+          overlay.querySelector('#g-name').focus();
+        },
+        onClose: () => tagPicker?.destroy(),
+        actions: [
+          { label: 'Cancel', kind: 'ghost' },
+          {
+            label: 'Save', kind: 'primary',
+            onClick: async (overlay) => {
+              const name = overlay.querySelector('#g-name').value.trim();
+              if (!name) throw new Error('Group name is required');
+              const description = overlay.querySelector('#g-desc').value.trim();
+              const payload = { name, description };
+              const tagIds = tagPicker ? tagPicker.getIds() : (template.tags || []).map((t) => t.id);
+              if (!sameIdSet(tagIds, (template.tags || []).map((t) => t.id))) payload.tag_ids = tagIds;
+              await api.patch(`/api/node-groups/${template.id}`, payload);
+              toast('Group saved', 'ok');
+              groupsView([], ctx);
+            },
+          },
+        ],
       });
-      if (!name || name === template.name) return;
-      try {
-        await api.patch(`/api/node-groups/${template.id}`, { name });
-        toast('Group renamed', 'ok');
-      } catch (err) {
-        toast(err.message || 'Error', 'err');
-      }
-      groupsView([], ctx);
     };
 
     card.querySelector('[data-act="insert"]').onclick = () => openFlowPicker(template, ctx);
