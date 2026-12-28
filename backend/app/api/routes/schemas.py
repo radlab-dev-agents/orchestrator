@@ -397,6 +397,15 @@ class ThinkingSettingsIn(BaseModel):
     max_chars: int | None = Field(default=None, ge=0, le=10_000_000)
 
 
+class OnboardingIn(BaseModel):
+    """The onboarding wizard state (Settings page + first-run launch).
+
+    `completed` true = the wizard does not auto-launch anymore; false (or a
+    fresh database with no row) = it launches on the next app start.
+    """
+    completed: bool
+
+
 class CopilotSettingsIn(BaseModel):
     provider_id: str | None = None
     model: str = Field(default="", max_length=300)
