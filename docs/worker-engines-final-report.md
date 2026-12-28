@@ -1,5 +1,13 @@
 # Worker info + remote engine installation — final report (flow fae00902)
 
+> **Partly superseded.** This report describes the delivery as it was at the
+> time: `nash` as the only install manager. The install mechanism was replaced
+> afterwards — engines now install with the vendor's own installer script
+> (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`), the installer's
+> output is streamed live, and failures keep their reason. See the three
+> contract documents (updated) and the `Unreleased` section of `CHANGELOG.md`;
+> `WORKER_VERSION` is 1.8.
+
 Built only from previous phases' artifacts: the three contract documents
 (`docs/worker-engines-api.md` = API_SPEC, `docs/worker-engines-worker.md` =
 WORKER_SPEC, `docs/worker-engines-ui.md` = UI_SPEC, added in commits

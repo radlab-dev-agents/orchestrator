@@ -10,15 +10,20 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...engines.registry import (
+    INSTALL_MIN_WORKER_VERSION,
     INSTALL_TIMEOUT_DEFAULT,
     INSTALL_TIMEOUT_SLACK_S,
+    check_version,
+    install_methods,
     install_recipe,
     installable_names,
+    resolve_install_spec,
+    worker_supports_install,
 )
 from ...models import Agent, CommandDef, Runner, utcnow
 from ...realtime import bus
 from ...runners.hub import hub, new_secret
-from ...runners.installs import install_jobs
+from ...runners.installs import install_jobs, trim_result
 from ...services import versions
 from .common import _log
 from .schemas import EngineInstallIn, RunnerIn, RunnerPatchIn
@@ -74,12 +79,16 @@ async def list_runners(tag_ids: list[str] | None = Query(default=None)):
             .where(CommandDef.runner_id.is_not(None))
             .group_by(CommandDef.runner_id))).all())
         tags_by_id = await embed_many(db, "machine", [row.id for row in rows])
+        # The newest finished install per machine — one chip in the list says a
+        # failure is worth opening the panel for.
+        last_install = install_jobs.last_status()
         out = []
         for row in rows:
             item = _runner_out(row, online)
             item["agents"] = counts.get(row.id, 0)
             item["commands"] = command_counts.get(row.id, 0)
             item["tags"] = tags_by_id.get(row.id, [])
+            item["install_last_status"] = last_install.get(row.id)
             out.append(item)
         return out
 
@@ -132,8 +141,16 @@ async def get_runner(runner_id: str):
         caps = (live.get("capabilities") or row.capabilities or {})
         # An old worker does not send `allow_install` at all — missing key = false.
         out["worker"] = {"connected_at": live.get("connected_at"),
-                         "allow_install": bool(caps.get("allow_install", False))}
+                         "allow_install": bool(caps.get("allow_install", False)),
+                         # ...and an old one cannot run the resolved installer
+                         # command at all, so say so instead of dispatching into
+                         # an "unsupported install manager" failure.
+                         "install_supported": worker_supports_install(caps.get("version") or "")}
         out["install_in_progress"] = _progress_out(install_jobs.progress_for(row.id))
+        # The last finished job, so a failure is still readable after the panel
+        # that showed it live was closed (or the backend restarted the view).
+        out["install_last"] = _last_out(install_jobs.last_for(row.id))
+        out["install_methods"] = install_methods()
         return out
 
 
@@ -182,19 +199,31 @@ def _progress_out(job) -> dict | None:
     return {"job_id": job.job_id, "engines": list(job.engines), "started_at": job.started_at}
 
 
+def _last_out(job) -> dict | None:
+    """`install_last` on the machine details — the newest finished job."""
+    return job.last_out() if job is not None else None
+
+
 async def _run_install_job(runner_id: str, job_id: str) -> None:
     """One `engine_install` dispatch: worker progress → the job record + the
-    global WS, the final result → the job's status."""
+    global WS, the final result → the job's status.
+
+    Both the record and the broadcast carry the *reason* on failure: the panel
+    that closed, the list behind it and a later reopen all have to be able to say
+    why the install did not work."""
     job = install_jobs.get(runner_id, job_id)
     if job is None or job.done:
         return
-    # The worker executes what it is given: package + manager + verify argv,
-    # resolved here from the server-side allowlist (WORKER_SPEC §1).
+    # The worker executes what it is given: the resolved installer command, its
+    # environment and the verify argv, all from the server-side allowlist
+    # (WORKER_SPEC §1) — the worker never builds a command itself.
     payload = {
         "kind": "engine_install",
         "turn_id": job_id,
-        "engines": [{"name": name, **(install_recipe(name) or {}), "version": job.version}
-                    for name in job.engines],
+        "engines": job.specs or [
+            resolve_install_spec(name, job.version) or {"name": name, "method": "",
+                                                        "command": "", "verify": [], "dirs": []}
+            for name in job.engines],
         "timeout_s": job.timeout_s,
     }
 
@@ -211,27 +240,34 @@ async def _run_install_job(runner_id: str, job_id: str) -> None:
         result = await hub.dispatch(runner_id, payload, on_event,
                                     job.timeout_s + INSTALL_TIMEOUT_SLACK_S)
     except TimeoutError:
-        result = None
+        result = {"status": "timeout", "error": f"timeout exceeded "
+                                                f"({int(job.timeout_s)} s)", "engines_out": []}
         status_out = "timeout"
     except RuntimeError as exc:                    # offline, dropped connection, ...
-        result = {"error": str(exc)}
+        result = {"status": "failed", "error": str(exc), "engines_out": []}
         status_out = "unknown_job"
     else:
         result = result if isinstance(result, dict) else {"result": result}
         worker_status = str(result.get("status") or "failed")
         status_out = worker_status if worker_status in (
             "succeeded", "partial", "failed", "refused", "cancelled", "timeout") else "failed"
+        if status_out == "failed" and not result.get("error"):
+            # The worker reported a failure without a reason — say what we know.
+            result["error"] = "the worker reported a failure without a message"
     install_jobs.finish(job, result, status_out)
-    log.info("engine install %s on %s -> %s", job_id, runner_id, status_out)
+    log.info("engine install %s on %s -> %s%s", job_id, runner_id, status_out,
+             f" ({job.error()})" if job.error() else "")
     with contextlib.suppress(Exception):
         await bus.publish("global", {
             "kind": "runner.engine_install", "job_id": job_id, "runner_id": runner_id,
-            "status": status_out, "finished": True})
+            "status": status_out, "finished": True, "finished_at": job.finished_at,
+            "error": job.error(), "result": trim_result(result)})
 
 
 @router.post("/runners/{runner_id}/engines/install", status_code=202)
 async def install_runners_engines(runner_id: str, body: EngineInstallIn):
-    """Asks an online machine to install CLIs with `nash` (allowlist only)."""
+    """Asks an online machine to install CLIs with the vendor's own installer
+    script (allowlist only, resolved here — the worker runs what it is given)."""
     async with session_scope() as db:
         row = await db.get(Runner, runner_id)
         if row is None:
@@ -244,22 +280,35 @@ async def install_runners_engines(runner_id: str, body: EngineInstallIn):
         if len(set(requested)) != len(requested):          # API spec: duplicates rejected
             raise HTTPException(400, f"duplicate engine(s): "
                                      f"{', '.join(n for n in dict.fromkeys(requested) if requested.count(n) > 1)}")
-        if hub.get(runner_id) is None:
+        try:
+            version = check_version(body.version or "")
+        except ValueError as exc:                          # it goes into a shell line
+            raise HTTPException(400, str(exc)) from None
+        conn = hub.get(runner_id)
+        if conn is None:
             raise HTTPException(409, "machine is offline — start run-worker.sh on it")
+        if not worker_supports_install(conn.capabilities.get("version") or ""):
+            raise HTTPException(
+                409, f"this machine runs worker {conn.capabilities.get('version') or '?'} — "
+                     f"update it on that machine (git pull + restart run-worker.sh) to install "
+                     f"engines from {INSTALL_MIN_WORKER_VERSION} on")
         if install_jobs.progress_for(runner_id) is not None:
             raise HTTPException(409, "an install job is already running on this machine")
-        version = (body.version or "").strip()
         timeout_s = float(body.timeout_s if body.timeout_s is not None
                           else INSTALL_TIMEOUT_DEFAULT)
-        job = install_jobs.new(runner_id, requested, version or None, timeout_s)
+        specs = [resolve_install_spec(name, version) for name in requested]
+        job = install_jobs.new(runner_id, requested, version or None, timeout_s,
+                               specs=[spec for spec in specs if spec])
         _log(db, "runner.engine_install", "runner", runner_id,
              {"job_id": job.job_id, "engines": job.engines, "version": job.version,
-              "timeout_s": job.timeout_s})
+              "timeout_s": job.timeout_s,
+              "commands": [spec.get("command", "") for spec in job.specs]})
     task = asyncio.get_running_loop().create_task(_run_install_job(runner_id, job.job_id))
     _install_tasks.add(task)                    # keep a reference (the loop holds none)
     task.add_done_callback(_install_tasks.discard)
     return {"job_id": job.job_id, "runner_id": runner_id, "status": "dispatched",
-            "engines": list(job.engines), "version": job.version, "timeout_s": job.timeout_s}
+            "engines": list(job.engines), "version": job.version, "timeout_s": job.timeout_s,
+            "specs": [dict(spec) for spec in job.specs]}
 
 
 @router.get("/runners/{runner_id}/engines/install/{job_id}")

@@ -1064,6 +1064,7 @@ details.tool .tools-body {
 }
 .chip > .chip-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chip.ok { color: var(--green); border-color: var(--border); background: var(--bg-card); }
+.chip.err { color: var(--red); border-color: var(--red-border); background: transparent; }
 .chip.dim { opacity: .7; }
 .scroll-x { overflow-x: auto; }
 .flex1 { flex: 1; min-width: 0; }

@@ -7,8 +7,10 @@
 #   ./run-worker.sh --url http://192.168.0.10:8080 --id <id> --secret <secret>
 #   ./run-worker.sh ... --max-concurrency 2
 #   ./run-worker.sh ... --path-map /srv/repo=/home/you/repo
+#   ./run-worker.sh ... --allow-install     # let the panel install CLIs here
 #
-# Extra options: --name, --scope, --keep-worktrees, --insecure, --once (see --help).
+# Extra options: --name, --scope, --allow-install, --keep-worktrees, --insecure, --once
+# (see --help).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
