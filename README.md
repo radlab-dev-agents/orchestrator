@@ -2,12 +2,80 @@
 
 **SY**nergistic specification · **Q**ueued orchestration · **E**xecution · **N**etworked agents · **Z**ero-friction runtime · **A**utomation — collaborative specification, coordinated workflows and distributed agent execution.
 
-A local web application for running, chatting with and **orchestrating CLI agents** —
-starting with **Claude Code** and **Codex**. One process, SQLite (with a ready switch to
-PostgreSQL), zero frontend dependencies (no Node, no CDN), and a full audit trail of what
-the agents do.
+**Syqenza** turns natural-language specifications into **validated, executable agent workflows**.
+Its centerpiece is **Draft Flow**: design a multi-step DAG directly in chat — grounded in your
+actual catalog of agents, commands, flows, environments, and remote machines — preview the
+exact layout, validate references and conditions, repair issues with one click, and apply it
+straight into the graphical editor. A built-in **AI Helper** (configured once in **Settings →
+Helper model** via any model provider) accelerates every step: drafting flows, adding single
+steps, writing and reviewing node prompts, rewriting/translating instructions, explaining turns,
+and resolving git merge conflicts.
 
-![Chat with an agent](docs/screens/02-chat.png)
+Under the hood, Syqenza runs, chats with, and orchestrates CLI agents (**Claude Code**,
+**Codex**, **Copilot CLI**, **Qwen Code**, **OpenCode**, **Gemini CLI**, custom engines, and
+the built-in `demo` engine) in one local process with SQLite (PostgreSQL-ready), zero frontend
+dependencies (no Node, no CDN), and a full audit trail.
+
+![Flow editor in Syqenza](docs/screens/02-flow-editor.png)
+
+## Draft Flow & AI Helper (primary workflow)
+
+Instead of manually wiring every node and prompt from scratch, start from intent:
+
+1. **Toggle *Draft flow* in the chat composer** — pick either **Global** (reusable across
+   every project; sees global catalog members only) or a **specific project** (sees that
+   project's members plus globals).
+2. **Catalog-grounded planning** — `backend/app/services/flow_draft.py` injects the live
+   catalog (agents, predefined commands, existing flows, runners/machines with online status,
+   environment sets, shared maps, engines, permission presets) into the turn. The agent replies
+   with a prose plan and a structured ```` ```flow-draft ```` JSON block using real catalog IDs
+   (or explicit `definitions` for new agents/commands it proposes).
+3. **Interactive preview & validation** — the chat card renders the exact layout that will be
+   saved (layered left-to-right, serpentine bands for deep chains, or autolayout for wide or
+   looping shapes), declared `inputs`, execution order, and live validation:
+   - **Blocking errors** (schema, unknown references, unconditional cycles, decision cases,
+     condition syntax) disable saving until resolved.
+   - **Warnings** (long labels, consumed outputs without `output_schema`, decisions without a
+     `default` edge) stay visible without blocking.
+   - **Ask model to fix** sends blocking problems back for up to **3 structured repair rounds**
+     (marking the best draft so far while keeping every card visible).
+   - **Tidy** transforms are validated before applying and can be undone.
+4. **Apply & verify** — saving goes through `POST /api/flow-draft/apply` (creating any
+   approved definitions first) and immediately runs a post-save `validate` report on the card.
+
+![Draft flow & chat](docs/screens/02-chat.png)
+
+![Generated Draft Flow card in a session](docs/screens/09-draft-flow-chat.png)
+
+### Built-in AI Helper
+
+Configure one provider and model under **Settings → Helper model** (`backend/app/services/copilot.py`).
+Every helper action is a short, streaming one-shot completion — nothing is written to chats or
+flows until you explicitly apply it:
+
+- **Flow authoring** — `draft_flow` (full flow JSON under the Draft Flow contract),
+  `add_step` (add a single `agent`, `script`, `decision`, `approval`, `note`, `subflow`, or
+  `foreach` step matching your intent), `node_prompt` (write a self-contained step prompt with
+  `{{ inputs.* }}` / `{{ nodes.<key>.output.* }}`), `node_review` (strengths, risks, missing
+  done-criterion, plus improved prompt), `name`, and `description`.
+- **Chat & instruction assistance** — `rewrite`, `expand` (Markdown brief with Goal, Context,
+  Steps, Acceptance criteria), `translate` (Polish ↔ English preserving code and identifiers),
+  `explain`, `tasks` (next-step checklist), `summarize`, `title`, `next`, and `error_help`
+  (cause explanation + fixed prompt).
+- **Git merge conflicts** — `merge_resolve` proposes a merged file from `BASE` / `OURS` /
+  `THEIRS` and your optional instructions.
+
+![Settings and Helper model](docs/screens/05-settings-helper.png)
+
+## Visual tour
+
+| Flows | Agents | Sessions |
+| :---: | :---: | :---: |
+| ![Flows](docs/screens/01-flows.png) | ![Agents](docs/screens/03-agents.png) | ![Sessions](docs/screens/04-sessions.png) |
+
+| Group library | Predefined commands | Model providers |
+| :---: | :---: | :---: |
+| ![Groups](docs/screens/06-groups.png) | ![Commands](docs/screens/07-commands.png) | ![Providers](docs/screens/08-providers.png) |
 
 ## What it does
 
