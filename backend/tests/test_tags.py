@@ -108,7 +108,7 @@ def test_create_get_or_create_and_case_insensitive_uniqueness(tmp_path):
             with pytest.raises(InvalidColorError):
                 await update_tag(db, auto.id, color="#fff")
             assert (await serialize_tag(db, tag))["usage_by_type"] == {
-                "agent": 0, "flow": 0, "plan": 0, "session": 0, "chat": 0}
+                k: 0 for k in tag_service.ENTITY_TYPES}
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -143,8 +143,9 @@ def test_set_entity_tags_is_atomic_and_counts_usage(tmp_path):
             await set_entity_tags(db, "flow", flow.id, [red.id])
             await set_entity_tags(db, "plan", chain.id, [red.id])
             await set_entity_tags(db, "agent", agent.id, [])  # clear
-            assert await usage_by_type(db, red.id) == {
-                "agent": 0, "flow": 1, "plan": 1, "session": 0, "chat": 0}
+            expected = {k: 0 for k in tag_service.ENTITY_TYPES}
+            expected.update({"flow": 1, "plan": 1})
+            assert await usage_by_type(db, red.id) == expected
             assert await tag_service.entity_ids_for_tags(
                 db, "flow", [red.id]) == [flow.id]
         await engine.dispose()
@@ -164,7 +165,8 @@ from app.main import app  # noqa: E402
 from app_harness import app_env_fixture  # noqa: F401, E402
 
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
-_FIVE_KEYS = ["agent", "flow", "plan", "session", "chat"]
+_ALL_KEYS = ["agent", "flow", "plan", "session", "chat",
+             "project", "prompt", "machine", "provider", "command", "group", "run"]
 
 
 def http_run(scenario):
@@ -267,8 +269,8 @@ def test_http_create_explicit_and_random_color(app_env):
         assert set(explicit) == {"id", "name", "color", "created_at", "updated_at",
                                  "usage_by_type"}
         assert explicit["id"] and explicit["usage_by_type"] == {
-            "agent": 0, "flow": 0, "plan": 0, "session": 0, "chat": 0}
-        assert list(explicit["usage_by_type"]) == _FIVE_KEYS
+            k: 0 for k in _ALL_KEYS}
+        assert list(explicit["usage_by_type"]) == _ALL_KEYS
 
         for body in ({"name": "Auto"}, {"name": "NullColor", "color": None}):
             resp = await client.post("/api/tags", json=body)
@@ -659,7 +661,9 @@ def test_http_usage_by_type_counts(app_env):
         await _make_chat(client, tag_ids=[tag["id"]])
 
         usage = (await client.get(f"/api/tags/{tag['id']}")).json()["usage_by_type"]
-        assert usage == {"agent": 2, "flow": 1, "plan": 1, "session": 1, "chat": 1}
+        expected = {k: 0 for k in _ALL_KEYS}
+        expected.update({"agent": 2, "flow": 1, "plan": 1, "session": 1, "chat": 1})
+        assert usage == expected
 
         # Live counts: clearing one assignment drops only its type.
         await client.put(f"/api/tags/entities/session/{session['id']}",
@@ -690,3 +694,136 @@ def test_http_list_filter_by_tag_ids(app_env):
         assert len((await client.get("/api/agents")).json()) == 3
 
     http_run(scenario)
+
+
+def test_http_new_entity_types_full_lifecycle(app_env):
+    """Projects, prompts, machines, providers, commands, groups and runs all
+    support create/PATCH/PUT/filter/embed/usage/delete-cleanup atomically."""
+
+    async def scenario(client):
+        red = await _make_tag(client, "Red", color="#ef4444")
+        blue = await _make_tag(client, "Blue", color="#0ea5e9")
+
+        # Unknown tag_ids on create must 404 and create nothing.
+        assert (await client.post("/api/projects", json={
+            "name": "Bad", "root_path": "/tmp", "tag_ids": ["missing"]})).status_code == 404
+        assert (await client.post("/api/chat-prompts", json={
+            "name": "Bad", "body": "b", "tag_ids": ["missing"]})).status_code == 404
+        assert (await client.post("/api/runners", json={
+            "name": "Bad", "tag_ids": ["missing"]})).status_code == 404
+        assert (await client.post("/api/model-providers", json={
+            "name": "Bad", "kind": "ollama", "base_url": "http://h:11434",
+            "tag_ids": ["missing"]})).status_code == 404
+        assert (await client.post("/api/commands", json={
+            "name": "Bad", "command": "echo hi", "tag_ids": ["missing"]})).status_code == 404
+        assert (await client.post("/api/node-groups", json={
+            "name": "Bad", "nodes": [{"key": "n1", "kind": "note"}],
+            "tag_ids": ["missing"]})).status_code == 404
+
+        # Create all 7 with tags.
+        proj = (await client.post("/api/projects", json={
+            "name": "Proj", "root_path": "/tmp", "tag_ids": [red["id"]]})).json()
+        assert _names(proj) == ["Red"]
+
+        prompt = (await client.post("/api/chat-prompts", json={
+            "name": "Prompt", "body": "Do it", "tag_ids": [red["id"]]})).json()
+        assert _names(prompt) == ["Red"]
+
+        machine = (await client.post("/api/runners", json={
+            "name": "Box", "tag_ids": [red["id"]]})).json()
+        assert _names(machine) == ["Red"]
+
+        provider = (await client.post("/api/model-providers", json={
+            "name": "Ollama", "kind": "ollama", "base_url": "http://h:11434",
+            "tag_ids": [red["id"]]})).json()
+        assert _names(provider) == ["Red"]
+
+        chat = (await client.post("/api/provider-chats", json={
+            "provider_id": provider["id"], "model": "m1", "tag_ids": [red["id"]]})).json()
+        assert _names(chat) == ["Red"]
+
+        command = (await client.post("/api/commands", json={
+            "name": "Cmd", "command": "echo ok", "tag_ids": [red["id"]]})).json()
+        assert _names(command) == ["Red"]
+
+        group = (await client.post("/api/node-groups", json={
+            "name": "Grp", "nodes": [{"key": "n1", "kind": "note"}],
+            "tag_ids": [red["id"]]})).json()
+        assert _names(group) == ["Red"]
+
+        flow = await _make_flow(client, "FlowForRun", project_id=proj["id"])
+        run_resp = await client.post(f"/api/flows/{flow['id']}/runs", json={
+            "tag_ids": [red["id"]]})
+        assert run_resp.status_code == 200, run_resp.text
+        run = run_resp.json()
+        assert _names(run) == ["Red"]
+
+        # Usage counts across all 7 new types (+ the chat under provider).
+        usage = (await client.get(f"/api/tags/{red['id']}")).json()["usage_by_type"]
+        for key in ("project", "prompt", "machine", "provider", "command", "group", "run", "chat"):
+            assert usage[key] == 1, f"{key}: {usage}"
+
+        # List filtering (OR + 404 on unknown id) for all 7 endpoints.
+        endpoints = [
+            ("/api/projects", proj["id"]),
+            ("/api/chat-prompts", prompt["id"]),
+            ("/api/runners", machine["id"]),
+            ("/api/model-providers", provider["id"]),
+            ("/api/commands", command["id"]),
+            ("/api/node-groups", group["id"]),
+            ("/api/flow-runs", run["id"]),
+        ]
+        for url, eid in endpoints:
+            hit = await client.get(url, params=[("tag_ids", red["id"])])
+            assert hit.status_code == 200 and [r["id"] for r in hit.json()] == [eid], url
+            miss = await client.get(url, params=[("tag_ids", blue["id"])])
+            assert miss.status_code == 200 and miss.json() == [], url
+            bad = await client.get(url, params=[("tag_ids", "nope")])
+            assert bad.status_code == 404, url
+
+        # mark-status-counts honours tag_ids too.
+        cnt_hit = (await client.get("/api/flow-runs/mark-status-counts",
+                                    params=[("tag_ids", red["id"])])).json()
+        cnt_miss = (await client.get("/api/flow-runs/mark-status-counts",
+                                     params=[("tag_ids", blue["id"])])).json()
+        assert cnt_hit["all"] == 1 and cnt_miss["all"] == 0
+
+        # Generic PUT replaces tags on every new entity type; omitted PATCH leaves unchanged.
+        assert _names((await client.put(f"/api/tags/entities/machine/{machine['id']}",
+                                        json={"tag_ids": [blue["id"]]})).json()) == ["Blue"]
+        patched_machine = (await client.patch(f"/api/runners/{machine['id']}",
+                                              json={"name": "Box2"})).json()
+        assert patched_machine["name"] == "Box2" and _names(patched_machine) == ["Blue"]
+
+        patched_run = (await client.patch(f"/api/flow-runs/{run['id']}",
+                                          json={"tag_ids": [blue["id"]]})).json()
+        assert _names(patched_run) == ["Blue"]
+        assert _names((await client.get(f"/api/flow-runs/{run['id']}")).json()["flow_run"]) == ["Blue"]
+
+        # Atomic 404 on PATCH leaves existing tags untouched.
+        assert (await client.patch(f"/api/projects/{proj['id']}",
+                                   json={"name": "Renamed", "tag_ids": ["nope"]})).status_code == 404
+        proj_after = (await client.get(f"/api/projects/{proj['id']}")).json()
+        assert proj_after["name"] == "Proj" and _names(proj_after) == ["Red"]
+
+        # Clear tags with [].
+        assert _names((await client.patch(f"/api/commands/{command['id']}", json={
+            "name": "Cmd", "command": "echo ok", "tag_ids": []})).json()) == []
+
+        # Deleting entities purges their entity_tags (and provider deletes cascaded chat tags).
+        assert (await client.delete(f"/api/chat-prompts/{prompt['id']}")).status_code == 200
+        assert (await client.delete(f"/api/runners/{machine['id']}")).status_code == 200
+        assert (await client.delete(f"/api/model-providers/{provider['id']}")).status_code == 200
+        assert (await client.delete(f"/api/commands/{command['id']}")).status_code == 200
+        assert (await client.delete(f"/api/node-groups/{group['id']}")).status_code == 200
+        assert (await client.delete(f"/api/flow-runs/{run['id']}")).status_code == 200
+        assert (await client.delete(f"/api/flows/{flow['id']}")).status_code == 200
+        assert (await client.delete(f"/api/projects/{proj['id']}")).status_code == 200
+
+        red_usage = (await client.get(f"/api/tags/{red['id']}")).json()["usage_by_type"]
+        blue_usage = (await client.get(f"/api/tags/{blue['id']}")).json()["usage_by_type"]
+        assert all(v == 0 for v in red_usage.values()), red_usage
+        assert all(v == 0 for v in blue_usage.values()), blue_usage
+
+    http_run(scenario)
+
