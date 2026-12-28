@@ -14,6 +14,16 @@ function statusPill(runner) {
   return '<span class="badge warn dot">offline</span>';
 }
 
+// One chip per machine: the newest remote install and whether it worked. A red
+// one is the only hint the list gives that the panel has something to explain.
+function installStatusChip(runner) {
+  const status = runner.install_last_status;
+  if (!status) return '';
+  const failed = FAILED_STATUSES.includes(status);
+  return `<span class="chip ${failed ? 'err' : 'ok'}" title="last remote install on this machine">`
+       + `${failed ? '✗' : '✓'} install ${esc(status)}</span>`;
+}
+
 function card(runner) {
   const engines = (runner.engines || []).map((e) =>
     `<span class="chip ${e.installed ? 'ok' : 'dim'}" title="${esc(e.version || '')}">${esc(e.name)}${e.installed ? '' : ' ✗'}</span>`
@@ -34,6 +44,7 @@ function card(runner) {
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
       ${runner.commands ? `<span class="chip">${runner.commands} command(s)</span>` : ''}
+      ${installStatusChip(runner)}
       ${runner.tags?.length ? renderTags(runner.tags) : ''}
     </div>
     <p class="tiny faint" style="margin:0 0 10px">
@@ -76,7 +87,8 @@ export async function machinesView(_args, ctx) {
     <td class="tiny" style="white-space:nowrap">
       <span class="chip">${runner.agents} agent(s)</span>
       ${runner.commands ? `<span class="chip">${runner.commands} command(s)</span>` : ''}
-      ${runner.online ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : ''}</td>
+      ${runner.online ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : ''}
+      ${installStatusChip(runner)}</td>
     <td class="tiny faint" style="white-space:nowrap">${runner.online
       ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
       : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}</td>
@@ -188,8 +200,9 @@ export async function machinesView(_args, ctx) {
 }
 
 // --------------------------------------------------------------------------- //
-//  Machine info modal: worker identity + engines table + remote install (nash).
-//  The Edit / New machine modals stay untouched — this one is read-oriented.
+//  Machine info modal: worker identity + engines table + remote install (the
+//  vendor's own installer script). The Edit / New machine modals stay untouched
+//  — this one is read-oriented.
 // --------------------------------------------------------------------------- //
 
 // Engines the server can install remotely (mirrors the server-side recipe
@@ -197,18 +210,48 @@ export async function machinesView(_args, ctx) {
 // no Install button at all).
 const INSTALLABLE_ENGINES = ['claude', 'codex', 'copilot', 'qwen', 'opencode', 'gemini'];
 
+// Job statuses that mean "this did not install everything it was asked to" —
+// they get a red pill and the worker's own words underneath.
+const FAILED_STATUSES = ['partial', 'failed', 'refused', 'timeout', 'unknown_job'];
+const TERMINAL_STATUSES = ['succeeded', ...FAILED_STATUSES];
+
 const PHASE_LABEL = {
   checking: 'checking', installing: 'installing', verifying: 'verifying',
-  done: 'done', error: 'error',
+  output: '', done: 'done', error: 'error',
 };
 
 function installBlockReason(eng, runner) {
   if (!INSTALLABLE_ENGINES.includes(eng.name)) return 'this engine cannot be installed remotely';
   if (!runner.online) return 'machine is offline — start run-worker.sh on it';
+  if (runner.worker?.install_supported === false) {
+    return `this machine runs worker ${runner.version || '?'} — update it there (git pull + restart run-worker.sh)`;
+  }
   if (!(runner.worker?.allow_install)) return 'installs are disabled on the worker (--allow-install)';
   if (runner.install_in_progress) return 'another install job is already running on this machine';
   if (eng.installed) return 'already installed';
   return '';
+}
+
+// One log line of a job: the installer's own output is shown as it comes, the
+// phase milestones are labelled.
+function installStepKey(step) {
+  return `${step?.engine || ''}|${step?.phase || ''}|${step?.at || ''}|${step?.message || ''}`;
+}
+
+// The poll returns the authoritative list so far; the WS adds the live tail
+// between two polls. Replacing the log with the poll would throw that tail away
+// (and, on the finish frame, the whole log) — so keep what only we have seen.
+export function mergeInstallProgress(current, incoming) {
+  const merged = (incoming || []).map((step) => ({ ...step }));
+  const seen = new Set(merged.map(installStepKey));
+  for (const step of current || []) {
+    const key = installStepKey(step);
+    if (!seen.has(key)) {
+      merged.push({ ...step });
+      seen.add(key);
+    }
+  }
+  return merged;
 }
 
 function enginesTableHtml(engines, runner) {
@@ -233,12 +276,59 @@ function enginesTableHtml(engines, runner) {
   </table>`;
 }
 
-function installLogHtml(entries) {
+function installLogHtml(entries, id = 'm-install-log') {
   const lines = (entries || []).map((p) => {
+    if (p.phase === 'output') return p.message || '';
     const label = PHASE_LABEL[p.phase] || p.phase || '?';
     return `${p.engine ? `[${p.engine}] ` : ''}${label}${p.message ? ' — ' + p.message : ''}`;
   });
-  return `<pre class="mono tiny" id="m-install-log" style="margin:8px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap">${lines.map(esc).join('\n')}</pre>`;
+  return `<pre class="mono tiny" id="${id}" style="margin:8px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap">${lines.map(esc).join('\n')}</pre>`;
+}
+
+// Why it failed, in the worker's own words: the job's error plus one line per
+// engine (the installer's last line is already inside `error`).
+function installOutcomeHtml(job) {
+  if (!job?.status || !TERMINAL_STATUSES.includes(job.status)) return '';
+  const failed = FAILED_STATUSES.includes(job.status);
+  const result = job.result || {};
+  const error = job.error || result.error || '';
+  const entries = Array.isArray(result.engines_out) ? result.engines_out : [];
+  const pill = `<span class="badge ${failed ? 'err' : 'ok'} dot">${esc(job.status)}</span>`;
+  const rows = entries.map((entry) => {
+    const bits = [];
+    if (entry.skipped) bits.push(entry.skipped);
+    if (entry.version_installed) bits.push(`version ${entry.version_installed}`);
+    if (entry.path) bits.push(entry.path);
+    if (entry.path_added) bits.push(`${entry.path_added} added to the worker's PATH`);
+    if (entry.error) bits.push(`✗ ${entry.error}`);
+    return `<div class="tiny${entry.error ? '' : ' faint'}"><b>${esc(entry.name || '?')}</b>`
+         + `${bits.length ? ' — ' + esc(bits.join(' · ')) : ''}</div>`;
+  }).join('');
+  return `<div style="margin-top:10px">
+      <div class="row" style="gap:8px">${pill}
+        <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
+      </div>
+      ${error ? `<div class="notice ${failed ? 'err' : 'warn'}" style="margin-top:8px">
+          <b class="tiny">Reason:</b> <span class="mono tiny">${esc(error)}</span></div>` : ''}
+      ${rows ? `<div style="margin-top:6px">${rows}</div>` : ''}
+    </div>`;
+}
+
+// What each Install button would run: the vendor's installer script, straight
+// from the server-side recipe allowlist (`install_methods` on the detail).
+function installerCommandsHtml(runner) {
+  const methods = runner.install_methods || {};
+  const names = Object.keys(methods);
+  if (!names.length) return '';
+  return `<details class="tiny" style="margin:10px 0 0">
+    <summary style="cursor:pointer" class="faint">how installs run (${names.length} engines)</summary>
+    <div style="margin-top:6px">${names.map((name) => {
+      const method = methods[name] || {};
+      return `<div style="margin:4px 0"><b>${esc(name)}</b> `
+        + `<span class="chip">${esc(method.method || '')}</span> `
+        + `<span class="mono faint">${esc(method.command || '')}</span>`
+        + `${method.note ? `<div class="faint">${esc(method.note)}</div>` : ''}</div>`;
+    }).join('')}</div></details>`;
 }
 
 async function openMachineInfo(ctx, runnerId) {
@@ -253,9 +343,11 @@ async function openMachineInfo(ctx, runnerId) {
   const enginesStale = runner.engines_live === false
     ? ' title="engine data from last connection — machine is offline"' : '';
   const installBadge = runner.status === 'revoked' ? ''
-    : allowInstall
-      ? `<span class="chip ok">installs via nash: allowed</span>`
-      : `<span class="chip dim">installs disabled (--allow-install)</span>`;
+    : !allowInstall
+      ? `<span class="chip dim">installs disabled (--allow-install)</span>`
+      : runner.worker?.install_supported === false
+        ? `<span class="chip warn" title="the worker on that machine is older than the install protocol — update it there">worker too old to install</span>`
+        : `<span class="chip ok">installs: allowed (vendor installer)</span>`;
 
   const scopeItems = (runner.scope || []);
   const modalState = { job: null, log: [], polling: null, socket: null, done: false, finalized: false };
@@ -280,6 +372,7 @@ async function openMachineInfo(ctx, runnerId) {
       </details>` : ''}
       <h3 style="margin:14px 0 8px;font-size:13px"${enginesStale}>Engines</h3>
       <div id="m-engines">${enginesTableHtml(runner.engines, runner)}</div>
+      ${installerCommandsHtml(runner)}
       <div id="m-install-status"></div>`,
     actions: [
       { label: 'Close', kind: 'ghost' },
@@ -295,19 +388,37 @@ async function openMachineInfo(ctx, runnerId) {
   const statusHost = overlay.querySelector('#m-install-status');
 
   // --- install flow --------------------------------------------------------
+  // The newest finished job of this machine — what a reopen (or a panel that
+  // was closed while the install ran) has to explain itself with.
+  const renderLastInstall = () => {
+    const last = runner.install_last;
+    if (!last) return '';
+    const log = Array.isArray(last.progress) ? last.progress : [];
+    return `<div style="margin-top:14px">
+        <h3 style="margin:0;font-size:13px" class="faint">Last install
+          ${last.finished_at ? `<span class="tiny">${esc(fmtTime(last.finished_at))}</span>` : ''}</h3>
+        ${installOutcomeHtml(last)}
+        ${log.length ? `<details style="margin-top:6px"><summary class="tiny faint" style="cursor:pointer">log (${log.length} lines)</summary>
+          ${installLogHtml(log, 'm-install-log-last')}</details>` : ''}
+      </div>`;
+  };
+
   const renderInstallStatus = () => {
-    if (!modalState.job) { statusHost.innerHTML = ''; return; }
     const { job } = modalState;
-    const running = !job.finished_at && job.job_id !== 'unknown_job';
-    statusHost.innerHTML = `<div class="row" style="gap:8px;margin-top:10px">
+    if (!job) { statusHost.innerHTML = renderLastInstall(); return; }
+    const running = !job.finished_at && !TERMINAL_STATUSES.includes(job.status);
+    statusHost.innerHTML = `<div class="row wrap" style="gap:8px;margin-top:10px">
         ${running ? '<span class="spinner"></span>' : ''}
         <b class="tiny">${esc(job.status || 'dispatched')}</b>
         <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
-      </div>${installLogHtml(modalState.log)}`;
+        ${running ? '<span class="tiny faint">— the installer\'s output streams below</span>' : ''}
+      </div>
+      ${installLogHtml(modalState.log)}
+      ${running ? '' : installOutcomeHtml(job)}`;
   };
 
   const appendProgress = (entries) => {
-    for (const p of entries || []) modalState.log.push(p);
+    modalState.log = mergeInstallProgress(modalState.log, entries);
     renderInstallStatus();
   };
 
@@ -326,8 +437,6 @@ async function openMachineInfo(ctx, runnerId) {
     machinesView([], ctx);
   };
 
-  const TERMINAL = ['succeeded', 'partial', 'failed', 'refused', 'timeout', 'unknown_job'];
-
   const disableInstallButtons = () => {
     enginesHost.querySelectorAll('[data-install]').forEach((b) => {
       b.disabled = true;
@@ -337,21 +446,24 @@ async function openMachineInfo(ctx, runnerId) {
 
   const handleJobUpdate = (job) => {
     if (modalState.done || !job || modalState.finalized) return;
-    if (job.job_id && job.job_id !== modalState.job.job_id) return;
+    if (modalState.job && job.job_id && job.job_id !== modalState.job.job_id) return;
     modalState.job = job;
-    // The server's `progress[]` is the authoritative, complete list — replace the
-    // log with it instead of appending (every poll returns ALL entries so far;
-    // appending would duplicate the log every 2 s). WS events only add the live
-    // tail ahead of the next poll, which then re-syncs the log.
+    // Every poll returns the complete list so far, so it is the authority — but
+    // the WS tail that arrived since the last poll is only in our log, and the
+    // finish frame carries no `progress` at all. Merging keeps both.
     if (Array.isArray(job.progress)) {
-      modalState.log = job.progress.slice();
-      renderInstallStatus();
+      modalState.log = mergeInstallProgress(modalState.log, job.progress);
     }
-    if (TERMINAL.includes(job.status) || job.finished_at) {
+    renderInstallStatus();
+    if (TERMINAL_STATUSES.includes(job.status) || job.finished_at) {
       modalState.finalized = true;
-      if (job.status === 'succeeded') toast(`Install finished: ${(job.engines || []).join(', ')}`, 'ok');
-      else if (job.status === 'unknown_job') toast('Install job is no longer tracked on the server', 'err');
-      else toast(`Install ${(job.engines || []).join(', ')}: ${job.status}${job.result?.error ? ' — ' + job.result.error : ''}`, 'err');
+      const engines = (job.engines || []).join(', ') || 'install';
+      const reason = job.error || job.result?.error || '';
+      if (job.status === 'succeeded') toast(`Install finished: ${engines}`, 'ok');
+      else if (job.status === 'unknown_job') {
+        toast(`Install ${engines}: the server lost track of the job`
+              + (reason ? ` — ${reason}` : ''), 'err');
+      } else toast(`Install ${engines}: ${job.status}${reason ? ' — ' + reason : ''}`, 'err');
       refreshAfterJob();
     }
   };
@@ -373,34 +485,62 @@ async function openMachineInfo(ctx, runnerId) {
   const attachSocket = () => {
     modalState.socket = openSocket('/ws/global');
     modalState.socket.addEventListener('message', (event) => {
-      if (modalState.done || !modalState.job) return;
+      if (modalState.done) return;
       let data = {};
       try { data = JSON.parse(event.data); } catch { return; }
       if (data.kind !== 'runner.engine_install') return;
       if (data.runner_id && data.runner_id !== runner.id) return;
+      if (!modalState.job) {
+        // Started somewhere else (another tab, or a second click): adopt it, so
+        // this panel shows the same job instead of nothing.
+        if (!data.job_id) return;
+        modalState.job = { job_id: data.job_id, runner_id: runner.id, engines: [],
+                           status: 'running', progress: [] };
+        disableInstallButtons();
+        pollJob(data.job_id);
+      }
       if (data.job_id && data.job_id !== modalState.job.job_id) return;
       // Merge the live event into the job we are tracking (polling stays as fallback).
       const merged = { ...modalState.job, ...data };
-      if (data.finished_at || TERMINAL.includes(data.status)) handleJobUpdate(merged);
+      if (data.finished_at || TERMINAL_STATUSES.includes(data.status)) handleJobUpdate(merged);
       else { modalState.job = merged; appendProgress([data]); }
     });
   };
 
-  // confirmAction opens its own window, which replaces this modal (modal() is
-  // single-overlay) — so after it settles we simply re-open the panel: on
-  // success the job is already `install_in_progress` on the server (it is
-  // stored before the 202 is returned), so the fresh window opens with it
-  // attached (spinner + live log); on cancel/409 the user just lands back here.
+  // The confirmation window shows the exact command that will run on the remote
+  // machine — an install is a `curl | sh` from the vendor, and the user should
+  // read it before clicking. `modal()` is single-overlay, so this replaces the
+  // panel; after it settles we re-open it (see the note in `startInstall`).
+  const confirmInstall = (name) => new Promise((resolve) => {
+    const method = (runner.install_methods || {})[name] || null;
+    modal({
+      title: `Install ${name}`,
+      body: `<p class="tiny">This runs on <b>${esc(runner.name)}</b> as the worker's own user;
+        its output streams into the machine panel while it works.</p>
+        <pre class="mono tiny" style="margin:0;max-height:120px;overflow:auto;white-space:pre-wrap">${esc(method?.command || '(command unknown — refresh the page)')}</pre>
+        ${method?.note ? `<p class="hint" style="margin-top:8px">${esc(method.note)}</p>` : ''}
+        ${method?.source ? `<p class="hint">Source: <a href="${esc(method.source)}" target="_blank" rel="noreferrer">${esc(method.source)}</a></p>` : ''}`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost', onClick: () => resolve(false) },
+        { label: 'Install', kind: 'primary', onClick: () => resolve(true) },
+      ],
+      onClose: () => resolve(false),
+    });
+  });
+
   const startInstall = async (name) => {
-    const ok = await confirmAction(`Install \`${name}\` on this machine via \`nash\`?`, 'Install');
+    const ok = await confirmInstall(name);
     if (ok) {
       try {
         await api.post(`/api/runners/${runner.id}/engines/install`, { engines: [name] });
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409) toast(err.message, 'err');
-        else toast(err.message || 'Failed to start install', 'err');
+        toast(err.message || 'Failed to start install', 'err');
       }
     }
+    // Re-open the panel: on success the job is already `install_in_progress` on
+    // the server (stored before the 202 is returned), so the fresh window opens
+    // with it attached (spinner + live log); on cancel/409 the user lands back
+    // here, and a job that already finished shows up as `install_last`.
     openMachineInfo(ctx, runner.id);
   };
 
@@ -413,11 +553,11 @@ async function openMachineInfo(ctx, runnerId) {
   // An install already dispatched to this machine: open with the job attached.
   if (runner.install_in_progress) {
     modalState.job = { ...runner.install_in_progress, status: 'running', progress: [] };
-    renderInstallStatus();
     disableInstallButtons();
-    attachSocket();
     pollJob(runner.install_in_progress.job_id);
   }
+  attachSocket();
+  renderInstallStatus();
   wireInstallButtons();
 }
 
