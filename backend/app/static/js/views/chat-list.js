@@ -30,7 +30,8 @@ function rememberFolded(set) {
   try { localStorage.setItem(FOLD_KEY, JSON.stringify([...set].slice(-500))); } catch { /* not remembered */ }
 }
 
-function savedKind() {
+/** Which chats the list shows: all, chat (agents), chats (models) or flow. */
+export function savedKind() {
   try {
     const kind = localStorage.getItem(KIND_KEY);
     return KINDS.some(([key]) => key === kind) ? kind : 'all';

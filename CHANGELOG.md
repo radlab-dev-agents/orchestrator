@@ -41,6 +41,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- *New chat* with the list set to **With models** asks for a provider and a model, not for an
+  agent. Without any agent it no longer refuses when there is a provider.
 - With SQLite, times were shown shifted by your offset from UTC, and a step that had just
   started showed an hour of work.
 - *Schedule* showed the next start of a cron trigger by UTC, while it fired by local time.
