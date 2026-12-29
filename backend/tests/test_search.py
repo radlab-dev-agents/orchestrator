@@ -128,3 +128,20 @@ def test_phrase_search_needs_every_word(factory):
     both, missing = asyncio.run(scenario())
     assert len(both) == 1
     assert missing == []
+
+
+def test_project_filter_follows_the_project_of_the_chat(factory):
+    turn_id = _seed(factory, "tune the scheduler")
+
+    async def scenario():
+        async with factory() as s:
+            turn = await s.get(Turn, turn_id)
+            (await s.get(ChatSession, turn.session_id)).project_id = "p1"
+            await search_svc.index_turn(s, turn)
+            await s.commit()
+            mine = await search_svc.search_turns(s, "scheduler", project_id="p1")
+            other = await search_svc.search_turns(s, "scheduler", project_id="p2")
+            return mine, other
+    mine, other = asyncio.run(scenario())
+    assert [row["turn_id"] for row in mine] == [turn_id]
+    assert other == []

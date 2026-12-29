@@ -3215,6 +3215,20 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
 .options-body { padding: 4px 0 8px 20px; }
 textarea.prose { font-family: inherit; font-size: var(--fs-2); }
 
+/* ---------- chats ---------- */
+.chat-list-bar {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 6px;
+  padding: 12px; border-bottom: 1px solid var(--border); background: var(--bg-soft);
+}
+.chat-list .list-filter { padding: 0; }
+.chat-list .list-filter input[type=search] { padding: 7px 10px; font-size: var(--fs-2); }
+.chat-list-bar select { width: auto; min-width: 0; padding: 4px 8px; font-size: var(--fs-1); }
+.chat-list-bar .tag-filter-bar { margin: 0; min-width: 0; }
+.chat-list .item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.chat-head select { width: auto; padding: 4px 8px; font-size: var(--fs-1); }
+.msg-foot .turn-actions { border: 0; margin: 0 0 0 auto; padding: 0; flex-wrap: wrap; }
+.composer-dock #composer-hint:empty, .chat-side:empty { display: none; }
+
 /* ---------- Home ---------- */
 .page { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
 .page-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }

@@ -1,27 +1,17 @@
 import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
 import {
   esc, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, emptyState,
-  confirmAction, filterBox, wireFilter, infoButton, openMenu, makeResizable, moreOptions,
+  confirmAction, infoButton, openMenu, moreOptions, moreMenu,
 } from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
-import { currentProjectId, currentProject, ctxQuery } from '../context.js';
+import { currentProjectId, currentProject } from '../context.js';
 import { promptKeys } from '../kv.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
-import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
-
-// Tag filters (OR logic) for the Sessions and Chats lists: kept across tab
-// switches and re-renders so toggling a chip refetches with the repeatable
-// tag_ids parameter instead of hiding rows client-side.
-let sessionTagFilter = [];
-let pchatTagFilter = [];
-let genTimer = null;
-
-const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
-
-const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
+import { mountTagPicker, renderTags, sameIdSet } from '../tags.js';
+import { mountChatList } from './chat-list.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -73,33 +63,8 @@ const fmtBytes = (n) => {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 };
-// Flow-tab grouping: sessions by their own flow_run_id (a child/subflow run
-// is its own group — parent_run_id never merges groups). Groups newest first
-// by run_started_at, sessions inside a group newest first by updated_at;
-// sessions with no run are returned separately so the caller renders them last.
-const _ts = (value) => {
-  const t = value ? Date.parse(value) : NaN;
-  return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
-};
-export function groupFlowSessions(sessions) {
-  const byRun = new Map();
-  const ungrouped = [];
-  for (const s of sessions || []) {
-    if (!s.flow_run_id) { ungrouped.push(s); continue; }
-    const group = byRun.get(s.flow_run_id);
-    if (group) group.sessions.push(s);
-    else byRun.set(s.flow_run_id, { run: s, sessions: [s] });
-  }
-  const byNewest = (a, b) => _ts(b.updated_at || b.created_at) - _ts(a.updated_at || a.created_at);
-  const groups = [...byRun.values()];
-  for (const group of groups) group.sessions.sort(byNewest);
-  groups.sort((a, b) =>
-    _ts(b.run.run_started_at) - _ts(a.run.run_started_at)
-    || _ts(b.sessions[0].updated_at || b.sessions[0].created_at)
-       - _ts(a.sessions[0].updated_at || a.sessions[0].created_at));
-  ungrouped.sort(byNewest);
-  return { groups, ungrouped };
-}
+
+export { groupFlowSessions } from './chat-list.js';
 
 /** `screenshot-YYYYMMDD-HHMMSS.png`, with `-2`, `-3`, … when taken. */
 function screenshotName(mime, taken) {
@@ -345,7 +310,7 @@ function openVarsModal(state, syncVars) {
     <p class="hint">Values bind when the turn is queued — an unbound
       <span class="mono">[[KEY]]</span> refuses to send.</p>`;
   modal({
-    title: 'Session variables',
+    title: 'Variables',
     body,
     actions: [
       { label: 'Close', kind: 'ghost' },
@@ -454,7 +419,7 @@ function structuredArtifactsHtml(turn) {
     const meta = item.meta || {};
     const errors = (meta.errors || []).map((error) => `<li>${esc(error)}</li>`).join('');
     return `<details class="tiny mt-6">
-      <summary>${icon('search', 11)} extracted → session variables
+      <summary>${icon('search', 11)} saved as variables
         <span class="faint">${esc((meta.fields || []).join(', '))}</span></summary>
       ${errors ? `<ul class="mt-4 mb-0 ml-16">${errors}</ul>`
         : '<div class="faint">merged into the session map — bind them as [[KEY]] in the next turn.</div>'}
@@ -464,36 +429,18 @@ function structuredArtifactsHtml(turn) {
 }
 
 export async function chatView(args, ctx) {
-  if (genTimer) { clearInterval(genTimer); genTimer = null; }
-  // The Chats tab (provider conversations) lives under this same route:
-  // #/sessions/chats[/<chat-id>] — the leading "chats" segment is the mode,
-  // never a session id.
-  const chatsRoute = args[0] === 'chats';
-  const providerChatId = chatsRoute ? (args[1] || null) : null;
-  const sessionId = chatsRoute ? null : (args[0] || null);
-  let originEarly = localStorage.getItem('orch_chat_origin') || 'chat';
-  if (originEarly === 'all') originEarly = 'chat';
-  // A deep link to a session (#/sessions/<id>) must open that session even
-  // when the last-visited tab was Chats — otherwise the id is swallowed.
-  if (sessionId && originEarly === 'chats') originEarly = 'chat';
-  const pcMode = chatsRoute || originEarly === 'chats';
-  ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">${pcMode ? '+ New chat' : '+ New session'}</button>`,
-    infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion. <b>Draft flow</b> in the composer makes the agent propose a whole flow from this conversation — for this project or for the global library — which you save from the draft card in the transcript. The <b>Chats</b> tab lists conversations with a bare model of a <b>provider</b> (Ollama or OpenAI-compatible, managed under Providers) — no agent involved.`));
+  // `#/sessions/<id>` is a chat with an agent, `#/sessions/chats/<id>` one with a bare
+  // model; the list on the left holds both.
+  const modelRoute = args[0] === 'chats';
+  const providerChatId = modelRoute ? (args[1] || null) : null;
+  const sessionId = modelRoute ? null : (args[0] || null);
+  ctx.setChrome('Chats', '<button class="btn primary" id="new-session">+ New chat</button>',
+    infoButton(`A chat with an agent can read and change your files; a chat with a model only talks. Switch on
+      <b>Draft flow</b> under the message box to have an agent design a whole flow for you.`));
   ctx.flush(true);
-
-  // Two kinds of sessions: plain chats (Sessions) and the ones a flow run
-  // creates (Flow Sessions). "All" lived here before the split — it maps to
-  // the plain tab now.
-  let origin = localStorage.getItem('orch_chat_origin') || 'chat';
-  if (origin === 'all') origin = 'chat';
-  if (chatsRoute) origin = 'chats';
-  if (sessionId && origin === 'chats') origin = 'chat';
-  const projectId = currentProjectId();
-  const [agents, sessions, projects, providerChats, modelProviders] = await Promise.all([
+  const [agents, projects, modelProviders] = await Promise.all([
     api.get('/api/agents'),
-    pcMode ? Promise.resolve([]) : api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150${tagFilterQuery(sessionTagFilter)}`),
     api.get('/api/projects'),
-    pcMode ? api.get(`/api/provider-chats?${ctxQuery()}&limit=150${tagFilterQuery(pchatTagFilter)}`) : Promise.resolve([]),
     api.get('/api/model-providers'),
     refreshThinkingCap(),
     loadCopilot(),
@@ -506,330 +453,25 @@ export async function chatView(args, ctx) {
     <div class="chat-pane" id="chat-pane"></div>
     <aside class="chat-side" id="chat-side"></aside>
   </div>`;
-
   const listEl = ctx.view.querySelector('#chat-list');
   const paneEl = ctx.view.querySelector('#chat-pane');
+  const list = { ctx, agentsById, activeId: sessionId || providerChatId };
+  // Another filter redraws the list alone: the open chat stays as it is.
+  list.reload = () => mountChatList(listEl, list);
+  await list.reload();
+  if (ctx.stale) return;
+  document.getElementById('new-session').onclick = () => newSessionModal(agents, ctx, modelProviders);
 
-  const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
-  // One session row — shared by the flat (chat) list and the run groups
-  // (flow tab), so pick/select, filter and paintGenerating see the same shape.
-  const sessionItemHtml = (s) => {
-    const agent = agentsById[s.agent_id] || {};
-    return `<div class="item${s.id === sessionId ? ' active' : ''}${s.generating ? ' is-generating' : ''}" data-session="${s.id}"
-        data-filter-name="${esc(s.title || 'Chat')}">
-      <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this session">
-      <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 13)}</span><span class="chat-item-title">${esc(s.title || 'Chat')}</span></b>
-      <small>${esc(agent.name || '?')} · ${fmtTime(s.last_activity_at || s.created_at)}</small>
-      ${s.tags?.length ? `<div class="item-tags">${renderTags(s.tags)}</div>` : ''}
-    </div>`;
-  };
-  // Flow tab only: group sessions by their own flow_run_id (backend order is
-  // kept — groups newest first, sessions newest first, no-run sessions last).
-  // Child/subflow runs are separate groups; parent_run_id is informational.
-  const flowSessionsHtml = () => {
-    if (!sessions.length) return `<div class="empty tiny p-24">no sessions here</div>`;
-    const { groups, ungrouped } = groupFlowSessions(sessions);
-    const header = (group) => {
-      const first = group.sessions[0] || {};
-      const count = group.sessions.length;
-      return `<div class="run-group-head" data-run-toggle="${esc(group.run.flow_run_id)}"
-          data-flow-run-id="${esc(group.run.flow_run_id)}" role="button" aria-expanded="true"
-          title="Collapse / expand this run">
-        <span class="run-group-chevron">${icon('chevronDown', 12)}</span>
-        <a class="run-group-link" href="#/runs/${esc(group.run.flow_run_id)}"
-          title="Open this run">${esc(first.flow_name || 'Run')}</a>
-        ${first.run_status ? statusBadge(first.run_status) : ''}
-        ${first.parent_run_id ? '<span class="chip tiny" title="Child (subflow) run">subflow</span>' : ''}
-        <small class="run-group-time">${fmtTime(first.run_started_at)}</small>
-        <span class="run-group-count">${count} session${count === 1 ? '' : 's'}</span>
-      </div>`;
-    };
-    let html = '';
-    groups.forEach((group) => {
-      html += `<div class="run-group" data-run-group="${esc(group.run.flow_run_id)}">`
-        + header(group)
-        + `<div class="run-group-body">${group.sessions.map(sessionItemHtml).join('')}</div></div>`;
-    });
-    if (ungrouped.length) {
-      html += `<div class="run-group run-group-ungrouped" data-run-group="">`
-        + `<div class="run-group-head run-group-ungrouped-head"><span class="run-group-chevron"></span>`
-        + `<span>No run</span><span class="run-group-count">${ungrouped.length} session${ungrouped.length === 1 ? '' : 's'}</span></div>`
-        + `<div class="run-group-body">${ungrouped.map(sessionItemHtml).join('')}</div></div>`;
-    }
-    return html;
-  };
-  listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}${tab('chats', 'Chats')}</div>
-    <div class="pt-8 px-12 pb-2">
-      <span class="tiny faint">${pcMode ? (projectId ? 'model chats of this project' : 'model chats without a project') : (projectId ? 'sessions of this project' : 'chats without a project')}</span></div>
-    ${pcMode ? (providerChats.length ? filterBox('provider-chats') : '') : `<div class="pt-6 px-12 pb-8">
-      <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
-    </div>
-    ${sessions.length ? filterBox('sessions') : ''}`}
-    <div class="tag-filter-bar pt-4 px-12 pb-6"></div>
-    ${pcMode ? `<div class="pick-bar" id="pick-bar" ${providerChats.length ? '' : 'hidden'}>
-      <button class="btn small ghost" id="pick-toggle" title="Pick several model chats to delete">Select</button>
-      <span class="right" id="pick-actions" hidden>
-        <button class="btn small ghost" id="pick-all" title="Every chat listed (the filter applies)">All</button>
-        <button class="btn small danger" id="pick-delete" disabled>Delete (0)</button>
-      </span>
-    </div>` : `<div class="pick-bar" id="pick-bar" ${sessions.length ? '' : 'hidden'}>
-      <button class="btn small ghost" id="pick-toggle" title="Pick several sessions to delete">Select</button>
-      <span class="right" id="pick-actions" hidden>
-        <button class="btn small ghost" id="pick-all" title="Every session listed (the filter applies)">All</button>
-        <button class="btn small danger" id="pick-delete" disabled>Delete (0)</button>
-      </span>
-    </div>
-    <div id="chat-search-hits"></div>`}
-    <div id="session-items">` +
-    (pcMode
-      ? (providerChats.length ? providerChats.map((c) => `<div class="item${c.id === providerChatId ? ' active' : ''}${c.generating ? ' is-generating' : ''}" data-pchat="${c.id}"
-        data-filter-name="${esc(c.title || 'Chat')}">
-      <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this model chat">
-      <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
-      <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
-      ${c.tags?.length ? `<div class="item-tags">${renderTags(c.tags)}</div>` : ''}
-    </div>`).join('') : `<div class="empty tiny p-24">no model chats here</div>`)
-      : (origin === 'flow' ? flowSessionsHtml()
-        : (sessions.length ? sessions.map(sessionItemHtml).join('')
-          : `<div class="empty tiny p-24">no sessions here</div>`))) + `</div>`;
-
-  // The session/chat list is a grab-and-drag resizable side panel: drag its
-  // right edge to widen/narrow it to whatever the names need. Must come
-  // AFTER the innerHTML above — that assignment replaces the list's children
-  // and would wipe a handle added before it.
-  makeResizable(listEl, { storageKey: 'orch_chat_list_w', min: 200, max: 560 });
-
-  // Live "generating" dots: the list payloads flag the rows that are
-  // mid-reply; while this list is open, re-check quietly every few seconds
-  // — class toggles only, no re-render, so scroll and selection survive.
-  // (Polling unconditionally, not only while something generated at first
-  // render: a reply that starts in another tab after the list painted
-  // must still light its dot.)
-  const paintGenerating = (rows) => {
-    const live = new Set(rows.filter((r) => r.generating).map((r) => r.id));
-    listEl.querySelectorAll(pcMode ? '[data-pchat]' : '[data-session]').forEach((el) => {
-      el.classList.toggle('is-generating',
-        live.has(el.dataset.pchat || el.dataset.session));
-    });
-    return live.size > 0;
-  };
-  paintGenerating(pcMode ? providerChats : sessions);
-  genTimer = setInterval(async () => {
-    if (ctx.stale) { clearInterval(genTimer); genTimer = null; return; }
-    try {
-      const rows = pcMode
-        ? await api.get(`/api/provider-chats?${ctxQuery()}&limit=150${tagFilterQuery(pchatTagFilter)}`)
-        : await api.get(`/api/sessions?origin=${origin}&${ctxQuery()}&limit=150${tagFilterQuery(sessionTagFilter)}`);
-      paintGenerating(rows);
-    } catch { /* the next tick retries */ }
-  }, 3000);
-
-  // Full-text search over the transcripts (prompt + answer of every turn).
-  // Typing narrows the list below to matching turns; clearing it brings the
-  // session list back. Debounced — one request per pause, not per keystroke.
-  const searchIn = listEl.querySelector('#chat-search');
-  const hitsEl = listEl.querySelector('#chat-search-hits');
-  const itemsEl = listEl.querySelector('#session-items');
-  let searchTimer = null;
-  if (searchIn) {
-    searchIn.addEventListener('input', () => {
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(async () => {
-        const q = searchIn.value.trim();
-        // the name filter and "Select" work on the list, which the hits replace
-        const nameFilter = listEl.querySelector('.list-filter');
-        if (nameFilter) nameFilter.hidden = Boolean(q);
-        pickBar.hidden = Boolean(q) || !sessions.length;
-        if (!q) {
-          hitsEl.innerHTML = '';
-          itemsEl.style.display = '';
-          return;
-        }
-        try {
-          const rows = await api.get(`/api/search?q=${encodeURIComponent(q)}&limit=30`);
-          if (ctx.stale) return;
-          itemsEl.style.display = 'none';
-          hitsEl.innerHTML = rows.length ? rows.map((r) => `
-            <div class="item" data-hit-session="${esc(r.session_id)}">
-              <b>${esc(r.session_title || 'Chat')}</b>
-              <small>${esc(r.snippet || '')}</small>
-            </div>`).join('')
-            : `<div class="empty tiny p-16">nothing matches “${esc(q)}”</div>`;
-          hitsEl.querySelectorAll('[data-hit-session]').forEach((item) => {
-            item.onclick = () => ctx.navigate(`#/sessions/${item.dataset.hitSession}`);
-          });
-        } catch (err) {
-          toast(err.message || 'Search failed', 'err');
-        }
-      }, 300);
-    });
-  }
-
-  listEl.querySelectorAll('[data-origin]').forEach((btn) => {
-    btn.onclick = () => {
-      localStorage.setItem('orch_chat_origin', btn.dataset.origin);
-      // The Chats tab rides the chats route segment; the other tabs keep the
-      // open session (unless we arrived from a provider chat).
-      if (btn.dataset.origin === 'chats') chatView(['chats'], ctx);
-      else chatView(chatsRoute ? [] : args, ctx);
-    };
-  });
-  // Run groups are collapsible — pure client state (a class on the group),
-  // so collapsing never reorders or refetches the backend list. Clicking the
-  // run link navigates instead of toggling.
-  listEl.querySelectorAll('[data-run-toggle]').forEach((head) => {
-    head.onclick = (event) => {
-      if (event.target.closest('a')) return;
-      const group = head.closest('[data-run-group]');
-      if (!group) return;
-      const collapsed = group.classList.toggle('collapsed');
-      head.setAttribute('aria-expanded', String(!collapsed));
-    };
-  });
-  // The name filter hides rows one by one; hide a run group whose rows are
-  // all filtered out, and show it again when a row matches.
-  const pruneRunGroups = () => {
-    if (origin !== 'flow') return;
-    listEl.querySelectorAll('[data-run-group]').forEach((group) => {
-      const rowsInGroup = [...group.querySelectorAll('[data-session]')];
-      group.hidden = rowsInGroup.length > 0 && rowsInGroup.every((row) => row.hidden);
-    });
-  };
-  const refilter = pcMode ? null : wireFilter(listEl, 'sessions', pruneRunGroups);
-
-  // Tag filter: refetch server-side with the repeatable tag_ids parameter
-  // (OR), so matches beyond the current page are found too. A failed or
-  // empty tag load leaves the list alone.
-  const wireChatTagFilter = async () => {
-    const bar = listEl.querySelector('.tag-filter-bar');
-    if (!bar) return;
-    let tags = [];
-    try { tags = await fetchTags(); } catch { return; }
-    if (!bar.isConnected || !Array.isArray(tags) || !tags.length) {
-      bar.hidden = true;
-      return;
-    }
-    const paint = (current) => {
-      bar.innerHTML = `<span class="tiny faint">Tags</span>`
-        + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
-          + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
-          + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
-        + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
-      bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
-        btn.onclick = () => {
-          const id = btn.dataset.tagFilterId;
-          const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
-          if (pcMode) pchatTagFilter = next; else sessionTagFilter = next;
-          chatView(args, ctx);
-        };
-      });
-      const clear = bar.querySelector('[data-tag-filter-clear]');
-      if (clear) clear.onclick = () => {
-        if (pcMode) pchatTagFilter = []; else sessionTagFilter = [];
-        chatView(args, ctx);
-      };
-    };
-    paint(pcMode ? pchatTagFilter : sessionTagFilter);
-  };
-  wireChatTagFilter();
-
-  if (pcMode) {
-    await providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx });
+  if (modelRoute && providerChatId) {
+    await providerChatsMode(listEl, paneEl, { providerChatId, modelProviders, ctx });
     return;
   }
-
-  // Multi-select: in "Select" mode a click picks a row instead of opening it,
-  // Shift+click picks the whole range from the previous pick.
-  const pickBar = listEl.querySelector('#pick-bar');
-  const picked = new Set();
-  let picking = false;
-  let anchor = null;
-  const rows = () => [...itemsEl.querySelectorAll('[data-session]')];
-  const syncPicks = () => {
-    rows().forEach((row) => {
-      const on = picked.has(row.dataset.session);
-      row.classList.toggle('picked', on);
-      row.querySelector('.pick').checked = on;
-    });
-    const button = listEl.querySelector('#pick-delete');
-    button.textContent = `Delete (${picked.size})`;
-    button.disabled = !picked.size;
-  };
-  const setPicking = (on) => {
-    picking = on;
-    anchor = null;
-    if (!on) picked.clear();
-    listEl.classList.toggle('picking', on);
-    listEl.querySelector('#pick-toggle').textContent = on ? 'Cancel' : 'Select';
-    listEl.querySelector('#pick-actions').hidden = !on;
-    syncPicks();
-  };
-  listEl.querySelector('#pick-toggle').onclick = () => setPicking(!picking);
-  listEl.querySelector('#pick-all').onclick = () => {
-    rows().filter((row) => !row.hidden).forEach((row) => picked.add(row.dataset.session));
-    syncPicks();
-  };
-  rows().forEach((item) => {
-    item.onclick = (event) => {
-      const id = item.dataset.session;
-      if (!picking) {
-        ctx.navigate(`#/sessions/${id}`);
-        return;
-      }
-      const listed = rows().filter((row) => !row.hidden);
-      const from = listed.findIndex((row) => row.dataset.session === anchor);
-      if (event.shiftKey && from >= 0) {
-        const to = listed.indexOf(item);
-        listed.slice(Math.min(from, to), Math.max(from, to) + 1)
-          .forEach((row) => picked.add(row.dataset.session));
-      } else if (picked.has(id)) {
-        picked.delete(id);
-      } else {
-        picked.add(id);
-      }
-      anchor = id;
-      syncPicks();
-    };
-  });
-  listEl.querySelector('#pick-delete').onclick = async () => {
-    const ids = [...picked];
-    const unseen = rows().filter((row) => row.hidden && picked.has(row.dataset.session)).length;
-    if (!await confirmAction(`Delete ${ids.length} session(s) together with their transcripts? `
-      + (unseen ? `${unseen} of them are hidden by the filter. ` : '')
-      + 'Turns still running are stopped.', 'Delete')) return;
-    let result;
-    try {
-      result = await api.post('/api/sessions/bulk-delete', { ids });
-    } catch (err) {
-      toast(err.message || 'Could not delete the sessions', 'err');
-      return;
-    }
-    toast(`Deleted ${result.deleted} session(s)`, 'ok');
-    if (ids.includes(sessionId)) {
-      ctx.navigate('#/sessions');
-      return;
-    }
-    // only the list changes: the open chat (and what is typed in it) stays put
-    rows().filter((row) => picked.has(row.dataset.session)).forEach((row) => row.remove());
-    setPicking(false);
-    refilter?.();
-    if (!rows().length) {
-      itemsEl.innerHTML = '<div class="empty tiny p-24">no sessions here</div>';
-      pickBar.hidden = true;
-    }
-  };
-
-  document.getElementById('new-session').onclick = () => newSessionModal(agents, ctx);
-
   if (!sessionId) {
-    paneEl.innerHTML = emptyState('Pick a session',
-      projectId
-        ? 'A session created here belongs to the project and starts in its working directory.'
-        : 'A global chat works without a project — point the agent at a directory yourself.');
+    paneEl.innerHTML = emptyState('Pick a chat', 'Choose one on the left or start a new one.',
+      { label: 'New chat', click: '#new-session' });
     return;
   }
 
-  const approvals = new Map();      // turn_id -> [approval requests]
   const state = {
     sessionId, session: null, agent: null, turns: [], events: new Map(),
     sockets: new Map(), pendingRender: new Set(), approvals: new Map(),
@@ -856,6 +498,7 @@ export async function chatView(args, ctx) {
     collapsed: new Set(),   // turn ids collapsed to a one-line preview
     searchQuery: '',        // transcript filter over prompt + reply text
     pinnedOnly: false,      // transcript filter: pinned turns only
+    showTools: false,       // the search row under the header is open
   };
 
   // --- draft-flow mode (composer toggle; persisted per session) -------------
@@ -1031,42 +674,38 @@ export async function chatView(args, ctx) {
       <div class="chat-head">
         <div class="chat-head-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
-          <b id="sess-title" class="fs-2">${esc(session.title || 'Chat')}</b>
-          <button class="btn small" id="sess-edit" title="Rename this session">Edit</button>
+          <b id="sess-title" class="fs-3">${esc(session.title || 'Chat')}</b>
           <div class="tiny faint">
-            ${esc(agent.name || '')} · ${esc(agent.engine || '')}${agent.model ? ` / ${esc(agent.model)}` : ''}
-            · ${esc(agent.permission_preset || '')} · <button class="iso-switch" id="btn-isolate"
-              title="Click to switch between the shared project directory and an isolated git worktree (applies to the next turn)">${session.isolate_worktree ? 'worktree' : 'shared directory'}</button>
-            ${session.engine_session_id ? ` · session: <span class="mono">${esc(session.engine_session_id.slice(0, 8))}</span>` : ''}
+            ${esc(agent.name || '')}${agent.model ? ` · ${esc(agent.model)}` : ''} · <button class="iso-switch" id="btn-isolate"
+              title="Where the next answer works. Click to switch.">${session.isolate_worktree ? 'on a separate copy' : 'directly on your files'}</button>${
+            Number(session.total_cost_usd) ? ` · ${money(session.total_cost_usd)}` : ''}
           </div>
         </div>
-        <div class="right row">
-          <span class="badge">${money(session.total_cost_usd)}</span>
-          <button class="btn small ghost" id="btn-side"
-            title="Toggle the inspector panel (draft state, conversation files, session memory)">Inspector</button>
-          <button class="btn small ghost" id="btn-rules"
-            title="Approval rules remembered for this session">Rules</button>
-          <button class="btn small danger" id="del-session">Delete</button>
-        </div>
-      </div>
-      <div class="chat-tools row">
-        <input id="turn-search" class="turn-search" type="search"
-          placeholder="Search this chat…" value="${esc(state.searchQuery || '')}">
-        <button class="btn small ghost${state.pinnedOnly ? ' on' : ''}" id="btn-pinned-only"
-          title="Show only pinned turns">${icon('pin', 12)} Pinned</button>
-        <button class="btn small ghost" id="btn-collapse-all"
-          title="Collapse every finished turn to a one-line preview">Collapse all</button>
-        <button class="btn small ghost" id="btn-expand-all" title="Expand every turn">Expand all</button>
-        <span class="right row gap-6 items-center">
-          ${copilotFeature('summarize') ? `<button class="btn small ghost" id="btn-summarize"
-            title="Helper: summarize this conversation into a brief for a fresh chat">${icon('sparkles', 12)} Summarize</button>` : ''}
-          <button class="btn small ghost" id="btn-checkpoint"
-            title="Queue a summarize-me turn on this branch — branches forked later start from its summary">${icon('note', 12)} Checkpoint</button>
-          <button class="btn small ghost" id="btn-export"
-            title="Download this branch's transcript as Markdown">${icon('download', 12)} Export</button>
-          <label class="tiny faint" for="branch-switch">Branch</label>
-          <select id="branch-switch">${branchOptionsHtml()}</select>
+        <span class="row gap-6">
+          <span class="row gap-6" ${state.branches.length > 1 ? '' : 'hidden'}><label class="tiny faint" for="branch-switch">Version</label>
+            <select id="branch-switch" title="Each version is another way this chat went">${branchOptionsHtml()}</select></span>
+          <button class="btn small ghost ico-only${state.showTools ? ' on' : ''}" id="btn-find" title="Search in this chat" aria-label="Search in this chat">${icon('search', 14)}</button>
+          ${moreMenu([
+    { label: 'Rename and tags', attrs: 'id="sess-edit"', icon: 'settings' },
+    { label: 'Details', attrs: 'id="btn-side"', icon: 'info' },
+    { label: 'What I always allow', attrs: 'id="btn-rules"', icon: 'approval' },
+    '-',
+    { label: 'Fold all answers', attrs: 'id="btn-collapse-all"', icon: 'chevronUp' },
+    { label: 'Unfold all answers', attrs: 'id="btn-expand-all"', icon: 'chevronDown' },
+    '-',
+    copilotFeature('summarize') && { label: 'Summarize', attrs: 'id="btn-summarize"', icon: 'sparkles' },
+    { label: 'Save a summary point', attrs: 'id="btn-checkpoint"', icon: 'note' },
+    { label: 'Export to Markdown', attrs: 'id="btn-export"', icon: 'download' },
+    '-',
+    { label: 'Delete chat', attrs: 'id="del-session"', icon: 'x', danger: true },
+  ])}
         </span>
+      </div>
+      <div class="chat-tools row" ${state.showTools || state.searchQuery || state.pinnedOnly ? '' : 'hidden'}>
+        <input id="turn-search" class="turn-search" type="search"
+          placeholder="Search in this chat…" value="${esc(state.searchQuery || '')}">
+        <button class="btn small ghost${state.pinnedOnly ? ' on' : ''}" id="btn-pinned-only"
+          title="Show only pinned messages">${icon('pin', 12)} Pinned</button>
       </div>
       <div class="transcript" id="transcript"></div>
       <div class="composer">
@@ -1097,30 +736,27 @@ export async function chatView(args, ctx) {
             <button class="btn small ghost" id="btn-draft-prompts"
               title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>
           </div>` : ''}
-          <textarea id="prompt" placeholder="${state.draftMode ? 'Describe the flow you want… (Enter sends, Shift+Enter adds a line)' : 'Task for the agent… (Enter sends, Shift+Enter adds a line)'}"></textarea>
+          <textarea id="prompt" placeholder="${state.draftMode ? 'Describe the flow you want…' : 'Write a message… (Shift+Enter for a new line)'}"></textarea>
           <div class="row composer-foot">
-            <span class="tiny faint" id="composer-hint">Every message is one turn of the CLI process.</span>
+            <span class="tiny faint" id="composer-hint"></span>
             <div class="right row">
-              ${caps.ingest ? `<button class="btn small ghost" id="btn-attach"
-                title="Attach files — copied into the working directory before the turn runs">${icon('attach', 13)}</button>
+              ${caps.ingest ? `<button class="btn small ghost ico-only" id="btn-attach"
+                title="Attach files" aria-label="Attach files">${icon('attach', 14)}</button>
                 <input type="file" id="attach-input" multiple hidden>
-                <button class="btn small ghost" id="btn-attach-dir"
-                  title="Attach a directory — its structure is kept">${icon('folder', 13)}</button>
-                <input type="file" id="attach-dir" webkitdirectory multiple hidden>`
-                : `<button class="btn small ghost" disabled
-                  title="Attachments are off for this agent — enable Attachments in the agent definition">${icon('attach', 13)}</button>`}
+                <button class="btn small ghost ico-only" id="btn-attach-dir"
+                  title="Attach a folder" aria-label="Attach a folder">${icon('folder', 14)}</button>
+                <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
-                title="Session variables — the [[KEY]] values bound into this prompt">vars</button>` : ''}
-              ${copilotFeature('rewrite') ? `<button class="btn small ghost ico-only" id="btn-copilot-rewrite"
-                title="Helper: rewrite this instruction">${icon('sparkles', 13)}</button>` : ''}
-              ${copilotFeature('expand') ? `<button class="btn small ghost ico-only" id="btn-copilot-expand"
-                title="Helper: expand into a task brief">${icon('list', 13)}</button>` : ''}
-              ${copilotFeature('translate') ? `<button class="btn small ghost ico-only" id="btn-copilot-translate"
-                title="Helper: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
+                title="The [[KEY]] values used in your messages">Variables</button>` : ''}
+              ${['rewrite', 'expand', 'translate'].some(copilotFeature) ? moreMenu([
+    copilotFeature('rewrite') && { label: 'Rewrite my message', attrs: 'id="btn-copilot-rewrite"', icon: 'sparkles' },
+    copilotFeature('expand') && { label: 'Expand into a full brief', attrs: 'id="btn-copilot-expand"', icon: 'list' },
+    copilotFeature('translate') && { label: 'Translate PL ↔ EN', attrs: 'id="btn-copilot-translate"', icon: 'globe' },
+  ], { label: 'Helper', ico: 'sparkles', text: 'Helper' }) : ''}
               ${state.draftMode ? '' : `<button class="btn small ghost" id="btn-draft"
-                title="Draft flow: the agent gets the catalog of your agents/commands and replies with a flow draft you can save from the chat">${icon('flow', 13)} Draft flow</button>`}
-              <button class="btn small ghost" id="btn-queue-test" ${state.turns.length ? 'style="display:none"' : ''}>Sample task</button>
-              <button class="btn primary small" id="btn-send">Send ↵</button>
+                title="The agent designs a whole flow from your description">${icon('flow', 13)} Draft flow</button>`}
+              <button class="btn small ghost" id="btn-queue-test" ${state.turns.length ? 'style="display:none"' : ''}>Try an example</button>
+              <button class="btn primary small" id="btn-send">Send</button>
             </div>
           </div>
         </div>
@@ -1145,7 +781,7 @@ export async function chatView(args, ctx) {
 
     const transcript = paneEl.querySelector('#transcript');
     if (!state.turns.length) {
-      transcript.innerHTML = emptyState('Empty chat', 'Write the first task. The agent works in the project directory (an isolated worktree when enabled).');
+      transcript.innerHTML = emptyState(`What should ${agent.name || 'the agent'} do?`, 'Write the first message below.');
     } else {
       renderTranscriptInto(transcript);
       if (nearBottom || !keepScroll) transcript.scrollTop = transcript.scrollHeight;
@@ -1183,7 +819,7 @@ export async function chatView(args, ctx) {
     const found = latestDraft();
     if (!found) {
       return `<div class="side-sec"><h4>Draft state</h4>`
-        + `<div class="tiny faint">No draft yet in this session. Enable <b>Draft flow</b> `
+        + `<div class="tiny faint">No draft yet in this chat. Enable <b>Draft flow</b> `
         + `and ask the agent for a flow.</div></div>`;
     }
     const { draft } = found;
@@ -1320,7 +956,7 @@ export async function chatView(args, ctx) {
     const failed = (state.turns || []).filter((t) => /fail|error/i.test(t.status || '')).length;
     const applied = [...state.appliedDrafts.values()].slice(-3)
       .flatMap((a) => (a.agents || []).map((x) => x.name));
-    return `<div class="side-sec"><h4>Session memory</h4>`
+    return `<div class="side-sec"><h4>Variables</h4>`
       + `${rows || '<div class="tiny faint">No turns yet.</div>'}`
       + `<div class="tiny faint mt-4">Saved drafts: ${state.savedDrafts.size}`
       + `${applied.length ? ` · definitions created here: ${applied.map(esc).join(', ')}` : ''}`
@@ -1604,7 +1240,7 @@ ${turn.result_text || ''}`.toLowerCase();
           : '<span class="badge warn dot">waiting for approval</span>';
       return `<div class="approval-card ${pending ? 'pending' : ''}">
         <div class="row wrap gap-8">
-          <b class="row gap-6">${icon('approval', 15)} The agent asks for approval</b>
+          <b class="row gap-6">${icon('approval', 15)} Needs your approval</b>
           <span class="chip mono">${esc(row.tool_name)}</span>
           ${badge}
         </div>
@@ -1616,7 +1252,7 @@ ${turn.result_text || ''}`.toLowerCase();
           <button class="btn small danger" data-deny="${row.id}">Deny</button>
           <label class="tiny faint row gap-6 items-center">
             <input type="checkbox" data-remember="${row.id}" class="w-auto">
-            remember for this session
+            always allow in this chat
           </label>
         </div>` : ''}
       </div>`;
@@ -1801,7 +1437,7 @@ ${turn.result_text || ''}`.toLowerCase();
       return `USER: ${who.slice(0, 500)}${who.length > 500 ? '…' : ''}\nAGENT: ${ans.slice(0, 1500)}${ans.length > 1500 ? '…' : ''}`;
     }).join('\n\n').slice(-14000);
     streamCopilotModal({
-      title: 'Session summary (helper)', kind: 'summarize', data: { text },
+      title: 'Summary', kind: 'summarize', data: { text },
       extraActions: [{ label: 'New chat from summary', kind: 'primary',
         onClick: async (acc) => {
           if (!acc.trim()) { toast('Wait for the summary…', 'err'); return false; }
@@ -1901,7 +1537,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     });
     paint();
     modal({
-      title: 'Your planning board — what you can do in this session',
+      title: 'Your planning board — what you can do in this chat',
       wide: true, body,
       actions: [
         { label: 'Close', kind: 'ghost' },
@@ -2856,38 +2492,40 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           ${changes.length ? `<div class="tiny faint mt-8">file changes: ${changes.length}</div>` : ''}
           <div class="msg-foot row wrap">
             ${statusBadge(turn.status)}
-            ${turn.cost_usd ? `<span class="chip">${money(turn.cost_usd)}</span>` : ''}
-            ${turn.tokens_in || turn.tokens_out ? `<span class="chip">${turn.tokens_in}→${turn.tokens_out} tok.</span>` : ''}
-            ${turn.started_at ? `<span class="chip">${fmtDuration(turn.started_at, turn.finished_at)}</span>` : ''}
-            ${turn.engine_version ? `<span class="chip mono">${esc(turn.engine_version)}</span>` : ''}
-          </div>
-          <div class="turn-actions row wrap">
-            ${variants ? `<span class="row gap-2 items-center mr-auto" title="All answers to this prompt — including regenerations of regenerations">
-              <button class="btn small ghost" data-act="variant-prev" data-turn="${turn.id}" title="Previous answer">‹</button>
+            <span class="tiny faint" title="${esc([turn.tokens_in || turn.tokens_out ? `${turn.tokens_in} tokens in, ${turn.tokens_out} out` : '',
+    turn.engine_version].filter(Boolean).join(' · '))}">${[turn.started_at && fmtDuration(turn.started_at, turn.finished_at),
+    Number(turn.cost_usd) && money(turn.cost_usd)].filter(Boolean).join(' · ')}</span>
+            ${turn.pinned ? `<span class="chip">${icon('pin', 11)} pinned</span>` : ''}
+            <span class="right row gap-6 turn-actions">
+            ${variants ? `<span class="row gap-2 items-center" title="Every answer to this message">
+              <button class="btn small ghost ico-only" data-act="variant-prev" data-turn="${turn.id}" title="Previous answer" aria-label="Previous answer">‹</button>
               <span class="tiny faint">${variants.index + 1}/${variants.total}</span>
-              <button class="btn small ghost" data-act="variant-next" data-turn="${turn.id}" title="Next answer">›</button>
+              <button class="btn small ghost ico-only" data-act="variant-next" data-turn="${turn.id}" title="Next answer" aria-label="Next answer">›</button>
             </span>` : ''}
-            ${turn.diff_stat ? `<button class="btn small ghost" data-act="diff" data-turn="${turn.id}">Diff</button>` : ''}
-            <button class="btn small ghost" data-act="log" data-turn="${turn.id}">Log</button>
-            ${!isActive && turn.worktree_branch && turn.worktree_branch !== '(detached)'
-              ? `<button class="btn small ghost" data-act="merge" data-turn="${turn.id}" title="Merge the worktree of this turn into the repository">Merge into repo</button>` : ''}
-            ${!isActive && (turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'timeout')
-              ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">Retry</button>` : ''}
-            ${!isActive && turn.status === 'succeeded'
-              ? `<button class="btn small ghost" data-act="regenerate" data-turn="${turn.id}"
-                  title="Run this prompt again on a NEW branch — this answer stays untouched, and later messages continue on the new branch">Regenerate</button>` : ''}
-            ${!isActive ? `<button class="btn small ghost" data-act="branch-from" data-turn="${turn.id}"
-                  title="Start a new branch right after this turn and continue the conversation from here">${icon('branch', 12)} Branch</button>` : ''}
-            ${!isActive ? `<button class="btn small ghost" data-act="copy-reply" data-turn="${turn.id}" title="Copy this reply">${icon('copy', 12)}</button>` : ''}
-            ${!isActive ? `<button class="btn small ghost${turn.pinned ? ' on' : ''}" data-act="pin" data-turn="${turn.id}" title="${turn.pinned ? 'Unpin this turn' : 'Pin this turn'}">${icon('pin', 12)}</button>` : ''}
-            ${!isActive && turn.status === 'succeeded'
-              ? `<button class="btn small ghost" data-act="compare" data-turn="${turn.id}" title="Compare with another branch's answer to the same prompt">Compare</button>` : ''}
-            ${!isActive && copilotFeature('explain') ? `<button class="btn small ghost" data-act="explain" data-turn="${turn.id}" title="Helper: explain this turn in plain language">${icon('sparkles', 12)} Explain</button>` : ''}
-            ${!isActive && copilotFeature('tasks') ? `<button class="btn small ghost" data-act="tasks" data-turn="${turn.id}" title="Helper: extract next steps as a ready prompt">Next steps</button>` : ''}
-            ${!isActive ? `<button class="btn small ghost" data-act="collapse" data-turn="${turn.id}" title="Collapse this turn to a one-line preview">${icon('chevronDown', 12)} Collapse</button>` : ''}
-            ${!isActive ? `<button class="btn small ghost" data-act="fork-session" data-turn="${turn.id}" title="Continue from this turn in a brand-new chat (context carried over)">${icon('branch', 12)} New chat</button>` : ''}
-            ${!isActive ? `<button class="btn small danger" data-act="delete-turn" data-turn="${turn.id}" title="Delete this turn from the transcript (files already changed stay changed)">Delete</button>` : ''}
             ${isActive ? `<button class="btn small danger" data-act="cancel" data-turn="${turn.id}">Stop</button>` : ''}
+            ${!isActive && ['failed', 'cancelled', 'timeout'].includes(turn.status)
+              ? `<button class="btn small" data-act="retry" data-turn="${turn.id}">Try again</button>` : ''}
+            ${turn.diff_stat ? `<button class="btn small" data-act="diff" data-turn="${turn.id}">Changes</button>` : ''}
+            ${!isActive ? `<button class="btn small ghost ico-only" data-act="copy-reply" data-turn="${turn.id}" title="Copy" aria-label="Copy">${icon('copy', 13)}</button>` : ''}
+            ${!isActive && turn.status === 'succeeded' ? `<button class="btn small ghost ico-only" data-act="regenerate" data-turn="${turn.id}"
+              title="Answer again — this answer is kept" aria-label="Answer again">${icon('refresh', 13)}</button>` : ''}
+            ${moreMenu([
+    !isActive && turn.worktree_branch && turn.worktree_branch !== '(detached)'
+      && { label: 'Merge the changes into my files', attrs: `data-act="merge" data-turn="${turn.id}"`, icon: 'branch' },
+    !isActive && { label: turn.pinned ? 'Unpin' : 'Pin', attrs: `data-act="pin" data-turn="${turn.id}"`, icon: 'pin' },
+    !isActive && { label: 'Fold', attrs: `data-act="collapse" data-turn="${turn.id}"`, icon: 'chevronUp' },
+    '-',
+    !isActive && { label: 'Try another way from here', attrs: `data-act="branch-from" data-turn="${turn.id}"`, icon: 'branch' },
+    !isActive && { label: 'Continue in a new chat', attrs: `data-act="fork-session" data-turn="${turn.id}"`, icon: 'chat' },
+    !isActive && turn.status === 'succeeded' && { label: 'Compare answers', attrs: `data-act="compare" data-turn="${turn.id}"`, icon: 'list' },
+    '-',
+    !isActive && copilotFeature('explain') && { label: 'Explain simply', attrs: `data-act="explain" data-turn="${turn.id}"`, icon: 'sparkles' },
+    !isActive && copilotFeature('tasks') && { label: 'Suggest next steps', attrs: `data-act="tasks" data-turn="${turn.id}"`, icon: 'sparkles' },
+    { label: 'Technical log', attrs: `data-act="log" data-turn="${turn.id}"`, icon: 'script' },
+    '-',
+    !isActive && { label: 'Delete', attrs: `data-act="delete-turn" data-turn="${turn.id}"`, icon: 'x', danger: true },
+  ])}
+            </span>
           </div>
           ${turn.error ? `<div class="notice err mt-8">${esc(turn.error)}</div>` : ''}
         </div>
@@ -3330,13 +2968,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       if (!sess) return;
       let tagPicker = null;
       modal({
-        title: 'Session settings',
+        title: 'Rename and tags',
         body: `<label class="field"><span class="lbl">Title</span>
             <input type="text" id="sess-set-title" maxlength="200" value="${esc(sess.title || '')}"></label>
           <div class="field"><span class="lbl">Tags</span>
             <div id="sess-tags"></div>
-            <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
-              pick existing ones or type a new name to create it.</span>
           </div>`,
         actions: [
           { label: 'Cancel', kind: 'ghost' },
@@ -3389,8 +3025,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const next = !state.session.isolate_worktree;
         const updated = await api.patch(`/api/sessions/${sessionId}`, { isolate_worktree: next });
         state.session = { ...state.session, ...updated };
-        toast(next ? 'The next turn works in an isolated worktree.'
-                   : 'The next turn works in the shared project directory.');
+        toast(next ? 'The next answer works on a separate copy.'
+                   : 'The next answer works directly on your files.');
         renderPane({ keepScroll: true });
       } catch (err) {
         toast(err.message || 'Could not change the isolation', 'err');
@@ -3401,9 +3037,17 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       if (!await confirmAction('Delete this chat together with its transcript?')) return;
       await api.del(`/api/sessions/${sessionId}`);
       toast('Chat deleted', 'ok');
-      ctx.navigate('#/chat');
+      ctx.navigate('#/sessions');
     };
     const searchInput = paneEl.querySelector('#turn-search');
+    paneEl.querySelector('#btn-find').onclick = (event) => {
+      state.showTools = !state.showTools;
+      event.currentTarget.classList.toggle('on', state.showTools);
+      paneEl.querySelector('.chat-tools').hidden = !state.showTools;
+      if (state.showTools) { searchInput.focus(); return; }
+      if (searchInput.value) { searchInput.value = ''; searchInput.dispatchEvent(new Event('input', { bubbles: true })); }
+      if (state.pinnedOnly) paneEl.querySelector('#btn-pinned-only').click();
+    };
     if (searchInput) {
       searchInput.oninput = () => {
         state.searchQuery = searchInput.value.trim();
@@ -3480,7 +3124,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           <span class="tiny">${r.decision === 'deny' ? 'deny' : 'allow'} automatically</span>
           <div class="right"><button class="btn small ghost" data-forget="${esc(r.id)}">forget</button></div>
         </div>`).join('')
-        : `<p class="tiny faint">No rules yet — tick “remember for this session” on an
+        : `<p class="tiny faint">No rules yet — tick “always allow in this chat” on an
            approval card and that tool is answered automatically from now on.</p>`;
       const bindForget = (root) => {
         root.querySelectorAll('[data-forget]').forEach((btn) => {
@@ -4037,31 +3681,27 @@ function fillModelSelect(select, models, current) {
 
 function providerChatNewModal(modelProviders, ctx) {
   if (!modelProviders.length) {
-    toast('No model providers — create one under Providers (Runtime menu) first.', 'err');
+    toast('Add a provider first: Settings → Providers', 'err');
     return;
   }
   let tagPicker = null;
   modal({
-    title: 'New model chat',
+    title: 'New chat with a model',
     body: `
     <label class="field"><span class="lbl">Provider</span>
       <select id="pc-provider">${modelProviders.map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.base_url)}</option>`).join('')}</select>
     </label>
     <label class="field"><span class="lbl">Model</span>
       <select id="pc-model"><option value="">fetching…</option></select>
-      <span class="hint">Fetched from the provider's host. Switch the provider to load its list.</span>
     </label>
-    <label class="field"><span class="lbl">Title <span class="tiny faint">(optional — taken from your first message)</span></span>
-      <input type="text" id="pc-title">
+    ${moreOptions('Title, instruction and tags', `<label class="field"><span class="lbl">Title</span>
+      <input type="text" id="pc-title" placeholder="taken from your first message">
     </label>
-    <label class="field"><span class="lbl">System prompt <span class="tiny faint">(optional)</span></span>
-      <textarea id="pc-system" rows="3" placeholder="You are a helpful assistant…"></textarea>
+    <label class="field"><span class="lbl">Instruction</span>
+      <textarea id="pc-system" rows="3" class="prose" placeholder="You are a helpful assistant…"></textarea>
     </label>
     <div class="field"><span class="lbl">Tags</span>
-      <div id="pc-tags"></div>
-      <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
-        pick existing ones or type a new name to create it.</span>
-    </div>`,
+      <div id="pc-tags"></div></div>`)}`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
@@ -4174,99 +3814,7 @@ function pchatTranscriptHtml(messages) {
     : '<div class="empty tiny p-24">No messages yet — say hello.</div>';
 }
 
-async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx }) {
-  const refilter = wireFilter(listEl, 'provider-chats');
-  const pickBar = listEl.querySelector('#pick-bar');
-  const picked = new Set();
-  let picking = false;
-  let anchor = null;
-  const rows = () => [...listEl.querySelectorAll('[data-pchat]')];
-  const syncPicks = () => {
-    rows().forEach((row) => {
-      const on = picked.has(row.dataset.pchat);
-      row.classList.toggle('picked', on);
-      const box = row.querySelector('.pick');
-      if (box) box.checked = on;
-    });
-    const button = listEl.querySelector('#pick-delete');
-    if (button) {
-      button.textContent = `Delete (${picked.size})`;
-      button.disabled = !picked.size;
-    }
-  };
-  const setPicking = (on) => {
-    picking = on;
-    anchor = null;
-    if (!on) picked.clear();
-    listEl.classList.toggle('picking', on);
-    const toggle = listEl.querySelector('#pick-toggle');
-    if (toggle) toggle.textContent = on ? 'Cancel' : 'Select';
-    const actions = listEl.querySelector('#pick-actions');
-    if (actions) actions.hidden = !on;
-    syncPicks();
-  };
-  listEl.querySelector('#pick-toggle').onclick = () => setPicking(!picking);
-  listEl.querySelector('#pick-all').onclick = () => {
-    rows().filter((row) => !row.hidden).forEach((row) => picked.add(row.dataset.pchat));
-    syncPicks();
-  };
-  rows().forEach((item) => {
-    item.onclick = (event) => {
-      const id = item.dataset.pchat;
-      if (!picking) {
-        ctx.navigate(`#/sessions/chats/${id}`);
-        return;
-      }
-      const listed = rows().filter((row) => !row.hidden);
-      const from = listed.findIndex((row) => row.dataset.pchat === anchor);
-      if (event.shiftKey && from >= 0) {
-        const to = listed.indexOf(item);
-        listed.slice(Math.min(from, to), Math.max(from, to) + 1)
-          .forEach((row) => picked.add(row.dataset.pchat));
-      } else if (picked.has(id)) {
-        picked.delete(id);
-      } else {
-        picked.add(id);
-      }
-      anchor = id;
-      syncPicks();
-    };
-  });
-  listEl.querySelector('#pick-delete').onclick = async () => {
-    const ids = [...picked];
-    const unseen = rows().filter((row) => row.hidden && picked.has(row.dataset.pchat)).length;
-    if (!await confirmAction(`Delete ${ids.length} model chat(s) together with their transcripts? `
-      + (unseen ? `${unseen} of them are hidden by the filter. ` : ''), 'Delete')) return;
-    let result;
-    try {
-      result = await api.post('/api/provider-chats/bulk-delete', { ids });
-    } catch (err) {
-      toast(err.message || 'Could not delete the chats', 'err');
-      return;
-    }
-    toast(`Deleted ${result.deleted} chat(s)`, 'ok');
-    if (providerChatId && ids.includes(providerChatId)) {
-      ctx.navigate('#/sessions/chats');
-      return;
-    }
-    rows().filter((row) => picked.has(row.dataset.pchat)).forEach((row) => row.remove());
-    setPicking(false);
-    refilter?.();
-    if (!rows().length) {
-      const itemsEl = listEl.querySelector('#session-items');
-      if (itemsEl) itemsEl.innerHTML = '<div class="empty tiny p-24">no model chats here</div>';
-      if (pickBar) pickBar.hidden = true;
-    }
-  };
-  document.getElementById('new-session').onclick = () => providerChatNewModal(modelProviders, ctx);
-
-  if (!providerChatId) {
-    paneEl.innerHTML = emptyState('Pick a model chat',
-      modelProviders.length
-        ? 'Conversations with a bare model of a provider — pick one on the left, or start a new chat.'
-        : 'No providers yet — add an Ollama or OpenAI-compatible endpoint under the Providers menu first.');
-    return;
-  }
+async function providerChatsMode(listEl, paneEl, { providerChatId, modelProviders, ctx }) {
   await refreshThinkingCap();
   await loadCopilot();
   let data;
@@ -4282,8 +3830,11 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   paneEl.innerHTML = `<div class="pchat-pane">
     <div class="pchat-head">
       <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
-      <button class="btn small" id="pchat-edit" title="Title and system prompt">Edit</button>
-      <button class="btn small danger" id="pchat-delete">Delete</button>
+      <span class="right">${moreMenu([
+    { label: 'Title and instruction', attrs: 'id="pchat-edit"', icon: 'settings' },
+    '-',
+    { label: 'Delete chat', attrs: 'id="pchat-delete"', icon: 'x', danger: true },
+  ])}</span>
     </div>
     <div class="transcript pchat-transcript" id="pchat-transcript">${pchatTranscriptHtml(data.messages)}</div>
     <div class="pchat-composer">
@@ -4308,9 +3859,11 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
             <option value="xhigh">Effort: xhigh</option>
             <option value="max">Effort: max</option>
           </select>
-          ${copilotOn() ? `<button type="button" class="btn small ghost ico-only" id="pchat-copilot-rewrite" title="Helper: rewrite this message">${icon('sparkles', 13)}</button>
-          <button type="button" class="btn small ghost ico-only" id="pchat-copilot-expand" title="Helper: expand into a task brief">${icon('list', 13)}</button>
-          <button type="button" class="btn small ghost ico-only" id="pchat-copilot-translate" title="Helper: translate PL ↔ EN">${icon('globe', 13)}</button>` : ''}
+          ${copilotOn() ? moreMenu([
+    { label: 'Rewrite my message', attrs: 'id="pchat-copilot-rewrite"', icon: 'sparkles' },
+    { label: 'Expand into a full brief', attrs: 'id="pchat-copilot-expand"', icon: 'list' },
+    { label: 'Translate PL ↔ EN', attrs: 'id="pchat-copilot-translate"', icon: 'globe' },
+  ], { label: 'Helper', ico: 'sparkles', text: 'Helper' }) : ''}
           <span class="right">
             <button class="btn danger" id="pchat-stop" hidden>Stop</button>
             <button class="btn primary" id="pchat-send">Send</button>
@@ -4377,8 +3930,6 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
           <textarea id="pchat-set-system" rows="4">${esc(chat.system_prompt || '')}</textarea></label>
         <div class="field"><span class="lbl">Tags</span>
           <div id="pchat-tags"></div>
-          <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
-            pick existing ones or type a new name to create it.</span>
         </div>`,
       actions: [
         { label: 'Cancel', kind: 'ghost' },
@@ -4429,7 +3980,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     if (!await confirmAction('Delete this model chat with its whole transcript?', 'Delete')) return;
     await api.del(`/api/provider-chats/${chat.id}`);
     toast('Deleted', 'ok');
-    ctx.navigate('#/sessions/chats');
+    ctx.navigate('#/sessions');
   };
 
   let streaming = false;
@@ -4799,7 +4350,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
   if (data.generating) attachToGeneration();
 }
 
-function newSessionModal(agents, ctx) {
+function newSessionModal(agents, ctx, modelProviders = []) {
   const project = currentProject();
   const projectId = currentProjectId();
   // Only agents usable in this context: the global library plus the ones
@@ -4863,6 +4414,10 @@ function newSessionModal(agents, ctx) {
       sync();
     },
     actions: [
+      ...(modelProviders.length ? [{
+        label: 'Talk to a model instead', kind: 'ghost',
+        onClick: () => { providerChatNewModal(modelProviders, ctx); return false; },
+      }] : []),
       { label: 'Cancel', kind: 'ghost' },
       {
         label: 'Create', kind: 'primary',

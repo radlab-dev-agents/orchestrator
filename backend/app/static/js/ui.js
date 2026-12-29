@@ -192,12 +192,12 @@ export function toolbar(children, cls = 'row') {
  * a `disabled` or a `hidden` set later by the view shows up the next time the menu opens.
  * An item is `{label, attrs, icon, danger, title}`; `'-'` draws a line.
  */
-export function moreMenu(items, { label = 'More actions', cls = 'small' } = {}) {
+export function moreMenu(items, { label = 'More actions', cls = 'small', ico = 'more', text = '' } = {}) {
   const buttons = items.filter(Boolean).map((item) => (item === '-' ? '<hr>'
     : `<button type="button" tabindex="-1" ${item.attrs || ''} data-ico="${esc(item.icon || '')}"${
       item.danger ? ' data-danger' : ''}${item.title ? ` title="${esc(item.title)}"` : ''}>${esc(item.label)}</button>`)).join('');
-  return `<span class="more"><button type="button" class="btn ${cls} ghost ico-only" data-more-btn
-    aria-haspopup="menu" title="${esc(label)}" aria-label="${esc(label)}">${icon('more', 15)}</button><span
+  return `<span class="more"><button type="button" class="btn ${cls} ghost${text ? '' : ' ico-only'}" data-more-btn
+    aria-haspopup="menu" title="${esc(label)}" aria-label="${esc(label)}">${icon(ico, text ? 13 : 15)}${text ? ` ${esc(text)}` : ''}</button><span
     class="more-items" hidden>${buttons}</span></span>`;
 }
 
@@ -207,7 +207,9 @@ function openMoreMenu(btn) {
     .map((el) => (el.tagName === 'HR' ? '-' : {
       label: el.textContent.trim(), danger: el.hasAttribute('data-danger'), disabled: el.disabled,
       icon: el.dataset.ico ? icon(el.dataset.ico, 13) : '', onClick: () => el.click(),
-    }));
+    }))
+    // Hidden entries may leave a line at an edge, or two in a row.
+    .filter((item, i, all) => item !== '-' || (i > 0 && i < all.length - 1 && all[i - 1] !== '-'));
   const box = btn.getBoundingClientRect();
   openMenu(box.right, box.bottom + 4, items, { flip: true });
 }

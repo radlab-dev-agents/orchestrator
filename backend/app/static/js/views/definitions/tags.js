@@ -1,6 +1,6 @@
 import { api, ApiError } from '../../api.js';
 import { esc, modal, toast, confirmAction, emptyState, wireFilter, infoButton, listBar, moreMenu } from '../../ui.js';
-import { fetchTags, invalidateTagsCache, findTagByName, isValidTagColor, createTag, tagDotHtml, tagChipHtml } from '../../tags.js';
+import { fetchTags, invalidateTagsCache, findTagByName, isValidTagColor, createTag, tagChipHtml } from '../../tags.js';
 
 // Tags section under Definitions — global colored labels assignable across all
 // supported entity types. Exported as a standalone section module so future

@@ -343,7 +343,7 @@ async function projectDetail(projectId, ctx) {
       ctx.navigate('#/sessions');
     },
     sessions: () => {
-      localStorage.setItem('orch_chat_origin', 'chat');
+      localStorage.setItem('orch_chat_origin', 'all');
       ctx.navigate('#/sessions');
     },
     agents: () => ctx.navigate('#/agents'),
