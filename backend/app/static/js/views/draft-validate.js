@@ -217,6 +217,14 @@ export function validateDraft(draft) {
       && (!Number.isInteger(value) || value < 1 || value > 100)) {
       errors.push(`node '${node.key}': max_iterations must be an integer between 1 and 100`);
     }
+    const { until, until_tries: tries } = node;
+    if (until !== undefined && until !== null && typeof until !== 'string') {
+      errors.push(`node '${node.key}': until must be a shell command`);
+    }
+    if (tries !== undefined && tries !== null
+      && (!Number.isInteger(tries) || tries < 1 || tries > 20)) {
+      errors.push(`node '${node.key}': until_tries must be between 1 and 20`);
+    }
   }
   // Decision cases / edge conditions (mirrors order.decision_problems).
   const RESERVED = new Set(['always', 'on_success', 'on_failure', 'true', 'false', 'never']);

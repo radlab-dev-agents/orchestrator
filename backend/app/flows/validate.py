@@ -29,6 +29,7 @@ from .order import (
     decision_problems,
     max_iterations_problems,
     sccs,
+    until_problems,
 )
 from .templates import referenced_nodes
 
@@ -114,6 +115,7 @@ def validate_graph_structure(graph: dict | None) -> list[str]:
     problems.extend(conditional_cycle_problems(graph))
     problems.extend(decision_problems(graph))
     problems.extend(max_iterations_problems(graph))
+    problems.extend(until_problems(graph))
     return problems
 
 
@@ -191,6 +193,7 @@ def validate_draft(draft: dict | None) -> dict[str, list[str]]:
     errors.extend(conditional_cycle_problems(normalised))
     errors.extend(decision_problems(normalised))
     errors.extend(max_iterations_problems(normalised))
+    errors.extend(until_problems(normalised))
     warnings.extend(lint_graph(draft))
     return {"errors": errors, "warnings": warnings}
 

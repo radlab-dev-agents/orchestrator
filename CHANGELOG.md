@@ -41,6 +41,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- A step working on its own copy let the next steps start before its changes were merged into
+  the run, and an app restart at that moment left the changes out.
 - The cost of an answer from another machine was missing from the total of its chat.
 - A run in which every step worked on its own copy showed no changes at the end, because the steps
   had already committed them. Changes are now counted from where the copy of the run began.
@@ -55,6 +57,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Repeat until it works.** Give an agent step a command, such as the tests: while it fails
+  the agent gets its output and fixes the work, up to a number of tries you set.
 - **Limits on money.** A limit for the month and for one run (or its own for a flow). At a
   limit new work waits and you are asked whether to go on — in the app or from the phone.
   Engines that report only tokens get a price in *Settings → Spending*. The run page shows

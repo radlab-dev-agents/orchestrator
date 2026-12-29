@@ -58,6 +58,17 @@ WILDCARD_KINDS = NOT_RUNNABLE
 # enforced when a child run is spawned, so a graph that slips past validation
 # still cannot recurse into the ground.
 MAX_SUBFLOW_DEPTH = 3
+DEFAULT_TRIES = 5                  # answers of a step that repeats until its check passes
+
+
+def next_try_prompt(command: str, result: dict) -> str:
+    """What the agent is told when the check after its answer did not pass."""
+    how = result.get("error") or f"exit code {result.get('exit_code')}"
+    output = (result.get("text") or "").strip()[-8000:] or "(it printed nothing)"
+    return (f"The check after your work did not pass ({how}):\n\n"
+            f"$ {command}\n\n{output}\n\n"
+            "Find the cause and fix it. Do not weaken or remove what the check verifies. "
+            "The same check runs again when you finish.")
 
 
 def render_mapping(mapping: dict, context: dict[str, Any]) -> dict:
@@ -391,6 +402,14 @@ class FlowSupervisor:
                         lambda _t, s=slot: self._node_tasks.pop(s, None))
                     started = True
                     continue
+                # The same for an agent whose answer still has to be checked or merged.
+                if (state["status"] == "running" and node.get("kind") == "agent"
+                        and (state["outputs"] or {}).get("held")
+                        and (flow_run_id, key) not in self._node_tasks):
+                    row = await s.get(NodeRun, state["node_run_id"], populate_existing=True)
+                    if row is not None and row.status == "running" and row.turn_id:
+                        self.follow(flow_run_id, key, row.id, row.turn_id)
+                    continue
                 if state["status"] != "pending":
                     continue
                 incoming = incoming_edges(nodes, edges, key)
@@ -642,6 +661,8 @@ class FlowSupervisor:
                 node_run.session_id = session_id
                 node_run.turn_id = turn_id
                 node_run.outputs = {**(node_run.outputs or {}), "prompt": prompt[:20000]}
+                if agent_wt is not None or (node.get("until") or "").strip():
+                    node_run.outputs = {**node_run.outputs, "held": True}
         await bus.publish(f"flow:{flow_run_id}", {
             "kind": "node.turn", "node": node["key"], "turn_id": turn_id})
         await runner.enqueue_turn(turn_id, priority=50)
@@ -714,9 +735,93 @@ class FlowSupervisor:
         self._node_tasks[slot] = task
         task.add_done_callback(lambda _t: self._node_tasks.pop(slot, None))
 
+    async def _check_answer(self, node_run_id: str, flow_run_id: str,
+                            turn_id: str) -> tuple[str, str]:
+        """Run the check of a step that repeats until it passes (`until`).
+
+        Returns ("ok", "") when there is no check or it passed, ("again", <id of the next
+        turn>) when the agent got the output back to fix it, ("failed", why) when the
+        tries are used up. The next try is another message in the same chat, so the
+        agent knows what it did before. An own copy is checked before it is merged.
+        """
+        async with session_scope() as s:
+            node_run = await s.get(NodeRun, node_run_id)
+            flow_run = await s.get(FlowRun, flow_run_id)
+            turn = await s.get(Turn, turn_id)
+            if node_run is None or flow_run is None or turn is None:
+                return "ok", ""
+            graph = await versions.graph_for_run(
+                s, flow_run, await s.get(Flow, flow_run.flow_id))
+            node = next((n for n in (graph or {}).get("nodes") or []
+                         if n.get("key") == node_run.node_key), {})
+            command = (node.get("until") or "").strip()
+            if not command:
+                return "ok", ""
+            session = await s.get(ChatSession, turn.session_id)
+            agent = await s.get(Agent, session.agent_id) if session else None
+            tries = int(((node_run.outputs or {}).get("until") or {}).get("tries") or 0) + 1
+            limit = node.get("until_tries") or DEFAULT_TRIES
+            cwd = turn.worktree_path or (session.working_dir if session else "")
+            runner_id = agent.runner_id if agent else None
+            base_root = (flow_run.context or {}).get("base_root") or ""
+        if not cwd:
+            return "failed", "the check has no directory to run in"
+        result = await run_script(
+            command, cwd=cwd, timeout_s=float(node.get("timeout_s") or 900),
+            runner_id=runner_id, project_root=base_root,
+            job_id=f"script-{node_run_id}-{uuid.uuid4().hex[:6]}")
+        passed = result.get("status") == "succeeded"
+        again = not passed and tries < limit
+        next_id = ""
+        async with session_scope() as s:
+            node_run = await s.get(NodeRun, node_run_id)
+            turn = await s.get(Turn, turn_id)
+            if node_run is None or turn is None or node_run.turn_id != turn_id:
+                return "stale", ""                    # run again from here in the meantime
+            node_run.outputs = clean({**(node_run.outputs or {}), "until": {
+                "command": command, "tries": tries, "limit": limit, "passed": passed,
+                "text": (result.get("text") or "")[-8000:], "error": result.get("error") or ""}})
+            if again:
+                last = (await s.execute(sa.select(sa.func.max(Turn.seq)).where(
+                    Turn.session_id == turn.session_id))).scalar() or 0
+                follow_up = Turn(
+                    session_id=turn.session_id, seq=last + 1, status="queued",
+                    prompt=clean_text(next_try_prompt(command, result), 20000),
+                    node_run_id=node_run_id, effort=turn.effort,
+                    agent_version_id=turn.agent_version_id, output_schema=turn.output_schema,
+                    role_prompts=turn.role_prompts, worktree_path=turn.worktree_path,
+                    worktree_branch=turn.worktree_branch, branch_id=turn.branch_id,
+                    output={k: v for k, v in (turn.output or {}).items() if k == "base_root"})
+                s.add(follow_up)
+                await s.flush()
+                next_id = follow_up.id
+                node_run.turn_id = next_id
+        if again:
+            from ..runner import runner  # local import: avoids a cycle
+            await bus.publish(f"flow:{flow_run_id}", {
+                "kind": "node.turn", "node": node["key"], "turn_id": next_id})
+            await runner.enqueue_turn(next_id, priority=50)
+            return "again", next_id
+        if passed:
+            return "ok", ""
+        return "failed", (f"`{command}` still fails after {tries} "
+                          f"{'try' if tries == 1 else 'tries'}: {result.get('error') or 'failed'}")
+
     async def _follow_turn(self, node_run_id: str, flow_run_id: str, turn_id: str) -> None:
         # wait for the terminal turn state (restart-safe: we read it from the database)
-        status = await self._await_turn(turn_id)
+        while True:
+            status = await self._await_turn(turn_id)
+            if status != "succeeded":
+                break
+            verdict, detail = await self._check_answer(node_run_id, flow_run_id, turn_id)
+            if verdict == "stale":
+                return
+            if verdict == "failed":
+                await self._set_node(node_run_id, flow_run_id, "failed", error=detail)
+                return
+            if verdict == "ok":
+                break
+            turn_id = detail
         async with session_scope() as s:
             turn = await s.get(Turn, turn_id)
             flow_run = await s.get(FlowRun, flow_run_id)
@@ -1845,7 +1950,8 @@ async def apply_rerun(flow_run_id: str, node_key: str,
                 node_run = NodeRun(flow_run_id=flow_run_id, node_key=key,
                                    kind=(nodes.get(key) or {}).get("kind", "agent"))
                 s.add(node_run)
-            node_run.outputs = {}
+            held = retry_turn_id and key == node_key and (node_run.outputs or {}).get("held")
+            node_run.outputs = {"held": True} if held else {}
             node_run.error = ""
             node_run.finished_at = None
             if retry_turn_id and key == node_key:

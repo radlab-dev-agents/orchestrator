@@ -485,6 +485,17 @@ create a worktree per firing. Isolation is still one click away — per run in t
 and per trigger in the **Triggers** modal (`isolate`, off by default;
 `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
 
+### Repeat until it works
+
+An agent step can carry a command, usually the tests: **Repeat until this command passes**.
+It runs after the answer, in the folder the agent worked in and on its machine. Exit code 0
+ends the step. Otherwise the agent gets the output in the same chat and fixes it, at most 5
+answers in all (1–20). When the last one fails too, the step fails and the next steps do not
+start. A step working on its own copy is merged into the run only after the check passed. The
+page of a run shows the last output and which try passed. Every answer counts to the limits on
+money, and an answer that ends with an error is not repeated. In the graph: `until`,
+`until_tries`.
+
 ### Limits on money
 
 **Settings → Spending** takes a limit for a calendar month (chats and flows together) and one
@@ -1389,7 +1400,8 @@ The full, prioritized roadmap lives in **[plans/roadmap.md](plans/roadmap.md)**.
 - **Migrations**: `./migrate.sh` adds tables and columns but does not change types or drop
   columns — those changes are done by hand after a review (Alembic is not needed as long as
   the schema only grows).
-- No loops inside a flow (a sub-flow that would lead back to its caller is refused), and a
-  completed turn's prompt cannot be edited — the engine-side transcript is already built
+- The editor draws no arrows back; a step repeats with *Repeat until this command passes*
+  (a loop over several steps can come only from a drafted or imported flow, through a
+  condition). A sub-flow that would lead back to its caller is refused, and a completed turn's prompt cannot be edited — the engine-side transcript is already built
   around it (see plans/roadmap.md). Full-text search, sub-flows, fan-out and approval-rule
   management are in — see the sections above.
