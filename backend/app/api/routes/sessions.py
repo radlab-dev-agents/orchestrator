@@ -39,7 +39,7 @@ from ...models import (
 from ...realtime import bus
 from ...runner import runner
 from ...services import chat_branches as branches
-from ...services import flow_draft, worktrees
+from ...services import chat_flow, flow_draft, worktrees
 from ...services import tags as tag_svc
 from ...services.capabilities import (
     IMAGE_TYPES,
@@ -69,6 +69,8 @@ from .common import _log, _rows
 from .schemas import (
     BranchIn,
     BulkDeleteIn,
+    ChatFlowIn,
+    FlowIn,
     ForkSessionIn,
     MergeIn,
     PinIn,
@@ -918,6 +920,34 @@ async def fork_session(session_id: str, body: ForkSessionIn):
     await bus.publish("global", {"kind": "turn.queued", "turn_id": seed_id,
                                   "session_id": new_id})
     return {"session_id": new_id, "turn_id": seed_id}
+
+
+@router.get("/sessions/{session_id}/flow")
+async def propose_flow(session_id: str):
+    """What a flow made from this chat would have: a step per message, the checks it ran."""
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        return await chat_flow.propose(db, session)
+
+
+@router.post("/sessions/{session_id}/flow")
+async def make_flow_of_chat(session_id: str, body: ChatFlowIn):
+    from .flows import _insert_flow
+
+    async with session_scope() as db:
+        session = await db.get(ChatSession, session_id)
+        if not session:
+            raise HTTPException(404, "session does not exist")
+        agent = await db.get(Agent, session.agent_id)
+        if agent is None:
+            raise HTTPException(409, "the agent of this chat was deleted")
+        graph = chat_flow.build([s.model_dump() for s in body.steps], agent.id,
+                                check=body.check, ask_task=body.ask_task)
+        return await _insert_flow(db, FlowIn(
+            name=body.name, description=f"Made from the chat “{session.title or 'Chat'}”.",
+            project_id=session.project_id or agent.project_id, **graph))
 
 
 @router.get("/sessions/{session_id}/export")

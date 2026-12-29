@@ -1973,6 +1973,11 @@ details.tool .tools-body {
   font-size: var(--fs-1); font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
   color: var(--text-faint); margin-bottom: 4px;
 }
+.chat-flow-step { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--border); }
+.chat-flow-step > input { margin-top: 10px; width: auto; }
+.chat-flow-step textarea { margin-top: 6px; min-height: 56px; }
+.chat-flow-step.off > div { opacity: 0.45; }
+.chat-flow-step:last-child { padding-bottom: 0; }
 .settings-feat-row {
   display: flex; align-items: flex-start; gap: 8px; padding: 4px 5px; margin: 0 -5px;
   border-radius: var(--r-1); cursor: pointer; font-size: var(--fs-2); line-height: 1.35;
