@@ -242,6 +242,7 @@ def test_run_view_wires_refresh_to_the_same_handler():
 
 
 def test_refresh_button_has_diagram_styles():
-    css = _source("static/css/style.css")
+    assert '@import url("./workspace.css");' in _source("static/css/style.css")
+    css = _source("static/css/workspace.css")
     assert ".fd-refresh {" in css
     assert ".fd-node:hover .fd-refresh" in css
