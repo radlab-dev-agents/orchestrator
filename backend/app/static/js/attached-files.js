@@ -70,8 +70,7 @@ export function attachmentBoxes(root) {
   esc(fmtSize(entry.files.reduce((sum, ref) => sum + (ref.size || 0), 0)))}">
         ${icon(entry.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(entry.name)}${
   entry.dir ? `/ · ${entry.files.length} file${entry.files.length === 1 ? '' : 's'}` : ''}</span>
-        <button type="button" class="btn small ghost b-0 bg-none pl-5 fs-11 lh-1" data-af-remove="${i}" title="Remove"
-         >✕</button>
+        <button type="button" class="btn small ghost b-0 bg-none p-0 pl-5 fs-11 lh-1" data-af-remove="${i}" title="Remove">✕</button>
       </span>`).join('') + (left ? `<span class="chip dim">uploading ${left}…</span>` : ''))
       || '<span class="tiny faint">no files</span>';
     chips.querySelectorAll('[data-af-remove]').forEach((button) => {

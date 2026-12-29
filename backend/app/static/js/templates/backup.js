@@ -64,7 +64,7 @@ export function backupGridHtml(counts) {
         </div>
         <div id="import-preview"><div class="tiny faint mt-10">No file selected yet.</div></div>
         <div class="row mt-12">
-          <select id="on-match" class="hidden">
+          <select id="on-match" style="display:none">
             <option value="update">On conflict: update</option>
             <option value="skip">On conflict: skip</option>
           </select>

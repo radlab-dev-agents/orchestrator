@@ -237,7 +237,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             </marker>
           </defs>
           <g id="fc-edge-layer"></g>
-          <path id="fc-temp" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 4"/ class="hidden">
+          <path id="fc-temp" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 4" style="display:none"/>
         </svg>
       </div>
       </div>
@@ -5694,7 +5694,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                 'Five fields: minute hour day month weekday.')}
             </div>
           ` : `
-            <p class="tiny faint mb-8">
+            <p class="tiny faint mt-0 mb-8">
               Follows <b>${esc(prevName)}</b>.
             </p>
             ${field('Trigger', `<select id="fc-node-trig-kind">

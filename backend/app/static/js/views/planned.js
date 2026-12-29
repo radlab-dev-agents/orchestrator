@@ -143,7 +143,7 @@ function plansCard(plans) {
   if (!plans.length) return '';
   return card({ cls: 'mb-14', title: 'Plan runs',
     actions: `<span class="badge right">${plans.length}</span>`,
-    body: `<p class="tiny faint mb-8">
+    body: `<p class="tiny faint mt-0 mb-8">
         Plans that were executed — the flows of the line, top to bottom, each with its own
         run. Click one to watch it; a run in flight keeps going on its own.
       </p>
@@ -362,7 +362,7 @@ async function planRunView(planRunId, ctx) {
       </div>
       ${card({ title: 'Steps',
         actions: `<span class="badge right">${(plan.steps || []).length}</span>`,
-        body: `<p class="tiny faint mb-8">
+        body: `<p class="tiny faint mt-0 mb-8">
           The flows of the line in order. A step starts only after the one before it
           finished the way its arrow asked; when it does not, the rest is skipped and the
           plan says which arrow held it.
@@ -503,7 +503,7 @@ function showWebhookSecrets(...chains) {
   if (!steps.length) return;
   const rows = steps.map((step) => `
     <p class="tiny mt-10 mb-2"><b>${esc(step.flow_name || step.flow_id)}</b></p>
-    <p class="tiny mono faint mb-4">POST ${esc(location.origin)}/hooks/${esc(
+    <p class="tiny mono faint mt-0 mb-4">POST ${esc(location.origin)}/hooks/${esc(
       step.trigger_id)} · X-Trigger-Secret: ${esc(step.secret)}</p>`).join('');
   modal({
     title: 'The webhook of this plan',
@@ -555,7 +555,7 @@ export async function plannedView(args, ctx) {
     <div class="tag-filter-bar mb-10" id="tag-filter-bar"></div>
     ${chains.length ? card({ cls: 'mb-14', title: 'Plans',
       actions: `<span class="badge right">${chains.length}</span>`,
-      body: `<p class="tiny faint mb-8">
+      body: `<p class="tiny faint mt-0 mb-8">
         Lines of flows, flow after flow — every arrow is the trigger that starts the flow
         it leads into. <b>Run</b> executes the whole line now (watch it in <i>Plan runs</i>
         below); the triggers keep doing the scheduled half, until you switch the plan off.
@@ -563,11 +563,10 @@ export async function plannedView(args, ctx) {
         where they come back.
       </p>
       ${chains.map((chain) => `
-      <div class="chain-row py-8 border-b-soft" data-chain="${esc(chain.id)}" data-filter-name="${esc(chain.name)}"
-       >
+      <div class="chain-row py-8 border-b-soft" data-chain="${esc(chain.id)}" data-filter-name="${esc(chain.name)}">
         <div class="row gap-8">
           <span class="chain-ico">${icon('flow', 14)}</span>
-          <b class="chain-title pointer" ${projectId ? `data-draw="${esc(chain.id)}"` : ''}>${esc(chain.name)}</b>
+          <b class="chain-title${projectId ? ' pointer' : ''}" ${projectId ? `data-draw="${esc(chain.id)}"` : ''}>${esc(chain.name)}</b>
           ${projectId ? '' : `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(chain.project_id))}</span></span>`}
           <span class="chain-line tiny">${chainLine(chain)}</span>
           ${chain.enabled ? '<span class="chip ok">on</span>'

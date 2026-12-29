@@ -133,7 +133,7 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
     title: `Versions · ${name || (kind === 'agent' ? 'agent' : 'flow')}`,
     wide: true,
     body: `
-      <p class="hint mb-12">History keeps the current definition and every version
+      <p class="hint mt-0 mb-12">History keeps the current definition and every version
         a run launched with — every save in between is kept too, so any earlier state can be viewed, compared and rolled back to. Rolling back applies
         an old version as a new one; history is never rewritten.</p>
       <div class="ver-layout">

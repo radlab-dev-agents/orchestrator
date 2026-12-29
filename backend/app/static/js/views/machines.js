@@ -47,7 +47,7 @@ function card(runner) {
       ${installStatusChip(runner)}
       ${runner.tags?.length ? renderTags(runner.tags) : ''}
     </div>
-    <p class="tiny faint mb-10">
+    <p class="tiny faint mt-0 mb-10">
       ${runner.online
         ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
         : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
@@ -282,7 +282,7 @@ function installLogHtml(entries, id = 'm-install-log') {
     const label = PHASE_LABEL[p.phase] || p.phase || '?';
     return `${p.engine ? `[${p.engine}] ` : ''}${label}${p.message ? ' — ' + p.message : ''}`;
   });
-  return `<pre class="mono tiny mt-8 maxh-220 overflow-auto prewrap" id="${id}">${lines.map(esc).join('\n')}</pre>`;
+  return `<pre class="mono tiny mt-8 mb-0 maxh-220 overflow-auto prewrap" id="${id}">${lines.map(esc).join('\n')}</pre>`;
 }
 
 // Why it failed, in the worker's own words: the job's error plus one line per

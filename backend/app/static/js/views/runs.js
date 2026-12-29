@@ -313,7 +313,7 @@ export async function runsView(args, ctx) {
         ${run.error ? '<span class="badge err">error</span>' : ''}
         ${run.tags?.length ? renderTags(run.tags) : ''}
       </div>
-      <p class="tiny faint mb-10 minh-30">${esc((run.inputs?.task || '').slice(0, 140))}</p>
+      <p class="tiny faint mt-0 mb-10 minh-30">${esc((run.inputs?.task || '').slice(0, 140))}</p>
       <div class="row wrap card-foot">
         <span class="tiny faint">click to open the run</span>
         <button class="btn small ghost right" data-edit-tags="${run.id}" title="Edit tags">Tags</button>
@@ -871,7 +871,7 @@ async function detail(runId, ctx) {
       modal({
         title: `Update agent in this run · ${name}`,
         wide: true,
-        body: `<p class="hint mb-12">The run launched with
+        body: `<p class="hint mt-0 mb-12">The run launched with
           <b>v${entry?.version?.version_no ?? '?'}</b>; the current definition is
           <b>v${entry?.current_version_no ?? entry?.current_version?.version_no ?? '?'}</b>.
           Updating moves this run's stamp to the current definition — the graph,
@@ -914,7 +914,7 @@ async function detail(runId, ctx) {
       modal({
         title: 'Update all agents in this run',
         wide: true,
-        body: `<p class="hint mb-12">${staleEntries.length} agent(s)
+        body: `<p class="hint mt-0 mb-12">${staleEntries.length} agent(s)
           changed since this run launched. Updating moves each of their stamps to
           the current definition; the graph and everything already executed stay
           as they are.</p>
@@ -1018,8 +1018,8 @@ async function detail(runId, ctx) {
       const diff = await api.get(`/api/flow-runs/${runId}/diff`);
       modal({
         title: 'Run diff', wide: true,
-        body: `<pre class="prewrap fs-12-5">${esc(diff.stat || '')}</pre>
-          <pre class="prewrap fs-12-5">${esc(diff.patch || 'no changes')}</pre>`,
+        body: `<pre class="prewrap fs-11-5">${esc(diff.stat || '')}</pre>
+          <pre class="prewrap fs-11-5">${esc(diff.patch || 'no changes')}</pre>`,
         actions: [{ label: 'Close', kind: 'ghost' }],
       });
     };
@@ -1119,7 +1119,7 @@ async function detail(runId, ctx) {
     modal({
       title: `Turn ${turnId.slice(0, 8)} — ${turn.status}`,
       wide: true,
-      body: `<pre class="prewrap fs-12-5">${esc(lines || 'no events')}</pre>`,
+      body: `<pre class="prewrap fs-11-5">${esc(lines || 'no events')}</pre>`,
       actions: [{ label: 'Close', kind: 'ghost' }],
     });
   }

@@ -116,8 +116,8 @@ export function tagChipHtml(tag, { removable = false } = {}) {
     ? ` style="background:${esc(tag.color)};color:#fff;font-weight:700;border-color:transparent"`
     : '';
   const x = removable
-    ? `<button type="button" class="tag-chip-x text-white" data-tag-remove="${esc(tag?.id ?? '')}" `
-      + `aria-label="Remove tag ${name}" title="Remove"${valid ? '' : ''}>${icon('x', 11)}</button>`
+    ? `<button type="button" class="tag-chip-x${valid ? ' text-white' : ''}" data-tag-remove="${esc(tag?.id ?? '')}" `
+      + `aria-label="Remove tag ${name}" title="Remove">${icon('x', 11)}</button>`
     : '';
   return `<span class="chip tag-chip"${style}><span class="chip-lbl">${name}</span>${x}</span>`;
 }

@@ -312,7 +312,7 @@ async function runFlowModal(flowId, allFlows, ctx) {
           <option value="after">When a run of another flow finishes…</option>
         </select>
       </div>
-      <div id="r-after" class="hidden">
+      <div id="r-after" style="display:none">
         <div class="row wrap gap-8">
           <select id="r-src" class="flex2 minw-200">
             <option value="">— pick the flow it waits for —</option>
@@ -1019,7 +1019,7 @@ async function editor(flowId, ctx) {
       toast('Flow is valid', 'ok');
     } else {
       box.innerHTML = `<div class="notice err mt-12"><b>Problems:</b>
-        <ul class="mt-6">${result.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
+        <ul class="mt-6 mb-0">${result.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
     }
   };
 

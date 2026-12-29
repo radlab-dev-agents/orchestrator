@@ -99,8 +99,7 @@ async function openFlowPicker(template, ctx) {
     toast('No flows yet — create one first', 'err');
     return;
   }
-  const list = flows.map((flow) => `<button type="button" class="btn justify-start text-left mb-6 w-full" data-flow="${esc(flow.id)}"
-     >
+  const list = flows.map((flow) => `<button type="button" class="btn justify-start text-left mb-6 w-full" data-flow="${esc(flow.id)}">
       ${icon('flow', 13)} <span class="flex1">${esc(flow.name)}</span>
       <span class="tiny faint">${flow.nodes ?? ''}</span>
     </button>`).join('');

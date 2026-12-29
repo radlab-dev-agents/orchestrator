@@ -112,7 +112,7 @@ export async function projectsView(args, ctx) {
     return `<div class="card pointer" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
       <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"><b>${esc(p.name)}</b>
         ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
-      <p class="muted tiny my-6 minh-18">${esc(p.description || 'no description')}</p>
+      <p class="muted tiny mt-6 mb-8 minh-18">${esc(p.description || 'no description')}</p>
       <div class="row wrap card-tags mb-8">
         ${runStatusChip(counts)}
         ${approvalChip(counts.waiting_approvals)}

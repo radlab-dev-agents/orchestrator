@@ -133,7 +133,7 @@ async function openImageLightbox({ name, size, blobUrl, fetchUrl }) {
   modal({
     title: name || 'Image',
     body: `<img class="attach-preview-img" src="${esc(url)}" alt="${esc(name || '')}">`
-      + (size ? `<p class="tiny faint mt-6">${esc(fmtBytes(size))}</p>` : ''),
+      + (size ? `<p class="tiny faint mt-6 mb-0">${esc(fmtBytes(size))}</p>` : ''),
     actions: [{
       label: 'Download', kind: 'primary',
       onClick: () => {
@@ -199,7 +199,7 @@ const chipLabel = (item) => (item.dir
   ? `${item.name} · ${item.count} file${item.count === 1 ? '' : 's'}` : item.name);
 
 function attachChipsHtml(state) {
-  const remove = (item) => `<button class="btn small ghost b-0 bg-none pl-5 fs-11 lh-1" ${item.dir
+  const remove = (item) => `<button class="btn small ghost b-0 bg-none p-0 pl-5 fs-11 lh-1" ${item.dir
     ? `data-att-dir="${esc(item.dir)}"` : `data-att-del="${esc(item.id)}"`}
     title="Remove">✕</button>`;
   const pending = (state.pendingAttachments || []).map((item) => `
@@ -444,7 +444,7 @@ function structuredArtifactsHtml(turn) {
       <summary><span class="badge dot ${ok ? 'ok' : 'err'}">${esc(meta.verdict || 'verdict')}</span>
         <span class="faint">${esc((meta.summary || '').slice(0, 140))}</span></summary>
       ${meta.summary ? `<div class="mt-4">${esc(meta.summary)}</div>` : ''}
-      ${issues ? `<ul class="mt-4 ml-16">${issues}</ul>` : ''}
+      ${issues ? `<ul class="mt-4 mb-0 ml-16">${issues}</ul>` : ''}
       ${meta.base ? `<div class="faint">base ${esc(meta.base)}</div>` : ''}
     </details>`;
   }).join('');
@@ -454,7 +454,7 @@ function structuredArtifactsHtml(turn) {
     return `<details class="tiny mt-5">
       <summary>${icon('search', 11)} extracted → session variables
         <span class="faint">${esc((meta.fields || []).join(', '))}</span></summary>
-      ${errors ? `<ul class="mt-4 ml-16">${errors}</ul>`
+      ${errors ? `<ul class="mt-4 mb-0 ml-16">${errors}</ul>`
         : '<div class="faint">merged into the session map — bind them as [[KEY]] in the next turn.</div>'}
     </details>`;
   }).join('');
@@ -1606,7 +1606,7 @@ ${turn.result_text || ''}`.toLowerCase();
           <span class="chip mono">${esc(row.tool_name)}</span>
           ${badge}
         </div>
-        ${row.note ? `<p class="tiny faint mt-6">${esc(row.note)}</p>` : ''}
+        ${row.note ? `<p class="tiny faint mt-6 mb-0">${esc(row.note)}</p>` : ''}
         <details class="mt-6"><summary class="tiny faint">arguments</summary>
           <pre class="tools-body mt-6">${esc(input)}</pre></details>
         ${pending ? `<div class="row wrap gap-8 mt-9">
@@ -3909,7 +3909,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             const log = await api.get(`/api/turns/${turnId}/log`);
             modal({
               title: 'Raw process log', wide: true,
-              body: `<div class="tiny faint mono">${esc(log.path)}</div><pre class="prewrap fs-12-5">${esc(log.content)}</pre>`,
+              body: `<div class="tiny faint mono">${esc(log.path)}</div><pre class="prewrap fs-11-5">${esc(log.content)}</pre>`,
               actions: [{ label: 'Close', kind: 'ghost' }],
             });
           } catch (err) {

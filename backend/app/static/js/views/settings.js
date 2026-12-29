@@ -334,7 +334,7 @@ function onboardingCard(completed) {
       <input type="checkbox" id="onboarding-toggle" ${!completed ? 'checked' : ''}>
       <span>Launch the tour automatically on app startup</span>
     </label>
-    <p class="tiny faint mt-6" id="onboarding-hint">
+    <p class="tiny faint mt-6 mb-0" id="onboarding-hint">
       ${completed
         ? 'The tour is finished. Turn the switch on to see it again on the next start — or run it now.'
         : 'The tour will open the next time the app starts.'}
@@ -693,7 +693,7 @@ function tokenGate(ctx) {
           <button class="btn primary" id="save-token">Save</button>
           <button class="btn ghost" id="clear-token">Clear</button>
         </div>
-        <p class="tiny faint mt-12">
+        <p class="tiny faint mt-12 mb-0">
           Running only on localhost? Set <span class="mono">APP_HOST=127.0.0.1</span> and clear
           <span class="mono">APP_TOKEN</span> in <span class="mono">.env</span>, then restart —
           no token is needed on loopback.
