@@ -1,10 +1,10 @@
-import { esc, icon, toast, openMenu, closeMenu, promptText, confirmAction, modal, makeResizable } from '../ui.js';
+import { esc, foldName, icon, moreOptions, toast, openMenu, closeMenu, promptText, confirmAction, modal, makeResizable } from '../ui.js';
 import { copilotOn, copilotFeature, copilotStream, copilotComplete } from '../copilot.js';
 import { api } from '../api.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
-import { autolayoutGraph, findAgentNode, layoutFlowGraph } from './flow-diagram.js';
+import { autolayoutGraph, conditionText, findAgentNode, layoutFlowGraph } from './flow-diagram.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
@@ -25,14 +25,14 @@ const PORT = 11;
 const CHAIN_HEAD = 26;
 
 const KINDS = {
-  agent: { icon: icon('agent', 14), label: 'Agent', color: 'var(--kind-agent)' },
-  approval: { icon: icon('approval', 14), label: 'Approval', color: 'var(--kind-approval)' },
-  script: { icon: icon('script', 14), label: 'Script', color: 'var(--kind-script)' },
+  agent: { icon: icon('agent', 14), label: 'Agent', hint: 'An agent does a task', color: 'var(--kind-agent)' },
+  approval: { icon: icon('approval', 14), label: 'Approval', hint: 'Stops until you approve', color: 'var(--kind-approval)' },
+  script: { icon: icon('script', 14), label: 'Script', hint: 'Runs a shell command', color: 'var(--kind-script)' },
   // D3: another flow as one node, and a list fanned out into one run per item.
-  subflow: { icon: icon('subflow', 14), label: 'Sub-flow', color: 'var(--kind-subflow)' },
-  foreach: { icon: icon('repeat', 14), label: 'Fan-out', color: 'var(--kind-foreach)' },
-  decision: { icon: icon('decision', 14), label: 'Decision', color: 'var(--kind-decision)' },
-  note: { icon: icon('note', 14), label: 'Note', color: 'var(--kind-note)' },
+  subflow: { icon: icon('subflow', 14), label: 'Another flow', hint: 'Runs another flow and waits for it', color: 'var(--kind-subflow)' },
+  foreach: { icon: icon('repeat', 14), label: 'Repeat for each', hint: 'Runs a flow once for every item of a list', color: 'var(--kind-foreach)' },
+  decision: { icon: icon('decision', 14), label: 'Decision', hint: 'Chooses the way by a condition', color: 'var(--kind-decision)' },
+  note: { icon: icon('note', 14), label: 'Note', hint: 'A comment on the drawing — never runs', color: 'var(--kind-note)' },
 };
 
 // The task text a fresh agent node starts with, used when the agent's own definition
@@ -160,15 +160,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             <span class="fc-agent-ico">${icon('flow', 14)}</span>
             <span class="fc-agent-name">${esc(flow.name)}</span>
           </div>`)
-          : '<p class="tiny faint">No flows yet — add them in the Flows tab.</p>'}
+          : '<p class="tiny faint">No flows yet.</p>'}
       </div>
       ${singleChain ? '' : `
       <h4>Plans</h4>
       <div class="fc-agents" id="fc-chains"></div>`}` : `
-      <h4>Add node</h4>
+      <input type="search" id="fc-pal-search" placeholder="Find a step, agent…" aria-label="Find in the list" autocomplete="off">
+      <h4>Add a step</h4>
       <div class="fc-pal-items">
         ${Object.entries(KINDS).map(([kind, meta]) => `
-          <div class="fc-pal-item" draggable="true" data-kind="${kind}" style="--c:${meta.color}">
+          <div class="fc-pal-item" draggable="true" data-kind="${kind}" style="--c:${meta.color}" title="${esc(meta.hint)}">
             <span>${meta.icon}</span><span>${meta.label}</span>
           </div>`).join('')}
       </div>
@@ -179,7 +180,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             <span class="fc-agent-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 14)}</span>
             <span class="fc-agent-name">${esc(agent.name)}</span>
             ${agent.runner_id ? `<span class="fc-dot" title="this agent runs on a remote machine">${icon('machine', 13)}</span>` : ''}
-          </div>`) : '<p class="tiny faint">No agents — add them in the Agents tab.</p>'}
+          </div>`) : '<p class="tiny faint">No agents yet — create one in Library.</p>'}
       </div>
       <h4>Commands</h4>
       <div class="fc-agents">
@@ -189,11 +190,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             <span class="fc-agent-ico">${icon('script', 14)}</span>
             <span class="fc-agent-name">${esc(cmd.name)}</span>
             ${cmd.runner_id ? `<span class="fc-dot" title="this command runs on a remote machine">${icon('machine', 13)}</span>` : ''}
-          </div>`) : '<p class="tiny faint">No commands — add them in the Commands tab.</p>'}
+          </div>`) : '<p class="tiny faint">No commands yet — create one in Library.</p>'}
       </div>
       <h4>Groups</h4>
       <div class="fc-agents" id="fc-tpls"></div>`}
-      <div class="fc-legend">
+      <details class="fc-legend"><summary>How to draw</summary>
         ${plannedMode ? `
         <div class="fc-legend-row">${icon('flow', 12)} <span>A flow; each arrow sets its trigger</span></div>
         <div class="tiny faint mt-8">
@@ -220,10 +221,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </div>`}
         <div class="tiny faint mt-8">
           <b>Right-click</b> anything for its menu · <b>Ctrl+click</b> marks several
-          nodes · <b>Shift+drag</b> marks a rectangle${plannedMode ? '' : ' · <b>Ctrl+G</b> groups them'} ·
+          steps · <b>Shift+drag</b> marks a rectangle${plannedMode ? '' : ' · <b>Ctrl+G</b> groups them'} ·
           <b>Ctrl+Z</b> undoes.
         </div>
-      </div>
+      </details>
     </aside>
     <div class="fc-stage-wrap">
     <div class="fc-stage" id="fc-stage" tabindex="0" aria-label="Flow diagram">
@@ -256,13 +257,31 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     </div>
     <aside class="fc-inspector${plannedMode ? '' : ' fc-inspector-closable'}" id="fc-inspector-panel"
            aria-label="Properties"${plannedMode ? '' : ' hidden'}>
-      ${plannedMode ? '' : `<div class="fc-inspector-toolbar"><span>Properties</span>
+      ${plannedMode ? '' : `<div class="fc-inspector-toolbar"><span>Settings of the step</span>
         <button type="button" class="btn small ghost ico-only" id="fc-inspector-close"
                 aria-label="Close properties panel" title="Close properties panel">${icon('x', 15)}</button></div>`}
       <div id="fc-inspector"></div>
     </aside>
     </div>
   `;
+
+  // Search in the palette: what does not match hides, and so does a heading left empty.
+  const palSearch = host.querySelector('#fc-pal-search');
+  const filterPalette = () => {
+    if (!palSearch) return;
+    const wanted = foldName(palSearch.value.trim());
+    const palette = palSearch.closest('.fc-palette');
+    palette.querySelectorAll('.fc-pal-item, .fc-agent').forEach((el) => {
+      el.hidden = Boolean(wanted) && !foldName(`${el.textContent} ${el.title}`).includes(wanted);
+    });
+    palette.querySelectorAll('h4').forEach((head) => {
+      const list = head.nextElementSibling;
+      head.hidden = Boolean(wanted) && !list?.querySelector('.fc-pal-item:not([hidden]), .fc-agent:not([hidden])');
+      list.hidden = head.hidden;
+    });
+    palette.querySelectorAll('.fc-pal-scope').forEach((el) => { el.hidden = Boolean(wanted); });
+  };
+  if (palSearch) palSearch.oninput = filterPalette;
 
   const stage = host.querySelector('#fc-stage');
   const scaler = host.querySelector('#fc-scaler');
@@ -275,6 +294,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
   const inspectorPanel = host.querySelector('#fc-inspector-panel');
+  let moreOpen = false;           // the "More options" fold of the step panel
   let inspectorBlocked = false;   // the host asked for no Properties panel at all
   const closeInspector = host.querySelector('#fc-inspector-close');
   if (closeInspector) closeInspector.onclick = () => {
@@ -584,7 +604,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       // outcome it waits for; a plain edge says its condition.
       const label = link ? ''
         : arrow ? (arrowLabel(arrow.target) || arrow.target?.source_outcome || 'any')
-          : (edge.condition && edge.condition !== 'always' ? edge.condition : '');
+          : (edge.condition && edge.condition !== 'always' ? conditionText(edge.condition) : '');
       return `<g class="fc-edge ${isSel ? 'sel' : ''}${link ? ' link' : ''}${
         arrow ? ' chain' : ''}" data-edge="${index}">
         <path d="${d}" class="fc-edge-hit"/>
@@ -846,6 +866,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         node.y = origins[node.key].y;
         applyReorder(reorder.plan, node.key);
       } else if (moved) {
+        // Moving a card is not asking about it: a closed panel stays closed.
+        if (!plannedMode && inspectorPanel.hidden) inspectorHeld = true;
         render();               // refresh the parallel badge and the canvas size
         chainChange?.();
       } else {
@@ -5623,7 +5645,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             ${decisionLabels ? decisionLabels.map((l) => `
             <option value="${esc(l)}" ${edge.condition === l ? 'selected' : ''}>${l === 'default' ? 'default — when no case matches' : `case “${esc(l)}”`}</option>`).join('') : `
             <option value="always" ${!custom && edge.condition !== 'on_success' && edge.condition !== 'on_failure' ? 'selected' : ''}>always</option>
-            <option value="on_success" ${edge.condition === 'on_success' ? 'selected' : ''}>when the previous one succeeded</option>
+            <option value="on_success" ${edge.condition === 'on_success' ? 'selected' : ''}>if the step before is done</option>
             <option value="on_failure" ${edge.condition === 'on_failure' ? 'selected' : ''}>when the previous one failed</option>`}
             <option value="custom" ${custom || unknownLabel ? 'selected' : ''}>expression…</option>
           </select>`)}
@@ -5826,37 +5848,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       + '<span class="mono">{{ inputs.x }}</span>); the Run window can change them for one run.'));
     let shownKeys = stepKeys();
 
-    const kindFields = node.kind === 'agent' ? `
-        ${field('Agent', `<select id="fc-agent">
-          <option value="">— select —</option>
-          ${scopedOptions(agents, (a) => `<option value="${a.id}" ${node.agent_id === a.id ? 'selected' : ''}>${esc(a.emoji || '')} ${esc(a.name)}${a.runner_id ? ' (remote)' : ''}</option>`)}
-        </select>`, agentPrompt(agentsById[node.agent_id])
-          ? 'The agent\'s own prompt from its definition fills in "Prompt".'
-          : 'This agent has no prompt — the node keeps its own text.')}
+    const agentExtra = node.kind !== 'agent' ? '' : `
         ${fileFields(node)}
-        ${field('Prompt', `<textarea id="fc-prompt" class="minh-130">${esc(node.prompt || '')}</textarea>`,
-          'Variables: <span class="mono">{{ inputs.task }}</span>, <span class="mono">{{ nodes.key.output }}</span>'
-          + (others.length ? `<div class="fc-vars">${others.map((o) =>
-            `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
-        ${(copilotFeature('node_prompt') || copilotFeature('node_review')) ? `<div class="row mt-2 mb-8">
-          ${copilotFeature('node_prompt') ? `<button type="button" class="btn small ghost" id="fc-prompt-ai">${icon('sparkles', 12)} Write with helper</button>` : ''}
-          ${copilotFeature('node_review') ? `<button type="button" class="btn small ghost" id="fc-prompt-review">Review prompt</button>` : ''}
-        </div>` : ''}
-        <div id="fc-cap-keys">${keyFields(shownKeys)}</div>
         ${field('Reasoning effort', effortSelect('fc-effort', nodeEffortValue(node), node.agent_id),
           nodeEffortHint(node, agentsById[node.agent_id]))}
-        ${field('Worktree', `<select id="fc-isolate">
-          <option value="" ${node.isolate === undefined || node.isolate === null ? 'selected' : ''}>Inherit (run setting)</option>
-          <option value="true" ${node.isolate === true ? 'selected' : ''}>Own worktree</option>
-          <option value="false" ${node.isolate === false ? 'selected' : ''}>Share the run's worktree</option>
+        ${field('Works on', `<select id="fc-isolate">
+          <option value="" ${node.isolate === undefined || node.isolate === null ? 'selected' : ''}>whatever the run uses</option>
+          <option value="true" ${node.isolate === true ? 'selected' : ''}>its own separate copy</option>
+          <option value="false" ${node.isolate === false ? 'selected' : ''}>the same copy as the run</option>
         </select>`,
-          'Own worktree: this node forks from the run\'s worktree and merges back '
-          + 'into it before the next node starts. An isolated node implies '
-          + 'whole-run isolation.')}
-        ${field('Structured output (JSON Schema, optional)',
+          'Its own copy is joined back before the next step starts.')}
+        ${field('Result as data (JSON Schema)',
           `<textarea id="fc-schema" class="mono minh-90">${esc(
             node.output_schema ? JSON.stringify(node.output_schema, null, 2) : '')}</textarea>`,
-          'When set, the <span class="mono">output</span> of this node is an object available to the following steps.'
+          'Makes the answer an object the next steps can read field by field.'
           + (agentCaps.output ? ' The agent’s own schema applies when this is empty.' : ''))}
         ${(() => {
           if (!agentCaps.ingest && !agentCaps.review) return '';
@@ -5885,9 +5890,26 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           return `<div class="tiny faint mt-12 mb-2">`
             + `Capabilities of the agent — per-run overrides</div>${rows.join('')}`;
         })()}
+    `;
+    const kindFields = node.kind === 'agent' ? `
+        ${field('Agent', `<select id="fc-agent">
+          <option value="">— select —</option>
+          ${scopedOptions(agents, (a) => `<option value="${a.id}" ${node.agent_id === a.id ? 'selected' : ''}>${esc(a.emoji || '')} ${esc(a.name)}${a.runner_id ? ' (remote)' : ''}</option>`)}
+        </select>`, agentPrompt(agentsById[node.agent_id])
+          ? ''
+          : '')}
+        ${field('Prompt', `<textarea id="fc-prompt" class="minh-130">${esc(node.prompt || '')}</textarea>`,
+          '<span class="mono">{{ inputs.task }}</span> is the task of the run.'
+          + (others.length ? ` Click to use the result of a step:<div class="fc-vars">${others.map((o) =>
+            `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
+        ${(copilotFeature('node_prompt') || copilotFeature('node_review')) ? `<div class="row mt-2 mb-8">
+          ${copilotFeature('node_prompt') ? `<button type="button" class="btn small ghost" id="fc-prompt-ai">${icon('sparkles', 12)} Write with helper</button>` : ''}
+          ${copilotFeature('node_review') ? `<button type="button" class="btn small ghost" id="fc-prompt-review">Review prompt</button>` : ''}
+        </div>` : ''}
+        <div id="fc-cap-keys">${keyFields(shownKeys)}</div>
     ` : node.kind === 'approval' ? `
         ${field('Message', `<textarea id="fc-message" class="minh-80">${esc(node.message || '')}</textarea>`,
-          'The flow stops here until a human clicks "Approve".')}
+          'The flow waits here until you approve.')}
     ` : node.kind === 'script' ? (() => {
       const def = node.command_id ? commandsById[node.command_id] : null;
       const machineHint = def
@@ -5895,16 +5917,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           + ` · timeout ${def.timeout_s}s · the definition in the Commands tab is the source of truth.`
         : node.command_id
           ? 'The referenced command no longer exists — pick another one or detach this node.'
-          : 'Runs inside the working tree of the flow run (shell), on this machine.';
+          : 'Runs in the folder of the run, on this computer.';
       return `
-        ${field('Predefined command', `<select id="fc-cmdbase">
-          <option value="" ${node.command_id ? '' : 'selected'}>— this node's own command —</option>
+        ${field('Command from the library', `<select id="fc-cmdbase">
+          <option value="" ${node.command_id ? '' : 'selected'}>The script written below</option>
           ${node.command_id && !def ? `<option value="${esc(node.command_id)}" selected>⚠ missing command</option>` : ''}
           ${scopedOptions(commands, (c) => `<option value="${c.id}" ${node.command_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.runner_id ? ' (remote)' : ''}</option>`)}
         </select>`, def
           ? 'The text, the timeout and <b>the machine</b> come from the definition.'
-          : 'Pick a command from the library — or type an ad-hoc one below.')}
-        ${field('Command', def
+          : '')}
+        ${field('Script', def
           ? `<textarea id="fc-command" readonly class="minh-90">${esc(def.command)}</textarea>`
           : `<input type="text" id="fc-command" class="mono" value="${esc(node.command || '')}">`,
           machineHint)}
@@ -5955,29 +5977,36 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           + '<span class="mono">label</span> as their condition (or <span class="mono">default</span> '
           + 'when nothing matches). No agent runs — this is pure routing.')}
     ` : `
-        ${field('Note text', `<textarea id="fc-note" class="minh-80">${esc(node.note || '')}</textarea>`,
-          'The node is skipped during execution — it only documents the graph.')}
+        ${field('Note', `<textarea id="fc-note" class="minh-80">${esc(node.note || '')}</textarea>`,
+          'Only a comment: it never runs.')}
     `;
 
-    inspector.innerHTML = `<h4>Node</h4>
-      ${field('Label', `<span class="row gap-6"><input type="text" id="fc-label" value="${esc(node.label || '')}" class="flex1">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="fc-label-ai" title="Helper: suggest a label from the prompt">${icon('sparkles', 12)}</button>` : ''}</span>`)}
-      ${field('Key (used in templates)', `<input type="text" id="fc-key" class="mono" value="${esc(node.key)}">`,
-        'Renaming the key rewires the references in the edges.')}
-      ${kindFields}
-      ${node.kind !== 'note' ? field('Max iterations (loops)', `
+    const more = `
+      ${field('Name used in templates', `<input type="text" id="fc-key" class="mono" value="${esc(node.key)}">`,
+        `Other steps read the result as <span class="mono">{{ nodes.${esc(node.key)}.output }}</span>.`)}
+      ${agentExtra}
+      ${node.kind !== 'note' ? field('Repeats at most', `
         <input type="number" id="fc-max-iter" min="1" max="100"
           value="${esc(node.max_iterations != null ? String(node.max_iterations) : '')}"
-          placeholder="10">`,
-        'How often this node may run again inside a conditional loop before the run '
-        + 'fails. Only matters when the node sits on a cycle.') : ''}
-      ${incoming.length > 1 ? field('Behaviour with multiple inputs', `
+          placeholder="10">`, 'Only matters when the arrows make a loop.') : ''}`;
+    inspector.innerHTML = `
+      ${field('Name', `<span class="row gap-6"><input type="text" id="fc-label" value="${esc(node.label || '')}" class="flex1">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="fc-label-ai" title="Helper: suggest a name from the prompt">${icon('sparkles', 12)}</button>` : ''}</span>`)}
+      ${kindFields}
+      ${incoming.length > 1 ? field('Starts', `
         <select id="fc-join">
-          <option value="all" ${node.join !== 'any' ? 'selected' : ''}>wait for every branch</option>
-          <option value="any" ${node.join === 'any' ? 'selected' : ''}>start on the first finished branch</option>
-        </select>`, 'Matters when the node collects results from several parallel branches.') : ''}
+          <option value="all" ${node.join !== 'any' ? 'selected' : ''}>when every step before it is done</option>
+          <option value="any" ${node.join === 'any' ? 'selected' : ''}>as soon as one step before it is done</option>
+        </select>`, '') : ''}
+      ${moreOptions('More options', more, [
+    nodeEffortLevel(node) && 'own effort', node.isolate === true && 'own copy', node.isolate === false && 'shared copy',
+    node.output_schema && 'result as data', node.max_iterations != null && `${node.max_iterations} repeats`])}
       <div class="fc-insp-actions">
-        <button class="btn small danger" id="fc-del-node">Delete node</button>
+        <button class="btn small danger" id="fc-del-node">Delete step</button>
       </div>`;
+    // The fold stays as the user left it: the panel is redrawn after every change.
+    const fold = inspector.querySelector('details.options');
+    fold.open = moreOpen;
+    fold.addEventListener('toggle', () => { if (fold.isConnected) moreOpen = fold.open; });
 
     const bind = (id, prop, transform = (v) => v) => {
       const el = inspector.querySelector(id);

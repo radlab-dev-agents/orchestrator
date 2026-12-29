@@ -63,98 +63,6 @@ const ILLUS = {
     <path d="M65 62h33M135 62h20M90 72v22M137 84c8 10 8 18 0 28" class="onb-ill-edge"/>
     <path d="M128 80l7 6" class="onb-ill-arrow"/>
   </svg>`,
-  runs: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <rect x="24" y="24" width="172" height="102" rx="8" class="onb-ill-frame"/>
-    <path d="M44 100l24-30 22 18 20-40 24 52" class="onb-ill-line"/>
-    <circle cx="44" cy="100" r="5" class="onb-ill-dot"/><circle cx="68" cy="70" r="5" class="onb-ill-dot onb-ill-accent"/>
-    <circle cx="90" cy="88" r="5" class="onb-ill-dot onb-ill-accent"/><circle cx="110" cy="48" r="5" class="onb-ill-dot onb-ill-accent"/>
-    <circle cx="134" cy="98" r="5" class="onb-ill-dot onb-ill-accent"/>
-    <rect x="156" y="52" width="30" height="20" rx="6" class="onb-ill-panel"/>
-  </svg>`,
-  machines: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <rect x="26" y="34" width="76" height="56" rx="7" class="onb-ill-frame"/>
-    <path d="M54 98v10M80 98v10M46 108h36" class="onb-ill-edge"/>
-    <rect x="36" y="48" width="56" height="8" rx="4" class="onb-ill-bar onb-ill-strong"/>
-    <rect x="36" y="64" width="40" height="6" rx="3" class="onb-ill-bar"/>
-    <rect x="116" y="26" width="76" height="56" rx="7" class="onb-ill-frame"/>
-    <path d="M144 88v10M170 88v10M136 98h36" class="onb-ill-edge"/>
-    <rect x="126" y="40" width="56" height="8" rx="4" class="onb-ill-bar onb-ill-strong"/>
-    <rect x="126" y="56" width="40" height="6" rx="3" class="onb-ill-bar"/>
-    <path d="M102 62h12M102 40c-6-8-6-20 0-28M114 40c6-8 6-20 0-28" class="onb-ill-edge" opacity=".6"/>
-  </svg>`,
-  envs: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <path d="M40 46a12 12 0 0 1 24 0" class="onb-ill-edge"/>
-    <rect x="34" y="46" width="46" height="44" rx="7" class="onb-ill-frame"/>
-    <circle cx="57" cy="34" r="4" class="onb-ill-dot"/>
-    <rect x="138" y="28" width="56" height="86" rx="7" class="onb-ill-panel"/>
-    <circle cx="146" cy="48" r="4" class="onb-ill-dot"/>
-    <rect x="154" y="45" width="32" height="6" rx="3" class="onb-ill-bar"/>
-    <circle cx="146" cy="68" r="4" class="onb-ill-dot"/>
-    <rect x="154" y="65" width="28" height="6" rx="3" class="onb-ill-bar"/>
-    <circle cx="146" cy="88" r="4" class="onb-ill-dot"/>
-    <rect x="154" y="85" width="30" height="6" rx="3" class="onb-ill-bar"/>
-    <path d="M84 68h40" class="onb-ill-edge"/>
-  </svg>`,
-  commands: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <rect x="26" y="30" width="92" height="90" rx="8" class="onb-ill-frame"/>
-    <polyline points="44,58 62,46 80,58" class="onb-ill-edge"/>
-    <polyline points="44,74 62,62 80,74" class="onb-ill-edge"/>
-    <polyline points="44,90 62,78 80,90" class="onb-ill-edge"/>
-    <rect x="128" y="44" width="66" height="18" rx="6" class="onb-ill-panel"/>
-    <rect x="128" y="70" width="66" height="18" rx="6" class="onb-ill-panel"/>
-    <rect x="128" y="96" width="48" height="18" rx="6" class="onb-ill-panel"/>
-    <path d="M120 53h8M120 79h8M120 105h8" class="onb-ill-edge"/>
-  </svg>`,
-  prompts: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <path d="M70 24h70a6 6 0 0 1 6 6v86a6 6 0 0 1-6 6H70z" class="onb-ill-frame"/>
-    <polyline points="86,48 106,68 86,88" class="onb-ill-edge"/>
-    <line x1="114" y1="68" x2="138" y2="68" class="onb-ill-edge"/>
-    <line x1="114" y1="84" x2="132" y2="84" class="onb-ill-edge"/>
-    <line x1="114" y1="100" x2="130" y2="100" class="onb-ill-edge"/>
-    <rect x="150" y="52" width="46" height="40" rx="7" class="onb-ill-panel"/>
-    <path d="M150 72l-12-12M150 92l-12-12" class="onb-ill-edge"/>
-    <polyline points="124,46 134,56" class="onb-ill-check"/>
-  </svg>`,
-  groups: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <rect x="118" y="26" width="80" height="98" rx="8" class="onb-ill-panel onb-ill-dashed"/>
-    <rect x="30" y="44" width="42" height="34" rx="6" class="onb-ill-node-box"/>
-    <rect x="30" y="84" width="42" height="34" rx="6" class="onb-ill-node-box"/>
-    <rect x="78" y="54" width="42" height="34" rx="6" class="onb-ill-node-box"/>
-    <path d="M72 58h44M72 98h44M51 78v-18M99 71v18" class="onb-ill-edge"/>
-  </svg>`,
-  providers: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <circle cx="60" cy="75" r="24" class="onb-ill-frame"/>
-    <path d="M60 51v48M36 75h48M42 57l36 36M78 57l-36 36" class="onb-ill-edge"/>
-    <circle cx="158" cy="75" r="14" class="onb-ill-node onb-ill-accent"/>
-    <path d="M144 75h14M84 75h30" class="onb-ill-edge"/>
-    <rect x="150" y="100" width="40" height="10" rx="5" class="onb-ill-bar"/>
-  </svg>`,
-  tags: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <path d="M44 40h52l40 40-52 52-40-40z" class="onb-ill-frame"/>
-    <circle cx="66" cy="62" r="7" class="onb-ill-chip onb-ill-c1"/>
-    <circle cx="96" cy="62" r="7" class="onb-ill-chip onb-ill-c2"/>
-    <circle cx="66" cy="92" r="7" class="onb-ill-chip onb-ill-c3"/>
-    <rect x="128" y="40" width="56" height="18" rx="9" class="onb-ill-panel onb-ill-accent"/>
-    <rect x="128" y="68" width="44" height="18" rx="9" class="onb-ill-panel"/>
-    <rect x="128" y="96" width="50" height="18" rx="9" class="onb-ill-panel"/>
-  </svg>`,
-  backup: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <path d="M110 30v44" class="onb-ill-edge"/>
-    <polyline points="84 58 110 84 136 58" class="onb-ill-edge"/>
-    <path d="M54 106v16a6 6 0 0 0 6 6h92a6 6 0 0 0 6-6v-16" class="onb-ill-frame"/>
-    <rect x="150" y="30" width="42" height="44" rx="7" class="onb-ill-panel"/>
-    <path d="M171 44v16M165 52h12" class="onb-ill-edge"/>
-  </svg>`,
-  tips: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
-    <rect x="40" y="30" width="140" height="86" rx="8" class="onb-ill-frame"/>
-    <rect x="56" y="48" width="44" height="14" rx="4" class="onb-ill-panel"/>
-    <rect x="56" y="70" width="60" height="6" rx="3" class="onb-ill-bar"/>
-    <rect x="56" y="84" width="52" height="6" rx="3" class="onb-ill-bar"/>
-    <rect x="56" y="98" width="40" height="6" rx="3" class="onb-ill-bar"/>
-    <rect x="120" y="48" width="44" height="42" rx="6" class="onb-ill-panel"/>
-    <circle cx="142" cy="68" r="8" class="onb-ill-node"/>
-    <path d="M138 72l8 8M150 72l-8 8" class="onb-ill-check"/>
-  </svg>`,
   done: `<svg viewBox="0 0 220 150" class="onb-illus-svg">
     <circle cx="110" cy="75" r="34" class="onb-ill-frame onb-ill-accent"/>
     <polyline points="94,75 106,87 128,63" class="onb-ill-check"/>
@@ -178,170 +86,60 @@ const STEPS = [
   },
   {
     id: 'projects', icon: 'folder', illustration: ILLUS.projects,
-    title: 'Projects — your workspaces',
-    subtitle: 'Everything lives under a project: a repository and its agents.',
+    title: 'Start with a project',
+    subtitle: 'A project is a folder with your code. Agents work inside it.',
     points: [
-      'A project groups agents, flows and sessions that belong together.',
-      'The context switcher in the top bar jumps between projects and Global.',
-      'Create one from the Projects page — agents attach to it by choice.',
+      'Add one in Settings → Projects: pick a folder and give it a name.',
+      'The switch at the top of the sidebar chooses the project you work in.',
+      'With a git repository agents can work on a separate copy of your files.',
     ],
     cta: { label: 'Open Projects', route: '#/projects' },
   },
   {
     id: 'agents', icon: 'agent', illustration: ILLUS.agents,
-    title: 'Agents — the heart of the app',
-    subtitle: 'An agent is a prompt, a model, limits, a machine and an environment.',
+    title: 'Create an agent',
+    subtitle: 'An agent is who does the work.',
     points: [
-      'Chats and flow nodes both run agents.',
-      'Limits cap turns, budget and concurrency; the machine decides where it runs.',
-      'Tags and descriptions keep a growing team organized.',
+      'A name, an engine and an instruction are enough.',
+      'Permissions say what it may do — from only reading to everything.',
+      'Everything else is optional and waits folded under the form.',
     ],
     cta: { label: 'Open Agents', route: '#/agents' },
   },
   {
     id: 'sessions', icon: 'chat', illustration: ILLUS.sessions,
-    title: 'Sessions — chat with your agents',
-    subtitle: 'Every conversation with an agent is a session you can return to.',
+    title: 'Tell it what to do',
+    subtitle: 'Type a task on Home and press Start.',
     points: [
-      'Full transcripts with search, tags and filters.',
-      'The list is resizable — drag its right edge to widen it.',
-      'Pick several sessions to delete them in one go.',
+      'The agent answers in a chat; Changes shows what it did to your files.',
+      'When it needs your approval, a number lights up next to Home.',
+      'All your chats are in one list, with one search box.',
     ],
-    cta: { label: 'Open Sessions', route: '#/sessions' },
+    cta: { label: 'Open Home', route: '#/home' },
   },
   {
     id: 'flows', icon: 'flow', illustration: ILLUS.flows,
-    title: 'Flows — visual automation',
-    subtitle: 'Compose agents and commands on a canvas and let triggers run them.',
+    title: 'Turn repeated work into a flow',
+    subtitle: 'A flow is a set of steps you can run again and again.',
     points: [
-      'Nodes are agents or commands; edges define the order of steps.',
-      'Triggers start a flow on a cron schedule or a webhook.',
-      'Chains let one flow call another — sub-flows included.',
+      'Join agents, scripts and approvals with arrows.',
+      'Run it by hand, on a schedule or after another flow.',
+      'Or describe it in a chat: Draft flow lets an agent draw it for you.',
     ],
     cta: { label: 'Open Flows', route: '#/flows' },
     demo: 'flow',
   },
   {
-    id: 'runs', icon: 'runs', illustration: ILLUS.runs,
-    title: 'Runs — execution history',
-    subtitle: 'Watch flow runs execute, step by step, and inspect their output.',
-    points: [
-      'Every flow execution is a run with its own timeline and logs.',
-      'The Planned view shows what is queued and what is waiting.',
-      'Failed steps show their error inline — no digging through files.',
-    ],
-    cta: { label: 'Open Runs', route: '#/runs' },
-  },
-  {
-    id: 'machines', icon: 'machine', illustration: ILLUS.machines,
-    title: 'Machines — where agents work',
-    subtitle: 'Runners execute agents, locally or on remote workers.',
-    points: [
-      'A machine holds a secret hash — it runs work without exposing secrets.',
-      'Each machine has its own concurrency limit.',
-      'Add remote workers the same way as the local machine.',
-    ],
-    cta: { label: 'Open Machines', route: '#/machines' },
-  },
-  {
-    id: 'envs', icon: 'env', illustration: ILLUS.envs,
-    title: 'Environments — variables and secrets',
-    subtitle: 'Env sets give agents the variables they need at runtime.',
-    points: [
-      'Attach an env set to an agent or a flow run.',
-      'Secret values stay in the database; exports carry keys by default.',
-      'Variable names are validated so bad names fail early.',
-    ],
-    cta: { label: 'Open Environments', route: '#/envs' },
-  },
-  {
-    id: 'commands', icon: 'script', illustration: ILLUS.commands,
-    title: 'Commands — reusable scripts',
-    subtitle: 'A library of commands flows can call as nodes.',
-    points: [
-      'A command is a shell command with a description and flags.',
-      'Flow nodes reference commands by name.',
-      'The library is global — every project can use it.',
-    ],
-    cta: { label: 'Open Commands', route: '#/commands' },
-  },
-  {
-    id: 'prompts', icon: 'prompt', illustration: ILLUS.prompts,
-    title: 'Prompts — the drafting library',
-    subtitle: 'Reusable prompt templates for building flows quickly.',
-    points: [
-      'Prompt templates live globally or per project.',
-      'Use them as starting points when drafting flow nodes.',
-      'Edit a prompt and every new flow using it picks it up.',
-    ],
-    cta: { label: 'Open Prompts', route: '#/prompts' },
-  },
-  {
-    id: 'groups', icon: 'grid', illustration: ILLUS.groups,
-    title: 'Groups — reusable flow pieces',
-    subtitle: 'Group templates bundle nodes and edges into one reusable block.',
-    points: [
-      'Drop a group into a flow to insert a whole sub-graph at once.',
-      'Groups can be global or scoped to a project.',
-      'Edit a group and flows using it keep working.',
-    ],
-    cta: { label: 'Open Groups', route: '#/groups' },
-  },
-  {
-    id: 'providers', icon: 'brain', illustration: ILLUS.providers,
-    title: 'Providers — LLM endpoints',
-    subtitle: 'Model providers back provider chats and the optional helper model.',
-    points: [
-      'Ollama for local models, OpenAI-compatible endpoints for the cloud.',
-      'Provider chats talk to a model directly — no agent in between.',
-      'The helper model in Settings can rewrite, explain and draft for you.',
-    ],
-    cta: { label: 'Open Providers', route: '#/providers' },
-  },
-  {
-    id: 'tags', icon: 'pin', illustration: ILLUS.tags,
-    title: 'Tags — organize everything',
-    subtitle: 'Colored labels on projects, agents, machines, flows and more.',
-    points: [
-      'Tag any definition from its form; lists show the tags inline.',
-      'Filter lists by tag to find things fast.',
-      'Tags are part of the backup — they travel with their entities.',
-    ],
-    cta: { label: 'Open Agents', route: '#/agents' },
-  },
-  {
-    id: 'backup', icon: 'backup', illustration: ILLUS.backup,
-    title: 'Backup — take the app with you',
-    subtitle: 'Export the whole configuration as one JSON file and import it elsewhere.',
-    points: [
-      'Projects, agents, machines, environments, flows, tags and settings.',
-      'Import merges by id and name — nothing gets duplicated.',
-      'History (chats, runs) stays in the database by design.',
-    ],
-    cta: { label: 'Open Backup', route: '#/backup' },
-  },
-  {
-    id: 'tips', icon: 'info', illustration: ILLUS.tips,
-    title: 'Tips — navigation and shortcuts',
-    subtitle: 'A few things worth knowing that make the app faster.',
-    points: [
-      'Ctrl+B collapses the sidebar; Esc closes menus and the wizard.',
-      'The theme toggle in the top bar follows your system by default.',
-      'The Help view holds recipes; Settings holds every preference.',
-    ],
-    cta: { label: 'Open Help', route: '#/howto' },
-    demo: 'keys',
-  },
-  {
     id: 'done', icon: 'check', illustration: ILLUS.done,
     title: 'You are all set',
-    subtitle: 'The tour is finished — the app is ready to use.',
+    subtitle: 'Two shortcuts worth remembering.',
     points: [
-      'The wizard will not launch again automatically.',
-      'Replay it anytime from Settings → Onboarding.',
-      'Everything you saw is live right now — go ahead and explore.',
+      'Ctrl+K finds any page, flow, agent or chat.',
+      'The “⋯” button on a card or an answer holds everything else you can do with it.',
+      'See this tour again from Settings → General.',
     ],
-    cta: { label: 'Go to Agents', route: '#/agents', primary: true, action: 'finish' },
+    cta: { label: 'Go to Home', route: '#/home', primary: true, action: 'finish' },
+    demo: 'keys',
   },
 ];
 
@@ -377,14 +175,14 @@ function flowDemoHtml() {
       <path d="M134 44l12 4-12 4" class="onb-demo-arrow"/>
       <path d="M210 60c10 8 10 20 0 28" class="onb-demo-edge"/>
     </svg>
-    <p class="onb-demo-caption" id="onb-flow-caption">Click a node to see what it does in a flow.</p>
+    <p class="onb-demo-caption" id="onb-flow-caption">Click a step to see what it does.</p>
   </div>`;
 }
 
 const FLOW_NODE_INFO = {
-  agent: { title: 'Agent node', text: 'Runs an agent: its prompt, model and limits decide what the step does.' },
-  script: { title: 'Command node', text: 'Runs a command from the library — a shell script with its arguments.' },
-  decision: { title: 'Decision node', text: 'Branches the flow: one path when the check passes, another when it fails.' },
+  agent: { title: 'Agent step', text: 'Runs an agent: its prompt, model and limits decide what the step does.' },
+  script: { title: 'Script step', text: 'Runs a command from the library — a shell script with its arguments.' },
+  decision: { title: 'Decision step', text: 'Branches the flow: one path when the check passes, another when it fails.' },
 };
 
 function wireFlowDemo(root) {
@@ -409,6 +207,7 @@ function wireFlowDemo(root) {
 
 // Clickable shortcut chips on the Tips card.
 const SHORTCUTS = [
+  ['Ctrl + K', 'Go to anything'],
   ['Ctrl + B', 'Collapse / expand the sidebar'],
   ['Esc', 'Close menus, dialogs and this wizard'],
   ['← / →', 'Move between wizard cards'],

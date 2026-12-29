@@ -260,9 +260,7 @@ async function planRunView(planRunId, ctx) {
     ctx.navigate('#/planned');
     return;
   }
-  ctx.setChrome('Planned — plan run', `
-    <button class="btn" id="btn-back">← list</button>
-    <button class="btn" id="btn-refresh">Refresh</button>`);
+  ctx.setChrome('Run of a plan', '<button class="btn small ghost" id="btn-refresh">Refresh</button>');
 
   const state = { plan: null, busy: false, again: false };
   let timer = null;
@@ -440,7 +438,6 @@ async function planRunView(planRunId, ctx) {
     }
   };
 
-  document.getElementById('btn-back').onclick = () => ctx.navigate('#/planned');
   document.getElementById('btn-refresh').onclick = () => load();
 
   await load();
@@ -732,12 +729,11 @@ async function editor(ctx, chainId = null) {
   const initialChains = isNew ? [] : (targetChain ? [targetChain] : stored);
   const origLenById = new Map(stored.map((c) => [c.id, (c.steps || []).length]));
 
-  const title = isNew ? 'Planned — new plan'
-    : targetChain ? `Planned · ${targetChain.name}` : 'Planned — canvas';
+  const title = isNew ? 'New plan'
+    : targetChain ? `${targetChain.name}` : 'All plans';
   ctx.setChrome(title, `
-    <button class="btn" id="btn-back">← list</button>
-    ${singlePlan ? '<button class="btn ghost" id="btn-all-plans">All plans</button>' : ''}
-    <button class="btn primary" id="btn-save-chains">Save</button>`, infoButton(singlePlan
+    ${singlePlan ? '<button class="btn small ghost" id="btn-all-plans">All plans</button>' : ''}
+    <button class="btn small primary" id="btn-save-chains">Save</button>`, infoButton(singlePlan
         ? 'Drag flows from the left onto the canvas (or double-click a flow to add it). '
           + 'Drop one <b>on another flow</b> or drag from a dot to a dot to connect them — '
           + 'click an arrow to set its trigger (after success, failure, any, cron, or webhook). '
@@ -754,8 +750,6 @@ async function editor(ctx, chainId = null) {
     ${singlePlan ? `<div class="card mb-12">
       <div class="field m-0"><span class="lbl">Tags</span>
         <div id="plan-tags"></div>
-        <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
-          pick existing ones or type a new name to create it. Saved with the plan.</span>
       </div>
     </div>` : ''}
     <div class="fc-shell planned" id="fc-host"></div>`;
@@ -943,10 +937,10 @@ async function editor(ctx, chainId = null) {
           currentId = saved[0].id;
           history.replaceState(null, '', `#/planned/chains/${currentId}`);
           const h = document.getElementById('view-title');
-          if (h) h.textContent = `Planned · ${saved[0].name}`;
+          if (h) h.textContent = `${saved[0].name}`;
         } else if (singlePlan && saved[0]) {
           const h = document.getElementById('view-title');
-          if (h) h.textContent = `Planned · ${saved[0].name}`;
+          if (h) h.textContent = `${saved[0].name}`;
         }
         return saved;
       } finally {
@@ -990,7 +984,7 @@ async function editor(ctx, chainId = null) {
   document.addEventListener('keydown', onKeyDown);
   window.addEventListener('hashchange', quiet, { once: true });
 
-  document.getElementById('btn-back').onclick = () => leave('#/planned');
+  document.getElementById('view-back').onclick = (event) => { event.preventDefault(); leave('#/planned'); };
   const allBtn = document.getElementById('btn-all-plans');
   if (allBtn) allBtn.onclick = () => leave('#/planned/chains');
   document.getElementById('btn-save-chains').onclick = () => canvas.saveChains();
@@ -1009,10 +1003,10 @@ async function detail(triggerId, ctx) {
     return;
   }
 
-  ctx.setChrome(`Planned · ${item.flow_name || 'flow'}`, `
-    <button class="btn" id="back">← list</button>
-    ${item.kind === 'webhook' ? '<button class="btn" id="btn-new-secret">New secret</button>' : ''}
-    <button class="btn danger" id="btn-del-trigger">Delete</button>`);
+  ctx.setChrome(`What starts ${item.flow_name || 'this flow'}`, moreMenu([
+    item.kind === 'webhook' && { label: 'New secret', attrs: 'id="btn-new-secret"', icon: 'env' },
+    { label: 'Delete', attrs: 'id="btn-del-trigger"', icon: 'x', danger: true },
+  ]));
 
   const nextTimes = (item.next_times || []).slice(0, 3);
   const plans = (data.chains || [])
@@ -1069,8 +1063,6 @@ async function detail(triggerId, ctx) {
       </div>
       <div class="tiny pt-6 px-12 pb-0" id="fd-picked"></div>
       <div id="fd-host"></div>` })}`;
-
-  document.getElementById('back').onclick = () => ctx.navigate('#/planned');
   const secretBtn = document.getElementById('btn-new-secret');
   if (secretBtn) secretBtn.onclick = () => renewHookSecret(item);
   document.getElementById('btn-del-trigger').onclick = async () => {
@@ -1100,7 +1092,7 @@ async function detail(triggerId, ctx) {
     onDoublePick: (key) => {
       const target = nodeDoublePickTarget(data.graph?.nodes, data.node_runs, key);
       if (!target) {
-        toast('This node has no run or flow to open', 'err');
+        toast('This step has no run or flow to open', 'err');
         return;
       }
       ctx.navigate(target.kind === 'run' ? `#/runs/${target.id}` : `#/flows/${target.id}`);

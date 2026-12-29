@@ -52,11 +52,11 @@ const MINI_GLOBE = '<svg class="svg-ico" width="11" height="11" viewBox="0 0 24 
 
 /** The chip that marks an entity's scope — project folder or global globe. */
 export function scopeChip(projectId, { projects: list } = {}) {
-  if (!projectId) return `<span class="chip glob" title="global — usable in every project">${MINI_GLOBE}<span class="chip-lbl">global</span></span>`;
+  if (!projectId) return `<span class="chip glob" title="works in every project">${MINI_GLOBE}<span class="chip-lbl">global</span></span>`;
   const name = (list || projects).find((p) => p.id === projectId)?.name || 'project';
   // The chip itself truncates long names (see .chip in the CSS) — the full
   // name stays in the tooltip.
-  return `<span class="chip proj" title="belongs to project ${esc(name)} — visible only in its context">${MINI_FOLDER}<span class="chip-lbl">${esc(name)}</span></span>`;
+  return `<span class="chip proj" title="only in the project ${esc(name)}">${MINI_FOLDER}<span class="chip-lbl">${esc(name)}</span></span>`;
 }
 
 // Tiny local esc — ui.js exports one too, but context.js must stay import-free

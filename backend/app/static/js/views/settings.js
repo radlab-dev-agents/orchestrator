@@ -233,12 +233,12 @@ function copilotCard(copilot, providers) {
       ${featGroup('While chatting', [
         ['explain', 'Explain a turn'],
         ['tasks', 'Extract next steps from a reply'],
-        ['summarize', 'Summarize the session'],
+        ['summarize', 'Summarize a chat'],
       ])}
       ${featGroup('Automations', [
         ['suggest_next', 'Suggest next steps after a reply'],
         ['explain_errors', 'Explain failed turns and propose a fix'],
-        ['auto_titles', 'Auto-title sessions after first reply'],
+        ['auto_titles', 'Name chats after the first answer'],
       ])}
       ${featGroup('Flows', [
         ['draft_flow', 'Draft a whole flow with the model'],
@@ -328,7 +328,7 @@ function onboardingCard(completed) {
     <b>Onboarding tour</b>
     <span class="settings-summary-src" hidden>${onboardingSummary(completed)}</span>
     <p class="tiny faint settings-card-intro">An interactive walkthrough of every area —
-      projects, agents, sessions, flows, machines, environments and more. It launches
+      projects, agents, chats and flows. It launches
       automatically on the first app start, and can be replayed whenever you like.</p>
     <label class="settings-feat-row">
       <input type="checkbox" id="onboarding-toggle" ${!completed ? 'checked' : ''}>
@@ -364,7 +364,7 @@ async function saveOnboardingToggle(card, enabled) {
 // Settings cards collapse by clicking their title row. The per-card choice
 // is remembered in localStorage; until the user touches a card, only CLI
 // engines starts open and every other card starts collapsed.
-const SETTINGS_OPEN_DEFAULT = new Set(['engines']);
+const SETTINGS_OPEN_DEFAULT = new Set(['appearance']);
 const SETTINGS_COLLAPSED_KEY = 'orch_settings_collapsed';
 
 function settingsCollapsedMap() {
@@ -461,7 +461,7 @@ export async function settingsView(_args, ctx) {
   ctx.setChrome('Settings',
     '<button class="btn ghost" id="settings-toggle-all">Expand all</button>'
     + '<button class="btn" id="refresh">Refresh</button>',
-    infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
+    infoButton('Settings of the whole app. The other tabs hold your projects, machines, keys, models and tags.'));
   const refreshBtn = document.getElementById('refresh');
   if (refreshBtn) refreshBtn.onclick = () => settingsView([], ctx);
 
@@ -492,12 +492,12 @@ export async function settingsView(_args, ctx) {
     <div class="settings-page">
       <div class="settings-grid">
         <div class="settings-col">
-          <div class="settings-group-title">Runtime &amp; system</div>
+          <div class="settings-group-title">This computer</div>
           <div class="card settings-card" data-settings-card="engines"
-              data-icon="prompt" data-subtitle="Detected agent runtimes on PATH">
-            <b>CLI engines</b>
+              data-icon="prompt" data-subtitle="The programs your agents run on">
+            <b>Engines</b>
             <span class="settings-summary-src" hidden><span class="badge dot ${installedCount ? 'ok' : 'warn'}">${installedCount} / ${engineList.length} installed</span></span>
-            <p class="tiny faint settings-card-intro">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
+            <p class="tiny faint settings-card-intro">Found on this computer. An agent needs its engine installed and logged in.</p>
             <div class="settings-engine-list">
               ${engineList.map((engine) => `
                 <div class="settings-engine">
@@ -545,7 +545,7 @@ export async function settingsView(_args, ctx) {
               <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
               <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
               <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
-              <dt>"No questions" preset</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
+              <dt>"No limits" permission</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
               <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
             </dl>
             <hr>
@@ -671,7 +671,7 @@ export async function settingsView(_args, ctx) {
 // enforcement writes it there when APP_HOST points outside loopback).
 function tokenGate(ctx) {
   ctx.setChrome('Settings', '',
-    infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
+    infoButton('Settings of the whole app. The other tabs hold your projects, machines, keys, models and tags.'));
   ctx.view.innerHTML = `
     <div class="card settings-card maxw-580">
       <div class="settings-card-head settings-card-head-static">

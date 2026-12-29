@@ -1326,7 +1326,7 @@ details.tool .tools-body {
 }
 .fc-grid.fc-no-inspector { grid-template-columns: var(--fc-palette-w, 218px) minmax(0, 1fr); }
 .fc-workspace .fc-grid:not(.fc-no-inspector) {
-  grid-template-columns: var(--fc-palette-w, 218px) minmax(0, 1fr) clamp(318px, 32vw, 560px);
+  grid-template-columns: var(--fc-palette-w, 218px) minmax(0, 1fr) clamp(300px, 24vw, 400px);
 }
 .fc-palette {
   border-right: 1px solid var(--border); padding: 12px; overflow-y: auto;
@@ -3228,6 +3228,13 @@ textarea.prose { font-family: inherit; font-size: var(--fs-2); }
 .chat-head select { width: auto; padding: 4px 8px; font-size: var(--fs-1); }
 .msg-foot .turn-actions { border: 0; margin: 0 0 0 auto; padding: 0; flex-wrap: wrap; }
 .composer-dock #composer-hint:empty, .chat-side:empty { display: none; }
+
+/* ---------- flow editor ---------- */
+#fc-pal-search { padding: 7px 10px; font-size: var(--fs-2); margin-bottom: 12px; }
+details.fc-legend > summary { cursor: pointer; font-size: var(--fs-1); font-weight: 600; color: var(--text-dim); padding-bottom: 6px; }
+#flow-state:empty { display: none; }
+.fc-inspector .options { margin-top: 12px; }
+.fc-inspector .options-body { padding-left: 0; }
 
 /* ---------- Home ---------- */
 .page { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }

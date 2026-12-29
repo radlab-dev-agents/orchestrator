@@ -33,7 +33,7 @@ function consumeFlowHighlight(flowId, canvas) {
   if (!pending || pending.flow_id !== flowId) return;
   if (pending.ts && Date.now() - pending.ts > FLOW_HIGHLIGHT_TTL_MS) return;
   if (!canvas.highlightNode?.({ key: pending.node_key, agent_id: pending.agent_id })) {
-    toast('The agent node from the run is no longer in this flow — it may have been removed or renamed', 'err');
+    toast('This step of the run is no longer in this flow — it may have been removed or renamed', 'err');
   }
 }
 
@@ -569,38 +569,41 @@ async function editor(flowId, ctx) {
     }
   });
 
-  ctx.setChrome(`Flow: ${flow.name}`, `
-    <button class="btn small ghost" id="btn-example">Insert example</button>
-    <label class="tiny faint layout-pick">Layout
-      <select id="autolayout-mode" title="Arrange the nodes now — choosing a layout applies it (after a confirmation)">
-        <option value="autolayout" selected>Autolayout</option>
-        <option value="flow-right">Flow order (left → right)</option>
-        <option value="flow-down">Flow order (top → bottom)</option>
-        <option value="wrapped">Wrapped columns</option>
-      </select>
-    </label>
-    <button class="btn small" id="btn-validate">Validate</button>
-    <button class="btn small" id="btn-triggers">Triggers</button>
-    <button class="btn small" id="btn-versions">Versions</button>
-    <button class="btn small" id="btn-save">Save</button>
-    <button class="btn small primary" id="btn-run">Run ▶</button>`,
-    infoButton(`The canvas is the flow definition: drag nodes from the left palette, wire them with arrows — the arrow's condition decides when the next step starts — and click a node to edit it in the inspector. Dragging a node type, agent or command onto an arrow inserts it mid-chain. <b>Save</b> persists the graph as a new definition version; <b>Run</b> starts it in the current project (or one you pick, for a global flow). Node positions are geometry, not definition — dragging on the canvas does not burn a version.`));
+  ctx.setChrome(flow.name, `
+    <button class="btn small ghost" id="flow-state" title="Is this flow ready to run?"></button>
+    <button class="btn small" id="btn-save" title="Ctrl+S">Save</button>
+    <button class="btn small primary" id="btn-run">${icon('play', 12)} Run</button>
+    ${moreMenu([
+    { label: 'Start automatically…', attrs: 'id="btn-triggers"', icon: 'clock' },
+    { label: 'Check for problems', attrs: 'id="btn-validate"', icon: 'check' },
+    { label: 'Versions', attrs: 'id="btn-versions"', icon: 'history' },
+    '-',
+    { label: 'Tidy up the steps', attrs: 'data-layout="autolayout"', icon: 'grid' },
+    { label: 'Arrange left to right', attrs: 'data-layout="flow-right"', icon: 'grid' },
+    { label: 'Arrange top to bottom', attrs: 'data-layout="flow-down"', icon: 'grid' },
+    { label: 'Arrange in columns', attrs: 'data-layout="wrapped"', icon: 'grid' },
+    '-',
+    { label: 'Insert an example', attrs: 'id="btn-example"', icon: 'flow' },
+  ])}`,
+    infoButton(`Drag steps from the left and join them by pulling an arrow from one step to another; click a step or an
+      arrow to change it. Drop something <b>on an arrow</b> to put it in between. Right-click anything for more, Ctrl+Z undoes.`));
 
   const usedIn = [
     ...(allPlans || []).filter((c) => (c.steps || []).some((s) => s.flow_id === flowId))
       .map((c) => `<a href="#/planned/chains/${esc(c.id)}">plan “${esc(c.name)}” →</a>`),
     ...(allFlows || []).filter((f) => f.id !== flowId && (f.graph?.nodes || [])
       .some((n) => ['subflow', 'foreach'].includes(n.kind) && n.flow_id === flowId))
-      .map((f) => `<a href="#/flows/${esc(f.id)}">sub-flow of “${esc(f.name)}” →</a>`),
+      .map((f) => `<a href="#/flows/${esc(f.id)}">a step of “${esc(f.name)}” →</a>`),
   ];
 
-  let detailsOpen = true;
-  try { detailsOpen = localStorage.getItem('orch_flow_details_open') !== 'false'; } catch { /* private mode */ }
+  let detailsOpen = false;
+  try { detailsOpen = localStorage.getItem('orch_flow_details_open') === 'true'; } catch { /* private mode */ }
   ctx.view.innerHTML = `
+    <div id="problems"></div>
     <div class="fc-workspace">
     <details class="fc-details" id="fc-details"${detailsOpen ? ' open' : ''}>
-      <summary><span class="fc-details-title">${icon('settings', 14)} Flow details</span>
-        <span class="fc-details-hint">Name, project, description and files</span>
+      <summary><span class="fc-details-title">${icon('settings', 14)} Name and settings</span>
+        <span class="fc-details-hint">${esc(flow.description || 'Name, project, description and files')}</span>
         <span class="fc-dirty" id="fc-dirty"></span>
         ${icon('chevronDown', 14, 'fc-details-chevron')}</summary>
     <div class="fc-meta">
@@ -608,33 +611,30 @@ async function editor(flowId, ctx) {
         <span class="row gap-6"><input type="text" id="f-name" value="${esc(flow.name)}" class="flex1">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Helper: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <label class="field"><span class="lbl">Project</span>
         <select id="f-project">
-          <option value="" ${flow.project_id ? '' : 'selected'}>Global — usable in every project</option>
+          <option value="" ${flow.project_id ? '' : 'selected'}>Every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
-      <label class="field"><span class="lbl">Target branch</span>
-        <input type="text" id="f-target-branch" value="${esc(flow.target_branch || '')}" placeholder="e.g. main — empty = current HEAD" class="flex1">
-        <span class="hint">Default branch an isolated run forks from and merges back into; a run may override it.</span></label>
+      <label class="field"><span class="lbl">Branch</span>
+        <input type="text" id="f-target-branch" value="${esc(flow.target_branch || '')}" placeholder="the current one" class="flex1">
+        <span class="hint">Runs on a separate copy start from it and merge into it.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
         <span class="row gap-6 items-start"><textarea id="f-desc" rows="2" placeholder="What this flow does" class="flex1">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="f-tags"></div>
-        <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
-          pick existing ones or type a new name to create it.</span></div>
-      <div class="field fc-files"><span class="lbl">Files of the flow</span>
+        <div id="f-tags"></div></div>
+      <div class="field fc-files"><span class="lbl">Files</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
       <label class="field"><span class="lbl">Properties panel</span>
-        <span><input type="checkbox" id="f-hide-properties"> Hide the Properties panel while editing</span></label>
+        <span><input type="checkbox" id="f-hide-properties"> Do not open it when a step is clicked</span></label>
     </div>
     </details>
     <div class="fc-shell" id="fc-host"></div>
     </div>
-    <div id="problems"></div>
     ${usedIn.length ? `<div class="row wrap tiny mt-12 gap-16">
       <span class="faint">Used in:</span> ${usedIn.join('')}</div>` : ''}
     <div class="card mt-16">
       <div class="row mb-8"><b>Runs of this flow</b>
-        <button class="btn small ghost right" id="refresh-runs">refresh</button></div>
+        <button class="btn small ghost right" id="refresh-runs">Refresh</button></div>
       <div id="runs"></div>
     </div>
   `;
@@ -647,7 +647,31 @@ async function editor(flowId, ctx) {
   let dirty = false;
   let stored = null;       // the flow as the server holds it: the JSON of what a save sends
   const badge = ctx.view.querySelector('#fc-dirty');
-  const showDirty = () => { badge.textContent = dirty ? '● unsaved changes' : ''; };
+  // One word on how the flow stands: what is wrong with it, or what is left to do.
+  let problems = null;
+  const showDirty = () => {
+    badge.textContent = '';
+    const el = document.getElementById('flow-state');
+    if (!el || ctx.stale) return;
+    const wrong = problems?.length || 0;
+    el.innerHTML = wrong ? `<span class="badge warn dot">${wrong} ${wrong === 1 ? 'problem' : 'problems'}</span>`
+      : `<span class="tiny faint">${dirty ? 'Not saved yet' : problems ? 'Ready to run' : ''}</span>`;
+  };
+  const showProblems = (open) => {
+    const box = ctx.view.querySelector('#problems');
+    box.innerHTML = open && problems?.length ? `<div class="notice warn mb-12"><b>Before it can run:</b>
+      <ul class="mt-6 mb-0">${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>` : '';
+  };
+  /** Ask the server about the saved flow. Quiet by default: it only updates the word above. */
+  async function check() {
+    try {
+      problems = (await api.post(`/api/flows/${flowId}/validate`)).problems || [];
+    } catch { return false; }                    // no answer is not a problem of the flow
+    if (ctx.stale) return false;
+    if (ctx.view.querySelector('#problems').innerHTML) showProblems(true);
+    showDirty();
+    return !problems.length;
+  }
 
   // Files saved with the flow: every run of it gets them.
   let flowFiles = [...(flow.files || [])];
@@ -664,9 +688,7 @@ async function editor(flowId, ctx) {
     hint.textContent = nobody
       ? '⚠ No step of this flow has an agent with “Attachments” — turn it on for an agent, '
         + 'or no agent gets these files.'
-      : 'Every run gets them (Run, schedules, webhooks, after another flow): copied into the '
-        + 'working directory for the agents with Attachments and for script steps. Remote '
-        + 'machines do not receive them.';
+      : 'Every run gets them: agents with Attachments and script steps. Other machines do not.';
   };
 
   const asStored = () => JSON.stringify({ ...payload(), files: flowFiles });
@@ -871,6 +893,7 @@ async function editor(flowId, ctx) {
     dirty = badge.isConnected && asStored() !== stored;
     showDirty();
     if (!silent) toast('Flow saved', 'ok');
+    if (!ctx.stale) check();
     return body;
   }
 
@@ -881,7 +904,7 @@ async function editor(flowId, ctx) {
         ${statusBadge(r.status)}
         <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
         <span class="tiny mono faint right">${esc((r.inputs?.task || '').slice(0, 34))}</span>
-      </div>`).join('') : '<div class="tiny faint">no runs</div>';
+      </div>`).join('') : '<div class="tiny faint">Not run yet</div>';
     box.querySelectorAll('[data-goto]').forEach((row) => {
       row.onclick = () => ctx.navigate(`#/runs/${row.dataset.goto}`);
     });
@@ -895,22 +918,21 @@ async function editor(flowId, ctx) {
     renderRuns();
   };
 
-  // Picking a layout applies it right away (the canvas confirms first); when
-  // the confirmation is declined the select goes back to the arrangement in effect.
-  const layoutSelect = document.getElementById('autolayout-mode');
-  let layoutInEffect = layoutSelect?.value || 'flow-right';
-  if (layoutSelect) layoutSelect.onchange = async () => {
-    const ok = await canvas.layout(layoutSelect.value);
-    if (ok) layoutInEffect = layoutSelect.value;
-    else layoutSelect.value = layoutInEffect;
+  document.querySelectorAll('#topbar-actions [data-layout]').forEach((btn) => {
+    btn.onclick = () => canvas.layout(btn.dataset.layout);      // the canvas asks first
+  });
+  document.getElementById('flow-state').onclick = () => {
+    showProblems(!ctx.view.querySelector('#problems').innerHTML);
   };
   document.getElementById('btn-save').onclick = () => save();
 
-  document.getElementById('btn-example').onclick = () => {
+  document.getElementById('btn-example').onclick = async () => {
     if (activeAgents.length < 2) {
       toast('The example needs two agents', 'err');
       return;
     }
+    if (canvas.getGraph().nodes.length && !await confirmAction(
+      'Replace the steps of this flow with the example?', 'Replace')) return;
     const pick = (i) => activeAgents[i % activeAgents.length].id;
     const example = {
       nodes: [
@@ -949,16 +971,11 @@ async function editor(flowId, ctx) {
 
   document.getElementById('btn-validate').onclick = async () => {
     await save({ silent: true });
-    const result = await api.post(`/api/flows/${flowId}/validate`);
-    const box = ctx.view.querySelector('#problems');
-    if (result.ok) {
-      box.innerHTML = '<div class="notice mt-12">The graph is valid.</div>';
-      toast('Flow is valid', 'ok');
-    } else {
-      box.innerHTML = `<div class="notice err mt-12"><b>Problems:</b>
-        <ul class="mt-6 mb-0">${result.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
-    }
+    const fine = await check();
+    showProblems(true);
+    if (fine) toast('No problems — the flow is ready to run', 'ok');
   };
+  if (canvas.getGraph().nodes.length) check();
 
   document.getElementById('btn-run').onclick = async () => {
     await autosave();

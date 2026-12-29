@@ -329,7 +329,7 @@ export async function runsView(args, ctx) {
     selected: new Set(), projects,
     onDelete: async (ids) => {
       if (!await confirmAction(
-        `Delete ${ids.length} run(s)? Their node runs, turns and chat sessions will be removed.`,
+        `Delete ${ids.length} run(s)? Their steps and chats go with them.`,
         'Delete')) return;
       bulkReport(await Promise.allSettled(
         ids.map((id) => api.del(`/api/flow-runs/${id}`))), 'run', () => runsView([], ctx));
@@ -357,7 +357,7 @@ export async function runsView(args, ctx) {
   ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
     btn.onclick = async (event) => {
       event.stopPropagation();                     // delete, not navigate
-      if (!await confirmAction('Delete this run? Its node runs, turns and chat sessions will be removed.', 'Delete')) return;
+      if (!await confirmAction('Delete this run? Its steps and chats go with it.', 'Delete')) return;
       try {
         await api.del(`/api/flow-runs/${btn.dataset.del}`);
         toast('Run deleted', 'ok');
@@ -581,72 +581,61 @@ async function detail(runId, ctx) {
     const cmdsById = Object.fromEntries(cmdCache.map((c) => [c.id, c]));
     const ctxInfo = run.context || {};
 
-    ctx.setChrome(`Run · ${flow?.name || ''}`,
-      `<button class="btn" id="back">← list</button>
-       ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}
-       <button class="btn danger" id="delete-run">Delete</button>`,
-      infoButton(`The diagram is drawn exactly like the editor — the graph this run was launched with, in status colours. Click a node to jump to its step on the timeline below; double-click an agent node to open that agent in the flow editor. Rerunning from a node replays that node and everything downstream of it; the earlier steps keep their results, so a fix in step 3 does not cost steps 1–2. When a version chip is shown, it opens the exact definition snapshot this run was launched with.`));
+    const flowVersion = runDefinition?.flow?.version;
+    const flowChanged = flowVersion && runDefinition.flow.current_version
+      && flowVersion.id !== runDefinition.flow.current_version.id;
+    ctx.setChrome(`Run of ${flow?.name || 'a deleted flow'}`, `
+       ${['running', 'pending'].includes(run.status) ? '<button class="btn small danger" id="cancel-run">Stop</button>' : ''}
+       ${flow ? `<a class="btn small" href="#/flows/${esc(flow.id)}">Open the flow</a>` : ''}
+       ${moreMenu([
+    { label: 'Refresh', attrs: 'id="reload-btn"', icon: 'refresh' },
+    { label: 'Edit tags', attrs: 'id="edit-run-tags"', icon: 'tag' },
+    flowVersion && { label: `The flow as it was (v${flowVersion.version_no}${flowChanged ? ', changed since' : ''})`, attrs: 'id="run-flow-version"', icon: 'history' },
+    '-',
+    run.parent_run_id && { label: 'The run that started this one', href: `#/runs/${run.parent_run_id}`, icon: 'subflow' },
+    ctxInfo.upstream?.flow_run_id && { label: 'The run before this one', attrs: 'id="upstream-run"', icon: 'runs' },
+    ctxInfo.plan_run_id && { label: 'The plan of this run', attrs: 'id="plan-run-btn"', icon: 'clock' },
+    '-',
+    { label: 'Delete', attrs: 'id="delete-run"', icon: 'x', danger: true },
+  ])}`,
+      infoButton(`The diagram shows the flow as it was started, coloured by how each step went. Click a step to jump to its
+        answer below. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.`));
 
     const diagramView = diagram?.view();    // read before the redraw drops the old one
     ctx.view.innerHTML = `
       <div class="card mb-16">
         <div class="row wrap">
-          ${statusBadge(run.status)}${approvalChip(pending.length)}${markMenu(run)}${gitMenu(run)}
-          ${run.tags?.length ? renderTags(run.tags) : ''}
-          <button class="btn small ghost" id="edit-run-tags" title="Edit tags">Tags</button>
-          <span class="chip">start ${fmtTime(run.started_at)}</span>
-          <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at)
-            : run.status === 'pending' ? 'waiting to start' : 'running'}</span>
-          <span class="chip">${Object.keys(run.inputs || {}).length} inputs</span>
-          ${runDefinition?.flow?.version
-            ? `<button class="btn small ghost" id="run-flow-version" title="The flow definition this run was launched with — view it, compare it with today's, roll back">${icon('history', 11)} flow v${runDefinition.flow.version.version_no}${runDefinition.flow.current_version && runDefinition.flow.version.id !== runDefinition.flow.current_version.id ? ' · changed since' : ''}</button>` : ''}
-          ${terminal && staleEntries.length
-            ? `<button class="btn small" id="update-all-agents" title="Re-stamp every agent that changed since this run launched — the graph and the versions already executed stay untouched">${icon('refresh', 11)} Update all agents (${staleEntries.length})</button>` : ''}
+          ${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}
+          <span class="tiny faint">${fmtTime(run.started_at || run.created_at)}${run.finished_at ? ` · ${fmtDuration(run.started_at, run.finished_at)}`
+            : run.status === 'pending' ? ' · waiting to start' : ''}</span>
           ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
-          ${ctxInfo.worktree_path ? `<span class="chip mono" title="${esc(ctxInfo.worktree_path)}">worktree: …${esc(ctxInfo.worktree_path.slice(-28))}</span>` : ''}
-          ${ctxInfo.worktree_path && run.status === 'succeeded'
-            ? `<input type="text" id="merge-target" class="mono w-150"
-                 value="${esc(ctxInfo.target_branch || '')}" placeholder="target branch"
-                 title="Branch to merge into — prefilled from the run's start; empty = flow default / main">
-               <button class="btn small" id="merge-run" title="Merge the worktree of this run into the typed target branch">merge into →</button>` : ''}
-          <div class="right row">
-            ${ctxInfo.diff_stat ? `<button class="btn small" id="diff-btn">diff</button>` : ''}
-            ${run.parent_run_id
-              ? `<a class="btn small ghost" href="#/runs/${esc(run.parent_run_id)}"
-                  title="The run whose step “${esc(run.parent_node_id || '')}” runs this one">↑ parent run</a>`
-              : ''}
-            ${ctxInfo.upstream?.flow_run_id
-              ? '<button class="btn small ghost" id="upstream-run" title="The run whose finish started this one">↑ upstream run</button>'
-              : ''}
-            ${ctxInfo.plan_run_id
-              ? '<button class="btn small ghost" id="plan-run-btn" title="The plan this run is one step of">↑ plan</button>'
-              : ''}
-            ${flow ? `<a class="btn small ghost" href="#/flows/${esc(flow.id)}"
-              title="Open “${esc(flow.name)}” in the flow editor">open flow →</a>` : ''}
-            <button class="btn small ghost" id="reload-btn">Refresh</button>
+          ${run.tags?.length ? renderTags(run.tags) : ''}
+          ${markMenu(run)}${ctxInfo.worktree_path ? `<span title="On a separate copy: ${esc(ctxInfo.worktree_path)}">${gitMenu(run)}</span>` : ''}
+          <div class="right row wrap">
+            ${terminal && staleEntries.length
+              ? `<button class="btn small" id="update-all-agents" title="Some agents changed after this run started. The steps already done stay as they are.">${icon('refresh', 11)} Use the current agents (${staleEntries.length})</button>` : ''}
+            ${ctxInfo.diff_stat ? '<button class="btn small" id="diff-btn">Changes</button>' : ''}
+            ${ctxInfo.worktree_path && run.status === 'succeeded'
+              ? `<button class="btn small" id="merge-run" title="Merge the changes of this run into this branch">Merge into</button>
+                 <input type="text" id="merge-target" class="mono w-150"
+                   value="${esc(ctxInfo.target_branch || '')}" placeholder="main" aria-label="Branch to merge into">` : ''}
           </div>
         </div>
         ${run.error ? `<div class="notice err mt-12">${esc(run.error)}</div>` : ''}
         ${data.waiting_for ? `<div class="notice warn mt-12">${esc(data.waiting_for)}</div>` : ''}
         ${Object.keys(run.inputs || {}).length ? `<details class="tool mt-12">
-            <summary>flow inputs</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
-        ${ctxInfo.worktree_error ? `<div class="notice warn mt-12">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
+            <summary>What it was given</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
+        ${ctxInfo.worktree_error ? `<div class="notice warn mt-12">Could not make a separate copy: ${esc(ctxInfo.worktree_error)}</div>` : ''}
       </div>
 
       <div class="card mb-16">
         <div class="row wrap mb-8">
-          <b class="fs-2">Flow timeline</b>
-          <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command; scroll over the diagram to zoom, drag it to pan, double-click an agent node to open it in the flow editor</span>
+          <b class="fs-2">Steps</b>
           <div class="right row wrap gap-12">
-            ${Object.entries({
-              succeeded: icon('check', 12), running: icon('runs', 12),
-              waiting: icon('approval', 12), failed: icon('x', 12),
-              pending: icon('clock', 12), skipped: icon('skip', 12),
-            })
-              .filter(([key]) => nodes.some((node) => node.status === key
-                || (key === 'pending' && node.status === 'queued')))
-              .map(([key, ico]) => `<span class="tiny faint row gap-4">${ico} ${key === 'pending' ? 'queued' : key === 'running' ? 'running' : key === 'waiting' ? 'waiting for approval' : key === 'succeeded' ? 'succeeded' : key === 'failed' ? 'failed' : 'skipped'}</span>`)
-              .join('')}
+            ${[['succeeded', 'check', 'done'], ['running', 'runs', 'running'], ['waiting', 'approval', 'needs approval'],
+    ['failed', 'x', 'failed'], ['pending', 'clock', 'queued'], ['skipped', 'skip', 'skipped']]
+    .filter(([key]) => nodes.some((node) => node.status === key || (key === 'pending' && node.status === 'queued')))
+    .map(([, ico, label]) => `<span class="tiny faint row gap-4">${icon(ico, 12)} ${label}</span>`).join('')}
           </div>
         </div>
         <div id="fd-host"></div>
@@ -676,33 +665,31 @@ async function detail(runId, ctx) {
                 ${statusBadge(node.status)}
                 <span class="tiny faint">${node.attempt > 1 ? `attempt ${node.attempt}` : ''}</span>
                 <div class="right row">
-                  ${node.kind === 'subflow' && children.length
-                    ? `<a class="btn small ghost" href="#/runs/${esc(children[0].id)}"
-                        title="The run of the sub-flow">sub-flow run →</a>` : ''}
-                  ${agentDef?.version
-                    ? `<button class="btn small ghost" data-agent-version="${esc(definition.agent_id)}" title="The agent definition this node ran with — view it, compare with today's, roll back">${icon('history', 12)} agent v${agentDef.version.version_no}${agentDef.stale ? ' · changed since' : ''}</button>` : ''}
-                  ${agentDef?.stale && terminal
-                    ? `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" data-refresh-node="${esc(node.node_key)}" title="This agent changed since the run launched — update the run's stamp to the current definition and rerun from here">${icon('refresh', 12)} update</button>` : ''}
-                  ${node.turn_id ? `<button class="btn small ghost" data-turn="${node.turn_id}">transcript</button>` : ''}
-                  ${node.session_id ? `<button class="btn small ghost" data-chat="${node.session_id}" title="Open this session in Chats">open in chats</button>` : ''}
                   ${node.status === 'waiting' && outputs.merge_conflict && !outputs.merge_conflict.pending_merge ? `
                     <button class="btn small primary" data-resolve-merge="${node.id}"
-                        title="This node's work conflicted while merging into the run worktree — resolve it here">resolve merge conflict</button>` : ''}
+                        title="The changes of this step clash with the run — choose what stays">Resolve the conflict</button>` : ''}
                   ${node.status === 'waiting' && !outputs.merge_conflict ? `
-                    <button class="btn small primary" data-approve="${node.id}">Approve</button>
-                    <button class="btn small danger" data-reject="${node.id}">Reject</button>` : ''}
+                    <button class="btn small" data-reject="${node.id}">Reject</button>
+                    <button class="btn small primary" data-approve="${node.id}">Approve</button>` : ''}
                   ${['failed', 'cancelled', 'skipped'].includes(node.status)
-                    ? `<button class="btn small" data-retry="${node.id}">Retry</button>` : ''}
-                  ${isExecutable(node.kind)
-                    ? `<button class="btn small ghost" data-rerun-node="${esc(node.node_key)}"
-                        title="Run again from this node: it and everything that depends on it">${icon('rerun', 12)} rerun from here</button>` : ''}
+                    ? `<button class="btn small" data-retry="${node.id}">Try again</button>` : ''}
+                  ${agentDef?.stale && terminal
+                    ? `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" data-refresh-node="${esc(node.node_key)}" title="This agent changed after the run started — use it as it is now and run again from here">${icon('refresh', 12)} Use the current agent</button>` : ''}
+                  ${moreMenu([
+    node.session_id && { label: 'Open the chat', attrs: `data-chat="${node.session_id}"`, icon: 'chat' },
+    node.kind === 'subflow' && children.length && { label: 'Open the run of the flow', href: `#/runs/${children[0].id}`, icon: 'subflow' },
+    isExecutable(node.kind) && { label: 'Run again from here', attrs: `data-rerun-node="${esc(node.node_key)}"`, icon: 'rerun' },
+    '-',
+    node.turn_id && { label: 'Technical log', attrs: `data-turn="${node.turn_id}"`, icon: 'script' },
+    agentDef?.version && { label: `The agent as it was (v${agentDef.version.version_no}${agentDef.stale ? ', changed since' : ''})`,
+      attrs: `data-agent-version="${esc(definition.agent_id)}"`, icon: 'history' },
+  ])}
                 </div>
               </div>
               <div class="meta">
                 ${agent ? `${esc(agent.name)} · ${esc(agent.engine)}` : esc(node.kind)}
                 ${node.started_at && node.status !== 'queued'
                   ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
-                ${node.session_id ? ` · session <span class="mono">${esc(node.session_id.slice(0, 8))}</span>` : ''}
               </div>
               ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
               ${node.kind === 'foreach' && children.length ? `<div class="row wrap tiny faint gap-4 mt-6">
@@ -712,8 +699,8 @@ async function detail(runId, ctx) {
               </div>` : ''}
               ${preview ? `<div class="tl-preview" hidden>${preview}</div>` : ''}
               ${definition.message && node.kind === 'approval' ? `<div class="notice warn mt-8">${esc(definition.message)}</div>` : ''}
-              ${structured ? `<details class="tool mt-8"><summary>structured output</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
-              ${text ? `<details class="tool mt-8"><summary>answer (${text.length} characters)</summary><div class="tools-body">${esc(text.slice(0, 6000))}</div></details>` : ''}
+              ${structured ? `<details class="tool mt-8"><summary>Result as data</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
+              ${text ? `<details class="tool mt-8"><summary>Answer</summary><div class="tools-body">${esc(text.slice(0, 6000))}</div></details>` : ''}
               ${node.error ? `<div class="notice err mt-8">${esc(node.error)}</div>` : ''}
             </div>
           </div>`;
@@ -908,7 +895,6 @@ async function detail(runId, ctx) {
       });
     }
 
-    document.getElementById('back').onclick = () => ctx.navigate('#/runs');
     document.getElementById('reload-btn').onclick = () => load();
     const editRunTagsBtn = document.getElementById('edit-run-tags');
     if (editRunTagsBtn) editRunTagsBtn.onclick = () => openRunTagsModal(run, load);
@@ -967,7 +953,7 @@ async function detail(runId, ctx) {
     };
     const deleteBtn = document.getElementById('delete-run');
     if (deleteBtn) deleteBtn.onclick = async () => {
-      if (!await confirmAction('Delete this run? Its node runs, turns and chat sessions will be removed.', 'Delete')) return;
+      if (!await confirmAction('Delete this run? Its steps and chats go with it.', 'Delete')) return;
       try {
         await api.del(`/api/flow-runs/${runId}`);
         socket?.close();
@@ -1006,7 +992,6 @@ async function detail(runId, ctx) {
     });
     ctx.view.querySelectorAll('[data-approve]').forEach((btn) => {
       btn.onclick = async () => {
-        if (!await confirmAction('Approve this step? The flow continues from it.', 'Approve')) return;
         await api.post(`/api/node-runs/${btn.dataset.approve}/approve`, { decision: 'approved' });
         toast('Approved', 'ok');
         setTimeout(load, 400);
@@ -1024,7 +1009,6 @@ async function detail(runId, ctx) {
     });
     ctx.view.querySelectorAll('[data-retry]').forEach((btn) => {
       btn.onclick = async () => {
-        if (!await confirmAction('Retry this step? It goes back to the queue and runs again.', 'Retry')) return;
         btn.disabled = true;
         try {
           await api.post(`/api/node-runs/${btn.dataset.retry}/retry`);

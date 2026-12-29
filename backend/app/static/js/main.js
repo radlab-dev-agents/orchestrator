@@ -1,9 +1,9 @@
-import { api, closeAllSockets } from './api.js';
+import { api, closeAllSockets, getEngines } from './api.js';
 import { esc, icon, openMenu, toast } from './ui.js';
 import { initTheme, toggleTheme } from './theme.js';
 import { getProjects, setProjects, currentProjectId, setProjectId } from './context.js';
 import { homeView } from './views/home.js';
-import { openPalette } from './palette.js';
+import { openPalette, pressWhenReady } from './palette.js';
 import { NAV, sectionOf } from './nav.js';
 import { agentsView } from './views/agents.js';
 import { chatView } from './views/chat.js';
@@ -143,7 +143,12 @@ function paintNav(name, args) {
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
-  // The tabs belong to the lists of a section; a detail page has its own way back.
+  // The tabs belong to the lists of a section; a detail page gets a way back instead.
+  // Chats keep their list next to the open chat, so they need neither.
+  const back = document.getElementById('view-back');
+  back.hidden = !args.length || !section || section.key === 'chats';
+  back.href = `#/${name}`;
+  back.onclick = null;               // a view with unsaved work puts its question here
   const subnav = document.getElementById('subnav');
   const tabs = section && section.pages.length > 1 && !args.length;
   subnav.hidden = !tabs;
@@ -194,7 +199,7 @@ async function route({ switched = false } = {}) {
 async function bootFooter() {
   try {
     const info = await api.get('/api/system');
-    const engines = await api.get('/api/system/engines');
+    const engines = await getEngines();
     const ready = (engines.engines || []).filter((e) => e.installed).map((e) => e.name);
     const dbLabel = info.is_sqlite ? 'sqlite' : 'postgres';
     const foot = document.getElementById('sysfoot');
@@ -202,7 +207,7 @@ async function bootFooter() {
     foot.title = summary;
     foot.innerHTML =
       `<div class="sys-status"><span class="live-dot ${ready.length ? 'ok' : ''}"></span>` +
-      `<span class="sys-label">${esc(ready.join(', ') || 'no engines')}</span>` +
+      `<span class="sys-label">${ready.length ? `${ready.length} engine${ready.length === 1 ? '' : 's'} ready` : 'no engines'}</span>` +
       `<span class="sys-slots mono">${info.limits.max_agents} slots</span></div>` +
       `<div class="sys-db mono" title="${esc(info.database)}">${dbLabel} · ${esc(info.version || 'dev')}</div>` +
       `<a class="sys-gh" href="https://github.com/radlab-dev-group/syqenza" target="_blank" rel="noopener noreferrer" title="Syqenza on GitHub">${icon('github', 14)}<span class="sys-label">GitHub</span></a>`;
@@ -231,7 +236,7 @@ function toggleSidebar() {
   const collapsed = document.documentElement.dataset.sidebar === 'collapsed';
   if (collapsed) {
     delete document.documentElement.dataset.sidebar;
-    try { localStorage.removeItem(SIDEBAR_KEY); } catch { /* ignore */ }
+    try { localStorage.setItem(SIDEBAR_KEY, '0'); } catch { /* ignore */ }
   } else {
     document.documentElement.dataset.sidebar = 'collapsed';
     try { localStorage.setItem(SIDEBAR_KEY, '1'); } catch { /* ignore */ }
@@ -256,6 +261,7 @@ function wireSidebarToggle() {
 initTheme();
 renderNav();
 document.getElementById('sidebar-toggle').innerHTML = icon('menu', 16);
+document.getElementById('view-back').innerHTML = icon('arrowLeft', 16);
 document.getElementById('help-link').innerHTML = icon('help', 16);
 document.getElementById('palette-open').innerHTML = `${icon('search', 15)}<span class="search-lbl">Search</span><kbd>Ctrl K</kbd>`;
 document.getElementById('palette-open').onclick = () => openPalette();
@@ -265,6 +271,12 @@ document.addEventListener('keydown', (event) => {
   openPalette();
 });
 wireSidebarToggle();
+// The buttons of the top bar appear before the data of their view: a click that comes
+// first is kept and carried out once the view has wired the button.
+document.getElementById('topbar-actions').addEventListener('click', (event) => {
+  const btn = event.target.closest('button[id]');
+  if (btn && !btn.onclick) pressWhenReady(`#${btn.id}`);
+});
 document.getElementById('theme-toggle').addEventListener('click', () => toggleTheme());
 wireCtxSwitch();
 renderCtxSwitch();

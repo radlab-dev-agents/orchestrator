@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { api, getEngines } from '../api.js';
 import {
   esc, icon, modal, toast, confirmAction, viewMode, wireViewToggle, wireFilter, infoButton,
   wireBulkBar, bulkReport,
@@ -24,7 +24,7 @@ export async function agentsView(_args, ctx) {
   wireViewToggle(() => agentsView(_args, ctx));
   const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
     api.get(`/api/agents?${listQuery()}${tagFilterQuery(agentTagFilter)}`), api.get('/api/projects'),
-    api.get('/api/system/engines'), api.get('/api/env-sets'), api.get('/api/runners'),
+    getEngines(), api.get('/api/env-sets'), api.get('/api/runners'),
   ]);
   if (ctx.stale) return;
   const engines = {};

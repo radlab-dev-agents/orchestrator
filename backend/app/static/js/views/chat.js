@@ -422,7 +422,7 @@ function structuredArtifactsHtml(turn) {
       <summary>${icon('search', 11)} saved as variables
         <span class="faint">${esc((meta.fields || []).join(', '))}</span></summary>
       ${errors ? `<ul class="mt-4 mb-0 ml-16">${errors}</ul>`
-        : '<div class="faint">merged into the session map — bind them as [[KEY]] in the next turn.</div>'}
+        : '<div class="faint">ready to use as [[KEY]] in the next message.</div>'}
     </details>`;
   }).join('');
   return verdictHtml + extractHtml;
@@ -1446,7 +1446,7 @@ ${turn.result_text || ''}`.toLowerCase();
             title: `Continuing: ${state.session.title || 'session'}`.slice(0, 200),
           });
           sessionStorage.setItem(`orch_prefill_${created.id}`,
-            `Context from a previous session (summary):\n${acc}\n\nContinue with:\n`);
+            `Context from a previous chat (summary):\n${acc}\n\nContinue with:\n`);
           location.hash = `#/sessions/${created.id}`;
         } }],
     });
@@ -1473,7 +1473,7 @@ If you picked a helper provider in **Settings → Helper model**, the **Draft wi
 
 ## 4. Small helpers in the composer
 - The sparkles buttons **rewrite** your typed text into a clear instruction, **expand** a terse note into a full task brief, or **translate** PL ↔ EN — always with Undo.
-- **Summarize** condenses this whole conversation into a brief you can carry into a fresh session, so context is never lost.
+- **Summarize** condenses this whole conversation into a brief you can carry into a fresh chat, so context is never lost.
 - After a reply, **next-step chips** may offer clickable follow-ups above the composer.
 
 ## 5. From a saved draft to a running flow
@@ -3144,7 +3144,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         });
       };
       modal({
-        title: 'Approval rules of this session',
+        title: 'What I always allow',
         body: `<div id="rules-list">${listHtml()}</div>`,
         actions: [{ label: 'Close', kind: 'ghost' }],
         onMount: bindForget,

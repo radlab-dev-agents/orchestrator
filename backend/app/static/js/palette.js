@@ -5,16 +5,17 @@ import { currentProjectId, getProjects, setProjectId } from './context.js';
 import { NAV } from './nav.js';
 import { esc, foldName, h, icon } from './ui.js';
 
+/** Press a button as soon as its view has given it a handler (gives up after a while). */
+export function pressWhenReady(selector, tries = 80) {
+  const btn = document.querySelector(selector);
+  if (btn?.onclick) btn.click();
+  else if (tries > 0) setTimeout(() => pressWhenReady(selector, tries - 1), 80);
+}
+
 /** Open a page and press its button once the page has wired it. */
 export function goAndPress(route, selector) {
-  const press = (tries) => {
-    const btn = document.querySelector(selector);
-    if (btn?.onclick) { btn.click(); return; }
-    if (tries > 0) setTimeout(() => press(tries - 1), 80);
-  };
-  if (location.hash === `#/${route}`) { press(1); return; }
-  location.hash = `#/${route}`;
-  setTimeout(() => press(80), 60);
+  if (location.hash !== `#/${route}`) location.hash = `#/${route}`;
+  setTimeout(() => pressWhenReady(selector), 60);        // after the old view is gone
 }
 
 const go = (hash) => () => { location.hash = hash; };

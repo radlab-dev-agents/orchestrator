@@ -14,7 +14,8 @@
         var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
         document.documentElement.dataset.theme = mode === 'auto' ? (dark ? 'dark' : 'light') : mode;
         document.documentElement.dataset.themeMode = mode;
-        if (localStorage.getItem('orch_sidebar_collapsed') === '1') {
+        var side = localStorage.getItem('orch_sidebar_collapsed');
+        if (side === '1' || (side === null && window.innerWidth < 900)) {
           document.documentElement.dataset.sidebar = 'collapsed';
         }
       } catch (err) {
@@ -46,6 +47,7 @@
   <div class="main">
     <div class="topbar" id="topbar">
       <button type="button" class="btn ghost sidebar-toggle" id="sidebar-toggle" aria-label="Toggle menu" aria-expanded="true" title="Collapse menu (Ctrl+B)"></button>
+      <a class="btn ghost ico-only" id="view-back" title="Back to the list" aria-label="Back to the list" hidden></a>
       <h1 id="view-title">Home</h1>
       <span id="view-info"></span>
       <div class="spacer"></div>

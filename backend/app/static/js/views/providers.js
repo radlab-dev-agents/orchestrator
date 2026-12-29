@@ -225,7 +225,7 @@ async function showModels(p) {
     title: `Models — ${p.name} (${models.length})`,
     body: `<div id="model-list-wrap">${renderList()}</div>
       <p class="tiny faint mt-8">The default model is preselected when you
-        create a chat with this provider (in Sessions → Chats).</p>`,
+        start a chat with this provider.</p>`,
     actions: [{ label: 'Close', kind: 'primary' }],
   });
   overlay.querySelector('#model-list-wrap').addEventListener('click', async (event) => {

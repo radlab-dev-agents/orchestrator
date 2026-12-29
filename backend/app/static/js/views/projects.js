@@ -118,8 +118,8 @@ export async function projectsView(args, ctx) {
     selected: new Set(),
     onDelete: async (ids) => {
       if (!await confirmAction(
-        `Delete ${ids.length} project(s)? Their sessions become global chats; `
-        + 'a project that still has flows or plans is refused.', 'Delete')) return;
+        `Delete ${ids.length} project(s)? Their chats stay, without a project. `
+        + 'A project that still has flows or plans is not deleted.', 'Delete')) return;
       const wasCurrent = ids.includes(currentProjectId());
       bulkReport(await Promise.allSettled(
         ids.map((id) => api.del(`/api/projects/${id}`))), 'project', () => {
@@ -145,7 +145,7 @@ export async function projectsView(args, ctx) {
       event.stopPropagation();
       const id = btn.dataset.del;
       if (!await confirmAction(
-        'Delete this project? Its sessions become global chats; flows and plans '
+        'Delete this project? Your files and its chats stay; its flows and plans '
         + 'must be deleted or moved first.', 'Delete')) return;
       try {
         await api.del(`/api/projects/${id}`);
@@ -196,11 +196,11 @@ async function projectDetail(projectId, ctx) {
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
   // the list and its count are about the project's own flows (not the global ones)
   const ownFlows = flows.filter((f) => f.project_id === projectId);
-  ctx.setChrome(`Project: ${project.name}`, `
-    <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} In context` : 'Use as context'}</button>
+  ctx.setChrome(`${project.name}`, `
+    <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} Working here` : 'Work here'}</button>
     <button class="btn" id="p-edit">Edit</button>
     <button class="btn primary" id="p-new-flow">+ New flow</button>`,
-    infoButton(`This project's home base: its working tree (root path) and git status, counts of sessions, flows, plans, runs and agents, pending approvals, and the project's own flows. <b>Use as context</b> makes it the project the top-right switcher points at — new chats, flows and plans are then created inside it, and lists narrow to it (plus the globals where they belong).`));
+    infoButton(`Everything about this project in one place. <b>Work here</b> makes it the current project: new chats, flows and runs will belong to it.`));
 
   ctx.view.innerHTML = `
     <div class="proj-hero">
@@ -223,15 +223,15 @@ async function projectDetail(projectId, ctx) {
 
     <div class="proj-tabs" id="proj-tabs">
       <div class="tab on" data-tab="overview">Overview</div>
-      <div class="tab" data-tab="sessions">Sessions <span class="n">${counts.chats ?? counts.sessions ?? 0}</span></div>
-      <div class="tab" data-tab="flow-sessions">Flow Sessions <span class="n">${counts.flow_sessions ?? 0}</span></div>
+      <div class="tab" data-tab="sessions">Chats <span class="n">${counts.chats ?? counts.sessions ?? 0}</span></div>
+      <div class="tab" data-tab="flow-sessions">Flow chats <span class="n">${counts.flow_sessions ?? 0}</span></div>
       <div class="tab" data-tab="agents">Agents <span class="n">${ownAgents.length}</span></div>
       <div class="tab" data-tab="flows">Flows <span class="n">${counts.flows ?? 0}</span></div>
       <div class="tab" data-tab="plans">Plans <span class="n">${counts.plans ?? 0}</span></div>
       <div class="tab" data-tab="runs">Runs <span class="n">${counts.runs ?? 0}</span></div>
     </div>
 
-    ${card({ id: 'p-approvals', hidden: !pending.length, icon: 'approval', title: 'Needs your approval',
+    ${card({ id: 'p-approvals', cls: 'attention mb-16', hidden: !pending.length, icon: 'approval', title: 'Needs your approval',
       actions: '<span class="tiny faint right">the work stops until a human decides</span>',
       body: `<div id="p-approval-rows">${pending.map(approvalRowHtml).join('')}</div>` })}
 
@@ -253,7 +253,7 @@ async function projectDetail(projectId, ctx) {
             </div>` : ''}` })}
 
         ${card({ title: 'Flows',
-          actions: '<button class="btn small ghost right" id="p-all-flows">open in Flows →</button>',
+          actions: '<button class="btn small ghost right" id="p-all-flows">Open in Flows</button>',
           body: ownFlows.length ? ownFlows.slice(0, 6).map((f) => `
             <div class="proj-list-row" data-flow="${esc(f.id)}">
               ${icon('flow', 14)} <b class="tiny">${esc(f.name)}</b>
@@ -271,18 +271,18 @@ async function projectDetail(projectId, ctx) {
       <div class="flex flex-col gap-16 minw-0">
         ${card({ title: 'In this project', headCls: null,
           body: `<div class="row wrap card-tags mt-12">
-            <span class="chip">${counts.sessions ?? 0} sessions</span>
+            <span class="chip">${counts.sessions ?? 0} chats</span>
             <span class="chip">${counts.flows ?? 0} flows</span>
             <span class="chip">${counts.plans ?? 0} plans</span>
             <span class="chip">${counts.runs ?? 0} runs</span>
             <span class="chip">${counts.agents ?? 0} agents</span>
           </div>
           <div class="tiny faint mt-12">
-            This project uses its own agents and commands plus every global one.
+            It uses its own agents and commands plus every global one.
           </div>` })}
 
         ${card({ title: 'Agents of this project',
-          actions: '<button class="btn small ghost right" id="p-all-agents">all →</button>',
+          actions: '<button class="btn small ghost right" id="p-all-agents">All</button>',
           body: `${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
             <div class="proj-list-row" data-agent="${esc(a.id)}">
               <span class="tiny">${a.emoji ? esc(a.emoji) : icon('agent', 13)}</span>
@@ -293,16 +293,16 @@ async function projectDetail(projectId, ctx) {
             ${scopedAgents.length - ownAgents.length} global agent(s) available here as well.
           </div>` })}
 
-        ${card({ title: 'Recent sessions',
-          actions: '<button class="btn small ghost right" id="p-all-sessions">all →</button>',
+        ${card({ title: 'Recent chats',
+          actions: '<button class="btn small ghost right" id="p-all-sessions">All</button>',
           body: sessions.length ? sessions.map((s) => `
             <div class="proj-list-row" data-session="${esc(s.id)}">
               <span class="tiny flex1 truncate">${esc(s.title)}</span>
               <span class="tiny faint">${fmtTime(s.last_activity_at || s.created_at)}</span>
-            </div>`).join('') : '<div class="tiny faint">no sessions</div>' })}
+            </div>`).join('') : '<div class="tiny faint">No chats yet</div>' })}
 
         ${card({ title: 'Recent runs',
-          actions: '<button class="btn small ghost right" id="p-all-runs">all →</button>',
+          actions: '<button class="btn small ghost right" id="p-all-runs">All</button>',
           body: runs.length ? runs.map((r) => `
             <div class="proj-list-row" data-run="${esc(r.id)}">
               ${statusBadge(r.status)}

@@ -64,6 +64,7 @@ const ICONS = {
   library: '<rect x="4" y="4" width="4" height="16" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/><path d="M16.5 5.2l3.8-1 3.7 15" transform="translate(-1.5 .5)"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.6-3 4"/><line x1="12" y1="17" x2="12" y2="17.01"/>',
   menu: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>',
+  arrowLeft: '<path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/>',
   more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
   github: '<path fill="currentColor" stroke="none" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>',
 };
@@ -190,11 +191,11 @@ export function toolbar(children, cls = 'row') {
  * lives here. `items` are real buttons kept in the DOM, hidden: a view binds them by their
  * attribute (`attrs`) as if they were on the page, and the menu presses them. So a label,
  * a `disabled` or a `hidden` set later by the view shows up the next time the menu opens.
- * An item is `{label, attrs, icon, danger, title}`; `'-'` draws a line.
+ * An item is `{label, attrs | href, icon, danger, title}`; `'-'` draws a line.
  */
 export function moreMenu(items, { label = 'More actions', cls = 'small', ico = 'more', text = '' } = {}) {
   const buttons = items.filter(Boolean).map((item) => (item === '-' ? '<hr>'
-    : `<button type="button" tabindex="-1" ${item.attrs || ''} data-ico="${esc(item.icon || '')}"${
+    : `<button type="button" tabindex="-1" ${item.attrs || ''} ${item.href ? `data-href="${esc(item.href)}"` : ''} data-ico="${esc(item.icon || '')}"${
       item.danger ? ' data-danger' : ''}${item.title ? ` title="${esc(item.title)}"` : ''}>${esc(item.label)}</button>`)).join('');
   return `<span class="more"><button type="button" class="btn ${cls} ghost${text ? '' : ' ico-only'}" data-more-btn
     aria-haspopup="menu" title="${esc(label)}" aria-label="${esc(label)}">${icon(ico, text ? 13 : 15)}${text ? ` ${esc(text)}` : ''}</button><span
@@ -875,6 +876,8 @@ if (typeof document !== 'undefined') {
     if (more) { event.preventDefault(); openMoreMenu(more); return; }
     const layout = event.target.closest('[data-view-mode]');
     if (layout) { setViewMode(layout.dataset.viewKey, layout.dataset.viewMode); viewRerun?.(); return; }
+    const link = event.target.closest('[data-href]');
+    if (link) { location.hash = link.dataset.href; return; }
     const press = event.target.closest('[data-press]');
     if (press) { document.querySelector(press.dataset.press)?.click(); return; }
     openCard(event);

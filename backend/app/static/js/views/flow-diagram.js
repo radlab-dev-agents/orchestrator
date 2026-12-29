@@ -21,12 +21,16 @@ const KINDS = {
   agent: { icon: icon('agent', 14), color: 'var(--kind-agent)', label: 'Agent' },
   approval: { icon: icon('approval', 14), color: 'var(--kind-approval)', label: 'Approval' },
   script: { icon: icon('script', 14), color: 'var(--kind-script)', label: 'Script' },
-  subflow: { icon: icon('subflow', 14), color: 'var(--kind-subflow)', label: 'Sub-flow' },
-  foreach: { icon: icon('repeat', 14), color: 'var(--kind-foreach)', label: 'Fan-out' },
+  subflow: { icon: icon('subflow', 14), color: 'var(--kind-subflow)', label: 'Another flow' },
+  foreach: { icon: icon('repeat', 14), color: 'var(--kind-foreach)', label: 'Repeat for each' },
   note: { icon: icon('note', 14), color: 'var(--kind-note)', label: 'Note' },
   decision: { icon: icon('decision', 14), color: 'var(--kind-decision)', label: 'Decision' },
   flow: { icon: icon('flow', 14), color: 'var(--kind-flow)', label: 'Flow' },
 };
+
+/** The words an arrow wears for the two conditions everybody uses; the rest is as typed. */
+export const conditionText = (condition) => (
+  { on_success: 'if done', on_failure: 'if failed' }[condition] || condition || '');
 
 export const NODE_STATUS = {
   pending: { icon: icon('clock', 12), color: 'var(--st-pending)', label: 'queued' },
@@ -917,7 +921,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     // The arrow of a Planned line says what starts its flow — the trigger the chain
     // resolved — so the picture reads the way the schedule does.
     const label = (edge.chain || (edge.condition && edge.condition !== 'always'))
-      ? (edge.condition || '') : '';
+      ? conditionText(edge.condition) : '';
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     if (isLink(edge)) {                        // annotation: dashed, no direction
       return `<g class="fd-edge link">

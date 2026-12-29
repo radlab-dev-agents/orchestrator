@@ -219,7 +219,7 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
           <span><b>${esc(set.name)}</b>
             <small class="dim">${set.vars.length} vars · ${esc((set.vars || []).map((v) => v.key).join(', ') || 'empty')}</small></span>
         </label>`).join('')}
-      </div>` : '<p class="hint">You have no sets yet. Create them in the <a href="#/envs">Environments</a> tab.</p>'}
+      </div>` : '<p class="hint">None yet — add them in <a href="#/envs">Settings → Environments</a>.</p>'}
     </div>`,
     [scopeDefault && (projects.find((p) => p.id === scopeDefault)?.name || 'one project'),
       a.runner_id && (runners.find((r) => r.id === a.runner_id)?.name || 'another machine'),
@@ -265,7 +265,7 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
         <input type="checkbox" id="f-cap-vars" ${caps.input_vars ? 'checked' : ''} class="w-auto mt-2">
         <span><b>[[KEY]] variables</b>
           <span class="hint block">The composer shows a variables button; every [[KEY]]
-            in the prompt is bound from the session map, and an unbound key refuses the turn.</span></span>
+            is filled in when you send; a message with an empty one is not sent.</span></span>
       </label>
       <label class="tiny flex gap-6 items-start mt-8">
         <input type="checkbox" id="f-cap-ingest" ${caps.ingest ? 'checked' : ''} class="w-auto mt-2">
@@ -303,7 +303,7 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
         <input type="checkbox" id="f-cap-output" ${caps.output ? 'checked' : ''} class="w-auto mt-2">
         <span><b>Structured output</b>
           <span class="hint block">A JSON schema — enforced natively where the engine can,
-            via an instruction everywhere else; the parsed object merges into the session variables
+            via an instruction everywhere else; its fields become variables of the chat
             (so the next turn binds [[field]]) and lands as an artifact.</span></span>
       </label>
       <label class="field" id="output-schema-field" style="display:${caps.output ? '' : 'none'};margin-top:4px">
