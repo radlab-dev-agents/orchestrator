@@ -59,6 +59,12 @@ const ICONS = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   chevronUp: '<polyline points="18 15 12 9 6 15"/>',
   // The GitHub mark — a filled glyph, so it opts out of the stroke styling.
+  tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/>',
+  home: '<path d="M3 11l9-8 9 8"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-6h4v6"/>',
+  library: '<rect x="4" y="4" width="4" height="16" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/><path d="M16.5 5.2l3.8-1 3.7 15" transform="translate(-1.5 .5)"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.6-3 4"/><line x1="12" y1="17" x2="12" y2="17.01"/>',
+  menu: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
   github: '<path fill="currentColor" stroke="none" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>',
 };
 
@@ -84,13 +90,14 @@ export function toast(message, kind = '') {
   }, kind === 'err' ? 6500 : 3200);
 }
 
+/** One word per state, everywhere: queued · running · needs approval · done · failed · cancelled. */
 export function statusBadge(status) {
   const map = {
-    queued: ['', 'queued'], pending: ['', 'pending'], running: ['run', 'running'],
-    waiting: ['wait', 'waiting for a decision'], waiting_approval: ['wait', 'waiting'],
+    queued: ['', 'queued'], pending: ['', 'queued'], running: ['run', 'running'],
+    waiting: ['wait', 'needs approval'], waiting_approval: ['wait', 'needs approval'],
     'not-run': ['', 'not run'], 'in-progress': ['wait', 'in progress'],
-    succeeded: ['ok', 'succeeded'], done: ['ok', 'done'], failed: ['err', 'failed'],
-    cancelled: ['', 'cancelled'], timeout: ['err', 'timeout'], skipped: ['', 'skipped'],
+    succeeded: ['ok', 'done'], done: ['ok', 'done'], failed: ['err', 'failed'],
+    cancelled: ['', 'cancelled'], timeout: ['err', 'timed out'], skipped: ['', 'skipped'],
   };
   const [cls, label] = map[status] || ['', status || '—'];
   return `<span class="badge dot ${cls}">${esc(label)}</span>`;
@@ -106,7 +113,7 @@ export function triggerChip(trigger) {
 }
 
 /**
- * The amber "waiting for a human" chip. One implementation for every level —
+ * The amber "needs approval" chip. One implementation for every level —
  * a project row, its detail page, a flow card, a run row — so the same
  * situation always reads the same way. Returns '' at zero: call sites drop it
  * in unconditionally.
@@ -114,7 +121,7 @@ export function triggerChip(trigger) {
 export function approvalChip(waiting) {
   const n = Number(waiting || 0);
   if (n <= 0) return '';
-  const label = n > 1 ? `awaiting approval (${n})` : 'awaiting approval';
+  const label = n > 1 ? `needs approval (${n})` : 'needs approval';
   return `<span class="chip approval" title="${n} item${n === 1 ? '' : 's'} waiting for approval">${icon('approval', 11)}<span class="chip-lbl">${label}</span></span>`;
 }
 
@@ -129,13 +136,13 @@ export function approvalChip(waiting) {
 
 /**
  * The framed box every list and detail view is built from. `title` opens the
- * optional head bar (`headCls`, default `row mb-6`) — an icon, the escaped
+ * optional head bar (`headCls`, default `row mb-8`) — an icon, the escaped
  * title and whatever `actions` (raw HTML, e.g. a right-aligned button) sit at
  * its end. `body` is raw HTML. Pass `headCls: null` for a card whose title is
  * a bare `<b>` with no bar around it.
  */
 export function card({ cls = '', id, hidden = false, title, icon: iconName,
-                      actions = '', headCls = 'row mb-6', body = '' } = {}) {
+                      actions = '', headCls = 'row mb-8', body = '' } = {}) {
   const bar = title
     ? `<b>${iconName ? `${icon(iconName, 14)}&nbsp;` : ''}${esc(title)}</b>${actions}`
     : '';
@@ -167,6 +174,50 @@ export function toolbar(children, cls = 'row') {
   return `<div class="${cls}">${children}</div>`;
 }
 
+/**
+ * The "⋯" of a card, a row or a toolbar. One main action stays in sight, everything else
+ * lives here. `items` are real buttons kept in the DOM, hidden: a view binds them by their
+ * attribute (`attrs`) as if they were on the page, and the menu presses them. So a label,
+ * a `disabled` or a `hidden` set later by the view shows up the next time the menu opens.
+ * An item is `{label, attrs, icon, danger, title}`; `'-'` draws a line.
+ */
+export function moreMenu(items, { label = 'More actions', cls = 'small' } = {}) {
+  const buttons = items.filter(Boolean).map((item) => (item === '-' ? '<hr>'
+    : `<button type="button" tabindex="-1" ${item.attrs || ''} data-ico="${esc(item.icon || '')}"${
+      item.danger ? ' data-danger' : ''}${item.title ? ` title="${esc(item.title)}"` : ''}>${esc(item.label)}</button>`)).join('');
+  return `<span class="more"><button type="button" class="btn ${cls} ghost ico-only" data-more-btn
+    aria-haspopup="menu" title="${esc(label)}" aria-label="${esc(label)}">${icon('more', 15)}</button><span
+    class="more-items" hidden>${buttons}</span></span>`;
+}
+
+function openMoreMenu(btn) {
+  const items = [...btn.parentElement.querySelector('.more-items').children]
+    .filter((el) => !el.hidden && el.style.display !== 'none')
+    .map((el) => (el.tagName === 'HR' ? '-' : {
+      label: el.textContent.trim(), danger: el.hasAttribute('data-danger'), disabled: el.disabled,
+      icon: el.dataset.ico ? icon(el.dataset.ico, 13) : '', onClick: () => el.click(),
+    }));
+  const box = btn.getBoundingClientRect();
+  openMenu(box.right, box.bottom + 4, items, { flip: true });
+}
+
+/**
+ * The one bar on top of every list: search on the left, then the filters, and on the
+ * right "Select" (for bulk actions) and the tiles/list switch.
+ */
+export function listBar({ key, placeholder = 'Search by name…', mode = null, tags = '', filters = '',
+                          select = false, movable = true } = {}) {
+  return `<div class="list-bar">
+    ${filterBox(key, placeholder)}
+    ${filters}
+    ${tags ? `<div class="tag-filter-bar" id="${esc(tags)}" hidden></div>` : ''}
+    <span class="right row gap-8">
+      ${select ? '<button type="button" class="btn small ghost" data-select-toggle title="Pick several to delete or move">Select</button>' : ''}
+      ${mode ? viewToggle(key, mode) : ''}
+    </span>
+  </div>${select ? bulkBarHtml({ movable }) : ''}`;
+}
+
 // --------------------------------------------------------------------------- #
 //  Tiles ↔ list — one remembered layout per view
 // --------------------------------------------------------------------------- #
@@ -190,7 +241,7 @@ export function setViewMode(key, mode) {
   }
 }
 
-/** The two-button control for the top bar; pair with wireViewToggle(). */
+/** The tiles/list control of a list bar; pair with wireViewToggle(). */
 export function viewToggle(key, mode) {
   return `<span class="seg" role="group" aria-label="Layout">
     <button class="seg-btn${mode === 'grid' ? ' on' : ''}" data-view-key="${esc(key)}"
@@ -200,15 +251,10 @@ export function viewToggle(key, mode) {
   </span>`;
 }
 
-/** Remember the click and re-run the view — the chrome lives outside `ctx.view`. */
-export function wireViewToggle(reRender) {
-  document.querySelectorAll('#topbar-actions [data-view-mode]').forEach((btn) => {
-    btn.onclick = () => {
-      setViewMode(btn.dataset.viewKey, btn.dataset.viewMode);
-      reRender();
-    };
-  });
-}
+let viewRerun = null;
+
+/** Name the function that redraws the current view; the click itself is delegated below. */
+export function wireViewToggle(reRender) { viewRerun = reRender; }
 
 export function fmtTime(iso) {
   if (!iso) return '—';
@@ -246,8 +292,9 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
   const actionHtml = actions.map((a, i) =>
     `<button class="btn ${a.kind || ''}" data-action="${i}">${esc(a.label)}</button>`).join('');
   const overlay = h(`<div class="overlay">
-    <div class="modal${size === 'xl' ? ' modal-xl' : ''}${wide ? ' maxw-960' : ''}">
-      <header><h2>${esc(title)}</h2><div class="right"></div></header>
+    <div class="modal${size === 'xl' ? ' modal-xl' : ''}${wide ? ' maxw-960' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <header><h2>${esc(title)}</h2><div class="right"></div>
+        <button type="button" class="btn small ghost ico-only" data-modal-close title="Close (Esc)" aria-label="Close">${icon('x', 14)}</button></header>
       <div class="body"></div>
       <footer>${actionHtml}</footer>
     </div>
@@ -290,6 +337,10 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
     pressedOnBackdrop = false;
     releasedOnBackdrop = false;
   });
+  overlay.querySelector('[data-modal-close]').addEventListener('click', async () => {
+    if (confirmClose && !(await confirmClose())) return;
+    closeModal();
+  });
   modalOnClose = onClose || null;
   modalEsc = async (event) => {
     if (event.key !== 'Escape') return;
@@ -320,8 +371,8 @@ export function confirmAction(message, okLabel = 'Delete') {
       resolve(value);
     };
     modal({
-      title: 'Confirm',
-      body: `<p>${esc(message)}</p>`,
+      title: `${okLabel}?`,
+      body: `<p class="m-0">${esc(message)}</p>`,
       actions: [
         { label: 'Cancel', kind: 'ghost', onClick: () => settle(false) },
         { label: okLabel, kind: 'danger', onClick: () => settle(true) },
@@ -403,17 +454,25 @@ function buildMenu(items, depth) {
   return el;
 }
 
-export function openMenu(x, y, items) {
+export function openMenu(x, y, items, { flip = false } = {}) {
   closeMenu();
   const el = buildMenu(items, 0);
   document.body.appendChild(el);
-  placeMenu(el, x, y);
+  placeMenu(el, x, y, flip);
   menuEls = [el];
 
   const onDown = (event) => {
     if (!menuEls.some((menu) => menu.contains(event.target))) closeMenu();
   };
   const onKey = (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const entries = [...menuEls.at(-1).querySelectorAll('.ctx-item:not(:disabled)')];
+      const at = entries.indexOf(document.activeElement);
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      entries[at < 0 ? (step > 0 ? 0 : entries.length - 1) : (at + step + entries.length) % entries.length]?.focus();
+      return;
+    }
     if (event.key === 'Escape') {
       event.stopPropagation();
       if (menuEls.length > 1) closeDeeperThan(1);       // Esc first closes the flyout
@@ -499,8 +558,15 @@ export function jsonBlock(value) {
   return `<pre>${esc(text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text)}</pre>`;
 }
 
-export function emptyState(title, hint) {
-  return `<div class="empty"><b>${esc(title)}</b>${esc(hint || '')}</div>`;
+/**
+ * What an empty list says: what belongs here and the one thing to do next. `action` is
+ * `{label, click}` (the selector of a button on the page it presses) or `{label, href}`.
+ */
+export function emptyState(title, hint, action = null) {
+  const button = !action ? '' : action.href
+    ? `<a class="btn primary" href="${esc(action.href)}">${esc(action.label)}</a>`
+    : `<button type="button" class="btn primary" data-press="${esc(action.click)}">${esc(action.label)}</button>`;
+  return `<div class="empty"><b>${esc(title)}</b><span>${esc(hint || '')}</span>${button}</div>`;
 }
 
 // --- filter a list by name -----------------------------------------------------
@@ -516,7 +582,7 @@ export function foldName(value) {
     .replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
 }
 
-export function filterBox(key, placeholder = 'Filter by name…') {
+export function filterBox(key, placeholder = 'Search by name…') {
   return `<div class="list-filter">
     <input type="search" data-list-filter="${esc(key)}" value="${esc(filterText.get(key) || '')}"
       placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off">
@@ -533,7 +599,9 @@ export function filterBox(key, placeholder = 'Filter by name…') {
 // List views (Agents / Flows / Runs / Projects) share one selection ritual: a
 // checkbox per item (`data-bulk-id`), a select-all checkbox in the table head
 // (`.bulk-check-all`), and a bar that appears while anything is selected —
-// count, an optional move-to-project select, Delete and Clear. The view owns
+// count, an optional move-to-project select, Delete and Cancel. The checkboxes only
+// exist while "Select" is on (`.selecting` on the root), so a list you merely read
+// carries none. The view owns
 // the `selected` set and the callbacks; this wires the bar plus the checkbox
 // delegation exactly once per root, so full re-renders keep working with
 // fresh state. A checkbox click never opens the card/row it sits on.
@@ -546,7 +614,7 @@ export function bulkBarHtml({ movable = true } = {}) {
     <select class="bulk-project"></select>
     <button type="button" class="btn small" data-bulk-move>Move</button>` : ''}
     <button type="button" class="btn small danger" data-bulk-delete>Delete</button>
-    <button type="button" class="btn small ghost" data-bulk-clear>Clear</button>
+    <button type="button" class="btn small ghost" data-bulk-clear>Cancel</button>
   </div>`;
 }
 
@@ -556,7 +624,10 @@ export function wireBulkBar(root, { selected, projects = [], onDelete, onMove } 
   const sync = () => {
     const bar = root.querySelector('.bulk-bar');
     if (!bar) return;
-    bar.hidden = !selected.size;
+    bar.hidden = !root.classList.contains('selecting');
+    bar.querySelectorAll('[data-bulk-delete], [data-bulk-move]').forEach((b) => { b.disabled = !selected.size; });
+    const toggle = root.querySelector('[data-select-toggle]');
+    if (toggle) toggle.classList.toggle('on', root.classList.contains('selecting'));
     bar.querySelector('.bulk-count').textContent = `${selected.size} selected`;
     const all = root.querySelector('.bulk-check-all');
     if (all) {
@@ -610,12 +681,18 @@ export function wireBulkBar(root, { selected, projects = [], onDelete, onMove } 
       selected.clear();
       root.querySelectorAll('.bulk-check, .bulk-check-all').forEach((c) => { c.checked = false; });
       root.querySelectorAll('.bulk-on').forEach((el) => el.classList.remove('bulk-on'));
+      root.classList.remove('selecting');
       sync();
     };
     bar.querySelector('[data-bulk-delete]').onclick = () => { if (onDelete) onDelete([...selected]); };
     const moveBtn = bar.querySelector('[data-bulk-move]');
     if (moveBtn) moveBtn.onclick = () => { if (onMove) onMove([...selected], projSel.value || null); };
   }
+  const toggle = root.querySelector('[data-select-toggle]');
+  if (toggle) toggle.onclick = () => {
+    if (root.classList.contains('selecting')) bar?.querySelector('[data-bulk-clear]').click();
+    else { root.classList.add('selecting'); sync(); }
+  };
   sync();
   return { sync };
 }
@@ -755,6 +832,21 @@ export function infoButton(html) {
   return `<span class="info-wrap"><button type="button" class="btn small ghost info-btn" data-info-btn aria-expanded="false" aria-label="About this view" title="About this view">${icon('info', 14)}</button><span class="info-tip notice" hidden>${html}</span></span>`;
 }
 
+/**
+ * `data-card="<selector>"` makes a whole card or row clickable: it presses the button the
+ * selector finds inside. Controls in the card keep their own click; while "Select" is on
+ * the card ticks its checkbox instead.
+ */
+function openCard(event) {
+  const card = event.target.closest('[data-card]');
+  if (!card) return;
+  const control = event.target.closest('button, a, input, select, textarea, label, summary, .more');
+  if (control && card.contains(control)) return;
+  if (card.closest('.selecting')) { card.querySelector('.bulk-check')?.click(); return; }
+  if (String(globalThis.getSelection?.() || '')) return;      // the user is copying text
+  card.querySelector(card.dataset.card)?.click();
+}
+
 function closeInfoTips(except = null) {
   document.querySelectorAll('.info-tip').forEach((tip) => { if (tip !== except) tip.hidden = true; });
   document.querySelectorAll('[data-info-btn]').forEach((btn) => {
@@ -763,6 +855,20 @@ function closeInfoTips(except = null) {
 }
 
 if (typeof document !== 'undefined') {
+  // The shared behaviour of cards, "⋯" menus, the layout switch and empty states: one
+  // listener for the whole app, so a view only writes markup.
+  document.addEventListener('click', (event) => {
+    const more = event.target.closest('[data-more-btn]');
+    if (more) { event.preventDefault(); openMoreMenu(more); return; }
+    const layout = event.target.closest('[data-view-mode]');
+    if (layout) { setViewMode(layout.dataset.viewKey, layout.dataset.viewMode); viewRerun?.(); return; }
+    const press = event.target.closest('[data-press]');
+    if (press) { document.querySelector(press.dataset.press)?.click(); return; }
+    openCard(event);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target.matches?.('[data-card]')) openCard(event);
+  });
   document.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-info-btn]');
     if (!btn) {

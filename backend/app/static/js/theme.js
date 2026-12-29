@@ -26,7 +26,7 @@ function paintToggle(mode, resolved) {
   if (!btn) return;
   const ico = resolved === 'dark' ? svgIcon('sun', 14) : svgIcon('moon', 14);
   const hint = resolved === 'dark' ? 'light' : 'dark';
-  btn.innerHTML = `<span class="ico">${ico}</span><span class="mode">${mode === 'auto' ? 'auto' : hint}</span>`;
+  btn.innerHTML = ico;
   btn.title = `Theme: ${resolved} (${mode}). Click for ${hint}.`;
   btn.setAttribute('aria-label', `Switch to ${hint} theme`);
 }

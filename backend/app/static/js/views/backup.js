@@ -96,7 +96,7 @@ export async function backupView(_args, ctx) {
     } catch (err) {
       parsed = null;
       el('import-preview').innerHTML =
-        `<div class="notice err tiny mt-10">${esc(err.message)}</div>`;
+        `<div class="notice err tiny mt-12">${esc(err.message)}</div>`;
       el('on-match').style.display = 'none';
       el('do-import').disabled = true;
     }

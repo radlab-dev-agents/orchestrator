@@ -142,7 +142,7 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
       </div>
       <div class="ver-diffbar">
         <div class="row wrap gap-8 items-center">
-          <b class="fs-13">Compare</b>
+          <b class="fs-2">Compare</b>
           ${selectHtml('ver-a')} <span class="faint">→</span> ${selectHtml('ver-b')}
           <button class="btn small" id="ver-compare">Compare</button>
         </div>
@@ -177,7 +177,7 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
         const isCurrent = version.version_no === currentNo;
         detailEl.innerHTML = `
           <div class="row wrap gap-8 items-center">
-            <b class="fs-14">v${full.version_no}</b>
+            <b class="fs-3">v${full.version_no}</b>
             ${isCurrent ? '<span class="badge ok">current</span>' : ''}
             ${versionId && full.id === versionId ? '<span class="badge accent">this run</span>' : ''}
             ${full.runs ? `<span class="badge" title="${full.runs} run(s) launched with this version">${icon('play', 10)} ${full.runs} run${full.runs === 1 ? '' : 's'}</span>` : ''}
@@ -185,11 +185,11 @@ export async function openVersions({ kind, id, name = '', versionId = null, onCh
               ${isCurrent ? '' : `<button class="btn small" id="ver-rollback">${icon('rerun', 12)} Roll back to v${full.version_no}</button>`}
             </span>
           </div>
-          <div class="tiny faint mt-2 mb-10">
+          <div class="tiny faint mt-2 mb-12">
             ${esc(fmtTime(full.created_at))} · ${esc(SOURCE_LABEL[full.source] || full.source)}${full.label ? ` · ${esc(full.label)}` : ''} · <span class="mono">#${esc(full.hash || '')}</span>
           </div>
           ${kind === 'agent' ? definitionRows(payload, AGENT_FIELDS) : flowPayloadHtml(payload)}
-          <details class="tool mt-10"><summary>raw definition (JSON)</summary>
+          <details class="tool mt-12"><summary>raw definition (JSON)</summary>
             <div class="tools-body">${esc(JSON.stringify(payload, null, 2))}</div></details>`;
         if (kind === 'flow') {
           const host = detailEl.querySelector('#ver-diagram');

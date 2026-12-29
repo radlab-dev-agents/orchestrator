@@ -1,8 +1,11 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport } from '../ui.js';
-import { currentProjectId, currentProject, ctxQuery } from '../context.js';
+import {
+  esc, icon, modal, toast, confirmAction, viewMode, wireViewToggle, wireFilter, infoButton,
+  wireBulkBar, bulkReport,
+} from '../ui.js';
+import { currentProjectId, listQuery } from '../context.js';
 import { openVersions } from './versions.js';
-import { fetchTags, mountTagPicker, tagDotHtml } from '../tags.js';
+import { mountTagPicker, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { attachmentBoxes } from '../attached-files.js';
 import {
   agentCardHtml, agentRowHtml, agentsListHtml, agentFormBodyHtml,
@@ -12,53 +15,14 @@ import {
 // chip refetches with the selection instead of losing it.
 let agentTagFilter = [];
 
-const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
-const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
-
-/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
- *  A failed or empty tag load leaves the bar hidden and the list untouched. */
-async function wireTagFilterBar(bar, { selected, onChange }) {
-  let tags = [];
-  try { tags = await fetchTags(); } catch { return; }
-  if (!bar?.isConnected || !Array.isArray(tags) || !tags.length) {
-    if (bar) bar.hidden = true;
-    return;
-  }
-  const paint = (current) => {
-    bar.innerHTML = `<span class="tiny faint">Tags</span>`
-      + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
-        + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
-        + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
-      + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
-    bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
-      btn.onclick = () => {
-        const id = btn.dataset.tagFilterId;
-        onChange(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
-      };
-    });
-    const clear = bar.querySelector('[data-tag-filter-clear]');
-    if (clear) clear.onclick = () => onChange([]);
-  };
-  paint(selected);
-}
-
 export async function agentsView(_args, ctx) {
   const mode = viewMode('agents', 'grid');
-  const projectId = currentProjectId();
-  const projectName = currentProject()?.name || 'project';
-  ctx.setChrome('Agents', viewToggle('agents', mode)
-    + `<button class="btn primary" id="new-agent">+ New agent</button>`,
-    infoButton(`An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
-      Every session and every flow run creates its own session inside that agent.
-      ${projectId
-        ? `Showing only the agents of <b>${esc(projectName)}</b> — global agents are offered in the flow editor, not listed here.`
-        : 'You are in <b>Global</b> context — only global agents are listed here; project agents show up when that project is selected in the switcher (top right).'}`));
+  ctx.setChrome('Agents', '<button class="btn primary" id="new-agent">+ New agent</button>',
+    infoButton(`An agent is who does the work: an engine (Claude Code, Codex…), an instruction and what it may do.
+      Each chat and each flow step starts it afresh. Agents marked <b>global</b> work in every project.`));
   wireViewToggle(() => agentsView(_args, ctx));
-  // The list shows only the context's own agents: a project lists its own
-  // (strict), Global lists the global ones. Global agents are offered where
-  // they are used — in the flow editor's panel, not here.
   const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
-    api.get(`/api/agents?${ctxQuery()}&strict=true${tagFilterQuery(agentTagFilter)}`), api.get('/api/projects'),
+    api.get(`/api/agents?${listQuery()}${tagFilterQuery(agentTagFilter)}`), api.get('/api/projects'),
     api.get('/api/system/engines'), api.get('/api/env-sets'), api.get('/api/runners'),
   ]);
   if (ctx.stale) return;
@@ -72,10 +36,10 @@ export async function agentsView(_args, ctx) {
   // The same agents as one row each — every data-act button the bindings below
   // expect is present, so either layout wires up the same way.
   const listRows = agents.filter((a) => !a.is_archived)
-    .map((agent) => agentRowHtml(agent, { engines, projects }))
+    .map((agent) => agentRowHtml(agent, { engines, projects, runners }))
     .join('');
 
-  ctx.view.innerHTML = agentsListHtml({ agents, mode, cards, listRows });
+  ctx.view.innerHTML = agentsListHtml({ agents, mode, cards, listRows, filtered: agentTagFilter.length > 0 });
 
   document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
   const tagBar = ctx.view.querySelector('#tag-filter-bar');
@@ -103,7 +67,7 @@ export async function agentsView(_args, ctx) {
     selected: new Set(), projects,
     onDelete: async (ids) => {
       if (!await confirmAction(
-        `Delete ${ids.length} agent(s) permanently? Their sessions and history go with them — `
+        `Delete ${ids.length} agent(s) permanently? Their chats and history go with them — `
         + 'this cannot be undone. A flow that still uses an agent must be edited first.',
         'Delete')) return;
       bulkReport(await Promise.allSettled(
@@ -144,7 +108,7 @@ export async function agentsView(_args, ctx) {
       const sessions = agent.sessions || 0;
       if (!await confirmAction(
         `Delete agent "${agent.name}" permanently? `
-        + (sessions ? `${sessions} session(s) and their history go with it — ` : '')
+        + (sessions ? `${sessions} chat(s) and their history go with it — ` : '')
         + 'this cannot be undone. A flow that still uses the agent must be '
         + 'edited first (the API refuses while it does).', 'Delete')) return;
       try {
@@ -160,14 +124,14 @@ export async function agentsView(_args, ctx) {
       // The session lands in the current context (project or global), same as
       // "+ New session" in the Sessions view.
       const session = await api.post('/api/sessions', {
-        agent_id: agent.id, title: 'New session',
+        agent_id: agent.id, title: 'New chat',
         project_id: currentProjectId() || null,
       });
       ctx.navigate(`#/sessions/${session.id}`);
     };
     card.querySelector('[data-act="test"]').onclick = async () => {
       const res = await api.post(`/api/agents/${agent.id}/smoke`);
-      toast('Test started — opening the session', 'ok');
+      toast('Test started — opening the chat', 'ok');
       ctx.navigate(`#/sessions/${res.session_id}`);
     };
   });
@@ -185,8 +149,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     env_sets: [], runner_id: null, capabilities: {},
   };
   const attached = new Set((a.env_sets || []).map((e) => e.id));
-  // A new agent joins the context you are working in (the switcher, top
-  // right); an existing one keeps the scope it was saved with.
+  // A new agent joins the context you are working in (the switcher in the
+  // sidebar); an existing one keeps the scope it was saved with.
   const scopeDefault = isNew ? currentProjectId() : (a.project_id || '');
   const body = agentFormBodyHtml(a, { projects, engines, envSets, runners, attached, scopeDefault });
 

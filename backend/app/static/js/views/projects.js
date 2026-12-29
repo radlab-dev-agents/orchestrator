@@ -1,6 +1,10 @@
 import { api } from '../api.js';
-import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport, card } from '../ui.js';
+import { approvalRowHtml, wireApprovals } from '../approvals.js';
+import {
+  esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip,
+  viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport, card, listBar,
+  moreMenu,
+} from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -45,14 +49,9 @@ export async function projectsView(args, ctx) {
   if (projectId) return projectDetail(projectId, ctx);
 
   const mode = viewMode('projects', 'list');
-  ctx.setChrome('Projects', viewToggle('projects', mode)
-    + '<button class="btn primary" id="new-project">+ New project</button>',
-    infoButton(`A project is the basis of work: <b>plans live inside a project</b>, a flow belongs to
-      one or is <b>global</b> (it then runs in the project you pick when you start it), and
-      sessions are created in the project the switcher (top right) points at — or without
-      one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
-      or <b>bound to one project</b> — visible only while that project is the context.
-      Environments stay a global library.`));
+  ctx.setChrome('Projects', '<button class="btn primary" id="new-project">+ New project</button>',
+    infoButton(`A project is a folder with your code. Chats, flows and runs belong to the project picked at the top of the
+      sidebar; <b>global</b> agents and flows can be used in every one.`));
   wireViewToggle(() => projectsView(args, ctx));
   const tagQs = projectTagFilter.length ? `?${tagFilterQuery(projectTagFilter).slice(1)}` : '';
   const projects = await api.get(`/api/projects${tagQs}`);
@@ -60,95 +59,54 @@ export async function projectsView(args, ctx) {
 
   const active = currentProjectId();
 
-  // Two layouts, one set of bindings: both carry data-open / data-ctx / data-del.
-  const listHtml = `<div class="proj-list">${projects.map((p) => {
+  const projectMenu = (p) => moreMenu([
+    { label: 'Open', attrs: `data-open="${esc(p.id)}"`, icon: 'folder' },
+    p.id !== active && { label: 'Work in this project', attrs: `data-ctx="${esc(p.id)}"`, icon: 'check' },
+    '-',
+    { label: 'Delete', attrs: `data-del="${esc(p.id)}"`, icon: 'x', danger: true },
+  ]);
+  // Only what needs attention or is happening right now earns a chip.
+  const projectState = (p) => {
     const counts = p.counts || {};
-    const firstRepo = (p.repos || [])[0];
-    const isActive = p.id === active;
-    return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
-      <input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project">
-      <div class="proj-row-ico">${icon('folder', 16)}</div>
-        <div class="proj-row-main">
-          <div class="proj-row-title">
-            <b>${esc(p.name)}</b>
-            ${isActive ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}
-            ${runStatusChip(counts)}
-            ${approvalChip(counts.waiting_approvals)}
-            ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
-            ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
-            ${p.tags?.length ? renderTags(p.tags) : ''}
-          </div>
-          ${p.description ? `<div class="proj-row-desc muted tiny">${esc(p.description)}</div>` : ''}
-          <div class="proj-row-meta">
-            <span class="proj-path" title="${esc(p.root_path)}">${esc(p.root_path)}</span>
-            ${websiteHtml(p)}
-            ${firstRepo && firstRepo.url ? `<span class="proj-row-repo">
-              <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
-              ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
-              ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1}</span>` : ''}
-            </span>` : ''}
-          </div>
-        </div>
-        <div class="proj-row-stats">
-          <div><b>${counts.sessions ?? 0}</b><span>sessions</span></div>
-          <div><b>${counts.flows ?? 0}</b><span>flows</span></div>
-          <div><b>${counts.plans ?? 0}</b><span>plans</span></div>
-          <div><b>${counts.runs ?? 0}</b><span>runs</span></div>
-          <div><b>${counts.agents ?? 0}</b><span>agents</span></div>
-        </div>
-        <div class="proj-row-actions">
-          ${isActive
-            ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
-            : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
-          <button class="btn small ghost danger-ghost" data-del="${esc(p.id)}" title="Delete project">Delete</button>
-        </div>
-      </div>`;
-  }).join('')}</div>`;
+    return `${p.id === active ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">current</span></span>` : ''}
+      ${approvalChip(counts.waiting_approvals)}
+      ${Number(counts.active_runs || 0) ? runStatusChip(counts) : ''}
+      ${p.exists ? (p.is_git ? '' : '<span class="chip warn" title="Without git an agent works directly on your files">no git</span>') : '<span class="chip err">folder missing</span>'}
+      ${p.tags?.length ? renderTags(p.tags) : ''}`;
+  };
+  const projectCounts = (p) => {
+    const c = p.counts || {};
+    return [[c.sessions, 'chat'], [c.flows, 'flow'], [c.runs, 'run']]
+      .map(([n, word]) => `${n ?? 0} ${word}${n === 1 ? '' : 's'}`).join(' · ');
+  };
 
-  const gridHtml = `<div class="grid">${projects.map((p) => {
-    const counts = p.counts || {};
-    const firstRepo = (p.repos || [])[0];
-    const isActive = p.id === active;
-    return `<div class="card pointer" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
-      <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"><b>${esc(p.name)}</b>
-        ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
-      <p class="muted tiny mt-6 mb-8 minh-18">${esc(p.description || 'no description')}</p>
-      <div class="row wrap card-tags mb-8">
-        ${runStatusChip(counts)}
-        ${approvalChip(counts.waiting_approvals)}
-        ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
-        ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
-      </div>
-      ${p.tags?.length ? `<div class="mt-n2 mb-8">${renderTags(p.tags)}</div>` : ''}
-      <div class="tiny faint mono truncate"
-        title="${esc(p.root_path)}">${esc(p.root_path)}</div>
-      ${websiteHtml(p) ? `<div class="row card-tags my-8 minw-0">${websiteHtml(p)}</div>` : ''}
-      ${firstRepo && firstRepo.url ? `<div class="row card-tags my-8 minw-0">
-        <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
-        ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
-        ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1} repo</span>` : ''}
-      </div>` : ''}
-      <div class="row wrap card-tags">
-        <span class="chip">${counts.sessions ?? 0} sessions</span>
-        <span class="chip">${counts.flows ?? 0} flows</span>
-        <span class="chip">${counts.plans ?? 0} plans</span>
-        <span class="chip">${counts.runs ?? 0} runs</span>
-        <span class="chip">${counts.agents ?? 0} agents</span>
-      </div>
-      <div class="row mt-10">
-        ${isActive
-          ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
-          : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
-        <button class="btn small ghost danger-ghost right" data-del="${esc(p.id)}" title="Delete project">Delete</button>
-      </div>
-    </div>`;
-  }).join('')}</div>`;
+  const listHtml = `<table class="table">
+    <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Project</th><th></th><th></th><th></th></tr></thead>
+    <tbody>${projects.map((p) => `<tr data-filter-name="${esc(p.name)}" data-card="[data-open]" tabindex="0">
+      <td><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"></td>
+      <td><b>${esc(p.name)}</b>
+        <div class="card-meta mono truncate maxw-440" title="${esc(p.root_path)}">${esc(p.root_path)}</div></td>
+      <td><span class="row wrap card-tags">${projectState(p)}</span></td>
+      <td class="tiny faint nowrap">${projectCounts(p)}</td>
+      <td class="right nowrap">${projectMenu(p)}</td></tr>`).join('')}</tbody></table>`;
+
+  const gridHtml = `<div class="grid">${projects.map((p) => `
+    <div class="card" data-filter-name="${esc(p.name)}" data-card="[data-open]" tabindex="0">
+      <div class="card-top"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project">
+        <div class="agent-avatar">${icon('folder', 18)}</div>
+        <div class="flex1"><b>${esc(p.name)}</b><div class="card-meta">${projectCounts(p)}</div></div>
+        ${projectMenu(p)}</div>
+      <p class="card-desc">${esc(p.description || 'No description')}</p>
+      <div class="card-meta mono truncate mb-8" title="${esc(p.root_path)}">${esc(p.root_path)}</div>
+      <div class="row wrap card-foot card-tags">${projectState(p)}</div>
+    </div>`).join('')}</div>`;
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="project-tag-filter" hidden></div>
-    ${projects.length ? filterBox('projects') + bulkBarHtml({ movable: false }) + (mode === 'list' ? listHtml : gridHtml) : emptyState(
-      projectTagFilter.length ? 'No matching projects' : 'No projects yet',
-      projectTagFilter.length ? 'No projects carry the selected tag(s).' : 'Create the first one — a directory with a git repository the agents work in.')}`;
+    ${listBar({ key: 'projects', mode, tags: 'project-tag-filter', select: true, movable: false })}
+    ${projects.length ? (mode === 'list' ? listHtml : gridHtml)
+      : projectTagFilter.length ? emptyState('No matching projects', 'No project carries the selected tags.')
+        : emptyState('No projects yet', 'Add the folder with your code — a git repository works best.',
+          { label: 'Add a project', click: '#new-project' })}`;
 
   wireTagFilterBar(ctx.view.querySelector('#project-tag-filter'), {
     selected: projectTagFilter,
@@ -171,17 +129,14 @@ export async function projectsView(args, ctx) {
     },
   });
   const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
-  ctx.view.querySelectorAll('[data-open]').forEach((card) => {
-    card.onclick = (event) => {
-      if (event.target.closest('button') || event.target.closest('a')) return;
-      open(card.dataset.open);
-    };
+  ctx.view.querySelectorAll('[data-open]').forEach((btn) => {
+    btn.onclick = () => open(btn.dataset.open);
   });
   ctx.view.querySelectorAll('[data-ctx]').forEach((btn) => {
     btn.onclick = (event) => {
       event.stopPropagation();
       setProjectId(btn.dataset.ctx);
-      toast('Context switched', 'ok');
+      toast('Now working in this project', 'ok');
     };
   });
   ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
@@ -237,27 +192,6 @@ async function projectDetail(projectId, ctx) {
     ? project.repos : [{ path: project.root_path, branch: '' }];
   const isCtx = currentProjectId() === projectId;
 
-  // One row of the "Awaiting approval" section — reused by the live refresh.
-  const approvalRow = (a) => `
-    <div class="row gap-8 items-center py-8 border-b-soft">
-      <span class="badge wait">${a.kind === 'gate' ? 'gate' : 'tool'}</span>
-      <span class="tiny flex1 truncate"
-        title="${esc(a.kind === 'gate' ? `${a.flow_name || 'flow'} · ${a.label}` : (a.tool_name || ''))}">
-        <b>${esc(a.kind === 'gate' ? (a.flow_name || 'flow') : (a.tool_name || 'tool call'))}</b>
-        · ${esc(a.kind === 'gate' ? a.label : (a.session_title || a.flow_name || 'chat'))}
-        ${a.kind === 'gate' && a.message ? ` <span class="faint">— ${esc(a.message)}</span>` : ''}
-        ${a.kind === 'tool' && a.note ? ` <span class="faint">— ${esc(a.note)}</span>` : ''}
-      </span>
-      <span class="tiny faint">${fmtTime(a.created_at)}</span>
-      ${a.run_id ? `<button class="btn small ghost" data-open-run="${esc(a.run_id)}">open run</button>` : ''}
-      ${a.session_id ? `<button class="btn small ghost" data-open-chat="${esc(a.session_id)}">open chat</button>` : ''}
-      ${a.kind === 'gate'
-        ? `<button class="btn small primary" data-gate-ok="${esc(a.id)}">Approve</button>
-           <button class="btn small danger" data-gate-no="${esc(a.id)}">Reject</button>`
-        : `<button class="btn small primary" data-tool-ok="${esc(a.id)}">Allow</button>
-           <button class="btn small danger" data-tool-no="${esc(a.id)}">Deny</button>`}
-    </div>`;
-
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
   // the list and its count are about the project's own flows (not the global ones)
   const ownFlows = flows.filter((f) => f.project_id === projectId);
@@ -296,12 +230,12 @@ async function projectDetail(projectId, ctx) {
       <div class="tab" data-tab="runs">Runs <span class="n">${counts.runs ?? 0}</span></div>
     </div>
 
-    ${card({ id: 'p-approvals', hidden: !pending.length, icon: 'approval', title: 'Awaiting approval',
+    ${card({ id: 'p-approvals', hidden: !pending.length, icon: 'approval', title: 'Needs your approval',
       actions: '<span class="tiny faint right">the work stops until a human decides</span>',
-      body: `<div id="p-approval-rows">${pending.map(approvalRow).join('')}</div>` })}
+      body: `<div id="p-approval-rows">${pending.map(approvalRowHtml).join('')}</div>` })}
 
     <div class="proj-grid2">
-      <div class="flex flex-col gap-14 minw-0">
+      <div class="flex flex-col gap-16 minw-0">
         ${card({ title: 'Repositories', headCls: 'row mb-8',
           actions: '<button class="btn small ghost right" id="p-repos">Edit</button>',
           body: `<table class="table"><tbody>
@@ -333,16 +267,16 @@ async function projectDetail(projectId, ctx) {
             </div>`).join('') : '<div class="tiny faint">no plans yet</div>' })}
       </div>
 
-      <div class="flex flex-col gap-14 minw-0">
+      <div class="flex flex-col gap-16 minw-0">
         ${card({ title: 'In this project', headCls: null,
-          body: `<div class="row wrap card-tags mt-10">
+          body: `<div class="row wrap card-tags mt-12">
             <span class="chip">${counts.sessions ?? 0} sessions</span>
             <span class="chip">${counts.flows ?? 0} flows</span>
             <span class="chip">${counts.plans ?? 0} plans</span>
             <span class="chip">${counts.runs ?? 0} runs</span>
             <span class="chip">${counts.agents ?? 0} agents</span>
           </div>
-          <div class="tiny faint mt-10">
+          <div class="tiny faint mt-12">
             This project uses its own agents and commands plus every global one.
           </div>` })}
 
@@ -379,7 +313,7 @@ async function projectDetail(projectId, ctx) {
 
   document.getElementById('p-ctx').onclick = () => {
     setProjectId(projectId);
-    toast('Context switched', 'ok');
+    toast('Now working in this project', 'ok');
     projectDetail(projectId, ctx);
   };
   document.getElementById('p-edit').onclick = () => projectFormModal(project, ctx, () => projectDetail(projectId, ctx));
@@ -436,51 +370,6 @@ async function projectDetail(projectId, ctx) {
     el.onclick = () => ctx.navigate(`#/runs/${el.dataset.run}`);
   });
 
-  // ---- the "Awaiting approval" section: decide here, every chip follows ----
-  const bindApprovalRows = () => {
-    const box = document.getElementById('p-approvals');
-    if (!box) return;
-    box.querySelectorAll('[data-open-run]').forEach((b) => {
-      b.onclick = () => ctx.navigate(`#/runs/${b.dataset.openRun}`);
-    });
-    box.querySelectorAll('[data-open-chat]').forEach((b) => {
-      b.onclick = () => {
-        localStorage.setItem('orch_chat_origin', 'chat');
-        ctx.navigate(`#/chat/${b.dataset.openChat}`);
-      };
-    });
-    box.querySelectorAll('[data-gate-ok]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/node-runs/${b.dataset.gateOk}/approve`, { decision: 'approved' });
-        toast('Approved', 'ok');
-        refreshApprovals();
-      };
-    });
-    box.querySelectorAll('[data-gate-no]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/node-runs/${b.dataset.gateNo}/approve`, {
-          decision: 'rejected', note: 'rejected from the project page',
-        });
-        toast('Rejected');
-        refreshApprovals();
-      };
-    });
-    box.querySelectorAll('[data-tool-ok]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/approvals/${b.dataset.toolOk}/decide`, { decision: 'allow' });
-        toast('Allowed', 'ok');
-        refreshApprovals();
-      };
-    });
-    box.querySelectorAll('[data-tool-no]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/approvals/${b.dataset.toolNo}/decide`, { decision: 'deny' });
-        toast('Denied');
-        refreshApprovals();
-      };
-    });
-  };
-
   const refreshApprovals = async () => {
     const [items, fresh] = await Promise.all([
       api.get(`/api/approvals/pending?project_id=${encodeURIComponent(projectId)}`),
@@ -493,11 +382,11 @@ async function projectDetail(projectId, ctx) {
     const rows = document.getElementById('p-approval-rows');
     if (box && rows) {
       box.hidden = !items.length;
-      rows.innerHTML = items.map(approvalRow).join('');
-      bindApprovalRows();
+      rows.innerHTML = items.map(approvalRowHtml).join('');
+      wireApprovals(rows, refreshApprovals);
     }
   };
-  bindApprovalRows();
+  wireApprovals(document.getElementById('p-approvals'), refreshApprovals);
 
   // While something waits or runs, keep the section honest — the same rhythm
   // as the list page's poll, and it dies with the view.
@@ -672,13 +561,13 @@ function reposModal(project, ctx, onDone) {
 }
 
 function repoRow(repo, i) {
-  return `<div class="repo-row card p-10 mb-8 flex gap-8 items-end">
+  return `<div class="repo-row card p-12 mb-8 flex gap-8 items-end">
     <label class="field flex2 m-0"><span class="lbl">URL</span>
       <input type="text" class="r-url mono" value="${esc(repo.url || '')}" placeholder="https://…"></label>
     <label class="field flex2 m-0"><span class="lbl">Local path</span>
       <input type="text" class="r-path mono" value="${esc(repo.path || '')}" placeholder="/home/you/…"></label>
     <label class="field flex1 m-0"><span class="lbl">Branch</span>
       <input type="text" class="r-branch mono" value="${esc(repo.branch || '')}" placeholder="main"></label>
-    <button class="btn small danger mb-1" data-del-row="${i}" title="Remove">×</button>
+    <button class="btn small danger mb-2" data-del-row="${i}" title="Remove">×</button>
   </div>`;
 }

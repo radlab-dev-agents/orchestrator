@@ -5364,7 +5364,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ${field('Cron', `<input type="text" id="fc-head-cron-in" class="mono"
             value="${esc(headTrig.schedule || '')}" placeholder="0 3 * * *">`)}
         </div>` : ''}
-        <label class="row gap-8 items-center mt-6 mb-10">
+        <label class="row gap-8 items-center mt-6 mb-12">
           <input type="checkbox" id="fc-chain-enabled" ${chain.enabled ? 'checked' : ''} class="w-auto">
           <span class="tiny">Enabled <span class="faint">(its triggers fire)</span></span>
         </label>
@@ -5605,7 +5605,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           line is only a dashed hint that the two belong together — no direction, no
           condition, and the flow does not pass through it. Connect the nodes directly
           if you want a real dependency.</p>
-          <button class="btn small danger mt-10" id="fc-del-link">Delete the link</button>`;
+          <button class="btn small danger mt-12" id="fc-del-link">Delete the link</button>`;
         inspector.querySelector('#fc-del-link').onclick = deleteSelected;
         return;
       }
@@ -5633,7 +5633,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
               placeholder="nodes.review.output.verdict == 'changes'">`,
             'Available: <span class="mono">nodes.&lt;key&gt;.output</span>, <span class="mono">inputs.…</span>')}
         </div>
-        <button class="btn small danger mt-10" id="fc-del-edge">Delete transition</button>`;
+        <button class="btn small danger mt-12" id="fc-del-edge">Delete transition</button>`;
 
       const condSelect = inspector.querySelector('#fc-cond');
       const customBox = inspector.querySelector('#fc-cond-custom');
@@ -5882,7 +5882,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
               'The diff <span class="mono">base..HEAD</span> computed when the run starts — '
               + 'empty keeps the agent’s base.'));
           }
-          return `<div class="tiny faint mt-10 mb-2">`
+          return `<div class="tiny faint mt-12 mb-2">`
             + `Capabilities of the agent — per-run overrides</div>${rows.join('')}`;
         })()}
     ` : node.kind === 'approval' ? `

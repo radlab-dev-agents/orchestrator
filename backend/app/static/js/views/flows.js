@@ -1,59 +1,24 @@
 import { api } from '../api.js';
-import { esc, h, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction, emptyState,
-         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal, infoButton,
-         bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
-import { currentProjectId, getProjects, scopeChip } from '../context.js';
+import {
+  esc, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction,
+  emptyState, viewMode, wireViewToggle, wireFilter, closeModal, infoButton, wireBulkBar,
+  bulkReport, listBar, moreMenu,
+} from '../ui.js';
+import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
 import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
 import { FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
-import { loadCopilot, copilotOn, copilotFeature, copilotComplete } from '../copilot.js';
+import { loadCopilot, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
-import { fetchTags, mountTagPicker, renderTags, tagDotHtml } from '../tags.js';
+import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
 let flowTagFilter = [];
-
-const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
-const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
-
-/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
- *  A failed or empty tag load leaves the bar hidden and the list untouched. */
-async function wireTagFilterBar(bar, { selected, onChange }) {
-  let tags = [];
-  try { tags = await fetchTags(); } catch { return; }
-  if (!bar?.isConnected || !Array.isArray(tags) || !tags.length) {
-    if (bar) bar.hidden = true;
-    return;
-  }
-  const paint = (current) => {
-    bar.innerHTML = `<span class="tiny faint">Tags</span>`
-      + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
-        + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
-        + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
-      + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
-    bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
-      btn.onclick = () => {
-        const id = btn.dataset.tagFilterId;
-        onChange(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
-      };
-    });
-    const clear = bar.querySelector('[data-tag-filter-clear]');
-    if (clear) clear.onclick = () => onChange([]);
-  };
-  paint(selected);
-}
-
-const KINDS = {
-  agent: 'Agent',
-  approval: 'Human approval',
-  script: 'Script (command)',
-  note: 'Note (skipped)',
-};
 
 // The run-preview double-click handoff: one-shot, five minutes at most — a
 // stale pending highlight must not surprise an unrelated editor visit.
@@ -77,15 +42,12 @@ export async function flowsView(args, ctx) {
   if (flowId) return editor(flowId, ctx);
 
   const projectId = currentProjectId();
-  const inProject = !!projectId;
-  // The list shows only the context's own flows (strict): a project lists its
-  // own, Global lists the global ones. Runs/approvals keep the loose filter —
-  // they only decorate the cards of the flows that are listed.
-  const qs = inProject ? `?project_id=${encodeURIComponent(projectId)}` : '';
-  const flowQs = `?project_id=${encodeURIComponent(projectId || 'global')}&strict=true${tagFilterQuery(flowTagFilter)}`;
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  const flowQs = `?${listQuery()}${tagFilterQuery(flowTagFilter)}`;
   const mode = viewMode('flows', 'grid');
-  ctx.setChrome('Flows', viewToggle('flows', mode)
-    + '<button class="btn primary" id="new-flow">+ New flow</button>');
+  ctx.setChrome('Flows', '<button class="btn primary" id="new-flow">+ New flow</button>',
+    infoButton(`A flow is a set of steps you can run again and again: one agent finishes, the next one starts.
+      A <b>global</b> flow has no project of its own — you pick one when you run it.`));
   wireViewToggle(() => flowsView(args, ctx));
   const [flows, runs, projects, pending] = await Promise.all([
     api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
@@ -100,81 +62,60 @@ export async function flowsView(args, ctx) {
   pending.forEach((a) => {
     if (a.flow_id) (pendingByFlow[a.flow_id] = pendingByFlow[a.flow_id] || []).push(a);
   });
-  const projectName = (id) => projects.find((p) => p.id === id)?.name || 'project';
-  // The header tooltip names the current project, which needs the fetched
-  // list — paint it now that the data is in (setChrome ran before the fetch).
-  document.getElementById('view-info').innerHTML = infoButton(`A flow is a graph: when one agent node finishes, the next one starts. All nodes of a
-      single run share the same working tree, so the reviewer sees the author's changes.
-      ${inProject
-        ? `Listed: the flows of <b>${esc(projectName(projectId))}</b> and the <b>global</b> ones,
-           which run in whatever project you start them in.`
-        : `A flow created here is <b>global</b> — it has no project of its own, you pick one
-           when you run it.`}`);
-  // Inside a project only the global flows need telling apart.
-  const chip = (flow) => (inProject && flow.project_id ? ''
-    : scopeChip(flow.project_id, { projects }));
+  const flowMenu = (flow, run) => moreMenu([
+    { label: 'Edit', attrs: `data-open="${flow.id}"`, icon: 'settings' },
+    run && { label: 'Open the last run', attrs: `data-run="${run.id}"`, icon: 'runs' },
+    { label: 'Start automatically…', attrs: `data-triggers="${flow.id}"`, icon: 'clock' },
+    { label: 'Versions', attrs: `data-versions="${flow.id}"`, icon: 'history' },
+    { label: 'Duplicate', attrs: `data-dup="${flow.id}"`, icon: 'copy' },
+    '-',
+    { label: 'Delete', attrs: `data-del="${flow.id}"`, icon: 'x', danger: true },
+  ]);
+  const size = (flow) => {
+    const n = (flow.graph?.nodes || []).filter((node) => node.kind !== 'note').length;
+    return `${n} ${n === 1 ? 'step' : 'steps'}`;
+  };
+  // A decision to take says more than "running": it replaces the status, never doubles it.
+  const state = (flow, run) => {
+    const waiting = (pendingByFlow[flow.id] || []).length;
+    return waiting ? approvalChip(waiting) : run ? statusBadge(run.status) : '';
+  };
 
   const gridHtml = `<div class="grid">${flows.map((flow) => {
       const run = lastRun[flow.id];
-      const nodes = (flow.graph?.nodes || []).length;
-      const edges = (flow.graph?.edges || []).length;
-      return `<div class="card" data-filter-name="${esc(flow.name)}">
-        <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"><b>${esc(flow.name)}</b>
-          <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
-        <p class="muted tiny minh-32 my-8">${esc(flow.description || 'no description')}</p>
-        <div class="row wrap card-tags mb-10">
-          ${chip(flow)}
-          ${run ? `${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
-        </div>
-        ${flow.tags?.length ? `<div class="mt-n2 mb-10">${renderTags(flow.tags)}</div>` : ''}
+      return `<div class="card" data-filter-name="${esc(flow.name)}" data-card="[data-open]" tabindex="0">
+        <div class="card-top"><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow">
+          <div class="flex1"><b>${esc(flow.name)}</b>
+            <div class="card-meta">${size(flow)} · ${run ? `last run ${fmtTime(run.created_at)}` : 'never run'}</div></div>
+          ${flowMenu(flow, run)}</div>
+        <p class="card-desc">${esc(flow.description || 'No description')}</p>
         <div class="row wrap card-foot">
-          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
-          <button class="btn small" data-open="${flow.id}">Edit</button>
-          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
-          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
-          <button class="btn small ico-only" data-versions="${flow.id}" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
-          <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
-          <button class="btn small danger right" data-del="${flow.id}">Delete</button>
+          <button class="btn small primary" data-run-flow="${flow.id}">${icon('play', 12)} Run</button>
+          <span class="row wrap card-tags">${state(flow, run)}${scopeChip(flow.project_id, { projects })}${flow.tags?.length ? renderTags(flow.tags) : ''}</span>
         </div>
       </div>`;
     }).join('')}</div>`;
 
-  // The same flows as one row each — same buttons, so every binding below
-  // keeps working in either layout.
   const listHtml = `<table class="table">
-    <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Last run</th><th></th><th></th></tr></thead>
     <tbody>${flows.map((flow) => {
       const run = lastRun[flow.id];
-      const nodes = (flow.graph?.nodes || []).length;
-      const edges = (flow.graph?.edges || []).length;
-      return `<tr data-filter-name="${esc(flow.name)}">
+      return `<tr data-filter-name="${esc(flow.name)}" data-card="[data-open]" tabindex="0">
         <td><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"></td>
         <td><b>${esc(flow.name)}</b>
-          ${chip(flow)}
-          <div class="tiny faint truncate maxw-440">${esc(flow.description || '')}</div>
-          ${flow.tags?.length ? `<div class="mt-4">${renderTags(flow.tags)}</div>` : ''}</td>
-        <td>${run
-          ? `<div class="row gap-6">${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}</div>
-             <span class="tiny faint">${fmtTime(run.created_at)}</span>`
-          : '<span class="chip">never run</span>'}</td>
-        <td class="tiny nowrap">${nodes} nodes / ${edges} edges</td>
-        <td class="right nowrap">
-          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
-          <button class="btn small" data-open="${flow.id}">Edit</button>
-          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
-          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
-          <button class="btn small ico-only" data-versions="${flow.id}" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
-          <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
-          <button class="btn small danger" data-del="${flow.id}">Delete</button>
-        </td>
+          <div class="card-meta truncate maxw-440">${size(flow)}${flow.description ? ` · ${esc(flow.description)}` : ''}</div></td>
+        <td class="nowrap">${run ? `${state(flow, run)} <span class="tiny faint">${fmtTime(run.created_at)}</span>` : '<span class="tiny faint">never run</span>'}</td>
+        <td><span class="row wrap card-tags">${scopeChip(flow.project_id, { projects })}${flow.tags?.length ? renderTags(flow.tags) : ''}</span></td>
+        <td class="right nowrap"><button class="btn small" data-run-flow="${flow.id}">${icon('play', 12)} Run</button> ${flowMenu(flow, run)}</td>
       </tr>`;
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar mb-10" id="tag-filter-bar"></div>
-    ${flows.length
-      ? filterBox('flows') + bulkBarHtml() + (mode === 'list' ? listHtml : gridHtml)
-      : emptyState('No flows yet', 'Create a flow and chain agents into a sequence.')}
+    ${listBar({ key: 'flows', mode, tags: 'tag-filter-bar', select: true })}
+    ${flows.length ? (mode === 'list' ? listHtml : gridHtml)
+      : flowTagFilter.length ? emptyState('No matching flows', 'No flow carries the selected tags.')
+        : emptyState('No flows yet', 'Chain agents, scripts and approvals into something you can run again and again.',
+          { label: 'Create a flow', click: '#new-flow' })}
   `;
   const tagBar = ctx.view.querySelector('#tag-filter-bar');
   if (tagBar) wireTagFilterBar(tagBar, {
@@ -290,18 +231,18 @@ async function runFlowModal(flowId, allFlows, ctx) {
           <option value="">— none (each agent uses its own working directory) —</option>
           ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === currentProjectId() ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>`}
-      <label class="field flex gap-9 items-center">
+      <label class="field flex gap-8 items-center">
         <input type="checkbox" id="r-isolate" class="w-auto">
         <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
           default — a chain of runs then never piles up worktrees)</span></span></label>
-      <label class="field flex gap-9 items-center">
+      <label class="field flex gap-8 items-center">
         <input type="checkbox" id="r-isolate-agents" class="w-auto">
         <span>Isolate each agent node in its own worktree <span class="muted tiny">(implies
           whole-run isolation — each agent merges back into the run's worktree)</span></span></label>
       <label class="field" id="r-target-row">
         <span class="lbl">Target branch — fork from and merge back into</span>
         <input type="text" id="r-target-branch" placeholder="empty = flow default / current HEAD"></label>
-      <label class="field flex gap-9 items-center">
+      <label class="field flex gap-8 items-center">
         <input type="checkbox" id="r-merge-on-finish" class="w-auto">
         <span>Merge into the target branch when the run succeeds <span class="muted tiny">(implies
           isolation; refused if the target moved or the repo is not on it — merge by hand then)</span></span></label>
@@ -507,7 +448,7 @@ async function triggersModal(flowId, ctx) {
         <input id="trig-sched" placeholder="cron: */30 * * * *  (min hour dom mon dow)"
                class="flex2 minw-200">
       </div>
-      <label class="field flex gap-9 items-center mt-8">
+      <label class="field flex gap-8 items-center mt-8">
         <input type="checkbox" id="trig-isolate" class="w-auto">
         <span>Every run this trigger starts gets its own git worktree
           <span class="muted tiny">(off by default)</span></span></label>
@@ -693,9 +634,9 @@ async function editor(flowId, ctx) {
     <div class="fc-shell" id="fc-host"></div>
     </div>
     <div id="problems"></div>
-    ${usedIn.length ? `<div class="row wrap tiny mt-12 gap-14">
+    ${usedIn.length ? `<div class="row wrap tiny mt-12 gap-16">
       <span class="faint">Used in:</span> ${usedIn.join('')}</div>` : ''}
-    <div class="card mt-14">
+    <div class="card mt-16">
       <div class="row mb-8"><b>Runs of this flow</b>
         <button class="btn small ghost right" id="refresh-runs">refresh</button></div>
       <div id="runs"></div>

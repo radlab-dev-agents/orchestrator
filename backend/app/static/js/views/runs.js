@@ -1,7 +1,9 @@
 import { api, openSocket } from '../api.js';
-import { esc, h, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
-         money, confirmAction, viewMode, viewToggle, wireViewToggle, filterBox,
-         wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
+import {
+  esc, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, emptyState,
+  confirmAction, viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport,
+  listBar, moreMenu,
+} from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
@@ -64,7 +66,7 @@ function writeFlowPick(ids) {
 // status the engine owns. One mark per run, persisted server-side; the filter
 // on top of the list narrows to one mark and shows how many runs carry it.
 const MARK_STATUSES = [
-  { key: 'not-run', label: 'Not run' },
+  { key: 'not-run', label: 'No mark' },
   { key: 'in-progress', label: 'In progress' },
   { key: 'running', label: 'Running' },
   { key: 'done', label: 'Done' },
@@ -214,9 +216,9 @@ export async function runsView(args, ctx) {
   const projectId = currentProjectId();
   const qs = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
   const mode = viewMode('runs', 'list');
-  ctx.setChrome('Runs', viewToggle('runs', mode)
-    + '<button class="btn" id="refresh">Refresh</button>',
-    infoButton(`A <b>run</b> is one execution of a flow. The list is newest first; the <b>Status</b> chips above it filter by the hand-set mark (not the execution state) and show how many runs carry each mark — pick one from a row or the run's page to change it. The <b>Flow</b> chips narrow it to one or several flows (the pick is remembered), and the filter box searches by flow name on top of that. Duration counts from the last (re)start, so after a rerun it shows the rerun's own time — not the gap since the first attempt. A <b>plan n/m</b> chip marks a run that is one step of a plan. Click a row to open its diagram and timeline.`));
+  ctx.setChrome('Runs', '<button class="btn ghost" id="refresh">Refresh</button>',
+    infoButton(`A <b>run</b> is one execution of a flow. Open one to see its diagram, the answer of every step and
+      the changes it made. A <b>mark</b> is your own note on a run (done, failed, in progress…) — it changes nothing in the run itself.`));
   wireViewToggle(() => runsView(args, ctx));
   const [flows, projects, pending] = await Promise.all([
     api.get(`/api/flows${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
@@ -251,87 +253,65 @@ export async function runsView(args, ctx) {
       ? `<span class="chip proj ${cls}" style="${style}">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(id))}</span></span>`
       : `<span class="chip glob ${cls}" style="${style}">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
   };
-  // The filter panel on top of the list. The mark row: All plus one chip per
-  // mark, each with how many in-scope runs carry it (server-counted, so the
-  // marks sum to All) — the active chip wears its mark's colour. The flow
-  // row: one chip per flow in scope; clicking toggles it in the server-side
-  // filter ("All flows" clears the choice). Both render even when the
-  // filtered list comes back empty.
-  const filtersHtml = `<div class="run-filters">
-      <div class="run-filters-group">
-        <span class="run-filters-label">Status</span>
-        <div class="run-filters-chips">
-          <button type="button" class="chip mark-chip mark-chip--all ${selectedMark === 'all' ? 'on' : ''}" data-mark-filter="all">All <span class="chip-count">${counts.all ?? runs.length}</span></button>
-          ${MARK_STATUSES.map((mark) => `<button type="button" class="chip mark-chip mark-chip--${mark.key} ${selectedMark === mark.key ? 'on' : ''}" data-mark-filter="${mark.key}">${mark.label} <span class="chip-count">${counts[mark.key] ?? 0}</span></button>`).join('')}
-        </div>
-      </div>
-      ${flows.length > 1 ? `<div class="run-filters-group">
-        <span class="run-filters-label">Flow</span>
-        <div class="run-filters-chips">
-          <button type="button" class="chip flow-chip ${selectedFlows.length ? '' : 'on'}" data-pick="">All flows</button>
-          ${flows.map((f) => `<button type="button" class="chip flow-chip ${selectedFlows.includes(f.id) ? 'on' : ''}" data-pick="${f.id}" title="${esc(f.name)}"><span class="chip-lbl">${esc(f.name)}</span></button>`).join('')}
-        </div>
-      </div>` : ''}
-      <div class="tag-filter-bar" id="run-tag-filter" hidden></div>
-    </div>`;
+  // The filters: by flow and by the hand-set mark, each with how many runs carry it.
+  const filtersHtml = `
+      ${flows.length > 1 ? `<select data-flow-filter aria-label="Flow">
+        <option value="">All flows</option>
+        ${flows.map((f) => `<option value="${f.id}" ${selectedFlows.includes(f.id) ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
+      </select>` : ''}
+      <select data-mark-filter aria-label="Mark">
+        <option value="all">Any mark (${counts.all ?? runs.length})</option>
+        ${MARK_STATUSES.map((mark) => `<option value="${mark.key}" ${selectedMark === mark.key ? 'selected' : ''}>${mark.label} (${counts[mark.key] ?? 0})</option>`).join('')}
+      </select>`;
+  const runMenu = (run) => moreMenu([
+    { label: 'Open', attrs: `data-open-run="${run.id}"`, icon: 'runs' },
+    { label: 'Edit tags', attrs: `data-edit-tags="${run.id}"`, icon: 'tag' },
+    '-',
+    { label: 'Delete', attrs: `data-del="${run.id}"`, icon: 'x', danger: true },
+  ]);
+  const runState = (run) => {
+    const waiting = (pendingByRun[run.id] || []).length;
+    return waiting ? approvalChip(waiting) : statusBadge(run.status);
+  };
+  const runName = (run) => esc(flowsById[run.flow_id]?.name || 'flow');
+  const runPlan = (run) => (run.context?.plan_run_id
+    ? `<span class="chip" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>` : '');
+  // Git says something only about a run that worked on its own branch.
+  const runGit = (run) => (run.context?.worktree_path || run.context?.isolate ? gitMenu(run) : '');
 
   const listTable = `
     <table class="table">
-      <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Mark</th><th>Git</th><th>Start</th><th>Duration</th><th>Task</th><th></th></tr></thead>
+      <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Flow</th><th>Status</th><th>Mark</th><th>Git</th><th>Started</th><th>Duration</th><th></th></tr></thead>
       <tbody>${runs.map((run) => `
-        <tr data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}" class="pointer">
+        <tr data-run="${run.id}" data-filter-name="${runName(run)}" data-card="[data-open-run]" tabindex="0">
           <td><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"></td>
-          <td><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
-            ${projectId ? '' : runChip(run, '', 'margin-left:6px')}
-            ${run.context?.plan_run_id
-              ? `<span class="chip ml-6" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
-              : ''}
-            ${run.tags?.length ? `<div class="mt-4">${renderTags(run.tags)}</div>` : ''}</td>
-          <td><div class="row gap-6">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}</div></td>
+          <td><div class="row wrap gap-6"><b>${runName(run)}</b>${projectId ? '' : runChip(run)}${runPlan(run)}${run.tags?.length ? renderTags(run.tags) : ''}</div>
+            ${run.inputs?.task ? `<div class="card-meta truncate maxw-440">${esc(String(run.inputs.task).slice(0, 140))}</div>` : ''}</td>
+          <td>${runState(run)}</td>
           <td>${markMenu(run)}</td>
-          <td>${gitMenu(run)}</td>
-          <td class="tiny">${fmtTime(run.started_at || run.created_at)}</td>
-          <td class="tiny">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
-          <td class="tiny faint">${esc((run.inputs?.task || '').slice(0, 60))}</td>
-          <td class="tiny text-right nowrap">${run.error ? '<span class="badge err">error</span> ' : ''}<button class="btn small ghost" data-edit-tags="${run.id}" title="Edit tags">Tags</button> <button class="btn small ghost" data-del="${run.id}" title="Delete this run">${icon('x', 13)}</button></td>
+          <td>${runGit(run)}</td>
+          <td class="tiny nowrap">${fmtTime(run.started_at || run.created_at)}</td>
+          <td class="tiny nowrap">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : '—'}</td>
+          <td class="right nowrap">${runMenu(run)}</td>
         </tr>`).join('')}</tbody>
     </table>`;
 
-  // Tiles: the same runs as cards — data-run opens, data-del deletes, exactly
-  // like the rows above (the delete handler stops the propagation itself).
   const gridHtml = `<div class="grid">${runs.map((run) => `
-    <div class="card pointer" data-run="${run.id}" data-filter-name="${esc(flowsById[run.flow_id]?.name || 'flow')}">
-      <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run"><b>${esc(flowsById[run.flow_id]?.name || 'flow')}</b>
-        ${projectId ? '' : runChip(run, 'right')}
-        ${run.context?.plan_run_id
-          ? `<span class="chip right" title="This run is one step of a plan">plan ${Number(run.context?.plan_step?.position ?? 0) + 1}/${run.context?.plan_step?.total ?? '?'}</span>`
-          : ''}</div>
-      <div class="row wrap card-tags mt-8 mb-10">
-        <div class="row gap-6">${statusBadge(run.status)}${approvalChip((pendingByRun[run.id] || []).length)}${markMenu(run)}${gitMenu(run)}</div>
-        <span class="chip">${fmtTime(run.started_at || run.created_at)}</span>
-        <span class="chip">${run.finished_at ? fmtDuration(run.started_at, run.finished_at) : 'running'}</span>
-        ${run.error ? '<span class="badge err">error</span>' : ''}
-        ${run.tags?.length ? renderTags(run.tags) : ''}
-      </div>
-      <p class="tiny faint mt-0 mb-10 minh-30">${esc((run.inputs?.task || '').slice(0, 140))}</p>
-      <div class="row wrap card-foot">
-        <span class="tiny faint">click to open the run</span>
-        <button class="btn small ghost right" data-edit-tags="${run.id}" title="Edit tags">Tags</button>
-        <button class="btn small ghost" data-del="${run.id}" title="Delete this run">Delete</button>
-      </div>
+    <div class="card" data-run="${run.id}" data-filter-name="${runName(run)}" data-card="[data-open-run]" tabindex="0">
+      <div class="card-top"><input type="checkbox" class="bulk-check" data-bulk-id="${run.id}" title="Select run">
+        <div class="flex1"><b>${runName(run)}</b>
+          <div class="card-meta">${fmtTime(run.started_at || run.created_at)}${run.finished_at ? ` · ${fmtDuration(run.started_at, run.finished_at)}` : ''}</div></div>
+        ${runMenu(run)}</div>
+      <p class="card-desc">${esc(String(run.inputs?.task || '').slice(0, 140))}</p>
+      <div class="row wrap card-foot card-tags">${runState(run)}${markMenu(run)}${runGit(run)}${projectId ? '' : runChip(run)}${runPlan(run)}${run.tags?.length ? renderTags(run.tags) : ''}</div>
     </div>`).join('')}</div>`;
 
-  ctx.view.innerHTML = filtersHtml +
-    (runs.length
-      ? filterBox('runs', 'Filter by flow name…') + bulkBarHtml() + (mode === 'list' ? listTable : gridHtml)
-      : runTagFilter.length
-        ? emptyState('No matching runs', 'No runs carry the selected tag(s).')
-        : selectedMark !== 'all'
-          ? emptyState(`No runs marked “${MARK_STATUSES.find((m) => m.key === selectedMark)?.label || selectedMark}”`,
-            'Pick another status above, or mark a run from the All list.')
-          : selectedFlows.length
-            ? emptyState('No runs for these flows yet', 'Pick other flows above, or run one of them.')
-            : emptyState('No runs yet', 'Run a flow to see its history node by node.'));
+  const narrowed = runTagFilter.length || selectedMark !== 'all' || selectedFlows.length;
+  ctx.view.innerHTML = listBar({ key: 'runs', mode, placeholder: 'Search by flow name…', filters: filtersHtml,
+    tags: 'run-tag-filter', select: true })
+    + (runs.length ? (mode === 'list' ? listTable : gridHtml)
+      : narrowed ? emptyState('No matching runs', 'Change the filters above to see more.')
+        : emptyState('No runs yet', 'Run a flow and follow it here, step by step.', { label: 'Open flows', href: '#/flows' }));
 
   wireTagFilterBar(ctx.view.querySelector('#run-tag-filter'), {
     selected: runTagFilter,
@@ -360,34 +340,19 @@ export async function runsView(args, ctx) {
         () => runsView([], ctx));
     },
   });
-  // Flow chips: toggle the flow in the server-side filter and reload. The
-  // text filter survives on its own (filterBox keeps its text, wireFilter
-  // re-applies it to the fresh rows).
-  ctx.view.querySelectorAll('[data-pick]').forEach((chip) => {
-    chip.onclick = () => {
-      const id = chip.dataset.pick;          // '' = "All flows"
-      const next = !id ? []
-        : selectedFlows.includes(id)
-          ? selectedFlows.filter((x) => x !== id)
-          : [...selectedFlows, id];
-      writeFlowPick(next);
-      runsView([], ctx);
-    };
-  });
-  // Mark-filter chips: narrow the server-side list and reload (the pick is
-  // remembered, like the flow pick).
-  ctx.view.querySelectorAll('[data-mark-filter]').forEach((chip) => {
-    chip.onclick = () => {
-      writeMarkPick(chip.dataset.markFilter);
-      runsView([], ctx);
-    };
-  });
+  const flowFilter = ctx.view.querySelector('[data-flow-filter]');
+  if (flowFilter) flowFilter.onchange = () => {
+    writeFlowPick(flowFilter.value ? [flowFilter.value] : []);
+    runsView([], ctx);
+  };
+  const markFilter = ctx.view.querySelector('[data-mark-filter]');
+  markFilter.onchange = () => {
+    writeMarkPick(markFilter.value);
+    runsView([], ctx);
+  };
   wireTagMenus(ctx.view, () => runsView([], ctx));
-  ctx.view.querySelectorAll('[data-run]').forEach((row) => {
-    row.onclick = (event) => {
-      if (event.target.closest('select, input, button, a')) return;   // controls act on themselves
-      ctx.navigate(`#/runs/${row.dataset.run}`);
-    };
+  ctx.view.querySelectorAll('[data-open-run]').forEach((btn) => {
+    btn.onclick = () => ctx.navigate(`#/runs/${btn.dataset.openRun}`);
   });
   ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
     btn.onclick = async (event) => {
@@ -624,7 +589,7 @@ async function detail(runId, ctx) {
 
     const diagramView = diagram?.view();    // read before the redraw drops the old one
     ctx.view.innerHTML = `
-      <div class="card mb-14">
+      <div class="card mb-16">
         <div class="row wrap">
           ${statusBadge(run.status)}${approvalChip(pending.length)}${markMenu(run)}${gitMenu(run)}
           ${run.tags?.length ? renderTags(run.tags) : ''}
@@ -661,18 +626,18 @@ async function detail(runId, ctx) {
             <button class="btn small ghost" id="reload-btn">Refresh</button>
           </div>
         </div>
-        ${run.error ? `<div class="notice err mt-10">${esc(run.error)}</div>` : ''}
-        ${data.waiting_for ? `<div class="notice warn mt-10">${esc(data.waiting_for)}</div>` : ''}
-        ${Object.keys(run.inputs || {}).length ? `<details class="tool mt-10">
+        ${run.error ? `<div class="notice err mt-12">${esc(run.error)}</div>` : ''}
+        ${data.waiting_for ? `<div class="notice warn mt-12">${esc(data.waiting_for)}</div>` : ''}
+        ${Object.keys(run.inputs || {}).length ? `<details class="tool mt-12">
             <summary>flow inputs</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
-        ${ctxInfo.worktree_error ? `<div class="notice warn mt-10">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
+        ${ctxInfo.worktree_error ? `<div class="notice warn mt-12">Worktree unavailable: ${esc(ctxInfo.worktree_error)}</div>` : ''}
       </div>
 
-      <div class="card mb-14">
+      <div class="card mb-16">
         <div class="row wrap mb-8">
-          <b class="fs-13">Flow timeline</b>
+          <b class="fs-2">Flow timeline</b>
           <span class="tiny faint">steps in execution order — click a node to jump to it, click a row to see its prompt or command; scroll over the diagram to zoom, drag it to pan, double-click an agent node to open it in the flow editor</span>
-          <div class="right row wrap gap-10">
+          <div class="right row wrap gap-12">
             ${Object.entries({
               succeeded: icon('check', 12), running: icon('runs', 12),
               waiting: icon('approval', 12), failed: icon('x', 12),
@@ -975,7 +940,7 @@ async function detail(runId, ctx) {
             title: 'Merged into the repository',
             wide: true,
             body: `<p class="tiny faint mono">${esc(result.repo)} (${esc(result.target || 'target')}) ← ${esc(result.branch)}</p>
-              <pre class="prewrap fs-12">${esc(result.output || 'done')}</pre>`,
+              <pre class="prewrap fs-1">${esc(result.output || 'done')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } catch (err) {
@@ -983,7 +948,7 @@ async function detail(runId, ctx) {
             title: 'Merge failed',
             wide: true,
             body: `<p class="tiny faint">The repository was left untouched — resolve the conflicts and merge again.</p>
-              <pre class="prewrap fs-12">${esc(err.message || 'Merge failed')}</pre>`,
+              <pre class="prewrap fs-1">${esc(err.message || 'Merge failed')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         }
@@ -1018,8 +983,8 @@ async function detail(runId, ctx) {
       const diff = await api.get(`/api/flow-runs/${runId}/diff`);
       modal({
         title: 'Run diff', wide: true,
-        body: `<pre class="prewrap fs-11-5">${esc(diff.stat || '')}</pre>
-          <pre class="prewrap fs-11-5">${esc(diff.patch || 'no changes')}</pre>`,
+        body: `<pre class="prewrap fs-1">${esc(diff.stat || '')}</pre>
+          <pre class="prewrap fs-1">${esc(diff.patch || 'no changes')}</pre>`,
         actions: [{ label: 'Close', kind: 'ghost' }],
       });
     };
@@ -1119,7 +1084,7 @@ async function detail(runId, ctx) {
     modal({
       title: `Turn ${turnId.slice(0, 8)} — ${turn.status}`,
       wide: true,
-      body: `<pre class="prewrap fs-11-5">${esc(lines || 'no events')}</pre>`,
+      body: `<pre class="prewrap fs-1">${esc(lines || 'no events')}</pre>`,
       actions: [{ label: 'Close', kind: 'ghost' }],
     });
   }

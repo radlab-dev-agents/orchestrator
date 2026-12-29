@@ -199,7 +199,7 @@ const chipLabel = (item) => (item.dir
   ? `${item.name} · ${item.count} file${item.count === 1 ? '' : 's'}` : item.name);
 
 function attachChipsHtml(state) {
-  const remove = (item) => `<button class="btn small ghost b-0 bg-none p-0 pl-5 fs-11 lh-1" ${item.dir
+  const remove = (item) => `<button class="btn small ghost b-0 bg-none p-0 pl-6 fs-1 lh-1" ${item.dir
     ? `data-att-dir="${esc(item.dir)}"` : `data-att-del="${esc(item.id)}"`}
     title="Remove">✕</button>`;
   const pending = (state.pendingAttachments || []).map((item) => `
@@ -386,7 +386,7 @@ function attachChipsForTurn(turn) {
         artifactPath: item.path || '', copiedTo: meta.copied_to || '' };
     });
   if (!files.length) return '';
-  return `<div class="row gap-5 flex-wrap mt-5">${chipItems(files).map((item) => {
+  return `<div class="row gap-6 flex-wrap mt-6">${chipItems(files).map((item) => {
     if (!item.dir && item.file?.is_image) {
       // Before delivery the file is staged (served by the uploads endpoint);
       // after `deliver_attachments` it lives in the turn's directories.
@@ -440,7 +440,7 @@ function structuredArtifactsHtml(turn) {
     const meta = item.meta || {};
     const ok = meta.verdict === 'approve';
     const issues = (meta.issues || []).map((issue) => `<li>${esc(issue)}</li>`).join('');
-    return `<details class="tiny mt-5">
+    return `<details class="tiny mt-6">
       <summary><span class="badge dot ${ok ? 'ok' : 'err'}">${esc(meta.verdict || 'verdict')}</span>
         <span class="faint">${esc((meta.summary || '').slice(0, 140))}</span></summary>
       ${meta.summary ? `<div class="mt-4">${esc(meta.summary)}</div>` : ''}
@@ -451,7 +451,7 @@ function structuredArtifactsHtml(turn) {
   const extractHtml = items.filter((item) => item.kind === 'extract').map((item) => {
     const meta = item.meta || {};
     const errors = (meta.errors || []).map((error) => `<li>${esc(error)}</li>`).join('');
-    return `<details class="tiny mt-5">
+    return `<details class="tiny mt-6">
       <summary>${icon('search', 11)} extracted → session variables
         <span class="faint">${esc((meta.fields || []).join(', '))}</span></summary>
       ${errors ? `<ul class="mt-4 mb-0 ml-16">${errors}</ul>`
@@ -525,7 +525,7 @@ export async function chatView(args, ctx) {
   // kept — groups newest first, sessions newest first, no-run sessions last).
   // Child/subflow runs are separate groups; parent_run_id is informational.
   const flowSessionsHtml = () => {
-    if (!sessions.length) return `<div class="empty tiny p-20">no sessions here</div>`;
+    if (!sessions.length) return `<div class="empty tiny p-24">no sessions here</div>`;
     const { groups, ungrouped } = groupFlowSessions(sessions);
     const header = (group) => {
       const first = group.sessions[0] || {};
@@ -557,13 +557,13 @@ export async function chatView(args, ctx) {
     return html;
   };
   listEl.innerHTML = `<div class="tabs">${tab('chat', 'Sessions')}${tab('flow', 'Flow Sessions')}${tab('chats', 'Chats')}</div>
-    <div class="pt-8 px-10 pb-2">
+    <div class="pt-8 px-12 pb-2">
       <span class="tiny faint">${pcMode ? (projectId ? 'model chats of this project' : 'model chats without a project') : (projectId ? 'sessions of this project' : 'chats without a project')}</span></div>
-    ${pcMode ? (providerChats.length ? filterBox('provider-chats') : '') : `<div class="pt-6 px-10 pb-8">
+    ${pcMode ? (providerChats.length ? filterBox('provider-chats') : '') : `<div class="pt-6 px-12 pb-8">
       <input type="search" id="chat-search" placeholder="Search transcripts…" autocomplete="off">
     </div>
     ${sessions.length ? filterBox('sessions') : ''}`}
-    <div class="tag-filter-bar pt-4 px-10 pb-6"></div>
+    <div class="tag-filter-bar pt-4 px-12 pb-6"></div>
     ${pcMode ? `<div class="pick-bar" id="pick-bar" ${providerChats.length ? '' : 'hidden'}>
       <button class="btn small ghost" id="pick-toggle" title="Pick several model chats to delete">Select</button>
       <span class="right" id="pick-actions" hidden>
@@ -586,10 +586,10 @@ export async function chatView(args, ctx) {
       <b><span class="gen-dot" title="Generating…"></span><span class="chat-item-ico">${icon('chat', 13)}</span><span class="chat-item-title">${esc(c.title || 'Chat')}</span></b>
       <small>${esc(c.provider_name || '?')} · ${esc(c.model || '?')} · ${fmtTime(c.updated_at || c.created_at)}</small>
       ${c.tags?.length ? `<div class="item-tags">${renderTags(c.tags)}</div>` : ''}
-    </div>`).join('') : `<div class="empty tiny p-20">no model chats here</div>`)
+    </div>`).join('') : `<div class="empty tiny p-24">no model chats here</div>`)
       : (origin === 'flow' ? flowSessionsHtml()
         : (sessions.length ? sessions.map(sessionItemHtml).join('')
-          : `<div class="empty tiny p-20">no sessions here</div>`))) + `</div>`;
+          : `<div class="empty tiny p-24">no sessions here</div>`))) + `</div>`;
 
   // The session/chat list is a grab-and-drag resizable side panel: drag its
   // right edge to widen/narrow it to whatever the names need. Must come
@@ -812,7 +812,7 @@ export async function chatView(args, ctx) {
     setPicking(false);
     refilter?.();
     if (!rows().length) {
-      itemsEl.innerHTML = '<div class="empty tiny p-20">no sessions here</div>';
+      itemsEl.innerHTML = '<div class="empty tiny p-24">no sessions here</div>';
       pickBar.hidden = true;
     }
   };
@@ -1029,7 +1029,7 @@ export async function chatView(args, ctx) {
       <div class="chat-head">
         <div class="chat-head-ico">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1">
-          <b id="sess-title" class="fs-13">${esc(session.title || 'Chat')}</b>
+          <b id="sess-title" class="fs-2">${esc(session.title || 'Chat')}</b>
           <button class="btn small" id="sess-edit" title="Rename this session">Edit</button>
           <div class="tiny faint">
             ${esc(agent.name || '')} · ${esc(agent.engine || '')}${agent.model ? ` / ${esc(agent.model)}` : ''}
@@ -1365,7 +1365,7 @@ ${turn.result_text || ''}`.toLowerCase();
   function renderTranscriptInto(transcript) {
     const visible = visibleTurns();
     if (!visible.length) {
-      transcript.innerHTML = `<div class="empty tiny p-20">No turns match the current filter — clear the search or the pinned filter.</div>`;
+      transcript.innerHTML = `<div class="empty tiny p-24">No turns match the current filter — clear the search or the pinned filter.</div>`;
       return;
     }
     transcript.innerHTML = visible.map((turn) => turnShell(turn)).join('');
@@ -1536,7 +1536,7 @@ ${turn.result_text || ''}`.toLowerCase();
               const col = (label, t) => `<div class="flex1 minw-260">
                 <div class="tiny faint mb-6">${esc(label)}</div>
                 <div class="body-text">${md(t.result_text || '_(no reply)_')}</div></div>`;
-              out.innerHTML = `<div class="row gap-18 items-start flex-wrap">${col(`This branch · turn #${turn.seq} · ${turn.status}`, turn)}${col(`Alternative · turn #${alt.seq} · ${alt.status}`, alt)}</div>`;
+              out.innerHTML = `<div class="row gap-16 items-start flex-wrap">${col(`This branch · turn #${turn.seq} · ${turn.status}`, turn)}${col(`Alternative · turn #${alt.seq} · ${alt.status}`, alt)}</div>`;
             } catch (err) {
               out.innerHTML = `<p class="notice err">${esc(err.message || 'Could not load the branch')}</p>`;
             }
@@ -1609,7 +1609,7 @@ ${turn.result_text || ''}`.toLowerCase();
         ${row.note ? `<p class="tiny faint mt-6 mb-0">${esc(row.note)}</p>` : ''}
         <details class="mt-6"><summary class="tiny faint">arguments</summary>
           <pre class="tools-body mt-6">${esc(input)}</pre></details>
-        ${pending ? `<div class="row wrap gap-8 mt-9">
+        ${pending ? `<div class="row wrap gap-8 mt-8">
           <button class="btn small primary" data-approve="${row.id}">Allow</button>
           <button class="btn small danger" data-deny="${row.id}">Deny</button>
           <label class="tiny faint row gap-6 items-center">
@@ -1877,7 +1877,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     catch { /* private mode */ }
     const body = document.createElement('div');
     body.innerHTML = `
-      <div class="row gap-6 mb-10">
+      <div class="row gap-6 mb-12">
         <button type="button" class="btn small ghost" data-tut-lang="en">English</button>
         <button type="button" class="btn small ghost" data-tut-lang="pl">Polski</button>
       </div>
@@ -2580,7 +2580,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         text = text.trim() ? `${text.replace(/\s+$/, '')}\n\n${section}` : section;
       }
       return text.trim()
-        ? `<details class="draft-step-detail ml-22"><summary>final skill_prompt preview</summary><pre class="draft-prompt prose">${esc(text)}</pre></details>` : '';
+        ? `<details class="draft-step-detail ml-24"><summary>final skill_prompt preview</summary><pre class="draft-prompt prose">${esc(text)}</pre></details>` : '';
     };
     const defsHtml = hasDefs ? `<div class="draft-defs">
       <div class="draft-sec-title">Missing definitions · ${scope === 'project' ? 'created in the chosen project' : 'created in the global library'} on save</div>
@@ -2765,7 +2765,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const card = item.card;
         return `<details class="tool">
           <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
-            <span class="faint mono fs-11">${esc(summarizeInput(card.input))}</span>
+            <span class="faint mono fs-1">${esc(summarizeInput(card.input))}</span>
           </summary>
           <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── result ──\n${esc(card.result)}` : ''}</div>
         </details>`;
@@ -3473,7 +3473,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         return;
       }
       const listHtml = () => rows.length ? rows.map((r) => `
-        <div class="row gap-8 items-center py-7 border-b-soft">
+        <div class="row gap-8 items-center py-8 border-b-soft">
           <span class="chip mono">${esc(r.tool_name)}</span>
           <span class="tiny">${r.decision === 'deny' ? 'deny' : 'allow'} automatically</span>
           <div class="right"><button class="btn small ghost" data-forget="${esc(r.id)}">forget</button></div>
@@ -3601,7 +3601,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           const diff = await api.get(`/api/turns/${turnId}/diff`);
           modal({
             title: 'Changes in this turn', wide: true,
-            body: `<pre class="prewrap mono fs-12">${esc(diff.patch || diff.stat || 'no changes')}</pre>`,
+            body: `<pre class="prewrap mono fs-1">${esc(diff.patch || diff.stat || 'no changes')}</pre>`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } else if (btn.dataset.act === 'retry') {
@@ -3897,7 +3897,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               title: 'Merged into the repository',
               wide: true,
               body: `<p class="tiny faint mono">${esc(result.repo)} ← ${esc(result.branch)}</p>
-                <pre class="prewrap fs-12">${esc(result.output || 'done')}</pre>`,
+                <pre class="prewrap fs-1">${esc(result.output || 'done')}</pre>`,
               actions: [{ label: 'Close', kind: 'ghost' }],
             });
           } catch (err) {
@@ -3909,7 +3909,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             const log = await api.get(`/api/turns/${turnId}/log`);
             modal({
               title: 'Raw process log', wide: true,
-              body: `<div class="tiny faint mono">${esc(log.path)}</div><pre class="prewrap fs-11-5">${esc(log.content)}</pre>`,
+              body: `<div class="tiny faint mono">${esc(log.path)}</div><pre class="prewrap fs-1">${esc(log.content)}</pre>`,
               actions: [{ label: 'Close', kind: 'ghost' }],
             });
           } catch (err) {
@@ -4169,7 +4169,7 @@ function pchatTranscriptHtml(messages) {
   const slots = pchatSlots(messages);
   return slots.length
     ? slots.map(pchatSlotHtml).join('')
-    : '<div class="empty tiny p-20">No messages yet — say hello.</div>';
+    : '<div class="empty tiny p-24">No messages yet — say hello.</div>';
 }
 
 async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId, modelProviders, ctx }) {
@@ -4252,7 +4252,7 @@ async function providerChatsMode(listEl, paneEl, { providerChats, providerChatId
     refilter?.();
     if (!rows().length) {
       const itemsEl = listEl.querySelector('#session-items');
-      if (itemsEl) itemsEl.innerHTML = '<div class="empty tiny p-20">no model chats here</div>';
+      if (itemsEl) itemsEl.innerHTML = '<div class="empty tiny p-24">no model chats here</div>';
       if (pickBar) pickBar.hidden = true;
     }
   };
@@ -4834,7 +4834,7 @@ function newSessionModal(agents, ctx) {
         ? 'Defaults to the project path — override it only for a special case.'
         : 'A chat without a project needs a directory to work in (the agent’s own, if set).'}</span>
     </label>
-    <label class="field flex gap-9 items-center">
+    <label class="field flex gap-8 items-center">
       <input type="checkbox" id="s-isolate" class="w-auto">
       <span>Isolate the agent's work in a git worktree</span>
     </label>

@@ -1,6 +1,8 @@
 import { api, ApiError, openSocket } from '../api.js';
-import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+import {
+  esc, icon, modal, toast, fmtTime, confirmAction, emptyState, viewMode, wireViewToggle,
+  wireFilter, infoButton, listBar, moreMenu,
+} from '../ui.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
 let machineTagFilter = [];
@@ -30,16 +32,17 @@ function card(runner) {
   ).join(' ');
   const busy = runner.online
     ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : '';
-  return `<div class="card machine" data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
-    <div class="row">
+  return `<div class="card machine" data-runner="${runner.id}" data-filter-name="${esc(runner.name)}" data-card="[data-info]" tabindex="0">
+    <div class="card-top">
       <div class="agent-avatar">${icon('machine', 18)}</div>
       <div class="flex1">
         <b>${esc(runner.name)}</b>
         <div class="tiny faint">${esc(runner.host || 'no hostname')} ${runner.platform ? '· ' + esc(runner.platform) : ''}</div>
       </div>
       ${statusPill(runner)}
+      ${machineMenu(runner)}
     </div>
-    <div class="row wrap card-tags my-10">
+    <div class="row wrap card-tags my-12">
       ${engines || '<span class="chip dim">no engines reported</span>'}
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
@@ -47,28 +50,28 @@ function card(runner) {
       ${installStatusChip(runner)}
       ${runner.tags?.length ? renderTags(runner.tags) : ''}
     </div>
-    <p class="tiny faint mt-0 mb-10">
+    <p class="tiny faint mt-0 mb-12">
       ${runner.online
         ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
         : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
     </p>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-info="${runner.id}">Info</button>
-      <button class="btn small" data-rename="${runner.id}">Edit</button>
-      ${runner.status !== 'revoked'
-        ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
-      <button class="btn small danger right" data-del="${runner.id}">Delete</button>
-    </div>
   </div>`;
 }
 
+const machineMenu = (runner) => moreMenu([
+  { label: 'Details and engines', attrs: `data-info="${runner.id}"`, icon: 'machine' },
+  { label: 'Edit', attrs: `data-rename="${runner.id}"`, icon: 'settings' },
+  '-',
+  runner.status !== 'revoked' && { label: 'Disconnect for good', attrs: `data-revoke="${runner.id}"`, icon: 'env', danger: true,
+    title: 'Revokes its secret' },
+  { label: 'Delete', attrs: `data-del="${runner.id}"`, icon: 'x', danger: true },
+]);
+
 export async function machinesView(_args, ctx) {
   const mode = viewMode('machines', 'grid');
-  ctx.setChrome('Machines', viewToggle('machines', mode)
-    + '<button class="btn primary" id="new-machine">+ New machine</button>', infoButton(`An agent can run locally or on another machine. On a remote one you start
-      <span class="mono">./run-worker.sh</span> — the worker connects to this app itself
-      (no ports to open, it works through NAT too). The client secret is shown
-      <b>once</b>, only its hash stays in the database; "Revoke" drops the connection instantly.`));
+  ctx.setChrome('Machines', '<button class="btn primary" id="new-machine">+ New machine</button>',
+    infoButton(`Agents run on this computer unless you add another one. Start <span class="mono">./run-worker.sh</span> there and it
+      connects by itself — no ports to open. Its secret is shown only once.`));
   wireViewToggle(() => machinesView(_args, ctx));
   const tagQs = machineTagFilter.length ? `?${tagFilterQuery(machineTagFilter).slice(1)}` : '';
   const runners = await api.get(`/api/runners${tagQs}`);
@@ -77,7 +80,7 @@ export async function machinesView(_args, ctx) {
   // The same machines as one row each — both action buttons live in the row,
   // so the bindings below work in either layout.
   const live = runners.filter((r) => r.status !== 'revoked');
-  const listRows = live.map((runner) => `<tr data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
+  const listRows = live.map((runner) => `<tr data-runner="${runner.id}" data-filter-name="${esc(runner.name)}" data-card="[data-info]" tabindex="0">
     <td><b>${esc(runner.name)}</b>
       <div class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</div>
       ${runner.tags?.length ? `<div class="mt-4">${renderTags(runner.tags)}</div>` : ''}</td>
@@ -92,28 +95,22 @@ export async function machinesView(_args, ctx) {
     <td class="tiny faint nowrap">${runner.online
       ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
       : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}</td>
-    <td class="right nowrap">
-      <button class="btn small" data-info="${runner.id}">Info</button>
-      <button class="btn small" data-rename="${runner.id}">Edit</button>
-      ${runner.status !== 'revoked'
-        ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
-      <button class="btn small danger" data-del="${runner.id}">Delete</button>
-    </td>
+    <td class="right nowrap">${machineMenu(runner)}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="machine-tag-filter" hidden></div>
-    ${live.length ? filterBox('machines') : ''}
+    ${listBar({ key: 'machines', mode, tags: 'machine-tag-filter' })}
     ${live.length
       ? (mode === 'list'
         ? `<table class="table">
             <thead><tr><th>Machine</th><th>Status</th><th>Engines</th><th>Load</th><th>Seen</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${live.map(card).join('')}</div>`)
-      : emptyState(machineTagFilter.length ? 'No matching machines' : 'No remote machines',
-        machineTagFilter.length ? 'No machines carry the selected tag(s).' : 'Everything runs locally. Add a machine if you want to dispatch work to another computer.')}
+      : machineTagFilter.length ? emptyState('No matching machines', 'No machine carries the selected tags.')
+        : emptyState('Everything runs on this computer', 'Add another machine when you want agents to work there too.',
+          { label: 'Add a machine', click: '#new-machine' })}
     ${runners.some((r) => r.status === 'revoked')
-      ? `<h3 class="faint mt-22 mb-8 fs-13">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
+      ? `<h3 class="faint mt-24 mb-8 fs-2">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
          <div class="row wrap">${runners.filter((r) => r.status === 'revoked')
             .map((r) => `<span class="chip" data-filter-name="${esc(r.name)}">${esc(r.name)}</span>`).join('')}</div>` : ''}
   `;
@@ -132,7 +129,7 @@ export async function machinesView(_args, ctx) {
   ctx.view.querySelectorAll('[data-revoke]').forEach((btn) => {
     btn.onclick = async () => {
       if (!await confirmAction('Revoke the secret? The worker loses its connection and cannot come back without a new one.',
-                               'Revoke')) return;
+                               'Disconnect')) return;
       await api.post(`/api/runners/${btn.dataset.revoke}/revoke`, {});
       toast('Secret revoked', 'ok');
       machinesView([], ctx);
@@ -304,7 +301,7 @@ function installOutcomeHtml(job) {
     return `<div class="tiny${entry.error ? '' : ' faint'}"><b>${esc(entry.name || '?')}</b>`
          + `${bits.length ? ' — ' + esc(bits.join(' · ')) : ''}</div>`;
   }).join('');
-  return `<div class="mt-10">
+  return `<div class="mt-12">
       <div class="row gap-8">${pill}
         <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
       </div>
@@ -320,7 +317,7 @@ function installerCommandsHtml(runner) {
   const methods = runner.install_methods || {};
   const names = Object.keys(methods);
   if (!names.length) return '';
-  return `<details class="tiny mt-10">
+  return `<details class="tiny mt-12">
     <summary class="faint pointer">how installs run (${names.length} engines)</summary>
     <div class="mt-6">${names.map((name) => {
       const method = methods[name] || {};
@@ -355,7 +352,7 @@ async function openMachineInfo(ctx, runnerId) {
   const overlay = modal({
     title: `Machine — ${runner.name}`,
     wide: true,
-    body: `<div class="row wrap mb-10">
+    body: `<div class="row wrap mb-12">
         ${statusPill(runner)}
         <span class="tiny faint">${esc(runner.host || 'no hostname')}${runner.platform ? ' · ' + esc(runner.platform) : ''}</span>
         <span class="chip">worker ${esc(runner.version || '—')}</span>
@@ -365,12 +362,12 @@ async function openMachineInfo(ctx, runnerId) {
         ${runner.online ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : ''}
         ${installBadge}
       </div>
-      ${runner.tags?.length ? `<div class="mb-10">${renderTags(runner.tags)}</div>` : ''}
+      ${runner.tags?.length ? `<div class="mb-12">${renderTags(runner.tags)}</div>` : ''}
       ${scopeItems.length ? `<details class="mono tiny mb-12">
         <summary class="faint pointer">scope (${scopeItems.length})</summary>
         <div class="mt-6">${scopeItems.map((s) => `<div>${esc(typeof s === 'string' ? s : JSON.stringify(s))}</div>`).join('')}</div>
       </details>` : ''}
-      <h3${enginesStale} class="mt-14 mb-8 fs-13">Engines</h3>
+      <h3${enginesStale} class="mt-16 mb-8 fs-2">Engines</h3>
       <div id="m-engines">${enginesTableHtml(runner.engines, runner)}</div>
       ${installerCommandsHtml(runner)}
       <div id="m-install-status"></div>`,
@@ -394,8 +391,8 @@ async function openMachineInfo(ctx, runnerId) {
     const last = runner.install_last;
     if (!last) return '';
     const log = Array.isArray(last.progress) ? last.progress : [];
-    return `<div class="mt-14">
-        <h3 class="faint m-0 fs-13">Last install
+    return `<div class="mt-16">
+        <h3 class="faint m-0 fs-2">Last install
           ${last.finished_at ? `<span class="tiny">${esc(fmtTime(last.finished_at))}</span>` : ''}</h3>
         ${installOutcomeHtml(last)}
         ${log.length ? `<details class="mt-6"><summary class="tiny faint pointer">log (${log.length} lines)</summary>
@@ -407,7 +404,7 @@ async function openMachineInfo(ctx, runnerId) {
     const { job } = modalState;
     if (!job) { statusHost.innerHTML = renderLastInstall(); return; }
     const running = !job.finished_at && !TERMINAL_STATUSES.includes(job.status);
-    statusHost.innerHTML = `<div class="row wrap gap-8 mt-10">
+    statusHost.innerHTML = `<div class="row wrap gap-8 mt-12">
         ${running ? '<span class="spinner"></span>' : ''}
         <b class="tiny">${esc(job.status || 'dispatched')}</b>
         <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
@@ -614,7 +611,7 @@ function showSecret(created, ctx) {
         be recovered. Your only option then is to revoke the secret and create a new one.
       </div>
       <label class="field"><span class="lbl">Command to run on the machine "${esc(created.name)}"</span>
-        <textarea id="cmd" readonly class="minh-98 mono fs-12">${esc(command)}</textarea>
+        <textarea id="cmd" readonly class="minh-98 mono fs-1">${esc(command)}</textarea>
       </label>
       <p class="hint">The worker needs Python 3.11+ and <span class="mono">websockets</span> — <span class="mono">run-worker.sh</span>
         creates the environment itself. If the repository lives under a different path on that machine,

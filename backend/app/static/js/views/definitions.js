@@ -27,9 +27,8 @@ export async function definitionsView(args, ctx) {
     return `<div class="tab${on}" data-def-tab="${esc(section.key)}" title="${esc(section.description || '')}">${esc(section.label)}</div>`;
   }).join('');
 
-  ctx.setChrome('Definitions');
   ctx.view.innerHTML = `
-    <div class="proj-tabs mt-0" id="def-tabs">${tabsHtml}</div>
+    ${DEFINITION_SECTIONS.length > 1 ? `<div class="proj-tabs mt-0" id="def-tabs">${tabsHtml}</div>` : ''}
     <div id="def-section"></div>`;
 
   ctx.view.querySelectorAll('[data-def-tab]').forEach((tab) => {
@@ -44,7 +43,7 @@ export async function definitionsView(args, ctx) {
     view: sectionEl,
     get stale() { return ctx.stale; },
     setChrome(_title, actionsHtml = '', infoHtml = '') {
-      ctx.setChrome(`Definitions · ${active.label}`, actionsHtml, infoHtml);
+      ctx.setChrome(active.label, actionsHtml, infoHtml);
     },
     flush(fullscreen) { ctx.flush?.(fullscreen); },
     navigate(hash) { ctx.navigate(hash); },

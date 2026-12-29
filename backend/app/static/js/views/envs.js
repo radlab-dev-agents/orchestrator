@@ -1,6 +1,8 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, toolbar } from '../ui.js';
+import {
+  esc, icon, modal, toast, confirmAction, viewMode, wireViewToggle, wireFilter, infoButton,
+  listBar, moreMenu, emptyState,
+} from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -39,16 +41,14 @@ function setCard(set, collapsed) {
   return `<section class="card env-set${collapsed ? ' collapsed' : ''}" data-set="${set.id}" data-filter-name="${esc(set.name)}">
     <header class="card-head">
       <div>
-        <h3 class="row gap-7">
+        <h3 class="row gap-8">
           <button class="btn ghost sm ico-only env-chev" data-collapse-set="${set.id}" title="${collapsed ? 'Expand' : 'Collapse'} set" aria-label="${collapsed ? 'Expand' : 'Collapse'} set">${icon('chevronDown', 14)}</button>
           ${icon('env', 15)} ${esc(set.name)}
         </h3>
-        <p class="dim">${esc(set.description || 'no description')} · ${vars.length} var.
-          · used by ${set.agents} agent(s)</p>
+        <p class="dim">${esc(set.description || 'no description')} · ${vars.length} variable${vars.length === 1 ? '' : 's'}
+          · used by ${set.agents} agent${set.agents === 1 ? '' : 's'}</p>
       </div>
-      ${toolbar(`<button class="btn ghost sm" data-edit-set="${set.id}" title="Edit set">Edit</button>`
-    + `<button class="btn ghost sm" data-add-var="${set.id}">+ variable</button>`
-    + `<button class="btn ghost sm danger" data-del-set="${set.id}">Delete set</button>`)}
+      <div class="row"><button class="btn small" data-add-var="${set.id}">+ Variable</button>${setMenu(set)}</div>
     </header>
     <div class="env-set-body">
     ${vars.length ? `<table class="table">
@@ -59,13 +59,19 @@ function setCard(set, collapsed) {
   </section>`;
 }
 
+const setMenu = (set) => moreMenu([
+  { label: 'Edit', attrs: `data-edit-set="${set.id}"`, icon: 'settings' },
+  '-',
+  { label: 'Delete', attrs: `data-del-set="${set.id}"`, icon: 'x', danger: true },
+]);
+
 export async function envsView(args, ctx) {
   const mode = viewMode('envs', 'grid');
   const collapsed = collapsedSets();
-  ctx.setChrome('Environments', viewToggle('envs', mode)
-    + `<button class="btn ghost sm" id="env-collapse-all">Zwin wszystkie</button>`
-    + `<button class="btn ghost sm" id="env-expand-all">Rozwin wszystkie</button>`
-    + `<button class="btn primary" id="new-env-set">+ New set</button>`, infoButton(`Environment variable library. You attach a set to an agent in the agent form —\n      on every run its process receives these variables. Values are encrypted\n      (key: <span class="mono">SYQENZA_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)\n      and never travel back to the browser in plain text. For engine\n      variables (local models, gateways), see <a href="#/howto/principles">Help → Principles</a>.`));
+  ctx.setChrome('Environments', '<button class="btn primary" id="new-env-set">+ New set</button>',
+    infoButton(`Sets of environment variables — keys, addresses, model settings. Attach a set to an agent and it gets them on
+      every run. Values are stored encrypted and secret ones never come back to the browser.
+      For engine settings see <a href="#/howto/principles">Help → Principles</a>.`));
   wireViewToggle(() => envsView(args, ctx));
   const sets = await api.get('/api/env-sets');
   if (ctx.stale) return;
@@ -80,12 +86,10 @@ export async function envsView(args, ctx) {
       return `<tr data-set="${set.id}" data-filter-name="${esc(set.name)}">
         <td><b><span class="env-chev" data-collapse-set="${set.id}" title="${isCollapsed ? 'Expand' : 'Collapse'} set" role="button" tabindex="0">${icon('chevronDown', 13)}</span> ${icon('env', 13)} ${esc(set.name)}</b>
           <div class="tiny faint">${esc(set.description || 'no description')}</div></td>
-        <td class="tiny nowrap">${vars.length} var.
-          <button class="btn small ghost ml-6" data-add-var="${set.id}">+ variable</button></td>
+        <td class="tiny nowrap">${vars.length}</td>
         <td class="tiny">${set.agents} agent(s)</td>
         <td class="right">
-          <button class="btn small ghost" data-edit-set="${set.id}" title="Edit set">Edit</button>
-          <button class="btn small danger" data-del-set="${set.id}">Delete set</button>
+          <button class="btn small" data-add-var="${set.id}">+ Variable</button> ${setMenu(set)}
         </td>
       </tr>
       ${vars.length ? `<tr data-filter-name="${esc(set.name)}" data-filter-extra><td colspan="4" class="pt-0">
@@ -100,9 +104,11 @@ export async function envsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    ${sets.length
-      ? filterBox('envs') + (mode === 'list' ? listHtml : sets.map((set) => setCard(set, collapsed.has(set.id))).join(''))
-      : '<p class="empty">No sets yet. Start with "+ New set".</p>'}
+    ${listBar({ key: 'envs', mode, filters: sets.length > 1 ? `<button type="button" class="btn small ghost" id="env-toggle-all">${
+      sets.every((s) => collapsed.has(s.id)) ? 'Expand all' : 'Collapse all'}</button>` : '' })}
+    ${sets.length ? (mode === 'list' ? listHtml : sets.map((set) => setCard(set, collapsed.has(set.id))).join(''))
+      : emptyState('No environments yet', 'Keep keys and settings in one place and attach them to the agents that need them.',
+        { label: 'Create a set', click: '#new-env-set' })}
   `;
 
   ctx.view.querySelectorAll('[data-del-var]').forEach((btn) => {
@@ -157,20 +163,12 @@ export async function envsView(args, ctx) {
     btn.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
   });
 
-  const collapseAll = document.getElementById('env-collapse-all');
-  if (collapseAll) {
-    collapseAll.onclick = () => {
+  const toggleAll = document.getElementById('env-toggle-all');
+  if (toggleAll) {
+    toggleAll.onclick = () => {
       const next = collapsedSets();
-      sets.forEach((s) => next.add(s.id));
-      rememberCollapsed(next);
-      envsView([], ctx);
-    };
-  }
-  const expandAll = document.getElementById('env-expand-all');
-  if (expandAll) {
-    expandAll.onclick = () => {
-      const next = collapsedSets();
-      sets.forEach((s) => next.delete(s.id));
+      const expand = sets.every((s) => next.has(s.id));
+      sets.forEach((s) => (expand ? next.delete(s.id) : next.add(s.id)));
       rememberCollapsed(next);
       envsView([], ctx);
     };
@@ -230,7 +228,7 @@ export function openVarForm(setId, ctx) {
           <input type="password" id="v-value" placeholder="••••••" class="mono" autocomplete="new-password">
         </label>
       </div>
-      <label class="field flex gap-9 items-center">
+      <label class="field flex gap-8 items-center">
         <input type="checkbox" id="v-secret" checked class="w-auto">
         <span>Secret (value hidden, never returned by the API)</span>
       </label>
@@ -272,7 +270,7 @@ export function openEditVarForm(setId, key, ctx) {
         <input type="password" id="v-value" class="mono" placeholder="••••••" autocomplete="new-password">
         <span class="hint">Leave empty to keep the current value.</span>
       </label>
-      <label class="field flex gap-9 items-center">
+      <label class="field flex gap-8 items-center">
         <input type="checkbox" id="v-secret" class="w-auto">
         <span>Secret (value hidden, never returned by the API)</span>
       </label>`,

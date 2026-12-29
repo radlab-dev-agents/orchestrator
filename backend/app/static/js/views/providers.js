@@ -1,7 +1,8 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, infoButton,
-         viewMode, viewToggle, wireViewToggle, filterBox, wireFilter,
-         bulkBarHtml, wireBulkBar, formRow } from '../ui.js';
+import {
+  esc, icon, modal, toast, confirmAction, emptyState, infoButton, viewMode, wireViewToggle,
+  wireFilter, wireBulkBar, formRow, listBar, moreMenu,
+} from '../ui.js';
 import { currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -14,33 +15,37 @@ let providerTagFilter = [];
 const KIND_LABELS = { ollama: 'Ollama', openai: 'OpenAI-compatible' };
 
 function card(p) {
-  return `<div class="card provider" data-provider="${p.id}" data-filter-name="${esc(p.name)}">
-    <div class="row">
+  return `<div class="card provider" data-provider="${p.id}" data-filter-name="${esc(p.name)}" data-card="[data-edit]" tabindex="0">
+    <div class="card-top">
       <input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider">
       <div class="agent-avatar">${icon('brain', 18)}</div>
       <div class="flex1">
         <b>${esc(p.name)}</b>
         <div class="tiny faint mono">${esc(p.base_url || 'no host')}</div>
       </div>
-      <span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span>
-      <span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span>
+      <span data-status-for="${p.id}"><span class="badge dot">checking…</span></span>
+      ${providerMenu(p)}
     </div>
-    <div class="row wrap card-tags my-10">
-      <span class="chip ${p.api_key ? 'ok' : 'dim'}">${p.api_key ? 'API key set' : 'no API key'}</span>
+    <div class="row wrap card-tags my-12">
+      <span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span>
       <span class="chip" data-default-for="${p.id}" style="${p.default_model ? '' : 'display:none'}">default: ${esc(p.default_model || '')}</span>
       ${p.timeout_s ? `<span class="chip">timeout ${Math.round(p.timeout_s)}s</span>` : ''}
       <span class="chip">${p.chats || 0} chat(s)</span>
       ${p.tags?.length ? renderTags(p.tags) : ''}
     </div>
     <div class="row wrap card-foot">
-      <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
-      <button class="btn small ghost" data-test="${p.id}">Test connection</button>
-      <button class="btn small ghost" data-models="${p.id}">Models</button>
-      <button class="btn small ghost" data-edit="${p.id}">Edit</button>
-      <button class="btn small danger right" data-del="${p.id}">Delete</button>
+      <button class="btn small primary" data-new-chat="${p.id}">New chat</button>
     </div>
   </div>`;
 }
+
+const providerMenu = (p) => moreMenu([
+  { label: 'Edit', attrs: `data-edit="${p.id}"`, icon: 'settings' },
+  { label: 'Models', attrs: `data-models="${p.id}"`, icon: 'list' },
+  { label: 'Test connection', attrs: `data-test="${p.id}"`, icon: 'check' },
+  '-',
+  { label: 'Delete', attrs: `data-del="${p.id}"`, icon: 'x', danger: true },
+]);
 
 function providerForm(p) {
   const editing = Boolean(p);
@@ -63,7 +68,7 @@ function providerForm(p) {
       control: `<input type="password" id="p-key" class="mono" value="" autocomplete="off"
       placeholder="${editing && p.api_key ? '••••••••' : ''}">`,
     }),
-    editing && p.api_key ? formRow({ cls: 'flex gap-9 items-center',
+    editing && p.api_key ? formRow({ cls: 'flex gap-8 items-center',
       control: '<input type="checkbox" id="p-key-clear" class="w-auto"> <span>Clear the stored key</span>' }) : '',
     formRow({
       labelHtml: 'Request timeout <span class="tiny faint">(seconds; 0 = the Settings default)</span>',
@@ -241,23 +246,19 @@ async function showModels(p) {
 }
 
 function rowHtml(p) {
-  return `<tr data-provider="${p.id}" data-filter-name="${esc(p.name)}">
+  return `<tr data-provider="${p.id}" data-filter-name="${esc(p.name)}" data-card="[data-edit]" tabindex="0">
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider"></td>
     <td><b>${esc(p.name)}</b>
       <div class="tiny faint mono">${esc(p.base_url || 'no host')}${p.api_key ? ' · key set' : ''}</div>
       ${p.tags?.length ? `<div class="mt-4">${renderTags(p.tags)}</div>` : ''}</td>
     <td><span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span></td>
-    <td><span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span></td>
+    <td><span data-status-for="${p.id}"><span class="badge dot">checking…</span></span></td>
     <td><span data-default-for="${p.id}">${p.default_model
       ? `<span class="chip mono">${esc(p.default_model)}</span>`
       : '<span class="tiny faint">—</span>'}</span></td>
     <td class="tiny">${p.chats || 0}</td>
     <td class="right nowrap">
-      <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
-      <button class="btn small ghost" data-test="${p.id}">Test</button>
-      <button class="btn small ghost" data-models="${p.id}">Models</button>
-      <button class="btn small ghost" data-edit="${p.id}">Edit</button>
-      <button class="btn small danger" data-del="${p.id}">Delete</button>
+      <button class="btn small" data-new-chat="${p.id}">New chat</button> ${providerMenu(p)}
     </td>
   </tr>`;
 }
@@ -281,7 +282,7 @@ function setStatusPill(pill, state, title) {
     ? '<span class="badge ok dot">online</span>'
     : state === 'offline'
       ? `<span class="badge err dot" title="${esc(title || '')}">offline</span>`
-      : '<span class="badge warn dot">checking…</span>';
+      : '<span class="badge dot">checking…</span>';
 }
 
 async function probeProvider(p) {
@@ -302,34 +303,23 @@ let liveCtx = null;
 
 export async function providersView(_args, ctx) {
   const mode = viewMode('providers', 'grid');
-  ctx.setChrome('Providers', viewToggle('providers', mode)
-    + '<button class="btn primary" id="new-provider">+ New provider</button>',
-    infoButton(`A <b>provider</b> is an LLM endpoint chats talk to directly — no agent, no CLI runner.
-      <b>Ollama</b> points at a local (or LAN) Ollama server; <b>OpenAI-compatible</b> at any API
-      speaking the OpenAI chat format (OpenAI itself, a gateway, a local server). Providers are
-      global; a conversation with one of their models lives under <b>Sessions → Chats</b>, global or
-      inside a project. <b>Test connection</b> fetches the model list from the host; <b>Models</b>
-      shows it — and in that list you can also pick the provider's <b>default model</b>, preselected
-      for new chats. Deleting a provider also deletes its chats. The grid/list toggle switches the
-      layout; ticking several providers brings up a bar to delete them together.
-      Providers are for chats only — engine CLIs never read them; for local
-      engine setups see <a href="#/howto">Help</a>.`));
+  ctx.setChrome('Providers', '<button class="btn primary" id="new-provider">+ New provider</button>',
+    infoButton(`A provider is a model you talk to directly, without an agent: a local Ollama or any OpenAI-compatible
+      address. It also powers the built-in helper (Settings → General). Agents do not use it — they have their own engines.`));
   wireViewToggle(() => providersView([], ctx));
   const tagQs = providerTagFilter.length ? `?${tagFilterQuery(providerTagFilter).slice(1)}` : '';
   const providers = await api.get(`/api/model-providers${tagQs}`);
   if (ctx.stale) return;
-  ctx.view.innerHTML = `<div class="tag-filter-bar" id="provider-tag-filter" hidden></div>`
+  ctx.view.innerHTML = listBar({ key: 'providers', mode, tags: 'provider-tag-filter', select: true, movable: false })
     + (providers.length
-      ? `${filterBox('providers') + bulkBarHtml({ movable: false })}
-         ${mode === 'list'
-           ? `<table class="table">
-               <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
-               <tbody>${providers.map(rowHtml).join('')}</tbody></table>`
-           : `<div class="grid">${providers.map(card).join('')}</div>`}`
-      : emptyState(providerTagFilter.length ? 'No matching providers' : 'No model providers yet',
-          providerTagFilter.length
-            ? 'No providers carry the selected tag(s).'
-            : 'Add an Ollama or OpenAI-compatible endpoint — nothing is created by default.'));
+      ? (mode === 'list'
+        ? `<table class="table">
+             <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Provider</th><th>Type</th><th>Status</th><th>Default model</th><th>Chats</th><th></th></tr></thead>
+             <tbody>${providers.map(rowHtml).join('')}</tbody></table>`
+        : `<div class="grid">${providers.map(card).join('')}</div>`)
+      : providerTagFilter.length ? emptyState('No matching providers', 'No provider carries the selected tags.')
+        : emptyState('No providers yet', 'Connect a local Ollama or an OpenAI-compatible model to chat without an agent.',
+          { label: 'Add a provider', click: '#new-provider' }));
   wireTagFilterBar(ctx.view.querySelector('#provider-tag-filter'), {
     selected: providerTagFilter,
     onChange: (next) => { providerTagFilter = next; providersView([], ctx); },

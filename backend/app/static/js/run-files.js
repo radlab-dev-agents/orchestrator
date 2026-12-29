@@ -62,7 +62,7 @@ export function wireRunFiles(root) {
     chips.innerHTML = [...groups()].map(([name, files]) => `<span class="chip">
         ${icon(name.endsWith('/') ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(name)}${
   name.endsWith('/') ? ` · ${files.length} file${files.length === 1 ? '' : 's'}` : ''}</span>
-        <button type="button" class="btn small ghost b-0 bg-none p-0 pl-5 fs-11 lh-1" data-rf-remove="${esc(name)}" title="Remove">✕</button>
+        <button type="button" class="btn small ghost b-0 bg-none p-0 pl-6 fs-1 lh-1" data-rf-remove="${esc(name)}" title="Remove">✕</button>
       </span>`).join('')
       + (pending ? `<span class="chip dim">uploading ${pending}…</span>` : '');
     chips.querySelectorAll('[data-rf-remove]').forEach((button) => {

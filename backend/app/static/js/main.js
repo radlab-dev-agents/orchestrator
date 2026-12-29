@@ -1,7 +1,10 @@
 import { api, closeAllSockets } from './api.js';
-import { esc, icon, toast } from './ui.js';
+import { esc, icon, openMenu, toast } from './ui.js';
 import { initTheme, toggleTheme } from './theme.js';
 import { getProjects, setProjects, currentProjectId, setProjectId } from './context.js';
+import { homeView } from './views/home.js';
+import { openPalette } from './palette.js';
+import { NAV, sectionOf } from './nav.js';
 import { agentsView } from './views/agents.js';
 import { chatView } from './views/chat.js';
 import { flowsView } from './views/flows.js';
@@ -52,6 +55,7 @@ function createViewContext() {
 export const ctx = { navigate: (hash) => { location.hash = hash; } };
 
 const routes = {
+  home: homeView,
   projects: projectsView,
   agents: agentsView,
   sessions: chatView,     // the renamed Chats view
@@ -86,72 +90,86 @@ async function refreshProjects() {
 
 function renderCtxSwitch() {
   const btn = document.getElementById('ctx-btn');
-  const menu = document.getElementById('ctx-menu');
-  if (!btn || !menu) return;
+  if (!btn) return;
   const project = currentProjectId();
   const name = getProjects().find((p) => p.id === project)?.name;
-  btn.innerHTML = project
-    ? `<span class="ico">${icon('folder', 14)}</span><span class="ctx-name">${esc(name || 'project')}</span><span class="chev">${icon('chevronDown', 12)}</span>`
-    : `<span class="ico">${icon('globe', 14)}</span><span class="ctx-name">Global</span><span class="chev">${icon('chevronDown', 12)}</span>`;
+  btn.innerHTML = `<span class="ico">${icon(project ? 'folder' : 'globe', 15)}</span>`
+    + `<span class="ctx-name">${esc(project ? (name || 'Project') : 'All projects')}</span>`
+    + `<span class="chev">${icon('chevronDown', 12)}</span>`;
   btn.classList.toggle('on-project', !!project);
-  menu.innerHTML = `<div class="ctx-menu-head">Work context</div>
-    <button class="ctx-item ${project ? '' : 'sel'}" data-pid="">
-      <span class="ctx-item-title">${icon('globe', 13)} Global</span>
-      <small>agents · scripts · sessions without a project</small>
-    </button>
-    ${getProjects().map((p) => `
-    <button class="ctx-item ${p.id === project ? 'sel' : ''}" data-pid="${esc(p.id)}">
-      <span class="ctx-item-title">${icon('folder', 13)} ${esc(p.name)}</span>
-      <small>${esc(p.root_path)}</small>
-    </button>`).join('')}
-    <button class="ctx-item sep" data-manage="1"><span class="ctx-item-title">${icon('settings', 13)} Manage projects…</span></button>`;
-  menu.querySelectorAll('[data-pid]').forEach((item) => {
-    item.onclick = () => {
-      menu.hidden = true;
-      setProjectId(item.dataset.pid);   // fires orch:ctx → route() re-runs
-    };
+}
+
+/** The switcher's menu: no project, every project, and the way to manage them. */
+function openCtxMenu() {
+  const box = document.getElementById('ctx-btn').getBoundingClientRect();
+  const active = currentProjectId();
+  const entry = (id, label, ico) => ({
+    label, icon: icon(ico, 13), hint: id === active ? '✓' : '',
+    onClick: () => setProjectId(id),        // fires orch:ctx → route() re-runs
   });
-  const manage = menu.querySelector('[data-manage]');
-  if (manage) manage.onclick = () => { menu.hidden = true; location.hash = '#/projects'; };
+  openMenu(box.left, box.bottom + 4, [
+    { header: 'Work in' },
+    entry('', 'All projects', 'globe'),
+    ...getProjects().map((p) => entry(p.id, p.name, 'folder')),
+    '-',
+    { label: 'Manage projects…', icon: icon('settings', 13), onClick: () => { location.hash = '#/projects'; } },
+  ]);
 }
 
 function wireCtxSwitch() {
   const btn = document.getElementById('ctx-btn');
-  const menu = document.getElementById('ctx-menu');
-  if (!btn || !menu) return;
-  btn.onclick = (event) => {
-    event.stopPropagation();
-    menu.hidden = !menu.hidden;
-  };
-  document.addEventListener('click', (event) => {
-    if (!menu.hidden && !menu.contains(event.target) && event.target !== btn) menu.hidden = true;
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') menu.hidden = true;
-  });
-  window.addEventListener('hashchange', () => { menu.hidden = true; });
+  if (!btn) return;
+  btn.onclick = openCtxMenu;
   window.addEventListener('orch:ctx', () => {
     renderCtxSwitch();
     route({ switched: true });   // every view refetches under the new context
   });
 }
 
-// Views that manage their own project filter in their toolbar and therefore
-// hide the shared Global/project context switcher (see route() below).
-const NO_CTX_VIEWS = new Set(['stats', 'envs', 'backup', 'settings', 'howto', 'definitions']);
+// --------------------------------------------------------------------------- //
+//  Navigation: five sections in the sidebar, the pages of a section as tabs
+// --------------------------------------------------------------------------- //
+function renderNav() {
+  document.getElementById('nav').innerHTML = NAV.map((section) => `
+    <a href="#/${section.pages[0].route}" data-section="${section.key}" title="${esc(section.label)}">
+      <span class="ico">${icon(section.icon, 16)}</span><span class="nav-lbl">${esc(section.label)}</span>
+      <span class="count" data-nav-count="${section.key}"></span></a>`).join('');
+}
+
+function paintNav(name, args) {
+  const section = sectionOf(name);
+  document.querySelectorAll('#nav a').forEach((a) => {
+    const on = a.dataset.section === section?.key;
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  // The tabs belong to the lists of a section; a detail page has its own way back.
+  const subnav = document.getElementById('subnav');
+  const tabs = section && section.pages.length > 1 && !args.length;
+  subnav.hidden = !tabs;
+  subnav.innerHTML = !tabs ? '' : section.pages.map((page) => `
+    <a href="#/${page.route}" class="${page.route === name ? 'on' : ''}"${
+      page.route === name ? ' aria-current="page"' : ''}>${esc(page.label)}</a>`).join('');
+}
+
+/** How many decisions wait for a human — next to Home, wherever you are. */
+async function paintWaiting() {
+  try {
+    const id = currentProjectId();
+    const waiting = await api.get(`/api/approvals/pending${id ? `?project_id=${encodeURIComponent(id)}` : ''}`);
+    const el = document.querySelector('[data-nav-count="home"]');
+    if (!el) return;
+    el.textContent = waiting.length || '';
+    el.title = waiting.length ? `${waiting.length} waiting for your approval` : '';
+  } catch { /* no token yet, or offline: the badge stays as it is */ }
+}
 
 async function route({ switched = false } = {}) {
-  const raw = (location.hash || '#/agents').replace(/^#\/?/, '');
+  const raw = (location.hash || '#/home').replace(/^#\/?/, '');
   const [name, ...args] = raw.split('/').filter(Boolean);
-  const view = routes[name] || agentsView;
-  document.querySelectorAll('#nav a').forEach((a) => {
-    a.classList.toggle('active', a.dataset.route === name || (!name && a.dataset.route === 'agents'));
-  });
-  // These views are global-by-default (their own project filter lives in
-  // their toolbar), so the shared context switcher is hidden there and
-  // restored when leaving the view.
-  const ctxSwitch = document.getElementById('ctx-switch');
-  if (ctxSwitch) ctxSwitch.style.display = NO_CTX_VIEWS.has(name) ? 'none' : '';
+  const view = routes[name] || homeView;
+  paintNav(routes[name] ? name : 'home', args);
+  paintWaiting();
   closeAllSockets();
   const viewCtx = createViewContext();
   viewCtx.switched = switched;          // drawn again because the project context changed
@@ -222,13 +240,6 @@ function toggleSidebar() {
 }
 
 function wireSidebarToggle() {
-  document.querySelectorAll('#nav a').forEach((link) => {
-    const label = link.querySelector('.nav-lbl')?.textContent.trim() || link.textContent.trim();
-    if (label) {
-      link.title = label;
-      link.setAttribute('aria-label', label);
-    }
-  });
   const btn = document.getElementById('sidebar-toggle');
   if (btn) btn.addEventListener('click', toggleSidebar);
   document.addEventListener('keydown', (event) => {
@@ -243,9 +254,20 @@ function wireSidebarToggle() {
 }
 
 initTheme();
+renderNav();
+document.getElementById('sidebar-toggle').innerHTML = icon('menu', 16);
+document.getElementById('help-link').innerHTML = icon('help', 16);
+document.getElementById('palette-open').innerHTML = `${icon('search', 15)}<span class="search-lbl">Search</span><kbd>Ctrl K</kbd>`;
+document.getElementById('palette-open').onclick = () => openPalette();
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
+  event.preventDefault();
+  openPalette();
+});
 wireSidebarToggle();
 document.getElementById('theme-toggle').addEventListener('click', () => toggleTheme());
 wireCtxSwitch();
+renderCtxSwitch();
 
 window.addEventListener('hashchange', route);
 route();
@@ -262,6 +284,8 @@ bootFooter();
   }
 })();
 setInterval(bootFooter, 60000);
+setInterval(paintWaiting, 15000);
+window.addEventListener('orch:approvals', paintWaiting);
 window.addEventListener('orch:system-changed', bootFooter);
 // The Projects view creates/deletes projects — keep the switcher's list fresh.
 window.addEventListener('orch:projects', () => refreshProjects());

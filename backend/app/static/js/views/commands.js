@@ -1,7 +1,9 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
-import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
+import {
+  esc, icon, modal, toast, confirmAction, emptyState, viewMode, wireViewToggle, wireFilter,
+  infoButton, listBar, moreMenu,
+} from '../ui.js';
+import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
 let commandTagFilter = [];
@@ -22,83 +24,65 @@ function machineBadge(cmd, runners) {
 }
 
 function commandCard(cmd, runners, projects) {
-  return `<div class="card" data-command="${cmd.id}" data-filter-name="${esc(cmd.name)}">
-    <div class="row">
+  return `<div class="card" data-command="${cmd.id}" data-filter-name="${esc(cmd.name)}" data-card='[data-act="edit"]' tabindex="0">
+    <div class="card-top">
       <div class="agent-avatar">${icon('script', 18)}</div>
       <div class="flex1">
         <b>${esc(cmd.name)}</b>
-        <div class="tiny faint minh-30">${esc(cmd.description || 'no description')}</div>
+        <div class="card-meta truncate">${esc(cmd.description || 'No description')}</div>
       </div>
-      ${machineBadge(cmd, runners)}
+      ${commandMenu()}
     </div>
     <div class="mono tiny cmd-code">${esc(cmd.command)}</div>
-    <div class="row wrap card-tags mb-10">
-      ${scopeChip(cmd.project_id, { projects })}
-      <span class="chip">timeout ${cmd.timeout_s}s</span>
-      <span class="chip">${cmd.flows} flow node(s)</span>
-      ${cmd.tags?.length ? renderTags(cmd.tags) : ''}
-    </div>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger right" data-act="delete">Delete</button>
+    <div class="row wrap card-foot card-tags">
+      ${commandChips(cmd, runners, projects)}
     </div>
   </div>`;
 }
 
+const commandMenu = () => moreMenu([
+  { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
+  '-',
+  { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
+]);
+
+const commandChips = (cmd, runners, projects) => `${machineBadge(cmd, runners)}
+  ${scopeChip(cmd.project_id, { projects })}
+  <span class="card-meta">used in ${cmd.flows} ${cmd.flows === 1 ? 'step' : 'steps'}</span>
+  ${cmd.tags?.length ? renderTags(cmd.tags) : ''}`;
+
 export async function commandsView(_args, ctx) {
   const mode = viewMode('commands', 'grid');
-  const projectId = currentProjectId();
-  const projectName = currentProject()?.name || 'project';
-  ctx.setChrome('Commands', viewToggle('commands', mode)
-    + '<button class="btn primary" id="new-command">+ New command</button>', infoButton(`A predefined command is to a script node what an agent is to an agent node:
-      name, shell text, timeout and <b>the machine it runs on</b> (this computer or a
-      remote one — exactly like an agent's "Where this agent runs"). In the flow editor
-      pick it from the inspector or drag it from the left column; the definition stays
-      the source of truth, so editing it here updates every flow that uses it.
-      The text supports templates: <span class="mono">{{ inputs.task }}</span>.
-      ${projectId
-        ? `Scope: only the commands of <b>${esc(projectName)}</b> — global commands are offered in the flow editor.`
-        : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}`));
+  ctx.setChrome('Commands', '<button class="btn primary" id="new-command">+ New command</button>',
+    infoButton(`A command is a shell script you write once and use as a step in any flow — change it here
+      and every flow that uses it follows. It can read the inputs of the run:
+      <span class="mono">{{ inputs.task }}</span>.`));
   wireViewToggle(() => commandsView(_args, ctx));
-  // The list shows only the context's own commands (strict), like agents:
-  // a project lists its own, Global lists the global library only.
   const [commands, runners, projects] = await Promise.all([
-    api.get(`/api/commands?${ctxQuery()}&strict=true${tagFilterQuery(commandTagFilter)}`), api.get('/api/runners'),
+    api.get(`/api/commands?${listQuery()}${tagFilterQuery(commandTagFilter)}`), api.get('/api/runners'),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
 
-  // The same commands as one row each — both data-act buttons live in the row,
-  // so the bindings below work in either layout.
-  const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}">
+  const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}" data-card='[data-act="edit"]' tabindex="0">
     <td><b>${esc(c.name)}</b>
-      <div class="tiny faint truncate maxw-240">${esc(c.description || 'no description')}</div>
-      ${c.tags?.length ? `<div class="mt-4">${renderTags(c.tags)}</div>` : ''}</td>
-    <td class="mono tiny maxw-320 truncate"
-      title="${esc(c.command)}">${esc(c.command)}</td>
-    <td class="tiny nowrap">${machineBadge(c, runners)}
-      ${scopeChip(c.project_id, { projects })}
-      <span class="chip">timeout ${c.timeout_s}s</span>
-      <span class="chip">${c.flows} flow node(s)</span></td>
-    <td class="right nowrap">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger" data-act="delete">Delete</button>
-    </td>
+      <div class="card-meta truncate maxw-240">${esc(c.description || '')}</div></td>
+    <td class="mono maxw-320 truncate" title="${esc(c.command)}">${esc(c.command)}</td>
+    <td><span class="row wrap card-tags">${commandChips(c, runners, projects)}</span></td>
+    <td class="right nowrap">${commandMenu()}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="command-tag-filter" hidden></div>
-    ${commands.length ? filterBox('commands') : ''}
+    ${listBar({ key: 'commands', mode, tags: 'command-tag-filter' })}
     ${commands.length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th>Command</th><th>Shell</th><th>Where &amp; scope</th><th></th></tr></thead>
+            <thead><tr><th>Command</th><th>Script</th><th></th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${commands.map((c) => commandCard(c, runners, projects)).join('')}</div>`)
-      : emptyState(commandTagFilter.length ? 'No matching commands' : 'No commands yet',
-        commandTagFilter.length
-          ? 'No commands carry the selected tag(s).'
-          : 'Create your first command — e.g. "Run tests": python -m pytest -q — and attach it to a flow node.')}
+      : commandTagFilter.length ? emptyState('No matching commands', 'No command carries the selected tags.')
+        : emptyState('No commands yet', 'A shell script your flows can reuse — for example “Run tests”.',
+          { label: 'Create a command', click: '#new-command' })}
   `;
 
   wireTagFilterBar(ctx.view.querySelector('#command-tag-filter'), {

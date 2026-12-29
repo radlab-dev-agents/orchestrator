@@ -25,7 +25,7 @@ export function backupGridHtml(counts) {
     <div class="backup-grid">
       <div class="card">
         <b>Export</b>
-        <p class="tiny faint mt-4 mb-10">
+        <p class="tiny faint mt-4 mb-12">
           One JSON file with the selected definitions — tags, agents, machines, commands,
           projects, environments, flows and triggers. History (chats, runs, events)
           stays in the database.
@@ -50,7 +50,7 @@ export function backupGridHtml(counts) {
 
       <div class="card">
         <b>Import</b>
-        <p class="tiny faint mt-4 mb-10">
+        <p class="tiny faint mt-4 mb-12">
           Pick a file from <b>Export</b>. Entities are matched by id, then by name:
           existing ones are updated or skipped, references (agent → project / machine /
           env set, flow node → agent / command, trigger → flow) are remapped — nothing
@@ -62,7 +62,7 @@ export function backupGridHtml(counts) {
           <button class="btn" id="pick-file">Choose a JSON file…</button>
           <span class="tiny faint" id="file-name"></span>
         </div>
-        <div id="import-preview"><div class="tiny faint mt-10">No file selected yet.</div></div>
+        <div id="import-preview"><div class="tiny faint mt-12">No file selected yet.</div></div>
         <div class="row mt-12">
           <select id="on-match" style="display:none">
             <option value="update">On conflict: update</option>
@@ -82,7 +82,7 @@ export function importPreviewHtml(doc) {
   const rows = SECTIONS.filter(([key]) => key in sections);
   const withSecrets = Boolean(doc.options && doc.options.include_secrets);
   return `
-      <div class="tiny faint mt-10 mb-6">
+      <div class="tiny faint mt-12 mb-6">
         exported ${esc(fmtTime(doc.exported_at))} by app ${esc(doc.app_version || '?')}
         · format v${esc(doc.version)}
         ${withSecrets ? '· <span class="chip warn">contains secret values</span>' : ''}
@@ -100,7 +100,7 @@ export function importPreviewHtml(doc) {
 export function importReportHtml(report) {
   const rows = Object.entries(report.sections || {});
   return `
-      <div class="tiny faint mt-10 mb-6">
+      <div class="tiny faint mt-12 mb-6">
         import finished ${esc(fmtTime(report.imported_at))}
         · source exported ${esc(fmtTime(report.source && report.source.exported_at))}
       </div>

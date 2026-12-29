@@ -32,8 +32,8 @@ export const NODE_STATUS = {
   pending: { icon: icon('clock', 12), color: 'var(--st-pending)', label: 'queued' },
   queued: { icon: icon('clock', 12), color: 'var(--st-pending)', label: 'queued' },
   running: { icon: icon('runs', 12), color: 'var(--st-running)', label: 'running' },
-  waiting: { icon: icon('approval', 12), color: 'var(--st-waiting)', label: 'waiting for approval' },
-  succeeded: { icon: icon('check', 12), color: 'var(--st-succeeded)', label: 'succeeded' },
+  waiting: { icon: icon('approval', 12), color: 'var(--st-waiting)', label: 'needs approval' },
+  succeeded: { icon: icon('check', 12), color: 'var(--st-succeeded)', label: 'done' },
   failed: { icon: icon('x', 12), color: 'var(--st-failed)', label: 'failed' },
   cancelled: { icon: icon('stop', 12), color: 'var(--st-cancelled)', label: 'cancelled' },
   skipped: { icon: icon('skip', 12), color: 'var(--st-skipped)', label: 'skipped' },
@@ -848,7 +848,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
-    host.innerHTML = '<p class="hint p-10">This flow has no stored nodes.</p>';
+    host.innerHTML = '<p class="hint p-12">This flow has no stored nodes.</p>';
     return null;
   }
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));

@@ -1,5 +1,5 @@
 import { api, ApiError } from '../../api.js';
-import { esc, modal, toast, confirmAction, emptyState, filterBox, wireFilter, infoButton } from '../../ui.js';
+import { esc, modal, toast, confirmAction, emptyState, wireFilter, infoButton, listBar, moreMenu } from '../../ui.js';
 import { fetchTags, invalidateTagsCache, findTagByName, isValidTagColor, createTag, tagDotHtml, tagChipHtml } from '../../tags.js';
 
 // Tags section under Definitions — global colored labels assignable across all
@@ -66,14 +66,6 @@ async function lookupTag(name, tags) {
   } catch { /* fall through to the local scan */ }
   const wanted = name.trim().toLowerCase();
   return tags.find((t) => String(t.name || '').trim().toLowerCase() === wanted) || null;
-}
-
-function dotHtml(tag) {
-  try {
-    const html = tagDotHtml(tag);
-    if (typeof html === 'string' && html.includes(tag.color)) return html;
-  } catch { /* fall through */ }
-  return `<span class="tag-dot" style="background:${esc(tag.color)}" aria-hidden="true"></span>`;
 }
 
 function chipHtml(tag) {
@@ -218,10 +210,10 @@ async function deleteTag(ctx, tag) {
 }
 
 export async function tagsDefinitionSection(ctx) {
-  ctx.setChrome('Definitions',
+  ctx.setChrome('Tags',
     '<button class="btn primary" id="new-tag">+ New tag</button>',
-    infoButton('Tags are <b>global</b> — visible from every project context and assignable to agents, flows, plans, sessions, chats, projects, prompts, machines, providers, commands, groups and runs. '
-      + 'Deleting a tag removes only its assignments; the tagged entities are kept.'));
+    infoButton('Coloured labels for anything: agents, flows, runs, chats, projects… Every list can be filtered by them. '
+      + 'Deleting a tag only takes the label off.'));
   ctx.view.innerHTML = '<div class="empty">loading…</div>';
 
   let tags;
@@ -238,27 +230,27 @@ export async function tagsDefinitionSection(ctx) {
 
   const rows = tags.map((tag) => {
     const usage = usageOf(tag);
-    return `<tr data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}">
-      <td><span class="inline-flex items-center gap-8">${dotHtml(tag)}<b>${esc(tag.name)}</b>${chipHtml(tag)}</span>
-        <div class="tiny faint mono">${esc(tag.color)}</div></td>
-      ${ENTITY_TYPES.map(([key]) => `<td class="right">${usage[key]}</td>`).join('')}
+    const used = ENTITY_TYPES.filter(([key]) => usage[key]).map(([key, label]) => `${label.toLowerCase()} ${usage[key]}`);
+    return `<tr data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0">
+      <td>${chipHtml(tag)}</td>
+      <td class="tiny faint">${esc(used.join(' · ')) || 'not used yet'}</td>
       <td class="right"><b>${usageTotal(tag)}</b></td>
-      <td class="right nowrap">
-        <button class="btn small" data-act="edit">Edit</button>
-        <button class="btn small danger" data-act="delete">Delete</button>
-      </td>
+      <td class="right nowrap">${moreMenu([
+    { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
+    '-',
+    { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
+  ])}</td>
     </tr>`;
   }).join('');
 
   ctx.view.innerHTML = tags.length
-    ? `${filterBox('definitions', 'Search tags…')}
-       <div class="overflow-x-auto">
-         <table class="table">
-           <thead><tr><th>Tag</th>${ENTITY_TYPES.map(([, label]) => `<th class="right">${label}</th>`).join('')}<th class="right">Total</th><th></th></tr></thead>
-           <tbody>${rows}</tbody>
-         </table>
-       </div>`
-    : emptyState('No tags yet', 'Create your first tag — it can then be attached to projects, agents, flows, plans, runs, sessions, chats, prompts, machines, providers, commands and groups.');
+    ? `${listBar({ key: 'definitions' })}
+       <table class="table">
+         <thead><tr><th>Tag</th><th>Used by</th><th class="right">Total</th><th></th></tr></thead>
+         <tbody>${rows}</tbody>
+       </table>`
+    : emptyState('No tags yet', 'Coloured labels that help you find things in long lists.',
+      { label: 'Create a tag', click: '#new-tag' });
 
   document.getElementById('new-tag').onclick = () => openCreateForm(ctx, tags);
   wireFilter(ctx.view, 'definitions');

@@ -561,7 +561,7 @@ export async function settingsView(_args, ctx) {
               <button class="btn" id="save-token">Save</button>
               <button class="btn ghost" id="clear-token">Clear</button>
             </div>
-            ${info.auth_required ? '<div class="notice warn tiny mt-10">The server requires a token (APP_TOKEN is set).</div>' : ''}
+            ${info.auth_required ? '<div class="notice warn tiny mt-12">The server requires a token (APP_TOKEN is set).</div>' : ''}
           </div>
 
           <div class="card settings-card" data-settings-card="eventlog"
