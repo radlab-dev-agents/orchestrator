@@ -1,3 +1,4 @@
+import { saveFlowFile } from './gallery.js';
 import { api } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction,
@@ -53,7 +54,7 @@ export async function flowsView(args, ctx) {
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const flowQs = `?archived=false&${listQuery()}${tagFilterQuery(flowTagFilter)}`;
   const mode = viewMode('flows', 'grid');
-  ctx.setChrome('Flows', '<button class="btn primary" id="new-flow">+ New flow</button>',
+  ctx.setChrome('Flows', '<a class="btn" href="#/gallery">Ready-made</a><button class="btn primary" id="new-flow">+ New flow</button>',
     infoButton(`A flow is a set of steps you can run again and again: one agent finishes, the next one starts.
       A <b>global</b> flow has no project of its own — you pick one when you run it.`));
   wireViewToggle(() => flowsView(args, ctx));
@@ -90,6 +91,7 @@ export async function flowsView(args, ctx) {
     { label: 'Start automatically…', attrs: `data-triggers="${flow.id}"`, icon: 'clock' },
     { label: 'Versions', attrs: `data-versions="${flow.id}"`, icon: 'history' },
     { label: 'Duplicate', attrs: `data-dup="${flow.id}"`, icon: 'copy' },
+    { label: 'Save as a file', attrs: `data-share="${flow.id}"`, icon: 'download' },
     '-',
     { label: 'Delete', attrs: `data-del="${flow.id}"`, icon: 'x', danger: true },
   ]);
@@ -137,7 +139,7 @@ export async function flowsView(args, ctx) {
       archive: 'flow', archives: 'flows' })}
     ${flows.length ? (mode === 'list' ? listHtml : gridHtml)
       : flowTagFilter.length || flowStateFilter ? emptyState('No matching flows', 'Change the filters above to see more.')
-        : emptyState('No flows yet', 'Chain agents, scripts and approvals into something you can run again and again.',
+        : emptyState('No flows yet', 'Chain agents, scripts and approvals into something you can run again and again, or start from a ready-made one.',
           { label: 'Create a flow', click: '#new-flow' })}
   `;
   ctx.view.querySelector('[data-state-filter]').onchange = (event) => {
@@ -174,6 +176,9 @@ export async function flowsView(args, ctx) {
       ctx.navigate(`#/flows/${flow.id}`);
     };
   }
+  ctx.view.querySelectorAll('[data-share]').forEach((b) => {
+    b.onclick = () => saveFlowFile(b.dataset.share).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
+  });
   ctx.view.querySelectorAll('[data-dup]').forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
@@ -606,6 +611,7 @@ async function editor(flowId, ctx) {
     { label: 'Start automatically…', attrs: 'id="btn-triggers"', icon: 'clock' },
     { label: 'Check for problems', attrs: 'id="btn-validate"', icon: 'check' },
     { label: 'Versions', attrs: 'id="btn-versions"', icon: 'history' },
+    { label: 'Save as a file', attrs: 'id="btn-share"', icon: 'download' },
     '-',
     { label: 'Tidy up the steps', attrs: 'data-layout="autolayout"', icon: 'tidy' },
     { label: 'Arrange left to right', attrs: 'data-layout="flow-right"', icon: 'arrowRight' },
@@ -972,6 +978,12 @@ async function editor(flowId, ctx) {
   };
   document.getElementById('btn-save').onclick = () => save();
 
+  document.getElementById('btn-share').onclick = async () => {
+    try {
+      await autosave();              // the file holds what is on the screen
+      await saveFlowFile(flowId);
+    } catch (err) { toast(err.message || 'Could not save the flow', 'err'); }
+  };
   document.getElementById('btn-example').onclick = async () => {
     if (activeAgents.length < 2) {
       toast('The example needs two agents', 'err');

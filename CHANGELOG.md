@@ -58,6 +58,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Ready-made flows.** A gallery to start from, flows opened from a link or a file, and *Save
+  as a file* to share yours. Every command is shown, risky ones marked, before a flow is added.
 - **Several agents on one step.** Up to four agents do the same step at the same time, each on
   its own copy. The check drops the weak results and you choose the best one.
 - **Make a flow from this chat.** In the menu of a chat: its messages become the steps and the

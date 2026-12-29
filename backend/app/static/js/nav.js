@@ -15,6 +15,7 @@ export const NAV = [
       { route: 'flows', label: 'Flows' },
       { route: 'runs', label: 'Runs' },
       { route: 'planned', label: 'Schedule' },
+      { route: 'gallery', label: 'Ready-made' },
     ],
   },
   {

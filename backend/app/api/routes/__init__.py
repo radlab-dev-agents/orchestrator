@@ -23,6 +23,7 @@ from . import (
     copilot,
     envs,
     flows,
+    gallery,
     groups,
     howto,
     marks,
@@ -51,7 +52,7 @@ from .system import browse_dirs
 router = APIRouter(prefix="/api")
 # Same registration order as the old single module (route matching is order-sensitive).
 for _module in (system, projects, agents, approvals, runners, envs, commands, chat_prompts, sessions,
-                shared_maps, stats, flows, groups, triggers, chains, tags, transfer, run_files,
+                shared_maps, stats, gallery, flows, groups, triggers, chains, tags, transfer, run_files,
                 turn_files, agent_files, versions, model_providers, provider_chats,
                 copilot, howto, tags, marks):
     router.include_router(_module.router)

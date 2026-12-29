@@ -485,6 +485,22 @@ create a worktree per firing. Isolation is still one click away — per run in t
 and per trigger in the **Triggers** modal (`isolate`, off by default;
 `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
 
+### Ready-made flows and sharing
+
+**Flows → Ready-made** has flows to start from (fix a bug, from a task to a pull request, two
+agents and the better one wins, …). **Use** shows a flow before it is added: every command it
+runs, with a warning where one deletes, downloads, sends or needs administrator rights, what
+the agents are told, and the permissions of the agents you give its roles. Nothing runs until
+you press *Run*. The warnings are a help for reading, not a guarantee.
+
+To share a flow choose **Save as a file** in its ⋯ menu. The file has the steps, prompts,
+commands and nested flows, but no agents, keys, `[[KEY]]` values, files, shared maps or
+projects of yours. The other person opens the file or pastes a link to it: any https address,
+also the page of the file on GitHub, GitLab or a gist. The app reads a link only when you press
+*Look*, refuses addresses inside your own network, and adds exactly what it showed. The format
+is described at the top of `backend/app/services/gallery.py`; the flows of the gallery are in
+`backend/app/gallery.py`.
+
 ### A flow from a chat
 
 When a chat went well, ⋯ → **Make a flow from this chat** turns it into a flow without asking a

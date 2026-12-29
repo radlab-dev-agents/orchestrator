@@ -709,6 +709,21 @@ class BudgetDecisionIn(BaseModel):
     decision: str = Field(pattern="^(allow|stop)$")
 
 
+class GalleryLookIn(BaseModel):
+    """One of: a flow of the gallery, a link, the content of a file."""
+    id: str = Field(default="", max_length=60)
+    url: str = Field(default="", max_length=2000)
+    document: dict | None = None
+
+
+class GalleryAddIn(BaseModel):
+    document: dict
+    name: str = Field(default="", max_length=200)
+    project_id: str | None = None
+    agents: dict[str, str] = Field(default_factory=dict)      # role -> agent id
+    answers: dict[str, str] = Field(default_factory=dict)     # question -> what was typed
+
+
 class PickIn(BaseModel):
     """Which answer of a step done by several agents goes on."""
     entry: int = Field(ge=0, le=20)
