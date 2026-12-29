@@ -9,6 +9,26 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Changed
+
+- **A simpler interface.** The sidebar went from seventeen entries to five sections — Home,
+  Chats, Flows, Library, Settings — with their pages as tabs; every old link still works.
+  **Home** starts a chat from one box and shows what needs approval and what runs. **Ctrl+K**
+  goes to any page, flow, agent or chat. All lists share one bar, clickable cards, one main
+  action and a ⋯ menu; checkboxes appear only after *Select*. Inside a project the lists also
+  show the global items it can use. Agent, flow and model chats live in one list. Forms open
+  with the few needed fields and fold the rest, saying what differs from the default. The
+  flow editor checks the flow by itself and says whether it can run. The same things have the
+  same names everywhere (*needs approval*, *done*, *step*, *chat*), and the first-run tour has
+  six cards instead of sixteen.
+- The **Runs** list filters by one flow at a time (it used to take several).
+- **Approve** and **Try again** on the page of a run act at once, without a second question.
+
+### Fixed
+
+- `GET /api/search?project_id=…` always answered with an empty list.
+- A click on a top bar button right after a page opened was lost while its data was loading.
+
 ### Added
 
 - **Remote engines install with the vendor's own installer script — and you can watch
