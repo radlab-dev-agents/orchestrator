@@ -134,7 +134,7 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   of one node into the prompt of the next, node retry, durable state (restarting the app
   resumes the flow). A **sub-flow node** runs another flow as one step and waits for it;
   a **fan-out node** runs it once per item of a list (`{{ … }}` expression, up to 10 in
-  parallel) — both share the working tree of the parent run, resume after a restart and
+  parallel, at most 100 items unless the step says more — a longer list starts nothing) — both share the working tree of the parent run, resume after a restart and
   are cancelled together with it. *Validate* refuses a sub-flow that leads back to its
   caller; nesting is capped at three levels. A flow belongs to a project or is **global**:
   listed in every project, it runs in the project you start it in.
@@ -553,7 +553,8 @@ stopped when it passes it; the others report what they used only at the end, too
 
 ### From a run to a pull request
 
-A finished run that worked on a separate copy and changed something has **Create pull request**.
+A finished run that worked on a separate copy has **Create pull request**; with nothing to propose
+it says why. A run already merged into its branch here is proposed to the main branch.
 The window shows everything before it leaves the computer: the title (the first line of the
 task), the description (task, answer of the last agent, results of the script steps, files,
 cost), the target branch and the address of the remote. *Create* commits what the run left,
@@ -701,6 +702,12 @@ the trigger list:
   every matching trigger starts its own run; the new run's context keeps
   `upstream: {flow_id, flow_name, flow_run_id, status}`, and the run view shows
   *"after a run of «…»"* with a link to that upstream run.
+
+The page of a trigger (**Schedule**, click it) has its **history**: the last 200 times it fired,
+how each run went, why one could not start, and the times it **missed** because the app was off
+or the computer asleep. Missed times are counted up to 31 days back and shown in **Schedule** as
+well. They are not made up for by themselves, since a run hours late may do harm: **Run now**
+starts one. Cron reads the clock of the computer the app runs on.
 
 Every kind merges the trigger's own `inputs` with the call's inputs and starts a normal flow run
 (statuses, approvals — everything the same as pressing **Run**). Each trigger also has its own
@@ -932,7 +939,9 @@ something waits), and the flows list, the runs list and the run header wear the 
 ## Outbound notifications
 
 **Settings → Notifications** has two switches. *Show notifications in this browser* tells you
-when something starts to wait while the app is open in another tab. *Send to my phone or a
+when something starts to wait while the app is open in another tab. Browsers allow that only
+over https or on localhost; opened at `http://<address in your network>`, the page shows two ways
+around it, with the commands filled in: an exception in Chrome or Edge, and an SSH tunnel. *Send to my phone or a
 chat* takes one address and the app POSTs to it when a decision waits (`approval.pending`: an
 approval step, a tool call, a clash of changes), a flow run finished (`flow.finished`) or a
 plan run finished (`plan.finished`). ntfy, Slack and Discord are recognised by the address and

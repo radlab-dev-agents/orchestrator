@@ -195,6 +195,27 @@ export function moreOptions(title, body, changed = []) {
     notes.length ? `<small>${notes.map(esc).join(' · ')}</small>` : ''}</summary><div class="options-body">${body}</div></details>`;
 }
 
+// The Clipboard API needs a secure context (https / localhost): over plain
+// http on a LAN address navigator.clipboard is undefined, so a bare
+// `if (navigator.clipboard)` silently copies nothing. Fall back to a
+// temporary textarea + execCommand, and report whether anything landed.
+export async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch { /* permission denied or not focused — try the fallback */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* unsupported */ }
+  ta.remove();
+  return ok;
+}
+
 /** A `.row` of buttons / actions — the same shape in every view. */
 export function toolbar(children, cls = 'row') {
   return `<div class="${cls}">${children}</div>`;

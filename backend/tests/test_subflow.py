@@ -225,6 +225,21 @@ def test_foreach_runs_one_child_per_item(db):
         assert child_states["s"]["status"] == "succeeded"
 
 
+def test_foreach_starts_nothing_for_a_list_that_is_too_long(db):
+    child_id = _flow(db, "child", CHILD_GRAPH["nodes"])
+    for most, orders, fits in ((None, 101, False), (2, 3, False), (2, 2, True)):
+        node = {"key": "each", "kind": "foreach", "flow_id": child_id,
+                "items": "{{ inputs.orders }}", "inputs": {}, "max_parallel": 2}
+        if most:
+            node["max_items"] = most
+        status, states, children = _run_flow(db, _flow(db, "parent", [node]),
+                                             inputs={"orders": list(range(orders))})
+        assert (status == "succeeded") is fits
+        assert len(children) == (orders if fits else 0)
+        if not fits:
+            assert f"has {orders} items" in states["each"]["error"]
+
+
 def test_foreach_with_a_broken_items_expression_fails_the_node(db):
     child_id = _flow(db, "child", CHILD_GRAPH["nodes"])
     parent_id = _flow(db, "parent",

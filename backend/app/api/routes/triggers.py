@@ -219,6 +219,15 @@ async def rotate_secret(trigger_id: str):
     return item
 
 
+@router.get("/triggers/{trigger_id}/firings")
+async def list_firings(trigger_id: str):
+    """When it started a run, could not, or missed its time — the newest first."""
+    async with session_scope() as db:
+        if await db.get(Trigger, trigger_id) is None:
+            raise HTTPException(404, "trigger does not exist")
+        return await svc.firings(db, trigger_id)
+
+
 @router.post("/triggers/{trigger_id}/fire")
 async def fire_now(trigger_id: str):
     """Manual fire from the UI (authenticated like the rest of /api)."""

@@ -34,6 +34,9 @@ from .order import (
 )
 from .templates import referenced_nodes
 
+# "Repeat for each": how many items a step takes when it does not say, and at most.
+DEFAULT_ITEMS, MOST_ITEMS = 100, 1000
+
 KNOWN_KINDS = {"agent", "script", "approval", "subflow", "decision", "foreach", "pull_request",
                "note"}
 
@@ -47,6 +50,13 @@ def _nodes(graph: dict | None) -> list[dict]:
 
 def _edges(graph: dict | None) -> list[dict]:
     return [e for e in ((graph or {}).get("edges") or []) if isinstance(e, dict)]
+
+
+def item_limit_problems(key: str, node: dict) -> list[str]:
+    most = node.get("max_items")
+    if most is None or (type(most) is int and 1 <= most <= MOST_ITEMS):
+        return []
+    return [f"node '{key}': max_items must be between 1 and {MOST_ITEMS}"]
 
 
 def dropped_items(raw_nodes: list | None, raw_edges: list | None) -> list[str]:
@@ -105,6 +115,7 @@ def validate_graph_structure(graph: dict | None) -> list[str]:
             mp = node.get("max_parallel", 1)
             if not isinstance(mp, int) or isinstance(mp, bool) or not 1 <= mp <= 10:
                 problems.append(f"node '{key}': max_parallel must be between 1 and 10")
+            problems.extend(item_limit_problems(key, node))
             if node.get("items") is None:
                 problems.append(f"node '{key}': no items expression")
     for edge in _edges(graph):
@@ -172,6 +183,7 @@ def validate_draft(draft: dict | None) -> dict[str, list[str]]:
             mp = node.get("max_parallel", 1)
             if not isinstance(mp, int) or isinstance(mp, bool) or not 1 <= mp <= 10:
                 errors.append(f"node '{key}': max_parallel must be between 1 and 10")
+            errors.extend(item_limit_problems(key, node))
             if node.get("items") is None:
                 errors.append(f"node '{key}': no items expression")
         if kind == "decision":

@@ -180,6 +180,10 @@ export function validateDraft(draft) {
       if (!Number.isInteger(mp) || mp < 1 || mp > 10) {
         errors.push(`node '${key}': max_parallel must be between 1 and 10`);
       }
+      const most = node.max_items ?? 100;
+      if (!Number.isInteger(most) || most < 1 || most > 1000) {
+        errors.push(`node '${key}': max_items must be between 1 and 1000`);
+      }
       if (node.items === undefined || node.items === null) {
         errors.push(`node '${key}': no items expression`);
       }

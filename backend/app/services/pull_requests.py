@@ -10,12 +10,11 @@ import asyncio
 import os
 import re
 import shutil
-from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import sqlalchemy as sa
 
-from ..models import Flow, FlowRun, NodeRun, utcnow
+from ..models import Flow, FlowRun, NodeRun, Project, utcnow
 from . import versions, worktrees
 from .costs import run_cost
 from .worktrees import GitError, _git
@@ -133,29 +132,50 @@ async def _describe(db, run: FlowRun, flow: Flow | None, changes: str) -> tuple[
     return title, "\n\n".join(parts)[:MAX_BODY]
 
 
+async def _places(db, run: FlowRun) -> tuple[str, str]:
+    project = await db.get(Project, run.project_id) if run.project_id else None
+    return await worktrees.locate(run.context or {}, project.root_path if project else "")
+
+
+async def _merged(repo: str, branch: str, into: str, tree: str) -> bool:
+    """Is everything the run did already in the branch `into`?"""
+    if (await _git("merge-base", "--is-ancestor", branch, into, cwd=repo, check=False))[0]:
+        return False
+    return not tree or not (await _git("status", "--porcelain", cwd=tree, check=False))[1].strip()
+
+
 async def propose(db, run: FlowRun) -> dict:
     """Everything the window shows before anything leaves this computer."""
     ctx = run.context or {}
-    branch, base_root = ctx.get("worktree_branch"), ctx.get("base_root")
-    if not branch or branch == "(detached)" or not base_root:
+    branch = ctx.get("worktree_branch")
+    if not branch or branch == "(detached)" or not ctx.get("base_root"):
         raise GitError("this run did not work on a separate copy, so it has no branch to push — "
                        "run the flow with “separate copy” on")
-    tree = ctx.get("worktree_path") or ""
-    where = tree if tree and Path(tree).is_dir() else base_root
+    base_root, tree = await _places(db, run)
+    remote, url = await remote_of(base_root)
+    flow = await db.get(Flow, run.flow_id) if run.flow_id else None
+    done = ctx.get("pull_request") or {}
+    default = await _default_base(base_root, remote)
+    base = done.get("base") or (ctx.get("target_branch") or "").strip() \
+        or ((flow.target_branch or "").strip() if flow else "") or default
     fork = ctx.get("fork_commit") or ctx.get("base_commit")
+    tip = await worktrees.resolve_ref(base_root, branch)
+    if not done and tip != fork and await _merged(base_root, branch, base, tree):
+        # Merged here into the branch it was made for: what is left is the way from there on.
+        if base == default or await _merged(base_root, branch, default, tree):
+            raise GitError(f"the changes of this run are already in “{default}”, or it made none — "
+                           "there is nothing to propose")
+        base = default
     if not fork:
-        fork = (await _git("merge-base", "HEAD", branch, cwd=base_root, check=False))[1].strip()
-    changes = await worktrees.diff_stat(where, fork) if where == tree else \
+        for start in (base, f"{remote}/{base}", "HEAD"):
+            fork = (await _git("merge-base", start, branch, cwd=base_root, check=False))[1].strip()
+            if fork:
+                break
+    changes = await worktrees.diff_stat(tree, fork) if tree else \
         (await _git("diff", "--stat", fork, branch, cwd=base_root, check=False))[1].strip()
     if not changes:
         raise GitError("this run changed no files — there is nothing to propose")
-    remote, url = await remote_of(base_root)
-    flow = await db.get(Flow, run.flow_id) if run.flow_id else None
     title, body = await _describe(db, run, flow, changes)
-    done = ctx.get("pull_request") or {}
-    base = done.get("base") or (ctx.get("target_branch") or "").strip() \
-        or ((flow.target_branch or "").strip() if flow else "") \
-        or await _default_base(base_root, remote)
     slug = _SLUG.sub("-", title.lower().encode("ascii", "ignore").decode())[:40].strip("-")
     return {"title": title, "body": body, "base": base, "remote": remote,
             "address": web_address(url) or _redact(url),
@@ -172,19 +192,19 @@ async def create(db_scope, flow_run_id: str, *, title: str = "", body: str = "",
         if run is None:
             raise GitError("run does not exist")
         plan = await propose(db, run)
+        repo, tree = await _places(db, run)
         ctx = dict(run.context or {})
     title = " ".join((title or plan["title"]).split())[:250]
     body, base = body or plan["body"], (base or plan["base"]).strip()
     if base.startswith("-") or (await _git("check-ref-format", "--branch", base,
-                                           cwd=ctx["base_root"], check=False))[0]:
+                                           cwd=repo, check=False))[0]:
         raise GitError(f"invalid branch name: {base!r}")
-    tree = ctx.get("worktree_path") or ""
-    if tree and Path(tree).is_dir():
+    if tree:
         await worktrees.commit_all(tree, title)
     head, remote = plan["branch"], plan["remote"]
     code, _, err = await _exec(
         ["git", "push", remote, f"refs/heads/{ctx['worktree_branch']}:refs/heads/{head}"],
-        ctx["base_root"])
+        repo)
     if code:
         raise GitError(f"git push to {remote} failed: {err.strip()[-800:]}")
 
@@ -192,11 +212,11 @@ async def create(db_scope, flow_run_id: str, *, title: str = "", body: str = "",
     result = {"branch": head, "base": base, "remote": remote, "at": utcnow().isoformat(),
               "url": existing.get("url", ""), "created": bool(existing.get("created")), "note": ""}
     if not result["created"]:
-        _, address = await remote_of(ctx["base_root"])
+        _, address = await remote_of(repo)
         if plan["gh"] and web_address(address):
             argv = ["gh", "pr", "create", "--head", head, "--base", base, "--title", title,
                     "--body-file", "-", *(["--draft"] if draft else [])]
-            code, out, err = await _exec(argv, ctx["base_root"], stdin=body)
+            code, out, err = await _exec(argv, repo, stdin=body)
             links = re.findall(r"https://\S+", out if not code else err)
             if links and (not code or "already exists" in err):
                 result.update(url=links[-1], created=True)

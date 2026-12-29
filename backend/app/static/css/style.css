@@ -1976,6 +1976,7 @@ details.tool .tools-body {
 .gallery-card { gap: 8px; }
 .gallery-card p { margin: 0; flex: 1; }
 .modal .notice + .field, .modal .notice + .form-row { margin-top: 14px; }
+.firings { max-height: 320px; overflow: auto; }
 .gallery-steps { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .gallery-command { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 6px; }
 .gallery-command pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
@@ -3273,6 +3274,10 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .options-body { padding: 4px 0 8px 20px; }
+.steps { margin: 0; padding-left: 18px; }
+.steps li + li { margin-top: 10px; }
+.copy-line { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.copy-line code { flex: 1; min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; user-select: all; }
 textarea.prose { font-family: inherit; font-size: var(--fs-2); }
 
 /* ---------- chats ---------- */

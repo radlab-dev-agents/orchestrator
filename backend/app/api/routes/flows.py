@@ -32,7 +32,13 @@ from ...flows.order import (
 )
 from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
-from ...flows.validate import dropped_items, lint_graph, validate_draft, validate_graph_structure
+from ...flows.validate import (
+    dropped_items,
+    item_limit_problems,
+    lint_graph,
+    validate_draft,
+    validate_graph_structure,
+)
 from ...models import (
     GIT_STATUSES,
     MARK_STATUSES,
@@ -198,7 +204,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # Per-kind fields the editor stores — without this pass-through the
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
-        for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
+        for extra in ("flow_id", "inputs", "items", "max_parallel", "max_items", "capabilities", "map_keys",
                       "cases", "max_iterations", "isolate", "draft", "until", "until_tries", "rivals"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
@@ -1033,6 +1039,7 @@ async def validate_flow(flow_id: str):
             mp = node.get("max_parallel", 1)
             if not isinstance(mp, int) or isinstance(mp, bool) or not 1 <= mp <= 10:
                 problems.append(f"node '{key}': max_parallel must be between 1 and 10")
+            problems.extend(item_limit_problems(key, node))
             if node.get("inputs") is not None and not isinstance(
                     node.get("inputs"), dict):
                 problems.append(f"node '{key}': inputs must be a mapping")
@@ -1603,10 +1610,15 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
         # An explicitly typed target wins over every default above.
         if (payload.target_branch or "").strip():
             target = payload.target_branch.strip()
-        worktree_path = ctx.get("worktree_path")
+        project = await db.get(Project, run.project_id) if run.project_id else None
+        try:                        # the folders may have been moved since the run
+            base_root, worktree_path = await worktrees.locate(
+                ctx, project.root_path if project else "")
+        except worktrees.GitError as exc:
+            raise HTTPException(400, str(exc)) from exc
     message = payload.message or f"Orchestrator: flow {flow_run_id[:8]}"
     committed = None
-    if worktree_path and Path(worktree_path).is_dir():
+    if worktree_path:
         committed = await worktrees.commit_all(worktree_path, message)
     async with session_scope() as db:
         resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False

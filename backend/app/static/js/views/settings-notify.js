@@ -1,7 +1,7 @@
 // Settings → Notifications: this browser, and one address for everything else.
 import { api } from '../api.js';
 import { desktopNotifyOn, desktopNotifySupported, setDesktopNotify } from '../desktop-notify.js';
-import { esc, formRow, moreOptions, toast } from '../ui.js';
+import { copyText, esc, formRow, moreOptions, toast } from '../ui.js';
 
 const FORMATS = [['auto', 'Recognise it by the address'], ['ntfy', 'ntfy'], ['slack', 'Slack'],
   ['discord', 'Discord'], ['json', 'Plain JSON']];
@@ -9,6 +9,33 @@ const FORMATS = [['auto', 'Recognise it by the address'], ['ntfy', 'ntfy'], ['sl
 export function notifySummary(url) {
   const on = [desktopNotifyOn() && 'browser', url && 'phone'].filter(Boolean);
   return `<span class="badge ${on.length ? 'ok' : ''}">${on.join(' + ') || 'off'}</span>`;
+}
+
+const copyLine = (text) => `<span class="copy-line"><code>${esc(text)}</code>
+  <button type="button" class="btn small" data-copy-text="${esc(text)}">Copy</button></span>`;
+
+/** Opened at a plain http address of another computer: the two ways to get notifications
+ *  there, with the address and the commands of this very installation filled in. */
+function howToAllow() {
+  if (window.isSecureContext) return '<p class="tiny faint">This browser has no notifications.</p>';
+  const port = location.port || '80';
+  const here = Number(port) < 1024 ? '8080' : port;     // lower ones need an administrator
+  const local = `http://localhost:${here}`;
+  return `<p class="tiny faint">The browser allows them only over https or on localhost, and this page is at
+      <span class="mono">${esc(location.origin)}</span>. Two ways around it:</p>
+    ${moreOptions('Allow this address in the browser (Chrome, Edge)', `<ol class="steps tiny">
+        <li>Open this address in a new tab: ${copyLine('chrome://flags/#unsafely-treat-insecure-origin-as-secure')}</li>
+        <li>Paste this into the box there and choose <b>Enabled</b>: ${copyLine(location.origin)}</li>
+        <li>Restart the browser with the button that appears, come back here and turn the switch on.</li>
+      </ol>
+      <p class="tiny faint">The connection stays unencrypted, so do this only in a network you trust.</p>`)}
+    ${moreOptions('Use an SSH tunnel (any browser)', `<ol class="steps tiny">
+        <li>Run this on the computer you are at, with your login on the other one, and leave it open:
+          ${copyLine(`ssh -N -L ${here}:127.0.0.1:${port} LOGIN@${location.hostname}`)}</li>
+        <li>Open the app here instead: ${copyLine(local)}</li>
+        <li>Turn the switch on there. The browser takes it for a new page, so it may ask for the app token again.</li>
+      </ol>
+      <p class="tiny faint">The other computer must run an SSH server. The connection is encrypted.</p>`)}`;
 }
 
 export function notifyCard(info) {
@@ -25,8 +52,8 @@ export function notifyCard(info) {
       <input type="checkbox" id="notify-browser" ${desktopNotifyOn() ? 'checked' : ''} ${desktopNotifySupported() ? '' : 'disabled'}>
       <span>Show notifications in this browser</span>
     </label>
-    ${desktopNotifySupported() ? '' : '<p class="tiny faint">This browser allows them only over https or on localhost.</p>'}
-    ${formRow({ label: 'Send to my phone or a chat', control: `<input type="url" id="notify-url" autocomplete="off" spellcheck="false"
+    ${desktopNotifySupported() ? '' : howToAllow()}
+    ${moreOptions('Send to my phone or a chat', `${formRow({ label: 'Address', control: `<input type="url" id="notify-url" autocomplete="off" spellcheck="false"
         placeholder="https://ntfy.sh/a-name-nobody-guesses" value="${esc(info.url)}">`,
       hint: 'Simplest: install the free ntfy app, subscribe to a topic with a long random name and paste its address. '
         + 'Slack and Discord webhooks work too.' })}
@@ -38,7 +65,7 @@ export function notifyCard(info) {
     <div class="settings-card-foot">
       <button type="button" class="btn" id="notify-test">Send a test</button>
       <button type="button" class="btn primary" id="notify-save">Save</button>
-    </div>
+    </div>`, [info.url && 'on'])}
   </div>`;
 }
 
@@ -51,6 +78,12 @@ export function wireNotifyCard(root, setSummary) {
       { url: url.value.trim(), format: card.querySelector('#notify-format').value });
     setSummary('notify', notifySummary(info.url));
   };
+  card.querySelectorAll('[data-copy-text]').forEach((btn) => {
+    btn.onclick = async () => {
+      const ok = await copyText(btn.dataset.copyText);
+      toast(ok ? 'Copied' : 'Select the text and copy it by hand', ok ? 'ok' : 'err');
+    };
+  });
   card.querySelector('#notify-browser').onchange = async (event) => {
     const box = event.target;
     const wanted = box.checked;

@@ -284,12 +284,14 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <tr><td><b>Script</b></td><td>{%Runs a shell command. Exit code 0 means success.||Uruchamia komendę powłoki. Kod wyjścia 0 to sukces.%}</td></tr>
 <tr><td><b>Decision</b></td><td>{%Picks a road by a condition.||Wybiera drogę według warunku.%}</td></tr>
 <tr><td><b>Pull request</b></td><td>{%Pushes the changes of the run and opens a pull request.||Wypycha zmiany runu i otwiera pull request.%}</td></tr>
-<tr><td><b>Repeat for each</b></td><td>{%Does the same for every item of a list.||Robi to samo dla każdego elementu listy.%}</td></tr>
+<tr><td><b>Repeat for each</b></td><td>{%Does the same for every item of a list, at most 100 unless you set more.||Robi to samo dla każdego elementu listy, najwyżej 100, chyba że ustawisz więcej.%}</td></tr>
 <tr><td><b>Another flow</b></td><td>{%Runs a whole flow as one step.||Uruchamia całe flow jako jeden krok.%}</td></tr>
 <tr><td><b>Note</b></td><td>{%A remark on the drawing. It does nothing in a run.||Notatka na rysunku. W runie nic nie robi.%}</td></tr>
 </tbody></table></div>
 <h3>{%Arrows||Strzałki%}</h3>
 <p>{%Drag from the edge of one step to another. Click the arrow to say when it is used: always, when the previous step succeeded, when it failed, or by your own expression. When several arrows meet, <b>Σ all</b> waits for every one and <b>Σ any</b> for the first. Arrows cannot make a circle; to repeat a step, fill <b>Repeat until this command passes</b> in it.||Przeciągnij od krawędzi jednego kroku do drugiego. Kliknij strzałkę, aby wskazać, kiedy działa: zawsze, gdy poprzedni krok się udał, gdy zawiódł albo według własnego wyrażenia. Gdy schodzi się kilka strzałek, <b>Σ all</b> czeka na wszystkie, a <b>Σ any</b> na pierwszą. Strzałki nie mogą tworzyć pętli; aby powtarzać krok, wypełnij w nim <b>Repeat until this command passes</b>.%}</p>
+<h3>{%From a run to a pull request||Z runu do pull requesta%}</h3>
+<p>{%In the <b>Run</b> window open <b>Safe copy and merging</b> and tick <b>Work on a separate copy</b>. When the run ends, press <b>Create pull request</b> above its steps, check the title, the description and the branch, and send it.||W oknie <b>Run</b> rozwiń <b>Safe copy and merging</b> i zaznacz <b>Work on a separate copy</b>. Gdy run się skończy, naciśnij <b>Create pull request</b> nad krokami, sprawdź tytuł, opis i branch, i wyślij.%}</p>
 <h3>{%Repeat until it works||Powtarzaj, aż się uda%}</h3>
 <p>{%In an agent step fill <b>Repeat until this command passes</b>, for example <code>npm test</code>. After every answer the app runs it. While it fails, the agent gets the output and fixes the work, at most 5 times. If the last try fails too, the step fails.||W kroku agenta wypełnij <b>Repeat until this command passes</b>, na przykład <code>npm test</code>. Aplikacja uruchamia tę komendę po każdej odpowiedzi. Dopóki komenda nie przejdzie, agent dostaje jej wynik i poprawia pracę, najwyżej 5 razy. Jeśli ostatnia próba też się nie uda, krok kończy się błędem.%}</p>
 <h3>{%Several agents on one step||Kilku agentów w jednym kroku%}</h3>
@@ -367,7 +369,8 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 {%Create a plan and put flows in order.||Utwórz plan i ustaw flow w kolejności.%}
 {%Start the whole plan now.||Uruchom teraz cały plan.%}
 <!--/shot-->
-<div class="note"><p>{%Automatic starts work only while Syqenza is running. On a server, start it as a service.||Automatyczny start działa tylko wtedy, gdy Syqenza jest uruchomiona. Na serwerze uruchom ją jako usługę.%}</p></div>
+<div class="note"><p>{%Automatic starts work only while Syqenza is running. On a server, start it as a service.||Automatyczny start działa tylko wtedy, gdy Syqenza jest uruchomiona. Na serwerze uruchom ją jako usługę.%}</p>
+<p>{%Missed starts are not made up for by themselves. <b>Schedule</b> marks them, and the page of the trigger has its whole history and <b>Run now</b>.||Pominięte starty nie są nadrabiane same. <b>Schedule</b> je oznacza, a strona wyzwalacza ma całą historię i przycisk <b>Run now</b>.%}</p></div>
 </section>
 
 <section id="library">
@@ -441,6 +444,8 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <li>{%<b>Thinking display</b>: how much of an agent’s reasoning you see.||<b>Thinking display</b>: ile rozumowania agenta widzisz.%}</li>
 <li>{%<b>Event log</b>: what happened in the app, for when you look for a cause.||<b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.%}</li>
 </ul>
+<h3>{%Notifications in the browser||Powiadomienia w przeglądarce%}</h3>
+<p>{%Turn on <b>Settings → Notifications → Show notifications in this browser</b>. If the switch is grey, you opened the app from another computer over plain http. Two folds under it show what to do.||Włącz <b>Settings → Notifications → Show notifications in this browser</b>. Jeśli przełącznik jest szary, otwierasz aplikację z innego komputera przez zwykłe http. Dwie rozwijane instrukcje pod nim pokazują, co zrobić.%}</p>
 <h3>{%Answer from your phone||Odpowiadaj z telefonu%}</h3>
 <ol>
 <li>{%Install the free <b>ntfy</b> app and subscribe to a topic with a long random name.||Zainstaluj darmową aplikację <b>ntfy</b> i zasubskrybuj temat o długiej, losowej nazwie.%}</li>

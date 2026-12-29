@@ -149,6 +149,8 @@ def test_manual_merge_marks_the_run_merged(db, monkeypatch):
     async def fake_merge_branch(*args, **kwargs):
         return "merged ok"
     monkeypatch.setattr(flows_routes.worktrees, "merge_branch", fake_merge_branch)
+    monkeypatch.setattr(flows_routes.worktrees, "locate",
+                        lambda ctx, root="": asyncio.sleep(0, result=("/repo", "")))
     monkeypatch.setattr(flows_routes.copilot, "get_settings",
                         lambda db: asyncio.sleep(0, result={}))
 
@@ -165,6 +167,8 @@ def test_manual_merge_conflict_marks_the_run(db, monkeypatch):
     async def fake_merge_branch(*args, **kwargs):
         raise worktrees.MergeConflict("conflicts", ["a.txt"])
     monkeypatch.setattr(flows_routes.worktrees, "merge_branch", fake_merge_branch)
+    monkeypatch.setattr(flows_routes.worktrees, "locate",
+                        lambda ctx, root="": asyncio.sleep(0, result=("/repo", "")))
     monkeypatch.setattr(flows_routes.copilot, "get_settings",
                         lambda db: asyncio.sleep(0, result={}))
 

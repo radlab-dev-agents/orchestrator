@@ -69,6 +69,22 @@ function triggerDeleteConfirm(item, chains) {
   return `Delete trigger “${label}” for “${flowName}”?`;
 }
 
+const FIRED_BY = { cron: 'on schedule', hook: 'by the webhook', manual: 'by hand', flow_run: 'after another flow' };
+
+const missedChip = (count) => (count
+  ? `<span class="chip warn" title="The app was off or the computer asleep at that time">missed ${count > 1 ? `${count} times` : 'once'}</span>` : '');
+
+function firingRow(row) {
+  if (row.status === 'missed') {
+    return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td><td>${missedChip(row.count)}</td>
+      <td class="tiny muted">${row.count > 1 ? `the first at ${fmtTime(row.since)}; ` : ''}the app was off or the computer asleep</td></tr>`;
+  }
+  return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td>
+    <td>${row.run_status ? statusBadge(row.run_status) : '<span class="tiny faint">run deleted</span>'}</td>
+    <td class="tiny muted">${esc(FIRED_BY[row.source] || row.source)}${row.note ? ` — not started: ${esc(row.note)}` : ''}
+      ${row.flow_run_id ? `<a href="#/runs/${esc(row.flow_run_id)}" class="ml-6">open run →</a>` : ''}</td></tr>`;
+}
+
 /** When will it run next — the same wording as the trigger list in the flow editor. */
 function describeNext(item) {
   if (item.kind === 'flow_run') {
@@ -560,7 +576,7 @@ export async function plannedView(args, ctx) {
             <td><span class="badge">${KIND_LABEL[item.kind] || esc(item.kind)}</span>
                 <span class="tiny faint ml-6">${esc(item.name || '')}</span></td>
             <td class="tiny">${esc(describeNext(item))}</td>
-            <td>${triggerChip(item)}</td>
+            <td>${triggerChip(item)} ${missedChip(item.missed)}</td>
             <td>${item.last_run ? statusBadge(item.last_run.status) : '<span class="tiny faint">—</span>'}</td>
             <td class="tiny">${item.last_fired_at ? fmtTime(item.last_fired_at) : '<span class="faint">never</span>'}</td>
             <td class="text-right nowrap">
@@ -996,7 +1012,9 @@ async function editor(ctx, chainId = null) {
 
 // --- detail: the trigger's card plus the scheduled network around it --------------
 async function detail(triggerId, ctx) {
-  const data = await api.get('/api/planned-runs');
+  const [data, firings] = await Promise.all([
+    api.get('/api/planned-runs'), api.get(`/api/triggers/${encodeURIComponent(triggerId)}/firings`).catch(() => []),
+  ]);
   if (ctx.stale) return;
   const item = (data.items || []).find((t) => t.id === triggerId);
   if (!item) {
@@ -1005,10 +1023,10 @@ async function detail(triggerId, ctx) {
     return;
   }
 
-  ctx.setChrome(`What starts ${item.flow_name || 'this flow'}`, moreMenu([
+  ctx.setChrome(`What starts ${item.flow_name || 'this flow'}`, `${item.enabled ? '<button class="btn" id="btn-fire">Run now</button>' : ''}${moreMenu([
     item.kind === 'webhook' && { label: 'New secret', attrs: 'id="btn-new-secret"', icon: 'env' },
     { label: 'Delete', attrs: 'id="btn-del-trigger"', icon: 'x', danger: true },
-  ]));
+  ])}`);
 
   const nextTimes = (item.next_times || []).slice(0, 3);
   const plans = (data.chains || [])
@@ -1056,6 +1074,9 @@ async function detail(triggerId, ctx) {
           `<a href="#/planned/chains/${esc(chain.id)}">plan “${esc(chain.name)}” →</a>`).join('')}
       </div>
     </div>
+    ${card({ title: 'History', cls: 'mb-16', body: firings.length
+      ? `<div class="table-wrap firings"><table class="table"><tbody>${firings.map(firingRow).join('')}</tbody></table></div>`
+      : '<p class="tiny muted">It has not started anything yet.</p>' })}
     ${card({ body: `<div class="tiny faint pt-12 px-12 pb-0">
         The scheduled network — ${icon('flow', 12)} a flow, an arrow a trigger that starts one when the other finishes.
         Nodes are coloured by their latest run${(data.chains || []).length
@@ -1067,6 +1088,19 @@ async function detail(triggerId, ctx) {
       <div id="fd-host"></div>` })}`;
   const secretBtn = document.getElementById('btn-new-secret');
   if (secretBtn) secretBtn.onclick = () => renewHookSecret(item);
+  const fireBtn = document.getElementById('btn-fire');
+  if (fireBtn) fireBtn.onclick = async () => {
+    fireBtn.disabled = true;
+    try {
+      const started = await api.post(`/api/triggers/${item.id}/fire`);
+      if (started.status === 'failed') toast(started.error, 'err');
+      else toast('Run started', 'ok');
+      if (!ctx.stale) detail(triggerId, ctx);
+    } catch (err) {
+      fireBtn.disabled = false;
+      toast(err.message || 'Could not start the run', 'err');
+    }
+  };
   document.getElementById('btn-del-trigger').onclick = async () => {
     if (!await confirmAction(triggerDeleteConfirm(item, data.chains || []),
       'Delete trigger')) return;

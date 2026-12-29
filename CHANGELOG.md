@@ -41,6 +41,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- *Create pull request* and *Merge into* find the repository and the separate copy of a run after
+  their folders were moved or renamed, and say what is wrong instead of an internal error.
+- **Create pull request** was missing on runs made by an older version, when the agents had
+  committed their work. A run already merged into its branch is proposed to the main branch.
+- *New chat* with the list set to **With models** asks for a provider and a model, not for an
+  agent. Without any agent it no longer refuses when there is a provider.
+- With SQLite, times were shown shifted by your offset from UTC, and a step that had just
+  started showed an hour of work.
+- *Schedule* showed the next start of a cron trigger by UTC, while it fired by local time.
+- One trigger that failed to fire no longer holds back the others due at the same minute.
 - Deleting or stopping a run missed the answers of a step that was run again.
 - A step working on its own copy let the next steps start before its changes were merged into
   the run, and an app restart at that moment left the changes out.
@@ -58,6 +68,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Browser notifications from another computer**: when the browser blocks them, Settings shows
+  how to allow them, with an exception in Chrome or Edge or an SSH tunnel.
+- **The history of a trigger**: when it fired, how each run went and which times it missed
+  because the app was off. *Run now* on the same page.
+- "Repeat for each" has a limit of items, 100 unless the step says otherwise. A longer list
+  starts nothing.
 - **Ready-made flows.** A gallery to start from, flows opened from a link or a file, and *Save
   as a file* to share yours. Every command is shown, risky ones marked, before a flow is added.
 - **Several agents on one step.** Up to four agents do the same step at the same time, each on

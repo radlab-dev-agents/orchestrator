@@ -203,12 +203,14 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 <tr><td><b>Script</b></td><td>Uruchamia komendę powłoki. Kod wyjścia 0 to sukces.</td></tr>
 <tr><td><b>Decision</b></td><td>Wybiera drogę według warunku.</td></tr>
 <tr><td><b>Pull request</b></td><td>Wypycha zmiany runu i otwiera pull request.</td></tr>
-<tr><td><b>Repeat for each</b></td><td>Robi to samo dla każdego elementu listy.</td></tr>
+<tr><td><b>Repeat for each</b></td><td>Robi to samo dla każdego elementu listy, najwyżej 100, chyba że ustawisz więcej.</td></tr>
 <tr><td><b>Another flow</b></td><td>Uruchamia całe flow jako jeden krok.</td></tr>
 <tr><td><b>Note</b></td><td>Notatka na rysunku. W runie nic nie robi.</td></tr>
 </tbody></table></div>
 <h3>Strzałki</h3>
 <p>Przeciągnij od krawędzi jednego kroku do drugiego. Kliknij strzałkę, aby wskazać, kiedy działa: zawsze, gdy poprzedni krok się udał, gdy zawiódł albo według własnego wyrażenia. Gdy schodzi się kilka strzałek, <b>Σ all</b> czeka na wszystkie, a <b>Σ any</b> na pierwszą. Strzałki nie mogą tworzyć pętli; aby powtarzać krok, wypełnij w nim <b>Repeat until this command passes</b>.</p>
+<h3>Z runu do pull requesta</h3>
+<p>W oknie <b>Run</b> rozwiń <b>Safe copy and merging</b> i zaznacz <b>Work on a separate copy</b>. Gdy run się skończy, naciśnij <b>Create pull request</b> nad krokami, sprawdź tytuł, opis i branch, i wyślij.</p>
 <h3>Powtarzaj, aż się uda</h3>
 <p>W kroku agenta wypełnij <b>Repeat until this command passes</b>, na przykład <code>npm test</code>. Aplikacja uruchamia tę komendę po każdej odpowiedzi. Dopóki komenda nie przejdzie, agent dostaje jej wynik i poprawia pracę, najwyżej 5 razy. Jeśli ostatnia próba też się nie uda, krok kończy się błędem.</p>
 <h3>Kilku agentów w jednym kroku</h3>
@@ -259,7 +261,8 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 <h3>Plany</h3>
 <p>Plan uruchamia kilka flow po kolei i przekazuje wynik każdego następnemu. Najpierw wybierz projekt po lewej.</p>
 <figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/schedule-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Schedule z planami"><img class="on-dark" src="../assets/img/schedule-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Schedule z planami"><i class="spot above" style="left:75.72%;top:1.22%;width:6.35%;height:3.22%"><b>1</b></i><i class="spot above" style="left:90.76%;top:23.28%;width:4.1%;height:2.89%"><b>2</b></i></div><ol><li>Utwórz plan i ustaw flow w kolejności.</li><li>Uruchom teraz cały plan.</li></ol></figure>
-<div class="note"><p>Automatyczny start działa tylko wtedy, gdy Syqenza jest uruchomiona. Na serwerze uruchom ją jako usługę.</p></div>
+<div class="note"><p>Automatyczny start działa tylko wtedy, gdy Syqenza jest uruchomiona. Na serwerze uruchom ją jako usługę.</p>
+<p>Pominięte starty nie są nadrabiane same. <b>Schedule</b> je oznacza, a strona wyzwalacza ma całą historię i przycisk <b>Run now</b>.</p></div>
 </section>
 
 <section id="library">
@@ -315,6 +318,8 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 <li><b>Thinking display</b>: ile rozumowania agenta widzisz.</li>
 <li><b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.</li>
 </ul>
+<h3>Powiadomienia w przeglądarce</h3>
+<p>Włącz <b>Settings → Notifications → Show notifications in this browser</b>. Jeśli przełącznik jest szary, otwierasz aplikację z innego komputera przez zwykłe http. Dwie rozwijane instrukcje pod nim pokazują, co zrobić.</p>
 <h3>Odpowiadaj z telefonu</h3>
 <ol>
 <li>Zainstaluj darmową aplikację <b>ntfy</b> i zasubskrybuj temat o długiej, losowej nazwie.</li>
