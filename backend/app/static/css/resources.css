@@ -1,0 +1,22 @@
+.resource-actions {
+  display: flex; align-items: center; justify-content: flex-end;
+  gap: 6px; flex: none; margin-left: auto;
+}
+.resource-actions > button { white-space: nowrap; }
+.grid:has(> .resource-card) {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr));
+}
+.resource-card, .env-set .card-head { overflow-wrap: anywhere; }
+.resource-card > .row:first-child, .env-set .card-head { flex-wrap: wrap; }
+.resource-card > .row:first-child > .flex1 { min-width: 100px; }
+.resource-card > .card-tags:last-child {
+  margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-soft);
+}
+.resource-card .chip { max-width: 100%; white-space: normal; }
+.table tr:has(> td > .resource-actions) > td,
+.env-set-body td, [data-filter-extra] td { overflow-wrap: anywhere; }
+.table td:has(> .resource-actions) { width: 1%; }
+.resource-section {
+  display: block; margin: 18px 0 12px; padding-top: 14px;
+  border-top: 1px solid var(--border); font-size: 13px; font-weight: 600;
+}

@@ -1,0 +1,26 @@
+:root :focus-visible:not(.modal) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.overlay.drawer { padding: 0; justify-content: flex-end; }
+.drawer .modal { display: flex; flex-direction: column; height: 100%; border-radius: 0; border-width: 0 0 0 1px; }
+.drawer .modal > .body { min-height: 0; flex: 1; max-height: none; overflow-y: auto; }
+.modal > header h2 { font-size: 18px; }
+.modal > footer { flex-wrap: wrap; }
+.modal > footer:empty { display: none; }
+.toasts { max-width: min(420px, 92vw); max-height: 40dvh; overflow: auto; }
+.toast.err { display: flex; gap: 10px; align-items: center; overflow-wrap: anywhere; }
+.toast.err button { margin-left: auto; }
+.action-menu { display: inline-flex; vertical-align: middle; }
+.action-list {
+  margin: 0; inset: auto; padding: 5px; min-width: 164px; max-width: 95vw; max-height: 80dvh;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--modal-shadow);
+}
+.action-list:popover-open { display: flex; flex-direction: column; gap: 2px; }
+.action-list .btn { margin: 0; justify-content: flex-start; border: 0; padding: 8px 10px; white-space: normal; text-align: left; }
+.action-list .danger { color: var(--red); }
+.search-results { display: grid; gap: 3px; max-height: 45dvh; overflow: auto; margin: 12px 0 0; padding: 4px; }
+.search-results button { justify-content: space-between; gap: 16px; text-align: left; min-width: 0; }
+.search-results span { overflow: hidden; text-overflow: ellipsis; }
+.search-results small { color: var(--text-faint); font-size: 12px; }
+.search-results button:focus-visible { background: var(--accent-soft); color: var(--accent-text); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

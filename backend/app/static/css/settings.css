@@ -1,0 +1,192 @@
+/* ---------- settings layout ---------- */
+.settings-page { max-width: 1600px; margin: 0 auto; }
+.settings-grid {
+  display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 16px; align-items: start;
+}
+.settings-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.settings-group-title {
+  font-size: 10px; font-weight: 600; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--text-faint);
+  padding: 2px 2px 0;
+}
+.card.settings-card { padding: 0; overflow: hidden; }
+.card-head-row { display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; cursor: pointer; user-select: none; border-radius: var(--radius); }
+.card-head-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-card-head {
+  display: flex; align-items: center; gap: 12px;
+  padding: 13px 16px; border-radius: 0;
+  transition: background .1s;
+}
+.settings-card-head:hover { background: var(--bg-hover); }
+.settings-card-head-static { cursor: default; border-bottom: 1px solid var(--border-soft); }
+.settings-card-head-static:hover { background: transparent; }
+.settings-card-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.settings-card-title b { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; color: var(--text); }
+.settings-card-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-card-summary { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+  max-width: 240px; }
+.settings-card-summary .badge { max-width: 220px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.settings-card-body { padding: 16px; border-top: 1px solid var(--border-soft); }
+.settings-card-intro { margin: 0 0 14px; line-height: 1.5; }
+.settings-card-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft);
+}
+.settings-engine-list { display: flex; flex-direction: column; }
+.settings-engine { padding: 12px 0; border-top: 1px solid var(--border-soft); }
+.settings-engine:first-child { padding-top: 0; border-top: 0; }
+.settings-engine:last-child { padding-bottom: 0; }
+.settings-engine-bin { margin-top: 3px; word-break: break-all; }
+.settings-engine-note { margin-top: 5px; }
+.settings-engine-hint { margin-top: 8px; }
+.settings-engine-caps { margin-top: 8px; }
+.settings-kv {
+  margin: 0; gap: 0;
+}
+.settings-kv dt, .settings-kv dd {
+  padding: 7px 0; border-bottom: 1px solid var(--border-soft);
+  display: flex; align-items: center;
+}
+.settings-kv dt:nth-last-of-type(1), .settings-kv dd:nth-last-of-type(1) {
+  border-bottom: 0; padding-bottom: 0;
+}
+.settings-kv dt:first-of-type, .settings-kv dd:first-of-type { padding-top: 0; }
+.settings-subhead p { margin: 3px 0 10px; line-height: 1.45; }
+.settings-token-row { display: flex; align-items: center; gap: 8px; }
+.settings-token-row input { flex: 1; min-width: 0; }
+.settings-model-row { gap: 8px; align-items: stretch; }
+.settings-prose { font-family: inherit; font-size: 13px; line-height: 1.5; min-height: 66px; }
+.settings-num-list { display: flex; flex-direction: column; }
+.settings-num-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 11px 0; border-top: 1px solid var(--border-soft);
+}
+.settings-num-row:first-child { padding-top: 0; border-top: 0; }
+.settings-num-row:last-child { padding-bottom: 0; }
+.settings-num-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.settings-num-meta .lbl { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.settings-num-meta .hint { font-size: 11px; color: var(--text-faint); line-height: 1.4; }
+.settings-num-row input[type=number] { width: 112px; flex-shrink: 0; text-align: right;
+  font-variant-numeric: tabular-nums; }
+.settings-feat-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin: 4px 0 8px; padding-top: 12px; border-top: 1px solid var(--border-soft);
+}
+.settings-feat-head .lbl { font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.settings-feat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.settings-feat-group {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-soft); padding: 10px 11px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.settings-feat-title {
+  font-size: 10px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--text-faint); margin-bottom: 4px;
+}
+.settings-feat-row {
+  display: flex; align-items: flex-start; gap: 8px; padding: 4px 5px; margin: 0 -5px;
+  border-radius: 4px; cursor: pointer; font-size: 12.5px; line-height: 1.35;
+  color: var(--text); transition: background .1s;
+}
+.settings-feat-row:hover { background: var(--bg-hover); }
+.settings-feat-row input[type=checkbox] {
+  width: 14px; height: 14px; margin: 2px 0 0; flex-shrink: 0;
+  accent-color: var(--accent); cursor: pointer;
+}
+.settings-audit-scroll { max-height: 360px; overflow: auto; margin: -16px; }
+.settings-audit-table thead th {
+  position: sticky; top: 0; z-index: 1; background: var(--bg-soft);
+  padding: 9px 16px; font-size: 10px; letter-spacing: .04em;
+}
+.settings-audit-table td { padding: 9px 16px; }
+.settings-audit-table tbody tr:last-child td { border-bottom: 0; }
+.settings-audit-empty { min-height: 120px; padding: 24px 16px; }
+.card-chev { display: inline-flex; color: var(--text-faint); flex-shrink: 0;
+  transition: transform .15s ease; }
+.card-body[hidden] { display: none; }
+.card.is-collapsed .card-chev { transform: rotate(-90deg); }
+@media (max-width: 1040px) {
+  .settings-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .settings-feat-grid { grid-template-columns: 1fr; }
+  .settings-num-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .settings-num-row input[type=number] { width: 100%; text-align: left; }
+  .settings-card-summary { display: none; }
+  .appearance { grid-template-columns: 1fr; }
+}
+
+/* ---------- Help (howto) in the Settings style ---------- */
+.settings-page.howto-page { max-width: 980px; }
+.howto-article-card { max-width: 980px; margin: 0 auto; }
+.settings-card-body.howto-article-body { padding: 20px 22px 22px; }
+.howto-card { display: block; color: var(--text); text-decoration: none; }
+.howto-card:hover, .howto-card:focus-visible { border-color: var(--border-strong); background: var(--bg-hover); text-decoration: none; }
+.howto-card:hover *, .howto-card:focus-visible * { text-decoration: none; }
+.howto-card:hover .settings-card-head { background: var(--bg-hover); }
+.howto-chev { transform: rotate(-90deg); }
+.howto-foot-chev { transform: rotate(-90deg); }
+.howto-num-value { flex-shrink: 0; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.mono.howto-num-value { font-size: 12.5px; }
+.howto-article-head .settings-card-title b { font-size: 15px; }
+/* List layout: top row = Guides (2 columns) + one-column groups (Gateway),
+   second row = Engines in a 4-column grid. */
+.settings-page.howto-page.howto-list-page { max-width: 1600px; display: flex; flex-direction: column; gap: 18px; }
+.howto-top { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.howto-group { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.howto-top > .howto-group--wide { grid-column: span 2; }
+.howto-top > .howto-group:not(.howto-group--wide) { grid-column: span 1; }
+.howto-top.is-single > .howto-group { grid-column: 1 / -1; }
+.howto-guides-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+.howto-single-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.howto-setup-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+.howto-setup-tabs { margin: 0 0 12px; }
+.howto-setup-tabs .tab { text-decoration: none; }
+.howto-engines-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+/* Narrow engine cards: let the verdict badge drop below the title instead
+   of squeezing it into several lines. */
+.howto-engines-grid .settings-card-head { flex-wrap: wrap; gap: 8px 10px; padding: 12px; }
+.howto-engines-grid .settings-card-title { flex: 1 1 150px; }
+.howto-engines-grid .settings-card-body { padding: 12px; }
+.howto-engines-grid .settings-num-row { gap: 10px; }
+@media (max-width: 1100px) {
+  .howto-top { grid-template-columns: 1fr; }
+  .howto-top > .howto-group { grid-column: 1 / -1; }
+  .howto-setup-grid, .howto-engines-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .howto-guides-grid, .howto-setup-grid, .howto-engines-grid { grid-template-columns: 1fr; }
+}
+
+/* ---------- appearance picker (Settings) ---------- */
+.appearance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.appearance .opt {
+  display: flex; gap: 9px; align-items: center; padding: 10px 12px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card);
+  min-width: 0; transition: border-color .1s, background .1s;
+}
+.appearance .opt:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.appearance .opt.sel {
+  border-color: var(--accent); background: var(--accent-soft);
+}
+.appearance .opt.sel .ico { color: var(--accent-text); }
+.appearance .opt b { font-size: 13px; display: block; line-height: 1.2; }
+.appearance .opt small { font-size: 11px; color: var(--text-faint); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.appearance .opt .ico { display: inline-flex; align-items: center; color: var(--text-dim); flex-shrink: 0; }
+.appearance .opt > span:last-child { min-width: 0; }
+
+/* ---------- backup (export / import) ---------- */
+.backup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; align-items: start; }
+.check-row {
+  display: flex; align-items: center; gap: 9px; padding: 7px 6px; margin: 0 -6px;
+  border-top: 1px solid var(--border-soft); border-radius: 4px; cursor: pointer;
+}
+.check-row:first-child { border-top: 0; }
+.check-row:hover { background: var(--bg-hover); }
+.check-row input { margin: 0; flex-shrink: 0; }
+.check-row small { font-size: 11.5px; }
+.check-row.off { opacity: .55; }
+.backup-secrets { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }

@@ -1,0 +1,48 @@
+.run-states {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--border-soft);
+}
+.run-states .run-state {
+  --state: var(--accent-text);
+  min-height: 32px; padding: 5px 10px; gap: 7px;
+  font-size: 13px; text-decoration: none; color: var(--text-dim);
+}
+.run-state[data-state="waiting"] { --state: var(--amber); }
+.run-state[data-state="failed"] { --state: var(--red); }
+.run-state[data-state="succeeded"] { --state: var(--green); }
+.run-states .run-state[aria-current] {
+  color: var(--state); border-color: var(--state);
+  background: color-mix(in srgb, var(--state) 9%, var(--bg-card));
+}
+.run-state[aria-current] .chip-count { color: inherit; }
+.run-execution .badge { font-size: 12px; font-weight: 600; }
+.run-filters .run-filters-label { width: 96px; }
+.run-filters .mark-chip.on, [data-tag-menu="mark"] .mark-tag {
+  background: var(--bg-hover); color: var(--text-dim); border-color: var(--border);
+}
+.run-filters .mark-chip.on { color: var(--text); border-color: var(--text-dim); }
+[data-tag-menu="mark"] .mark-tag::before { display: none; }
+.run-review { border-left: 3px solid var(--amber); }
+.run-review:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.run-decision {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  border-top: 1px solid var(--border-soft); margin-top: 12px; padding-top: 12px;
+}
+.run-decision > div { flex: 1 1 260px; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 1050px) {
+  .runs-table th:not(:first-child) { display: none; }
+  .runs-table th:first-child { white-space: nowrap; }
+  .runs-table th:first-child::after { content: ' Select all'; }
+  .runs-table tbody, .runs-table { display: block; }
+  .runs-table tbody tr {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding: 12px; border-bottom: 1px solid var(--border);
+  }
+  .runs-table tbody td { padding: 0; border: 0; }
+  .runs-table td:nth-child(2) { flex: 1 1 65%; overflow-wrap: anywhere; }
+  .runs-table td:nth-child(3) { flex-basis: 100%; }
+  .runs-table td:nth-child(4)::before { content: 'Git '; }
+  .runs-table td:nth-child(5)::before { content: 'Manual mark '; }
+  .runs-table td:last-child { margin-left: auto; }
+  .run-filters .run-filters-group { flex-direction: column; gap: 4px; }
+}
