@@ -1610,10 +1610,15 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
         # An explicitly typed target wins over every default above.
         if (payload.target_branch or "").strip():
             target = payload.target_branch.strip()
-        worktree_path = ctx.get("worktree_path")
+        project = await db.get(Project, run.project_id) if run.project_id else None
+        try:                        # the folders may have been moved since the run
+            base_root, worktree_path = await worktrees.locate(
+                ctx, project.root_path if project else "")
+        except worktrees.GitError as exc:
+            raise HTTPException(400, str(exc)) from exc
     message = payload.message or f"Orchestrator: flow {flow_run_id[:8]}"
     committed = None
-    if worktree_path and Path(worktree_path).is_dir():
+    if worktree_path:
         committed = await worktrees.commit_all(worktree_path, message)
     async with session_scope() as db:
         resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False

@@ -41,6 +41,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- *Create pull request* and *Merge into* find the repository and the separate copy of a run after
+  their folders were moved or renamed, and say what is wrong instead of an internal error.
 - **Create pull request** was missing on runs made by an older version, when the agents had
   committed their work. A run already merged into its branch is proposed to the main branch.
 - *New chat* with the list set to **With models** asks for a provider and a model, not for an
