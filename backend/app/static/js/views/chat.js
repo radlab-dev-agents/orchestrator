@@ -1928,6 +1928,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     note: { icon: 'note', color: 'var(--kind-note)' },
     subflow: { icon: 'subflow', color: 'var(--kind-subflow)' },
     foreach: { icon: 'repeat', color: 'var(--kind-foreach)' },
+    pull_request: { icon: 'pull', color: 'var(--kind-pull)' },
   };
 
   function draftStreamingSplit(text, inDraftTurn) {

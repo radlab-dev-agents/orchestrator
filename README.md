@@ -485,6 +485,26 @@ create a worktree per firing. Isolation is still one click away — per run in t
 and per trigger in the **Triggers** modal (`isolate`, off by default;
 `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
 
+### From a run to a pull request
+
+A finished run that worked on a separate copy and changed something has **Create pull request**.
+The window shows everything before it leaves the computer: the title (the first line of the
+task), the description (task, answer of the last agent, results of the script steps, files,
+cost), the target branch and the address of the remote. *Create* commits what the run left,
+pushes its branch as `syqenza/<title>-<run>` (never with force, never touching your checkout)
+and opens the request with `gh`. Without `gh`, or when it is not logged in, the branch is
+pushed and you get a link to the filled-in form of GitHub, GitLab or Bitbucket. Run some steps
+again and the button pushes the new commits to the same request.
+
+The step **Pull request** does the same in the middle or at the end of a flow; its result
+(`nodes.<key>.text`) is the address. It sends your code out without asking, so put an
+**Approval** before it unless that is what you want.
+
+```
+GET  /api/flow-runs/{id}/pull-request          what would be sent (changes nothing)
+POST /api/flow-runs/{id}/pull-request          {title, body, base, draft}; empty = as proposed
+```
+
 ### Files for a run
 
 The Run window of a flow and of a plan shows the files saved with the flow (**From the

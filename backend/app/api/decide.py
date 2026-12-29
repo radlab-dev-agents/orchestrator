@@ -110,7 +110,7 @@ async def _gate_page(db, ident: str) -> dict | None:
         "state": state, "title": definition.get("label") or node_run.node_key,
         "where": flow.name, "message": definition.get("message") or "",
         "blocks": blocks, "yes": "Approve", "no": "Reject",
-        "worktree": context.get("worktree_path"), "base": context.get("base_commit") or "HEAD",
+        "worktree": context.get("worktree_path"), "base": context.get("fork_commit") or "HEAD",
         "changes": "",
     }
 

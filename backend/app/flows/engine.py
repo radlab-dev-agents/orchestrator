@@ -35,7 +35,7 @@ from ..engines.base import clean_effort
 from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
 from ..realtime import bus
 from ..sanitize import clean, clean_text
-from ..services import run_check, run_files, versions, worktrees
+from ..services import pull_requests, run_check, run_files, versions, worktrees
 from ..services.capabilities import CapabilityError, prepare_prompt
 from ..services.decide_links import link_for
 from ..services.limits import get_limits
@@ -339,6 +339,9 @@ class FlowSupervisor:
                             ctx["worktree_path"] = wt.path
                             ctx["worktree_branch"] = wt.branch
                             ctx["base_root"] = project.root_path
+                            # Where the copy began: what the run changed is counted from
+                            # here, also when a step has committed on the way.
+                            ctx["fork_commit"] = await worktrees.resolve_ref(wt.path, "HEAD")
                             if target:
                                 ctx["target_branch"] = target
                                 ctx["base_commit"] = base_commit
@@ -468,6 +471,8 @@ class FlowSupervisor:
                 await self._run_foreach_node(node)
             elif kind == "decision":
                 await self._run_decision_node(node)
+            elif kind == "pull_request":
+                await self._run_pull_request_node(node)
             else:
                 await self._set_node(node_run_id, flow_run_id, "succeeded",
                                      outputs={"text": f"skipped unknown node kind: {kind}"})
@@ -477,6 +482,26 @@ class FlowSupervisor:
                                  error=f"{type(exc).__name__}: {exc}")
 
     # ------------------------------------------------------------------ nodes
+    async def _run_pull_request_node(self, node: dict) -> None:
+        """Push the branch of the run and open a pull request for it."""
+        title = render(node.get("message") or "", node.get("_context") or {}, strict=False)
+        lock = self._integration_locks.setdefault(node["_flow_run_id"], asyncio.Lock())
+        try:
+            async with lock:            # it commits what the run has: no merge meanwhile
+                done = await pull_requests.create(session_scope, node["_flow_run_id"], title=title,
+                                                  draft=bool(node.get("draft")))
+        except worktrees.GitError as exc:
+            await self._set_node(node["_node_run_id"], node["_flow_run_id"], "failed",
+                                 error=str(exc))
+            return
+        text = done["url"] or f"The branch {done['branch']} is on {done['remote']}."
+        if not done["created"] and done["url"]:
+            text = f"The branch is pushed. Open the pull request here: {text}"
+        if done["note"]:
+            text += f"\n\n({done['note']})"
+        await self._set_node(node["_node_run_id"], node["_flow_run_id"], "succeeded",
+                             outputs={"text": text, "structured": done})
+
     async def _run_decision_node(self, node: dict) -> None:
         """Pick the first matching case (in order) — the verdict routes the edges.
 
@@ -922,7 +947,7 @@ class FlowSupervisor:
             pctx = parent.context or {}
             child_ctx = {k: pctx[k] for k in
                          ("worktree_path", "worktree_branch", "base_root",
-                          "base_commit", "files", "vars", "isolate", "isolate_agents",
+                          "base_commit", "fork_commit", "files", "vars", "isolate", "isolate_agents",
                           "target_branch")
                          if k in pctx}
             project_id = parent.project_id
@@ -1377,8 +1402,9 @@ class FlowSupervisor:
         # diff of the whole flow
         if wt:
             with contextlib.suppress(Exception):
-                stat = await worktrees.diff_stat(wt)
-                patch = await worktrees.diff_patch(wt)
+                base = ctx.get("fork_commit") or "HEAD"
+                stat = await worktrees.diff_stat(wt, base)
+                patch = await worktrees.diff_patch(wt, base)
                 patch_path = settings.artifacts_dir / f"flow-{flow_run_id}.patch"
                 if patch.strip():
                     patch_path.write_text(patch, encoding="utf-8")

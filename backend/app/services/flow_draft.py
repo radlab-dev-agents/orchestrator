@@ -248,7 +248,9 @@ def catalog_section(cat: dict) -> str:
         "(command_id, or an explicit command), \"approval\" (message), \"subflow\" "
         "(flow_id), \"decision\" (cases [{label, when}] — routes by an earlier node's "
         "output), \"foreach\" (flow_id + items expression + optional max_parallel "
-        "1-10 — runs the sub-flow once per item), \"note\" (note text; annotation "
+        "1-10 — runs the sub-flow once per item), \"pull_request\" (pushes the "
+        "branch of the run and opens a pull request; message = its title, empty = "
+        "from the task; put an approval before it), \"note\" (note text; annotation "
         "only, never executed, no edges needed). One node = one responsibility; "
         "prompts name the exact work. A bad split merges two jobs into one step; "
         "a good split gives each step one verifiable outcome.",

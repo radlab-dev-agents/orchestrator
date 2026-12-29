@@ -65,6 +65,7 @@
   --kind-flow: #7c3aed;
   --kind-subflow: #0e7490;
   --kind-foreach: #be185d;
+  --kind-pull: #4d7c0f;
   --kind-decision: #ea580c;
 
   /* run statuses */
@@ -156,6 +157,7 @@
   --kind-flow: #a78bfa;
   --kind-subflow: #22d3ee;
   --kind-foreach: #f472b6;
+  --kind-pull: #a3e635;
   --kind-decision: #fb923c;
 
   --st-pending: #52525b;

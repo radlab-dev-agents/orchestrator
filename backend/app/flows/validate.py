@@ -32,7 +32,8 @@ from .order import (
 )
 from .templates import referenced_nodes
 
-KNOWN_KINDS = {"agent", "script", "approval", "subflow", "decision", "foreach", "note"}
+KNOWN_KINDS = {"agent", "script", "approval", "subflow", "decision", "foreach", "pull_request",
+               "note"}
 
 # A label longer than this many words will not fit the 210px canvas card.
 _MAX_LABEL_WORDS = 5

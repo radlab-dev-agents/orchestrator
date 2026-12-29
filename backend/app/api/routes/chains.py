@@ -747,8 +747,9 @@ async def plan_run_diff(plan_run_id: str):
                               ctx.get("base_root"))
     if not path or not Path(path).is_dir():
         return {"stat": "", "patch": "", "worktree": None, "branch": branch}
-    stat = await worktrees.diff_stat(path)
-    patch = await worktrees.diff_patch(path)
+    fork = ctx.get("fork_commit") or "HEAD"      # steps may have committed on the way
+    stat = await worktrees.diff_stat(path, fork)
+    patch = await worktrees.diff_patch(path, fork)
     return {"stat": stat, "patch": patch, "worktree": path, "branch": branch,
             "repo": base}
 

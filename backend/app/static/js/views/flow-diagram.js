@@ -25,6 +25,7 @@ const KINDS = {
   foreach: { icon: icon('repeat', 14), color: 'var(--kind-foreach)', label: 'Repeat for each' },
   note: { icon: icon('note', 14), color: 'var(--kind-note)', label: 'Note' },
   decision: { icon: icon('decision', 14), color: 'var(--kind-decision)', label: 'Decision' },
+  pull_request: { icon: icon('pull', 14), color: 'var(--kind-pull)', label: 'Pull request' },
   flow: { icon: icon('flow', 14), color: 'var(--kind-flow)', label: 'Flow' },
 };
 
@@ -974,6 +975,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
           : node.kind === 'subflow' ? 'runs another flow'
             : node.kind === 'foreach' ? 'runs a flow per item'
               : node.kind === 'decision' ? (run?.outputs?.verdict ? `verdict: ${run.outputs.verdict}` : 'picks a branch')
+              : node.kind === 'pull_request' ? (run?.outputs?.structured?.url ? 'pull request ready' : 'opens a pull request')
               : node.kind === 'flow' ? (node.summary || 'scheduled flow')
                 : (node.note || 'note');
     // The effort this node runs with: what its own choice gives (the agent's level

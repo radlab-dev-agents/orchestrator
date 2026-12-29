@@ -753,6 +753,14 @@ class RunGitStatusIn(BaseModel):
     git_status: str = Field(min_length=1, max_length=24)
 
 
+class PullRequestIn(BaseModel):
+    """What the window says; anything left empty is taken from the run."""
+    title: str = Field(default="", max_length=250)
+    body: str = Field(default="", max_length=60000)
+    base: str = Field(default="", max_length=200)
+    draft: bool = False
+
+
 class DecisionIn(BaseModel):
     decision: str = "approved"
     note: str = ""
