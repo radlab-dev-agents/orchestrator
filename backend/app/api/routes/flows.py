@@ -59,6 +59,7 @@ from ...services import (
     copilot,
     flow_draft,
     merge_conflict,
+    pull_requests,
     run_check,
     run_files,
     versions,
@@ -83,6 +84,7 @@ from .schemas import (
     MergeResolveFileIn,
     MergeSideIn,
     ProjectMoveIn,
+    PullRequestIn,
     RunFormIn,
     RunGitStatusIn,
     RunMarkStatusIn,
@@ -190,7 +192,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
         for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
-                      "cases", "max_iterations", "isolate"):
+                      "cases", "max_iterations", "isolate", "draft"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -1561,6 +1563,46 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
              {"branch": branch, "commit": committed})
     return {"ok": True, "branch": branch, "repo": base_root, "commit": committed,
             "target": target, "output": output[:2000]}
+
+
+async def _finished_run(db, flow_run_id: str) -> FlowRun:
+    run = await db.get(FlowRun, flow_run_id)
+    if run is None:
+        raise HTTPException(404, "run does not exist")
+    if run.status not in ("succeeded", "failed", "cancelled"):
+        raise HTTPException(409, "the run is still working — wait until it finishes")
+    plan_id = (run.context or {}).get("plan_run_id")
+    plan = await db.get(PlanRun, plan_id) if plan_id else None
+    if plan is not None and plan.status not in ("succeeded", "failed", "cancelled"):
+        raise HTTPException(409, "the plan still works on this branch — wait until it finishes")
+    return run
+
+
+@router.get("/flow-runs/{flow_run_id}/pull-request")
+async def propose_pull_request(flow_run_id: str):
+    """The title, description and target a pull request would get. Changes nothing."""
+    async with session_scope() as db:
+        run = await _finished_run(db, flow_run_id)
+        try:
+            return await pull_requests.propose(db, run)
+        except worktrees.GitError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/flow-runs/{flow_run_id}/pull-request")
+async def create_pull_request(flow_run_id: str, body: PullRequestIn):
+    """Push the branch of the run and open a pull request for it."""
+    async with session_scope() as db:
+        await _finished_run(db, flow_run_id)
+    try:
+        result = await pull_requests.create(session_scope, flow_run_id, title=body.title,
+                                            body=body.body, base=body.base, draft=body.draft)
+    except worktrees.GitError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        _log(db, "flow_run.pull_request", "flow_run", flow_run_id,
+             {"branch": result["branch"], "url": result["url"], "created": result["created"]})
+    return result
 
 
 async def _run_conflict(db, flow_run_id: str) -> dict:

@@ -10,7 +10,7 @@
 import { layoutFlowGraph, autolayoutGraph } from './flow-diagram.js';
 
 export const KNOWN_KINDS = new Set(
-  ['agent', 'script', 'approval', 'subflow', 'decision', 'foreach', 'note']);
+  ['agent', 'script', 'approval', 'subflow', 'decision', 'foreach', 'pull_request', 'note']);
 
 const MAX_LABEL_WORDS = 5;
 const NODE_W = 210;

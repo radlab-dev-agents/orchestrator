@@ -41,6 +41,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- A run in which every step worked on its own copy showed no changes at the end, because the steps
+  had already committed them. Changes are now counted from where the copy of the run began.
 - A step waiting because its changes clash with the run could be approved from Home, which left the
   changes out. It now offers *Resolve*, and the API refuses to approve it.
 - A flow last run long ago was shown as *never run* once other flows had fifty newer runs.
@@ -52,6 +54,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **From a run to a pull request.** *Create pull request* on the page of a run pushes its branch and
+  opens the request with the task, the last answer, the checks, the files and the cost; you see
+  and edit all of it first. A new step, *Pull request*, does the same inside a flow. It uses `gh`;
+  without it the branch is pushed and you get a link to the form on GitHub, GitLab or Bitbucket.
 - **Decide from your phone.** Everything that waits for you — an approval step of a flow (it sent
   no notification before), a tool call, a clash of changes — is announced with a signed link to a
   page with that one decision: what is asked, the results so far, *Approve* and *Reject*. The

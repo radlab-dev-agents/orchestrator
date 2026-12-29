@@ -32,6 +32,7 @@ const KINDS = {
   subflow: { icon: icon('subflow', 14), label: 'Another flow', hint: 'Runs another flow and waits for it', color: 'var(--kind-subflow)' },
   foreach: { icon: icon('repeat', 14), label: 'Repeat for each', hint: 'Runs a flow once for every item of a list', color: 'var(--kind-foreach)' },
   decision: { icon: icon('decision', 14), label: 'Decision', hint: 'Chooses the way by a condition', color: 'var(--kind-decision)' },
+  pull_request: { icon: icon('pull', 14), label: 'Pull request', hint: 'Pushes the changes of the run and opens a pull request', color: 'var(--kind-pull)' },
   note: { icon: icon('note', 14), label: 'Note', hint: 'A comment on the drawing — never runs', color: 'var(--kind-note)' },
 };
 
@@ -673,6 +674,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                 ? `${node.items || 'list'} → ${flowsById[node.flow_id]?.name || '⚠ missing flow'}`
                 : (node.items || 'pick a flow + items'))
               : node.kind === 'approval' ? (node.message || 'a human approves')
+                : node.kind === 'pull_request' ? (node.message || 'title from the task')
                 : node.kind === 'decision'
                   ? (node.cases || []).map((c) => c.label).filter(Boolean).join(' · ') || 'decision'
                   : (node.note || 'note');
@@ -2707,7 +2709,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       condition: 'decision', branch: 'decision', gate: 'decision', warunek: 'decision', decyzja: 'decision',
       human: 'approval', approve: 'approval', zatwierdzenie: 'approval',
       comment: 'note', notatka: 'note', komentarz: 'note',
-      'sub-flow': 'subflow', sub_flow: 'subflow', loop_each: 'foreach', fan_out: 'foreach', 'fan-out': 'foreach', loop: 'foreach' };
+      'sub-flow': 'subflow', sub_flow: 'subflow', loop_each: 'foreach', fan_out: 'foreach', 'fan-out': 'foreach', loop: 'foreach',
+      pr: 'pull_request', 'pull-request': 'pull_request', merge_request: 'pull_request' };
     const parseStep = (text) => {
       try {
         const cleaned = text.replace(/```(?:json)?/g, '').trim();
@@ -2919,6 +2922,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         }
       } else if (kind === 'approval') {
         step.message = String(raw.message || raw.prompt || step.label).trim();
+      } else if (kind === 'pull_request') {
+        step.message = String(raw.message || '').trim();
       } else if (kind === 'note') {
         step.note = String(raw.note || raw.text || raw.content || '').trim()
           || 'A sticky note for humans — it is never executed.';
@@ -3198,6 +3203,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         fields.appendChild(labelField);
         fields.appendChild(field('Approval message — the flow pauses until a human clicks “Approve”',
           textControl(step.message, (v) => { step.message = v; }, { rows: 3 })));
+      } else if (step.kind === 'pull_request') {
+        fields.appendChild(labelField);
+        fields.appendChild(field('Title of the pull request — empty takes it from the task',
+          textControl(step.message, (v) => { step.message = v; })));
       } else if (step.kind === 'note') {
         fields.appendChild(labelField);
         fields.appendChild(field('Note text — never executed, carries no flow',
@@ -3337,6 +3346,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       } else if (step.kind === 'approval') {
         node = addNodeAt('approval', createPoint);
         node.message = step.message || node.message;
+      } else if (step.kind === 'pull_request') {
+        node = addNodeAt('pull_request', createPoint);
+        node.message = step.message || '';
       } else if (step.kind === 'note') {
         node = addNodeAt('note', createPoint);
         node.note = step.note || node.note;
@@ -3558,6 +3570,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
       { label: 'Add another flow', icon: KINDS.subflow.icon, onClick: () => addNodeAt('subflow', point) },
       { label: 'Add repeat for each', icon: KINDS.foreach.icon, onClick: () => addNodeAt('foreach', point) },
+      { label: 'Add pull request', icon: KINDS.pull_request.icon, onClick: () => addNodeAt('pull_request', point) },
       { label: 'Add decision', icon: KINDS.decision.icon, onClick: () => addNodeAt('decision', point) },
       { label: 'Add note', icon: KINDS.note.icon, onClick: () => addNodeAt('note', point) },
       '-',
@@ -4656,6 +4669,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       node.effort = EFFORT_INHERIT;   // the agent's effort; the inspector can pin one here
     }
     if (kind === 'approval') node.message = 'Approve the result of the previous step.';
+    if (kind === 'pull_request') node.message = '';      // empty = the title comes from the task
     if (kind === 'subflow') {
       // Another flow as one node — the target is picked in the inspector.
       node.flow_id = null;
@@ -5968,6 +5982,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     ` : node.kind === 'approval' ? `
         ${field('Message', `<textarea id="fc-message" class="minh-80">${esc(node.message || '')}</textarea>`,
           'The flow waits here until you approve.')}
+    ` : node.kind === 'pull_request' ? `
+        ${field('Title', `<input type="text" id="fc-message" value="${esc(node.message || '')}" placeholder="From the task">`,
+          'Pushes the branch of the run and opens a pull request with the task, the last answer, the checks and the cost.')}
+        <label class="settings-feat-row"><input type="checkbox" id="fc-draft" ${node.draft ? 'checked' : ''}> <span>As a draft</span></label>
+        <p class="tiny faint">Needs a run on a separate copy, a remote repository and <span class="mono">gh</span> logged in.
+          Without <span class="mono">gh</span> the branch is pushed and the step gives a link. Put an approval before it to decide yourself.</p>
     ` : node.kind === 'script' ? (() => {
       const def = node.command_id ? commandsById[node.command_id] : null;
       const machineHint = def
@@ -6079,6 +6099,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bind('#fc-label', 'label');
     bind('#fc-message', 'message');
     bind('#fc-command', 'command');
+    const draftBox = inspector.querySelector('#fc-draft');
+    if (draftBox) draftBox.onchange = () => { node.draft = draftBox.checked; chainChange?.(); };
     bind('#fc-note', 'note');
     bind('#fc-join', 'join');
     bind('#fc-foreach-items', 'items');

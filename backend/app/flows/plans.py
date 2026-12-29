@@ -519,7 +519,7 @@ async def _plan_worktree(db, plan: PlanRun, project_id: str | None) -> dict:
     ctx = dict(plan.context or {})
     if ctx.get("worktree_path"):
         return {key: ctx[key] for key in ("worktree_path", "worktree_branch", "base_root",
-                                          "target_branch", "base_commit")
+                                          "target_branch", "base_commit", "fork_commit")
                 if ctx.get(key)}
     if not plan.isolated:
         return {}
@@ -554,13 +554,14 @@ async def _plan_worktree(db, plan: PlanRun, project_id: str | None) -> dict:
         plan.context = ctx
         return {}
     ctx.update({"worktree_path": tree.path, "worktree_branch": tree.branch,
-                "base_root": project.root_path})
+                "base_root": project.root_path,
+                "fork_commit": await worktrees.resolve_ref(tree.path, "HEAD")})
     if target:
         ctx["target_branch"] = target
         ctx["base_commit"] = base_commit
     plan.context = ctx
     result = {"worktree_path": tree.path, "worktree_branch": tree.branch,
-              "base_root": project.root_path}
+              "base_root": project.root_path, "fork_commit": ctx["fork_commit"]}
     if target:
         result.update({"target_branch": target, "base_commit": base_commit})
     return result

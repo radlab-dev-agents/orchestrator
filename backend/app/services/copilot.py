@@ -80,7 +80,7 @@ INSTRUCTIONS = {
         '{"name": str, "description": str, '
         '"inputs": [{"name": str, "description": str}], '
         '"nodes": [{"key": str, "kind": "agent"|"script"|"approval"|'
-        '"subflow"|"decision"|"foreach"|"note", "label": str, '
+        '"subflow"|"decision"|"foreach"|"pull_request"|"note", "label": str, '
         '"agent_id": str (exact catalog agent ID) or "agent_key": str '
         '(a key in your own definitions.agents), '
         '"command_id": str (exact catalog command ID) or "command_key": str '
@@ -105,6 +105,7 @@ INSTRUCTIONS = {
         "max_iterations on every loop node), fan-out (foreach), note — and "
         "draw that shape. Labels are 2-5 words, verb + object; keys are "
         "snake_case verb_object. Declare every {{ inputs.* }} in \"inputs\". "
+        "pull_request pushes the branch of the run and opens a pull request. "
         "approval gates destructive/external/costly steps; decision only "
         "routes on data. Aim for 2-6 nodes when the goal fits, more only "
         "when the work really needs it."),
@@ -143,8 +144,9 @@ INSTRUCTIONS = {
         "only existing node keys), \"approval\" (a human must approve — "
         "NOT a decision), \"note\" (documentation for humans, verbatim "
         "text, never executed), \"subflow\" (run a catalog flow as this "
-        "step) or \"foreach\" (run a catalog flow once per item of "
-        "items, with max_parallel 1-10). If a kind hint is given it is "
+        "step), \"pull_request\" (push the changes of the run and open a "
+        "pull request; message is its title) or \"foreach\" (run a catalog "
+        "flow once per item of items, with max_parallel 1-10). If a kind hint is given it is "
         "locked: obey it even if another kind seems plausible. Respect "
         "the preference: \"existing\" never proposes a definition, "
         "\"new\" may propose a specialized agent/command definition, "
@@ -166,7 +168,7 @@ INSTRUCTIONS = {
         "object (no fences): "
         '{"action": "create_step"|"clarification_needed", '
         '"kind": "agent"|"script"|"decision"|"approval"|"note"|'
-        '"subflow"|"foreach", "label": str, "confidence": 0..1, '
+        '"subflow"|"foreach"|"pull_request", "label": str, "confidence": 0..1, '
         '"rationale": str, "question": str|null, '
         '"agent_id": str|null, "command_id": str|null, '
         '"flow_id": str|null, "prompt": str, '
@@ -202,7 +204,7 @@ INSTRUCTIONS = {
 #  no DB — so the transactional apply endpoint re-runs it against the real
 #  catalog and the route for `/copilot/complete` can shape replies with it.
 STEP_KINDS = ("agent", "script", "decision", "approval", "note", "subflow",
-              "foreach")
+              "foreach", "pull_request")
 
 STEP_KIND_ALIASES = {
     "command": "script", "cmd": "script", "shell": "script",
@@ -214,11 +216,13 @@ STEP_KIND_ALIASES = {
     "sub-flow": "subflow", "sub_flow": "subflow", "podflow": "subflow",
     "loop_each": "foreach", "fan_out": "foreach", "fan-out": "foreach",
     "foreach": "foreach", "loop": "foreach",
+    "pr": "pull_request", "pull-request": "pull_request", "merge_request": "pull_request",
 }
 
 _STEP_LABELS = {"agent": "Agent", "script": "Script", "decision": "Decision",
                 "approval": "Approval", "note": "Note",
-                "subflow": "Sub-flow", "foreach": "Fan-out"}
+                "subflow": "Sub-flow", "foreach": "Fan-out",
+                "pull_request": "Pull request"}
 
 
 def parse_step_json(text: str) -> dict | None:
@@ -666,6 +670,8 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
         if not _s(raw.get("message")):
             warnings.append("no approval message was proposed — edit it "
                             "in the preview")
+    elif kind == "pull_request":
+        step["message"] = str(raw.get("message") or "").strip()      # empty = from the task
     elif kind == "note":
         step["note"] = str(raw.get("note") or raw.get("text")
                            or raw.get("content") or "").strip()

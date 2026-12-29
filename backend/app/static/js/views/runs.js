@@ -1,3 +1,4 @@
+import { pullRequestHtml, wirePullRequest } from '../pull-request.js';
 import { api, openSocket } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, emptyState,
@@ -104,6 +105,9 @@ function writeMarkPick(value) {
     else localStorage.setItem(MARK_PICK_KEY, value);
   } catch { /* storage unavailable — the filter just won't stick */ }
 }
+
+const STEP_ICONS = { approval: 'approval', script: 'script', subflow: 'subflow', foreach: 'repeat',
+  decision: 'decision', pull_request: 'pull', note: 'note' };
 
 // The git/merge state of a run's worktree (models.GIT_STATUSES) — set
 // automatically by the engine and the merge endpoints, changeable by hand
@@ -693,10 +697,7 @@ async function detail(runId, ctx) {
             title="${esc(`${step ? `${step}. ` : ''}${definition.label || node.node_key}`)}">
           <span class="tl-n">${step || ''}</span>
           <span class="tl-ico">${
-            node.kind === 'approval' ? icon('approval', 14) : node.kind === 'script' ? icon('script', 14)
-              : node.kind === 'subflow' ? icon('subflow', 14) : node.kind === 'foreach' ? icon('repeat', 14)
-                : node.kind === 'decision' ? icon('decision', 14) : node.kind === 'note' ? icon('note', 14)
-                  : (agent?.emoji ? esc(agent.emoji) : icon('agent', 14))}</span>
+            STEP_ICONS[node.kind] ? icon(STEP_ICONS[node.kind], 14) : agent?.emoji ? esc(agent.emoji) : icon('agent', 14)}</span>
           <span class="key">${esc(definition.label || node.node_key)}</span>
           <span class="tl-time">${node.attempt > 1 ? `${node.attempt}× · ` : ''}${node.started_at && node.status !== 'queued'
             ? fmtDuration(node.started_at, node.finished_at) : ''}</span>
@@ -744,6 +745,7 @@ async function detail(runId, ctx) {
           ${terminal && staleEntries.length
             ? `<button class="btn small" id="update-all-agents" title="Some agents changed after this run started. The steps already done stay as they are.">${icon('refresh', 11)} Use the current agents (${staleEntries.length})</button>` : ''}
           ${ctxInfo.diff_stat ? '<button class="btn small" id="diff-btn">Changes</button>' : ''}
+          ${pullRequestHtml(run)}
           ${ctxInfo.worktree_path && run.status === 'succeeded'
             ? `<button class="btn small" id="merge-run" title="Merge the changes of this run into this branch">Merge into</button>
                <input type="text" id="merge-target" class="mono w-150"
@@ -1015,6 +1017,7 @@ async function detail(runId, ctx) {
       planBtn.onclick = () => ctx.navigate(`#/planned/runs/${ctxInfo.plan_run_id}`);
     }
 
+    wirePullRequest(ctx.view, runId, load);
     const mergeBtn = document.getElementById('merge-run');
     if (mergeBtn) {
       mergeBtn.onclick = async () => {
