@@ -27,7 +27,7 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
 DB_PATH = Path(os.environ.get("SMOKE_DB")
                or Path(__file__).resolve().parent.parent / "backend" / "data"
                / "orchestrator.db")
-SCREENS = Path(__file__).resolve().parent.parent / "docs" / "screens"
+SCREENS = Path(os.environ.get("SMOKE_SCREENS", Path(__file__).resolve().parent.parent / "docs" / "screens"))
 SCREENS.mkdir(parents=True, exist_ok=True)
 
 errors: list[str] = []
@@ -200,6 +200,22 @@ def main() -> int:
                 if msg.type == "error" else None)
         page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
 
+        page.goto(BASE + "/")
+        page.wait_for_selector(".overview")
+        assert page.locator(".ov-metric").count() == 3
+        page.set_viewport_size({"width": 375, "height": 800})
+        page.wait_for_selector(".sidebar", state="hidden")
+        assert page.locator("#view").evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.click("#sidebar-toggle")
+        page.click("#quick-search")
+        page.keyboard.press("Escape")
+        assert page.locator("#quick-search").evaluate("el => el === document.activeElement")
+        page.keyboard.press("Control+k")
+        page.fill("[role=dialog] input", "Scheduled")
+        page.keyboard.press("Enter")
+        page.wait_for_url("**/#/planned")
+        page.set_viewport_size({"width": 1440, "height": 900})
+
         # --- 0. Project context -------------------------------------------
         # Flows and plans live inside projects now: create one first, so the rest
         # of the journey runs in a project context (the switcher keeps it for the
@@ -255,6 +271,7 @@ def main() -> int:
         # working directory picked in the browser. The picker opens on the home
         # directory, which need not hold anything — the repository is one of its
         # shortcuts, and that is the directory worth picking.
+        page.get_by_role("tab", name="Environment").click()
         page.click("#cwd-open")
         page.wait_for_selector(".dir-row", timeout=10000)
         dir_path = page.input_value("#dir-path")
@@ -268,31 +285,41 @@ def main() -> int:
         assert page.input_value("#f-cwd").endswith("syqenza")
 
         # turn limit: "unlimited"
+        page.get_by_role("tab", name="Limits").click()
         page.check("#f-unlimited")
         assert page.is_disabled("#f-maxturns")
 
         # scope: this one stays global — the select offers every project too
+        page.get_by_role("tab", name="General").click()
         page.select_option("#f-project", "")
         page.select_option("#f-engine", "demo")
+        page.get_by_role("tab", name="Prompts").click()
         page.fill("#f-system", "You are a concise assistant.")
         page.screenshot(path=str(SCREENS / "14-agent-limits.png"))
         page.click("button:has-text('Create agent')")
-        page.wait_for_selector("text=UI Agent", timeout=15000)
+        page.wait_for_selector(".drawer", state="detached")
+        page.click("#ctx-btn")
+        page.click('#ctx-menu [data-pid=""]')
+        glob_card = page.locator(".card", has_text="UI Agent").first
+        glob_card.wait_for(timeout=15000)
+        assert glob_card.locator(".chip.glob").count() == 1, "the global agent has no 🌐 chip"
         page.screenshot(path=str(SCREENS / "01-agents.png"))
         print("✓ agent created (global scope)")
 
         # a second agent, bound to the current project (the Scope default) —
         # the flow example needs two agents visible inside this project, and
-        # both scopes get a chip on the card
+        # each scope has its own list and chip
+        page.click("#ctx-btn")
+        page.locator("#ctx-menu [data-pid]", has_text="UI Smoke").click()
+        glob_card.wait_for(state="detached")
         page.click("#new-agent")
         page.wait_for_selector("#f-name", timeout=10000)
         page.fill("#f-name", "UI Helper")
         page.select_option("#f-engine", "demo")
         page.click("button:has-text('Create agent')")
         page.wait_for_selector('.card:has-text("UI Helper")', timeout=15000)
-        glob_card = page.locator(".card", has_text="UI Agent").first
         proj_card = page.locator(".card", has_text="UI Helper").first
-        assert glob_card.locator(".chip.glob").count() == 1, "the global agent has no 🌐 chip"
+        assert glob_card.count() == 0, "the project list must not include global agents"
         assert proj_card.locator(".chip.proj").count() == 1, "the project agent has no 📁 chip"
         print("✓ second agent created (project scope, both chips visible)")
 
@@ -304,6 +331,7 @@ def main() -> int:
         page.select_option("#f-engine", "demo")
         page.click("button:has-text('Create agent')")
         page.wait_for_selector('.card:has-text("UI Scratch")', timeout=15000)
+        page.click('.card:has-text("UI Scratch") [popovertarget]')
         page.click('.card:has-text("UI Scratch") [data-act="delete"]')
         page.wait_for_selector(".modal", timeout=8000)
         page.click(".modal footer .btn.danger")
@@ -312,8 +340,7 @@ def main() -> int:
         print("✓ agent deleted for real (the card is gone, not archived)")
 
         # --- 2. Streaming chat --------------------------------------------
-        card = page.locator(".card", has_text="UI Agent").first
-        card.locator('[data-act="chat"]').click()
+        proj_card.locator('[data-act="chat"]').click()
         page.wait_for_selector("#prompt", timeout=15000)
         page.fill("#prompt", "Look through the working directory and write a report.")
         page.click("#btn-send")
@@ -358,6 +385,7 @@ def main() -> int:
         print("✓ the flow reached the approval gate")
 
         page.click("[data-approve]")
+        page.get_by_role("dialog").get_by_role("button", name="Approve").click()
         page.wait_for_function(
             "() => document.querySelectorAll('.badge.ok').length >= 4", timeout=90000)
         page.wait_for_timeout(600)
@@ -419,7 +447,7 @@ def main() -> int:
         print("✓ the run list")
 
         # the run graph in the run details (the same drawing as in the editor)
-        page.click("tr[data-run]")
+        page.click('tr[data-run] a[href^="#/runs/"]')
         page.wait_for_selector(".fd-node", timeout=20000)
         diagram_nodes = page.locator(".fd-node").count()
         assert diagram_nodes >= 3, f"the run graph has only {diagram_nodes} nodes"
@@ -459,6 +487,9 @@ def main() -> int:
 
         # connecting with ports: the last node -> "review" (the ports are named by the
         # side of the card they sit on: `.fc-port[data-port="right"]`)
+        page.click('#fc-toggle-palette')
+        page.wait_for_selector('#fc-palette', state='hidden')
+        page.click('[data-zoom="fit"]')
         last = page.evaluate("() => [...document.querySelectorAll('.fc-node')].pop().dataset.key")
         src = page.locator(f'.fc-node[data-key="{last}"] .fc-port[data-port="right"]').bounding_box()
         dst = page.locator('.fc-node[data-key="review"] .fc-port[data-port="left"]').bounding_box()
@@ -529,7 +560,7 @@ def main() -> int:
         if page.locator(".modal").count():
             page.locator(".modal button", has_text="Leave").click()
             page.wait_for_timeout(900)
-        assert page.locator("#view-title").inner_text() == "Planned", "“← list” did not go back"
+        assert page.locator("#view-title").inner_text() == "Scheduled", "“← list” did not go back"
         assert page.locator(".chain-row", has_text=chain_name).count() == 1, \
             "the drawn chain is not on the list"
         page.screenshot(path=str(SCREENS / "20-planned-list.png"))
@@ -557,6 +588,7 @@ def main() -> int:
         assert page.locator(".card", has_text=machine_name).count() == 1, \
             "the machine did not show up in the list without a refresh"
         # clean up: delete the test machine
+        page.locator(".card", has_text=machine_name).locator("[popovertarget]").click()
         page.locator(".card", has_text=machine_name).locator("[data-del]").click()
         page.wait_for_selector(".modal footer .btn.danger", timeout=8000)
         page.click(".modal footer .btn.danger")
@@ -566,12 +598,13 @@ def main() -> int:
         # --- 11. Theme toggle (dark / light) -------------------------------
         page.goto(BASE + "/#/agents", wait_until="domcontentloaded")
         page.wait_for_selector("#theme-toggle", timeout=10000)
-        page.wait_for_selector("#new-agent", timeout=10000)
+        page.wait_for_selector("#new-agent:enabled", timeout=15000)
 
         def force_theme(mode: str) -> None:
             page.evaluate("mode => localStorage.setItem('orch_theme', mode)", mode)
             page.reload(wait_until="domcontentloaded")
             page.wait_for_selector("#theme-toggle", timeout=10000)
+            page.wait_for_selector("#new-agent:enabled", timeout=15000)
 
         force_theme("dark")
         assert page.get_attribute("html", "data-theme") == "dark", "dark mode did not apply"
@@ -592,6 +625,7 @@ def main() -> int:
         assert stored == "dark", f"the choice was not stored (got {stored})"
         page.reload(wait_until="domcontentloaded")
         page.wait_for_selector("#theme-toggle", timeout=10000)
+        page.wait_for_selector("#new-agent:enabled", timeout=15000)
         assert page.get_attribute("html", "data-theme") == "dark", "the theme was not persisted"
 
         # back to the automatic mode for a clean state
