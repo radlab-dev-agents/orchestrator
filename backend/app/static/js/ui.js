@@ -169,6 +169,17 @@ export function formRow({ label = '', labelHtml, hint = '', control = '',
     + `${hint ? `<span class="hint">${hint}</span>` : ''}</${tag}>`;
 }
 
+/**
+ * Options most people never touch: folded, with what already differs from the default
+ * written on the fold — so a hidden setting is never a surprise. `changed` is a list of
+ * short texts (falsy ones are skipped).
+ */
+export function moreOptions(title, body, changed = []) {
+  const notes = changed.filter(Boolean);
+  return `<details class="options"><summary><span>${esc(title)}</span>${
+    notes.length ? `<small>${notes.map(esc).join(' · ')}</small>` : ''}</summary><div class="options-body">${body}</div></details>`;
+}
+
 /** A `.row` of buttons / actions — the same shape in every view. */
 export function toolbar(children, cls = 'row') {
   return `<div class="${cls}">${children}</div>`;

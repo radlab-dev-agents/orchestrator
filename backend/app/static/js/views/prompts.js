@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import {
   esc, icon, modal, toast, confirmAction, emptyState, viewMode, wireViewToggle, wireFilter,
-  infoButton, wireBulkBar, listBar, moreMenu,
+  infoButton, wireBulkBar, listBar, moreMenu, moreOptions,
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
@@ -127,31 +127,24 @@ export function openPromptForm(prompt, ctx, projects = []) {
   modal({
     title: prompt ? 'Edit prompt' : 'New prompt',
     body: `<label class="field"><span class="lbl">Name</span>
-        <input type="text" id="p-name" value="${esc(prompt?.name || '')}"
-          placeholder="e.g. Bugfix pipeline">
-        <span class="hint">Shown in the composer's Prompts menu.</span>
+        <input type="text" id="p-name" value="${esc(prompt?.name || '')}" placeholder="e.g. Bugfix pipeline"></label>
+      <label class="field"><span class="lbl">Prompt</span>
+        <textarea id="p-body" class="minh-260 prose"
+          placeholder="What kind of flow should the agent design? Which steps, approvals and commands should it use?">${esc(prompt?.body || '')}</textarea>
+        <span class="hint">Lands in the message box when you pick it under Draft flow — you can still edit it there.</span>
       </label>
-      <label class="field"><span class="lbl">Scope</span>
-        <select id="p-project">
-          <option value="" ${scopeDefault ? '' : 'selected'}>Global — offered in every project</option>
-          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-        </select>
-        <span class="hint">A <b>global</b> prompt is offered in every chat. One bound to a
-          <b>project</b> appears only while that project is the context.</span>
-      </label>
-      <label class="field"><span class="lbl">Description</span>
+      ${moreOptions('Description, tags and project', `<label class="field"><span class="lbl">Description</span>
         <input type="text" id="p-desc" value="${esc(prompt?.description || '')}"
-          placeholder="One line saying when to pick this prompt"></label>
+          placeholder="When to pick this prompt"></label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="p-tags"></div>
-        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
-      <label class="field"><span class="lbl">Prompt (the instruction)</span>
-        <textarea id="p-body"
-          placeholder="Describe the recipe: the flow shape, gates, loops, commands, what to propose when the catalog lacks a fit..." class="minh-260">${esc(prompt?.body || '')}</textarea>
-        <span class="hint">Inserted into the message box while Draft flow is on — the user
-          edits it before sending. Speak to the drafting agent: it already receives the
-          catalog (agents, commands, flows, maps) in its system prompt.</span>
-      </label>`,
+        <div id="p-tags"></div></div>
+      <label class="field"><span class="lbl">Available in</span>
+        <select id="p-project">
+          <option value="" ${scopeDefault ? '' : 'selected'}>Every project</option>
+          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+        </select></label>`,
+    [prompt?.description, ...(prompt?.tags || []).map((t) => t.name),
+      scopeDefault && (projects.find((p) => p.id === scopeDefault)?.name || 'one project')])}`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {

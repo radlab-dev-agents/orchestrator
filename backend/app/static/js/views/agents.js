@@ -7,6 +7,7 @@ import { currentProjectId, listQuery } from '../context.js';
 import { openVersions } from './versions.js';
 import { mountTagPicker, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { attachmentBoxes } from '../attached-files.js';
+import { wireDirPicker } from '../dir-picker.js';
 import {
   agentCardHtml, agentRowHtml, agentsListHtml, agentFormBodyHtml,
 } from '../templates/agents.js';
@@ -294,65 +295,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         if (btn.dataset.emoji === emojiInput.value.trim()) btn.classList.add('sel');
       });
 
-      // --- working directory: the browser ---
-      const picker = overlay.querySelector('#dir-picker');
-      const cwdInput = overlay.querySelector('#f-cwd');
-      const listEl = overlay.querySelector('#dir-list');
-      const pathEl = overlay.querySelector('#dir-path');
-      const statusEl = overlay.querySelector('#dir-status');
-      const shortcutsEl = overlay.querySelector('#dir-shortcuts');
-      let current = '';
-      let showHidden = false;
-
-      const load = async (path) => {
-        listEl.innerHTML = '<p class="hint p-8">loading…</p>';
-        try {
-          const data = await api.get(`/api/fs/browse?path=${encodeURIComponent(path || '')}`
-            + `&show_hidden=${showHidden ? 'true' : 'false'}`);
-          current = data.path;
-          pathEl.value = data.path;
-          shortcutsEl.innerHTML = data.shortcuts.map((sc) =>
-            `<button type="button" class="chip" data-goto="${esc(sc.path)}">${esc(sc.label)}</button>`).join('');
-          shortcutsEl.querySelectorAll('[data-goto]').forEach((chip) => {
-            chip.onclick = () => load(chip.dataset.goto);
-          });
-          listEl.innerHTML = data.entries.length
-            ? data.entries.map((entry) => `<div class="dir-row" data-dir="${esc(entry.path)}">
-                <span class="chat-item-ico">${entry.is_git ? icon('git', 13) : icon('folder', 13)}</span>
-                <span class="flex1 mono">${esc(entry.name)}</span>
-                ${entry.is_git ? '<span class="badge ok dot tiny">git</span>' : ''}
-              </div>`).join('')
-            : '<p class="hint p-8">no subdirectories</p>';
-          listEl.querySelectorAll('[data-dir]').forEach((row) => {
-            row.onclick = () => load(row.dataset.dir);
-            row.ondblclick = () => { cwdInput.value = row.dataset.dir; picker.hidden = true; };
-          });
-          overlay.querySelector('#dir-up').disabled = !data.parent;
-          overlay.querySelector('#dir-up').onclick = () => data.parent && load(data.parent);
-          statusEl.textContent = [data.is_git ? 'git repository' : 'no git (worktree isolation will not work)',
-            data.writable ? 'writable' : 'not writable'].join(' · ');
-          statusEl.className = `tiny flex1 ${data.is_git && data.writable ? 'faint' : 'warn'}`;
-        } catch (err) {
-          listEl.innerHTML = `<p class="notice err m-8">${esc(err.message || 'failed to load')}</p>`;
-        }
-      };
-
-      overlay.querySelector('#cwd-open').onclick = () => {
-        picker.hidden = !picker.hidden;
-        if (!picker.hidden) load(cwdInput.value.trim() || a.working_dir || '');
-      };
-      overlay.querySelector('#dir-pick').onclick = () => {
-        cwdInput.value = current;
-        picker.hidden = true;
-        toast('Working directory set', 'ok');
-      };
-      overlay.querySelector('#dir-go').onclick = () => load(pathEl.value.trim());
-      pathEl.onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); load(pathEl.value.trim()); } };
-      overlay.querySelector('#dir-hidden').onclick = (event) => {
-        showHidden = !showHidden;
-        event.target.classList.toggle('on', showHidden);
-        load(current);
-      };
+      wireDirPicker(overlay, overlay.querySelector('#f-cwd'));
 
       // --- max turns: unlimited ---
       const unlimited = overlay.querySelector('#f-unlimited');

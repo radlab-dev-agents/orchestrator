@@ -512,7 +512,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 textarea { font-family: var(--mono); font-size: var(--fs-1); line-height: 1.6; resize: vertical; min-height: 90px; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.presets { display: grid; gap: 6px; }
+.presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 6px; }
 .preset {
   display: flex; gap: 10px; padding: 9px 11px; border: 1px solid var(--border);
   border-radius: var(--radius); cursor: pointer; align-items: flex-start;
@@ -3191,6 +3191,29 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .empty .btn { margin-top: 12px; }
 .empty > span { max-width: 460px; }
+
+/* ---------- folded options of a form ---------- */
+.options { border-top: 1px solid var(--border-soft); }
+.options:last-of-type { border-bottom: 1px solid var(--border-soft); margin-bottom: 4px; }
+.options > summary {
+  display: flex; align-items: center; gap: 8px; padding: 12px 0; cursor: pointer; list-style: none;
+  font-size: var(--fs-2); font-weight: 600; color: var(--text-dim);
+}
+.options > summary::-webkit-details-marker { display: none; }
+.options > summary::before {
+  content: ""; width: 6px; height: 6px; flex-shrink: 0; margin: 0 4px 0 2px;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform .12s ease;
+}
+.options[open] > summary::before { transform: rotate(45deg); }
+.options > summary:hover { color: var(--text); }
+.options > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-1); }
+.options > summary small {
+  margin-left: auto; max-width: 60%; font-size: var(--fs-1); font-weight: 400; color: var(--text-faint);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.options-body { padding: 4px 0 8px 20px; }
+textarea.prose { font-family: inherit; font-size: var(--fs-2); }
 
 /* ---------- Home ---------- */
 .page { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }

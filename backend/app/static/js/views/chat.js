@@ -1,6 +1,8 @@
 import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
-import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
-         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu, makeResizable } from '../ui.js';
+import {
+  esc, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, emptyState,
+  confirmAction, filterBox, wireFilter, infoButton, openMenu, makeResizable, moreOptions,
+} from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
@@ -4815,38 +4817,24 @@ function newSessionModal(agents, ctx) {
     <label class="field"><span class="lbl">Agent</span>
       <select id="s-agent">${active.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} · ${esc(a.engine)}${a.project_id ? ` · ${esc(project?.name || 'project')}` : ' · global'}</option>`).join('')}</select>
     </label>
-    <label class="field"><span class="lbl">Session title</span>
-      <input type="text" id="s-title" value="New chat">
+    ${moreOptions('Title, folder and tags', `<label class="field"><span class="lbl">Title</span>
+      <input type="text" id="s-title" value="" placeholder="New chat">
     </label>
-    <div class="field">
-      <span class="lbl">Project</span>
-      <div class="row gap-8">
-        ${projectId
-          ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(project?.name || 'project')}</span></span>
-             <span class="tiny faint">created in the current context</span>`
-          : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">no project — a global chat</span></span>`}
-      </div>
-    </div>
-    <label class="field"><span class="lbl">Working directory</span>
+    <label class="field"><span class="lbl">Folder</span>
       <input type="text" id="s-cwd" class="mono" value="${esc(defaultDir)}"
-             placeholder="${projectId ? 'the project directory' : '/path/to/repo (required for a global chat)'}">
-      <span class="hint">${projectId
-        ? 'Defaults to the project path — override it only for a special case.'
-        : 'A chat without a project needs a directory to work in (the agent’s own, if set).'}</span>
+             placeholder="${projectId ? 'the project folder' : '/path/to/your/code'}">
+      ${projectId ? '' : '<span class="hint">A chat without a project needs a folder to work in.</span>'}
     </label>
     <label class="field flex gap-8 items-center">
       <input type="checkbox" id="s-isolate" class="w-auto">
-      <span>Isolate the agent's work in a git worktree</span>
+      <span>Work on a separate copy (git worktree)</span>
     </label>
-    <div class="tiny faint" id="s-isolate-hint"></div>
+    <div class="tiny faint mb-12" id="s-isolate-hint"></div>
     <div class="field"><span class="lbl">Tags</span>
-      <div id="s-tags"></div>
-      <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
-        pick existing ones or type a new name to create it.</span>
-    </div>`;
+      <div id="s-tags"></div></div>`, [project ? `in ${project.name}` : 'no project'])}`;
   let tagPicker = null;
   modal({
-    title: 'New session', body,
+    title: 'New chat', body,
     // The checkbox used to be hard-coded to `checked`, so every chat started in a
     // worktree even when the agent had isolation switched off — the session setting
     // wins over the agent one and nothing in the UI could change it afterwards.
@@ -4868,6 +4856,8 @@ function newSessionModal(agents, ctx) {
           ? `Agent “${chosen.name}” has isolation switched off — the chat will work directly in its directory.`
           : 'A copy of the project on its own branch; the agent never touches your working copy.';
         if (!cwd.value) cwd.value = chosen?.working_dir || '';
+        // Nothing to work in yet: the field that has to be filled may not stay folded.
+        if (!projectId && !cwd.value) overlay.querySelector('details.options').open = true;
       };
       select.addEventListener('change', sync);
       sync();

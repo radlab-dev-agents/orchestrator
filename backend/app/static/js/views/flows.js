@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction,
   emptyState, viewMode, wireViewToggle, wireFilter, closeModal, infoButton, wireBulkBar,
-  bulkReport, listBar, moreMenu,
+  bulkReport, listBar, moreMenu, moreOptions,
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
@@ -215,42 +215,38 @@ async function runFlowModal(flowId, allFlows, ctx) {
   let files = null;
   let sending = false;              // closing must not drop the files of a run on its way
   modal({
-    title: 'Run flow',
+    title: `Run “${flow.name}”`,
     body: `${keys.length ? `<div class="field">
-        <span class="lbl">Inputs — available in templates as {{ inputs.… }}</span>
+        <span class="lbl">What should it work on?</span>
         ${kvEditor('run-inputs', { keys, typed: true, files: form.takes_files, add: false })}
-        <span class="hint">One field per input the flow reads; empty ones are not sent.</span>
       </div>` : ''}
       <div id="r-keys">${keysHtml(form)}</div>
       <div class="notice warn mb-12" id="r-keys-note" hidden></div>
       ${flowFilesHtml(form)}
-      ${form.takes_files ? `<div id="r-files">${runFilesHtml()}</div>` : ''}
       ${flow.project_id ? '' : `<label class="field" id="r-project-row">
-        <span class="lbl">Project — where this global flow works</span>
+        <span class="lbl">Project</span>
         <select id="r-project">
-          <option value="">— none (each agent uses its own working directory) —</option>
+          <option value="">No project — each agent uses its own folder</option>
           ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === currentProjectId() ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>`}
-      <label class="field flex gap-8 items-center">
+      ${form.takes_files ? `<div id="r-files">${runFilesHtml()}</div>` : ''}
+      ${moreOptions('Safe copy and merging', `<label class="field flex gap-8 items-center">
         <input type="checkbox" id="r-isolate" class="w-auto">
-        <span>Isolate the whole run in a git worktree <span class="muted tiny">(off by
-          default — a chain of runs then never piles up worktrees)</span></span></label>
+        <span>Work on a separate copy <span class="muted tiny">(git worktree — your files stay untouched)</span></span></label>
       <label class="field flex gap-8 items-center">
         <input type="checkbox" id="r-isolate-agents" class="w-auto">
-        <span>Isolate each agent node in its own worktree <span class="muted tiny">(implies
-          whole-run isolation — each agent merges back into the run's worktree)</span></span></label>
-      <label class="field" id="r-target-row">
-        <span class="lbl">Target branch — fork from and merge back into</span>
-        <input type="text" id="r-target-branch" placeholder="empty = flow default / current HEAD"></label>
+        <span>Give every agent its own copy <span class="muted tiny">(joined after each step)</span></span></label>
       <label class="field flex gap-8 items-center">
         <input type="checkbox" id="r-merge-on-finish" class="w-auto">
-        <span>Merge into the target branch when the run succeeds <span class="muted tiny">(implies
-          isolation; refused if the target moved or the repo is not on it — merge by hand then)</span></span></label>
-      <div class="field">
-        <span class="lbl">When should this flow start?</span>
+        <span>Merge the result when the run succeeds <span class="muted tiny">(only if the branch has not moved)</span></span></label>
+      <label class="field" id="r-target-row">
+        <span class="lbl">Branch to start from and merge into</span>
+        <input type="text" id="r-target-branch" placeholder="${esc(flow.target_branch || 'the current one')}"></label>`)}
+      ${moreOptions('Start later', `      <div class="field">
+        <span class="lbl">When</span>
         <select id="r-when">
-          <option value="now">Now — start a run immediately</option>
-          <option value="after">When a run of another flow finishes…</option>
+          <option value="now">Now</option>
+          <option value="after">When another flow finishes</option>
         </select>
       </div>
       <div id="r-after" style="display:none">
@@ -266,11 +262,11 @@ async function runFlowModal(flowId, allFlows, ctx) {
           </select>
         </div>
         <p class="muted tiny mt-6" id="r-after-hint"></p>
-      </div>`,
+      </div>`)}`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
-        label: 'START', kind: 'primary',
+        label: 'Run', kind: 'primary',
         onClick: async (overlay) => {
           const inputs = readKv(overlay, 'run-inputs');
           if (overlay.querySelector('#r-when').value === 'after') {

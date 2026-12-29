@@ -1,9 +1,10 @@
 import { api } from '../api.js';
+import { dirPickerButton, dirPickerPanel, wireDirPicker } from '../dir-picker.js';
 import { approvalRowHtml, wireApprovals } from '../approvals.js';
 import {
   esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip,
   viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport, card, listBar,
-  moreMenu,
+  moreMenu, moreOptions,
 } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
@@ -446,50 +447,55 @@ function projectFormModal(project, ctx, onDone = null) {
   modal({
     title: editing ? 'Edit project' : 'New project',
     body: `
-      <label class="field"><span class="lbl">Name *</span>
+      <label class="field"><span class="lbl">Name</span>
         <input type="text" id="p-name" value="${esc(project?.name || '')}" placeholder="My project"></label>
-      <label class="field"><span class="lbl">Description</span>
+      <div class="field"><span class="lbl">Folder</span>
+        <div class="row gap-6">
+          <input type="text" id="p-path" class="mono flex1" value="${esc(project?.root_path || '')}"
+                 placeholder="/home/you/repos/my-project" aria-label="Folder">
+          ${dirPickerButton()}
+        </div>
+        ${dirPickerPanel()}
+        <span class="hint">Where your code is. With a git repository agents can work on a separate copy.</span></div>
+      ${moreOptions('Description and tags', `<label class="field"><span class="lbl">Description</span>
         <input type="text" id="p-desc" value="${esc(project?.description || '')}" placeholder="What is this project about"></label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="p-tags"></div>
-        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
+        <div id="p-tags"></div></div>
       <label class="field"><span class="lbl">Website</span>
-        <input type="text" id="p-website" class="mono" value="${esc(project?.website || '')}" placeholder="https://example.com">
-        <span class="hint">The project's public site — not the repository URL below.</span></label>
-      <label class="field"><span class="lbl">Local path *</span>
-        <input type="text" id="p-path" class="mono" value="${esc(project?.root_path || '')}"
-               placeholder="/home/you/repos/my-project">
-        <span class="hint">A git repository works best — then runs work in isolated worktrees.</span></label>
-      <div class="row gap-8 items-start">
+        <input type="text" id="p-website" class="mono" value="${esc(project?.website || '')}" placeholder="https://example.com"></label>`,
+    [project?.description, ...(project?.tags || []).map((t) => t.name), project?.website])}
+      ${moreOptions('Repository and folders', `<div class="row gap-8 items-start">
         <label class="field flex2"><span class="lbl">Repository URL</span>
           <input type="text" id="p-url" class="mono" value="${esc(repos.url || '')}"
                  placeholder="https://github.com/you/repo.git"></label>
         <label class="field flex1"><span class="lbl">Branch</span>
           <input type="text" id="p-branch" class="mono" value="${esc(repos.branch || '')}" placeholder="main"></label>
       </div>
-      <label class="field"><span class="lbl">Default working directory</span>
+      <label class="field"><span class="lbl">Chats start in</span>
         <input type="text" id="p-cwd" class="mono" value="${esc(project?.default_cwd || '')}"
-               placeholder="empty = the local path above">
-        <span class="hint">Sessions created in this project start here.</span></label>
-      <label class="field"><span class="lbl">Extra paths (one per line)</span>
+               placeholder="the folder above"></label>
+      <label class="field"><span class="lbl">Other folders (one per line)</span>
         <textarea id="p-extra" rows="2" class="mono"
                   placeholder="/var/data/fixtures">${esc((project?.extra_paths || []).join('\n'))}</textarea></label>`,
+    [repos.url, repos.branch, project?.default_cwd, (project?.extra_paths || []).length && `${project.extra_paths.length} more folders`])}`,
     onMount: (overlay) => {
       const host = overlay.querySelector('#p-tags');
       if (host) tagPicker = mountTagPicker(host, { initial: project?.tags || [] });
+      const name = overlay.querySelector('#p-name');
+      wireDirPicker(overlay, overlay.querySelector('#p-path'), (path) => {
+        if (!name.value.trim()) name.value = path.split('/').filter(Boolean).pop() || '';
+      });
     },
     onClose: () => tagPicker?.destroy(),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
-      ...(editing ? [] : [{
-        label: 'Create & open', kind: '',
-        onClick: async (overlay) => { await saveProject(overlay); },
-      }]),
-      {
-        label: editing ? 'Save' : 'Create & specify flows', kind: 'primary',
+      ...(editing ? [{
+        label: 'Save', kind: 'primary',
+        onClick: async (overlay) => { await saveProject(overlay); onDone?.(); },
+      }] : [{
+        label: 'Create and plan flows', kind: '',
         onClick: async (overlay) => {
-          const saved = await saveProject(overlay, { silent: !editing });
-          if (editing) { if (onDone) onDone(); return; }
+          const saved = await saveProject(overlay, { silent: true });
           // Straight into this project's planning session, where a
           // tutorial board (EN/PL) explains how to specify its flows.
           setProjectId(saved.id);
@@ -497,7 +503,7 @@ function projectFormModal(project, ctx, onDone = null) {
           const agent = (agents || []).find((a) => !a.is_archived
             && (!a.project_id || a.project_id === saved.id));
           if (!agent) {
-            toast('Project created — add an agent first, then start a session here to plan its flows', 'ok');
+            toast('Project created — add an agent, then start a chat to plan its flows', 'ok');
             ctx.navigate(`#/projects/${saved.id}`);
             return;
           }
@@ -507,10 +513,13 @@ function projectFormModal(project, ctx, onDone = null) {
           });
           try { sessionStorage.setItem(`orch_tutorial_${session.id}`, '1'); }
           catch { /* private mode: the board simply does not appear */ }
-          toast('Project created — your planning session is ready', 'ok');
+          toast('Project created — plan its flows in this chat', 'ok');
           ctx.navigate(`#/sessions/${session.id}`);
         },
-      },
+      }, {
+        label: 'Create', kind: 'primary',
+        onClick: async (overlay) => { await saveProject(overlay); },
+      }]),
     ],
   });
 }

@@ -4,11 +4,12 @@
 // (esc, icon, scopeChip, renderTags) are imported so the templates stay
 // self-contained and readable.
 
-import { esc, icon, emptyState, listBar, moreMenu } from '../ui.js';
+import { esc, icon, emptyState, listBar, moreMenu, moreOptions } from '../ui.js';
 import { scopeChip } from '../context.js';
 import { renderTags } from '../tags.js';
 import { effortSelect } from '../views/effort.js';
 import { attachedFilesHtml } from '../attached-files.js';
+import { dirPickerButton, dirPickerPanel } from '../dir-picker.js';
 
 // Emoji picker list for the agent form. Single characters only (no ZWJ
 // sequences) so they render everywhere, including older systems without a
@@ -25,10 +26,10 @@ export const EMOJIS = [
 
 // Permission presets — the four options shown in the agent form.
 export const PRESets = {
-  readonly: { label: 'Read only', desc: 'The agent reads the repo, it does not change files.' },
-  'safe-edit': { label: 'Edit in directory', desc: 'Writes inside the workspace, commands from an allowlist.' },
-  network: { label: 'Edit + network', desc: 'As above, plus network access (npm install etc.).' },
-  autonomous: { label: 'No questions', warn: true, desc: 'No permission sandbox. Requires ALLOW_YOLO=1 in .env.' },
+  readonly: { label: 'Read only', desc: 'Looks around, changes nothing.' },
+  'safe-edit': { label: 'Edit files', desc: 'Changes files in its folder and runs safe commands.' },
+  network: { label: 'Edit files + internet', desc: 'Also installs packages and downloads.' },
+  autonomous: { label: 'No limits', warn: true, desc: 'Does anything without asking. Needs ALLOW_YOLO=1 in .env.' },
 };
 
 /** Everything an agent can do besides talking — the same menu on a card and in a row. */
@@ -126,6 +127,12 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
     `<option value="${name}" ${a.engine === name ? 'selected' : ''}>${esc(info.label)}${info.installed ? '' : ' (not installed)'}</option>`
   ).join('');
 
+  const envNames = envSets.filter((set) => attached.has(set.id)).map((set) => set.name);
+  const abilities = [caps.input_vars && 'variables', caps.ingest && 'attachments', caps.review && 'PR review',
+    caps.output && 'structured output', a.approval_bridge && 'asks before commands'];
+
+  // What every agent needs comes first; the rest is folded by topic, each fold saying
+  // what in it already differs from the default.
   return `<div class="two">
       <label class="field"><span class="lbl">Name</span>
         <input type="text" id="f-name" value="${esc(a.name)}" placeholder="e.g. Implementer">
@@ -140,29 +147,15 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
         </div>
       </label>
     </div>
-    <label class="field"><span class="lbl">Description</span>
-      <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
-    </label>
-    <div class="field"><span class="lbl">Tags</span>
-      <div id="f-tags"></div>
-      <span class="hint">Colored labels shared by agents, flows, plans, sessions and chats —
-        pick existing ones or type a new name to create it.</span>
-    </div>
-    <label class="field"><span class="lbl">Scope</span>
-      <select id="f-project">
-        <option value="" ${scopeDefault ? '' : 'selected'}>Global — usable in every project</option>
-        ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-      </select>
-      <span class="hint">A <b>global</b> agent appears in every project. An agent bound to a
-        <b>project</b> is visible and usable only while that project is the context
-        (the switcher in the top right corner).</span>
+    <label class="field"><span class="lbl">Instruction</span>
+      <textarea id="f-system" class="minh-110 prose" placeholder="Who it is and how it should work. E.g. You are a careful engineer. Make small changes and run the tests.">${esc(a.system_prompt)}</textarea>
     </label>
     <div class="two">
       <label class="field"><span class="lbl">Engine</span>
         <select id="f-engine">${engineOptions}</select>
       </label>
-      <label class="field"><span class="lbl">Model (optional)</span>
-        <input type="text" id="f-model" value="${esc(a.model)}" placeholder="CLI default">
+      <label class="field"><span class="lbl">Model</span>
+        <input type="text" id="f-model" value="${esc(a.model)}" placeholder="the default of the engine">
       </label>
     </div>
     <label class="field" id="custom-engine-field"
@@ -178,36 +171,6 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
         <span class="mono">demo</span> engine's line convention) or plain text —
         both stream into the chat.</span>
     </label>
-    <label class="field"><span class="lbl">Reasoning effort</span>
-      ${effortSelect('f-effort', a.effort)}
-      <span class="hint">How hard the model thinks before it answers: more effort = better
-        reasoning, more tokens and time. The CLI default applies when nothing is picked
-        (Claude Code: <span class="mono">--effort</span>, Codex:
-        <span class="mono">model_reasoning_effort</span>, OpenCode: passed through as
-        <span class="mono">--variant</span>; other engines ignore it).</span>
-    </label>
-    <label class="field"><span class="lbl">Working directory</span>
-      <div class="row gap-6">
-        <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" class="flex1">
-        <button type="button" class="btn small ghost" id="cwd-open" title="Browse directories">${icon('folder', 13)} Choose…</button>
-      </div>
-      <span class="hint">Absolute path — where this agent's global chats work. A session
-        created inside a project uses the project's directory instead.</span>
-      <div class="dir-picker" id="dir-picker" hidden>
-        <div class="row gap-6 items-center">
-          <button type="button" class="btn small ghost" id="dir-up" title="Parent directory">↑</button>
-          <input type="text" id="dir-path" class="mono flex1 fs-1" placeholder="/">
-          <button type="button" class="btn small ghost" id="dir-go">Go</button>
-          <button type="button" class="btn small ghost" id="dir-hidden" title="Show hidden directories">${icon('eye', 13)}</button>
-        </div>
-        <div class="dir-shortcuts" id="dir-shortcuts"></div>
-        <div class="dir-list" id="dir-list"></div>
-        <div class="row gap-6 mt-6">
-          <button type="button" class="btn small primary" id="dir-pick">Use this directory</button>
-          <span class="tiny faint flex1" id="dir-status"></span>
-        </div>
-      </div>
-    </label>
     <label class="field"><span class="lbl">Permissions</span>
       <div class="presets" id="f-presets">
         ${Object.entries(PRESets).map(([key, p]) => `
@@ -217,15 +180,56 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
           </label>`).join('')}
       </div>
     </label>
-    <label class="field"><span class="lbl">System prompt (role)</span>
-      <textarea id="f-system" class="minh-110">${esc(a.system_prompt)}</textarea>
-      <span class="hint">Prepended to every call, before the task itself.</span>
+    ${moreOptions('Description and tags', `    <label class="field"><span class="lbl">Description</span>
+      <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
     </label>
-    <label class="field"><span class="lbl">Extra context (optional)</span>
-      <textarea id="f-skill" class="minh-70">${esc(a.skill_prompt)}</textarea>
+    <div class="field"><span class="lbl">Tags</span>
+      <div id="f-tags"></div>
+    </div>`, [a.description, ...(a.tags || []).map((t) => t.name)])}
+    ${moreOptions('Where it works', `    <label class="field"><span class="lbl">Available in</span>
+      <select id="f-project">
+        <option value="" ${scopeDefault ? '' : 'selected'}>Every project</option>
+        ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+      </select>
+    </label>
+    <label class="field"><span class="lbl">Runs on</span>
+      <select id="f-runner">
+        <option value="" ${a.runner_id ? '' : 'selected'}>This computer</option>
+        ${runners.filter((r) => r.status !== 'revoked').map((r) =>
+          `<option value="${r.id}" ${a.runner_id === r.id ? 'selected' : ''}>${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+      </select>
+    </label>
+    <label class="field flex gap-8 items-center">
+      <input type="checkbox" id="f-isolate" ${a.isolate_worktree ? 'checked' : ''} class="w-auto">
+      <span>Work on a separate copy (git worktree) — your files stay untouched</span>
+    </label>
+    <label class="field"><span class="lbl">Working directory</span>
+      <div class="row gap-6">
+        <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" class="flex1">
+        ${dirPickerButton()}
+      </div>
+      <span class="hint">Only for chats without a project; in a project the agent works in its folder.</span>
+      ${dirPickerPanel()}
+    </label>
+    <div class="field">
+      <span class="lbl">Environments</span>
+      ${envSets.length ? `<div class="env-pick">
+        ${envSets.map((set) => `<label class="env-opt ${attached.has(set.id) ? 'sel' : ''}">
+          <input type="checkbox" value="${set.id}" ${attached.has(set.id) ? 'checked' : ''} class="w-auto">
+          <span><b>${esc(set.name)}</b>
+            <small class="dim">${set.vars.length} vars · ${esc((set.vars || []).map((v) => v.key).join(', ') || 'empty')}</small></span>
+        </label>`).join('')}
+      </div>` : '<p class="hint">You have no sets yet. Create them in the <a href="#/envs">Environments</a> tab.</p>'}
+    </div>`,
+    [scopeDefault && (projects.find((p) => p.id === scopeDefault)?.name || 'one project'),
+      a.runner_id && (runners.find((r) => r.id === a.runner_id)?.name || 'another machine'),
+      !a.isolate_worktree && 'works on your files directly', a.working_dir, ...envNames])}
+    ${moreOptions('Effort and limits', `    <label class="field"><span class="lbl">Reasoning effort</span>
+      ${effortSelect('f-effort', a.effort)}
+      <span class="hint">More effort: better thinking, more tokens and time.</span>
     </label>
     <div class="three">
-      <label class="field"><span class="lbl">Max turns</span>
+      <label class="field"><span class="lbl">Steps per answer</span>
         <input type="number" id="f-maxturns" value="${turnsUnlimited ? '' : (a.max_turns || 40)}"
                placeholder="${turnsUnlimited ? '∞' : ''}" min="1" max="10000"
                ${turnsUnlimited ? 'disabled' : ''}>
@@ -234,31 +238,29 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
           <span>unlimited</span>
         </label>
       </label>
-      <label class="field"><span class="lbl">USD budget (0 = none)</span>
+      <label class="field"><span class="lbl">Budget in USD (0 = no limit)</span>
         <input type="number" id="f-budget" value="${a.max_budget_usd ?? ''}" step="0.5" min="0">
       </label>
-      <label class="field"><span class="lbl">Turn timeout (s)</span>
+      <label class="field"><span class="lbl">Time limit (seconds)</span>
         <input type="number" id="f-timeout" value="${a.turn_timeout_s}" min="30">
       </label>
     </div>
-    <label class="field"><span class="lbl">Chats working at once</span>
+    <label class="field"><span class="lbl">Chats at the same time</span>
       <input type="number" id="f-concurrency" value="${a.concurrency_limit || 1}" min="1" max="100"
              class="maxw-140">
-      <span class="hint">How many chats of this agent may run a turn at the same time. Flow steps
-        are not held back by this — their limits are in Settings → Parallel work.</span>
-    </label>
-    <label class="field flex gap-8 items-start">
+      <span class="hint">Steps of a flow do not count here.</span>
+    </label>`,
+    [a.effort && `${a.effort} effort`, turnsUnlimited ? 'unlimited steps' : a.max_turns !== 40 && `${a.max_turns} steps`,
+      a.max_budget_usd && `$${a.max_budget_usd}`, a.turn_timeout_s !== 1800 && `${a.turn_timeout_s} s`,
+      a.concurrency_limit > 1 && `${a.concurrency_limit} chats at once`])}
+    ${moreOptions('Abilities', `    <label class="field flex gap-8 items-start">
       <input type="checkbox" id="f-bridge" ${a.approval_bridge ? 'checked' : ''} class="w-auto mt-4">
       <span>Ask me before every new command <span class="tiny faint">(MCP bridge, Claude Code only)</span>
         <span class="hint block">When the agent wants a tool outside the allowlist, an
           "Allow / Deny" card appears in the chat. Without this the CLI follows the permission preset.</span></span>
     </label>
-    <label class="field flex gap-8 items-center">
-      <input type="checkbox" id="f-isolate" ${a.isolate_worktree ? 'checked' : ''} class="w-auto">
-      <span>Isolate the work in a git worktree (recommended)</span>
-    </label>
     <div class="field">
-      <span class="lbl">Capabilities <span class="tiny faint">— optional, composed freely</span></span>
+      <span class="lbl">Abilities</span>
       <label class="tiny flex gap-6 items-start">
         <input type="checkbox" id="f-cap-vars" ${caps.input_vars ? 'checked' : ''} class="w-auto mt-2">
         <span><b>[[KEY]] variables</b>
@@ -310,25 +312,7 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
           placeholder='{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}' class="mono fs-1">${esc(schemaText)}</textarea>
       </label>
     </div>
-    <label class="field"><span class="lbl">Where this agent should run</span>
-      <select id="f-runner">
-        <option value="" ${a.runner_id ? '' : 'selected'}>This machine (local)</option>
-        ${runners.filter((r) => r.status !== 'revoked').map((r) =>
-          `<option value="${r.id}" ${a.runner_id === r.id ? 'selected' : ''}>${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
-      </select>
-      <span class="hint">A remote machine requires <span class="mono">run-worker.sh</span> to be running
-        (Machines tab). A flow works regardless of where each agent lives — you can
-        mix agents from different computers in one graph.</span>
-    </label>
-    <div class="field">
-      <span class="lbl">Environment variables (library)</span>
-      ${envSets.length ? `<div class="env-pick">
-        ${envSets.map((set) => `<label class="env-opt ${attached.has(set.id) ? 'sel' : ''}">
-          <input type="checkbox" value="${set.id}" ${attached.has(set.id) ? 'checked' : ''} class="w-auto">
-          <span><b>${esc(set.name)}</b>
-            <small class="dim">${set.vars.length} vars · ${esc((set.vars || []).map((v) => v.key).join(', ') || 'empty')}</small></span>
-        </label>`).join('')}
-      </div>` : '<p class="hint">You have no sets yet. Create them in the <a href="#/envs">Environments</a> tab.</p>'}
-      <span class="hint">The selected sets are exported into the process on every run.</span>
-    </div>`;
+    <label class="field"><span class="lbl">Extra context</span>
+      <textarea id="f-skill" class="minh-70">${esc(a.skill_prompt)}</textarea>
+    </label>`, [...abilities, a.skill_prompt && 'extra context'])}`;
 }

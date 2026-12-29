@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import {
   esc, icon, modal, toast, confirmAction, emptyState, viewMode, wireViewToggle, wireFilter,
-  infoButton, listBar, moreMenu,
+  infoButton, listBar, moreMenu, moreOptions,
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
@@ -118,46 +118,37 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
   let tagPicker = null;
   modal({
     title: cmd ? 'Edit command' : 'New command',
-    body: `<div class="two">
-        <label class="field"><span class="lbl">Name</span>
-          <input type="text" id="c-name" value="${esc(cmd?.name || '')}"
-            placeholder="e.g. Run tests">
-          <span class="hint">Visible in the flow editor — keep it tidy.</span>
-        </label>
-        <label class="field"><span class="lbl">Where this command runs</span>
-          <select id="c-runner">
-            <option value="" ${!cmd?.runner_id ? 'selected' : ''}>This machine (local)</option>
-            ${machines.map((r) => `<option value="${r.id}" ${cmd?.runner_id === r.id ? 'selected' : ''}>` +
-              `${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
-          </select>
-          <span class="hint">A remote machine needs <span class="mono">run-worker.sh</span>
-            to be running (Machines tab).</span>
-        </label>
-      </div>
-      <label class="field"><span class="lbl">Scope</span>
-        <select id="c-project">
-          <option value="" ${scopeDefault ? '' : 'selected'}>Global — usable in every project</option>
-          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-        </select>
-        <span class="hint">A <b>global</b> command can be attached to any flow. One bound to a
-          <b>project</b> is visible only while that project is the context.</span>
+    body: `<label class="field"><span class="lbl">Name</span>
+        <input type="text" id="c-name" value="${esc(cmd?.name || '')}" placeholder="e.g. Run tests"></label>
+      <label class="field"><span class="lbl">Script</span>
+        <textarea id="c-command" class="mono minh-110"
+          placeholder="python -m pytest -q">${esc(cmd?.command || '')}</textarea>
+        <span class="hint">Runs in the folder of the flow run. It can use
+          <span class="mono">{{ inputs.task }}</span> and <span class="mono">{{ nodes.key.output }}</span>.</span>
       </label>
-      <label class="field"><span class="lbl">Description</span>
+      ${moreOptions('Description and tags', `<label class="field"><span class="lbl">Description</span>
         <input type="text" id="c-desc" value="${esc(cmd?.description || '')}"
           placeholder="What is this command for"></label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="c-tags"></div>
-        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
-      <label class="field"><span class="lbl">Command (shell)</span>
-        <textarea id="c-command" class="mono minh-110"
-          placeholder="python -m pytest -q">${esc(cmd?.command || '')}</textarea>
-        <span class="hint">Runs in the working tree of the flow run.
-          Templates work: <span class="mono">{{ inputs.task }}</span>,
-          <span class="mono">{{ nodes.key.output }}</span>.</span>
-      </label>
-      <label class="field"><span class="lbl">Timeout (seconds)</span>
-        <input type="number" id="c-timeout" min="1" max="86400"
-          value="${cmd?.timeout_s || 900}"></label>`,
+        <div id="c-tags"></div></div>`, [cmd?.description, ...(cmd?.tags || []).map((t) => t.name)])}
+      ${moreOptions('Where and how long it runs', `<div class="two">
+        <label class="field"><span class="lbl">Available in</span>
+          <select id="c-project">
+            <option value="" ${scopeDefault ? '' : 'selected'}>Every project</option>
+            ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select></label>
+        <label class="field"><span class="lbl">Runs on</span>
+          <select id="c-runner">
+            <option value="" ${!cmd?.runner_id ? 'selected' : ''}>This computer</option>
+            ${machines.map((r) => `<option value="${r.id}" ${cmd?.runner_id === r.id ? 'selected' : ''}>` +
+              `${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+          </select></label></div>
+        <label class="field"><span class="lbl">Time limit (seconds)</span>
+          <input type="number" id="c-timeout" min="1" max="86400"
+            value="${cmd?.timeout_s || 900}"></label>`,
+    [scopeDefault && (projects.find((p) => p.id === scopeDefault)?.name || 'one project'),
+      cmd?.runner_id && (machines.find((r) => r.id === cmd.runner_id)?.name || 'another machine'),
+      cmd && cmd.timeout_s !== 900 && `${cmd.timeout_s} s`])}`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {

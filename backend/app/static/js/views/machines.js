@@ -567,8 +567,7 @@ function openNewMachine(ctx) {
         <span class="hint">After creating it you get a command to paste on that machine.</span>
       </label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="m-tags"></div>
-        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>`,
+        <div id="m-tags"></div></div>`,
     onMount: (overlay) => {
       const host = overlay.querySelector('#m-tags');
       if (host) tagPicker = mountTagPicker(host, { initial: [] });
