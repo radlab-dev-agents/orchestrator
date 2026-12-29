@@ -32,6 +32,7 @@
     --k-agent: #3b82f6; --k-approval: #f59e0b; --k-script: #22c55e; --k-foreach: #ec4899; --k-decision: #fb923c; --k-flow: #a78bfa; --k-subflow: #22b8cf;
   }
 }
+[data-kind="project"] { --kind: var(--text); }
 [data-kind="agent"] { --kind: var(--k-agent); }
 [data-kind="approval"] { --kind: var(--k-approval); }
 [data-kind="script"] { --kind: var(--k-script); }
@@ -258,6 +259,16 @@ h1 em { font-style: normal; color: var(--accent); }
 .fork[data-result="fail"] .m-test { --kind: var(--red); }
 .fork .btn { position: absolute; left: 0; bottom: 0; min-height: 42px; padding: 0 16px; font-size: .92rem; }
 
+/* the project: its name goes with the visitor down the page */
+.newproject label { display: block; font-weight: 650; }
+.newproject input { width: 100%; min-height: 60px; margin-top: 10px; padding: 0 16px; font: 700 clamp(1.4rem, 2.6vw, 1.9rem)/1 var(--sans); letter-spacing: -.03em; color: var(--text); background: var(--bg); border: 1px solid var(--strong); border-radius: 6px; }
+.newproject dl { margin: 18px 0 0; }
+.newproject dl div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 16px; padding: 10px 0; border-top: 1px solid var(--border); }
+.newproject dl div:first-child { border: 0; }
+.newproject dt { color: var(--dim); } .newproject dd { margin: 0; font: .92rem/1.7 var(--mono); overflow-wrap: anywhere; }
+.where { margin-bottom: 14px; overflow-wrap: anywhere; font-size: .92rem; color: var(--faint); } .where b { color: var(--text); }
+.receipt dd { min-width: 0; overflow-wrap: anywhere; }
+
 /* a list: every square is one item */
 .play { margin-top: 40px; padding: 24px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
 .bulk label { display: grid; grid-template-columns: 110px 1fr; gap: 20px; align-items: center; }
@@ -421,6 +432,7 @@ h1 em { font-style: normal; color: var(--accent); }
   .roads { grid-template-columns: minmax(0, 1fr); } .roads button { min-height: 130px; gap: 16px; }
   .queue { padding: 28px 20px 48px 44px; } .queue p { margin: 8px 0 0; }
   .play { padding: 16px; } .dive { padding: 0; }
+  .newproject dl div { grid-template-columns: 105px minmax(0, 1fr); }
   .bulk label { grid-template-columns: 90px 1fr; } .bulk-items { grid-template-columns: repeat(3, minmax(0, 1fr)); } .bulk-items span { padding: 10px 8px; font-size: .74rem; }
   .dive-view { height: 330px; } .level { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px; } .level > * { min-height: 76px; }
   .level > *:not(:last-child)::after { left: 22px; top: calc(100% + 1px); width: 2px; height: 18px; }

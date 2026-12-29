@@ -56,12 +56,30 @@
   </div>
 </section>
 
+<section class="step" id="project" data-kind="project" data-side="right" data-label="Project">
+  <div class="node"><span class="node-ico" data-ico="folder"></span><b>Project</b><small>folder</small><i class="state"></i></div>
+  <div class="body">
+    <h2>First, show it your project</h2>
+    <p>A project is a folder on your disk, best with a git repository. Agents work there, and its chats, flows and runs stay together. Name yours, and this page will use it from here on.</p>
+    <div class="play newproject">
+      <label for="project-name">Project name</label>
+      <input id="project-name" type="text" maxlength="24" value="shop-api" autocomplete="off" spellcheck="false">
+      <dl>
+        <div><dt>Folder</dt><dd>~/repos/<span data-project-folder>shop-api</span></dd></div>
+        <div><dt>Your files</dt><dd>main</dd></div>
+        <div><dt>Agent’s copy</dt><dd>main → <span data-project-folder>shop-api</span>-agent</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
 <section class="step" id="plan" data-kind="agent" data-side="left" data-label="Plan">
   <div class="node"><span class="node-ico" data-ico="agent"></span><b>Plan</b><small>agent</small><i class="state"></i></div>
   <div class="body">
     <h2>A sentence is enough to start</h2>
     <p>Switch on <b>Draft flow</b> under a chat message and say what you want. The agent knows your agents, commands and machines, so it answers with a flow made of things you really have. Look at the drawing, change what you like, save.</p>
     <div class="sentence" id="sentence">
+      <p class="where">Project <b data-project>shop-api</b></p>
       <div class="examples" role="group" aria-label="Examples">
         <button type="button" data-example="0">Update packages</button>
         <button type="button" data-example="1">Fix a bug</button>
@@ -126,7 +144,7 @@ edit  docs/orders.md
 + `total` counts every order
 ok    1 file changed</pre></div>
     </div>
-    <div class="merge" id="merge"><svg aria-hidden="true" viewBox="0 0 600 60" preserveAspectRatio="none"><path d="M100 0v22q0 8 8 8h184q8 0 8 8v22"/><path d="M300 0v60"/><path d="M500 0v22q0 8-8 8h-184q-8 0-8 8v22"/></svg><span>main <b class="plus">+86</b> <b class="minus">−12</b></span></div>
+    <div class="merge" id="merge"><svg aria-hidden="true" viewBox="0 0 600 60" preserveAspectRatio="none"><path d="M100 0v22q0 8 8 8h184q8 0 8 8v22"/><path d="M300 0v60"/><path d="M500 0v22q0 8-8 8h-184q-8 0-8 8v22"/></svg><span><span data-project-folder>shop-api</span> / main <b class="plus">+86</b> <b class="minus">−12</b></span></div>
     <p class="engines">Works with <b>Claude Code</b>, <b>Codex</b>, <b>Copilot CLI</b>, <b>Gemini CLI</b>, <b>Qwen Code</b>, <b>OpenCode</b> and any command of your own. The built-in <b>demo</b> engine costs nothing and needs no account.</p>
   </div>
 </section>
@@ -295,6 +313,7 @@ cd syqenza
     </div>
     <div>
     <dl class="receipt" id="receipt">
+      <div><dt>Project</dt><dd data-project>shop-api</dd></div>
       <div><dt>Started by</dt><dd>your visit</dd></div>
       <div><dt>Started</dt><dd id="r-start">–</dd></div>
       <div><dt>Approved</dt><dd id="r-ok" data-none="not yet">–</dd></div>

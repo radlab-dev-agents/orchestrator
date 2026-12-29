@@ -15,6 +15,7 @@ const main = $('#main');
 const clock = (time) => new Date(time).toLocaleTimeString(root.lang, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 const ICONS = {
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   agent: '<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V3M9.5 15h5M9.5 11.5v.01M14.5 11.5v.01"/>',
   approval: '<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   script: '<path d="M4 17l6-6-6-6M12 19h8"/>',
@@ -353,6 +354,20 @@ function rerun(fromGate) {
 }
 $('#again').addEventListener('click', () => { rerun(true); $('#approve').focus({ preventScroll: true }); });
 $('#rerun').addEventListener('click', () => { rerun(false); $('.hero .btn').focus({ preventScroll: true }); });
+
+// --- the project the page works on --------------------------------------------------
+const nameField = $('#project-name');
+const usual = nameField.defaultValue;
+function nameProject() {
+  const name = nameField.value.trim() || usual;
+  const folder = name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('ł', 'l').replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || usual;
+  $$('[data-project]').forEach((el) => { el.textContent = name; });
+  $$('[data-project-folder]').forEach((el) => { el.textContent = folder; });
+  store.set('syq_project', nameField.value.trim());
+}
+nameField.value = store.get('syq_project') || usual;
+nameProject();
+nameField.addEventListener('input', nameProject);
 
 // --- the sentence that turns into steps -----------------------------------------
 const examples = JSON.parse($('#examples').textContent);
