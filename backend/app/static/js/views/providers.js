@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, infoButton,
          viewMode, viewToggle, wireViewToggle, filterBox, wireFilter,
-         bulkBarHtml, wireBulkBar } from '../ui.js';
+         bulkBarHtml, wireBulkBar, formRow } from '../ui.js';
 import { currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -44,46 +44,49 @@ function card(p) {
 
 function providerForm(p) {
   const editing = Boolean(p);
-  return `
-  <label class="field"><span class="lbl">Name</span>
-    <input type="text" id="p-name" value="${esc(p?.name || '')}" placeholder="e.g. Ollama (GPU server)" autofocus></label>
-  <label class="field"><span class="lbl">Type</span>
-    <select id="p-kind">
+  return [
+    formRow({ label: 'Name',
+      control: `<input type="text" id="p-name" value="${esc(p?.name || '')}" placeholder="e.g. Ollama (GPU server)" autofocus>` }),
+    formRow({ label: 'Type',
+      control: `<select id="p-kind">
       <option value="ollama" ${!p || p.kind === 'ollama' ? 'selected' : ''}>Ollama</option>
       <option value="openai" ${p?.kind === 'openai' ? 'selected' : ''}>OpenAI-compatible</option>
-    </select></label>
-  <label class="field"><span class="lbl">Host</span>
-    <input type="text" id="p-url" class="mono" value="${esc(p?.base_url || '')}"
-      placeholder="http://localhost:11434">
-    <span class="hint">Ollama: http://host:11434. OpenAI-compatible: https://api.openai.com
-      (the /v1 is added for you) or your gateway's address. A bare host:port works too.</span></label>
-  <label class="field"><span class="lbl">API key / token
-    ${editing ? '<span class="tiny faint">(blank = keep the current one)</span>' : '<span class="tiny faint">(optional)</span>'}</span>
-    <input type="password" id="p-key" class="mono" value="" autocomplete="off"
-      placeholder="${editing && p.api_key ? '••••••••' : ''}"></label>
-  ${editing && p.api_key ? `<label class="field flex gap-9 items-center">
-      <input type="checkbox" id="p-key-clear" class="w-auto"> <span>Clear the stored key</span></label>` : ''}
-  <label class="field"><span class="lbl">Request timeout <span class="tiny faint">(seconds; 0 = the Settings default)</span></span>
-    <input type="number" id="p-timeout" class="mono" min="0" step="1" value="${esc(p?.timeout_s || 0)}"></label>
-  <div class="field">
-    <span class="lbl">Connection</span>
-    <div class="row gap-8 items-center flex-wrap">
+    </select>` }),
+    formRow({ label: 'Host',
+      control: `<input type="text" id="p-url" class="mono" value="${esc(p?.base_url || '')}"
+      placeholder="http://localhost:11434">`,
+      hint: `Ollama: http://host:11434. OpenAI-compatible: https://api.openai.com
+      (the /v1 is added for you) or your gateway's address. A bare host:port works too.` }),
+    formRow({
+      labelHtml: `API key / token
+    ${editing ? '<span class="tiny faint">(blank = keep the current one)</span>' : '<span class="tiny faint">(optional)</span>'}`,
+      control: `<input type="password" id="p-key" class="mono" value="" autocomplete="off"
+      placeholder="${editing && p.api_key ? '••••••••' : ''}">`,
+    }),
+    editing && p.api_key ? formRow({ cls: 'flex gap-9 items-center',
+      control: '<input type="checkbox" id="p-key-clear" class="w-auto"> <span>Clear the stored key</span>' }) : '',
+    formRow({
+      labelHtml: 'Request timeout <span class="tiny faint">(seconds; 0 = the Settings default)</span>',
+      control: `<input type="number" id="p-timeout" class="mono" min="0" step="1" value="${esc(p?.timeout_s || 0)}">`,
+    }),
+    formRow({ label: 'Connection', as: 'div',
+      control: `<div class="row gap-8 items-center flex-wrap">
       <button type="button" class="btn small" id="p-test">Test connection</button>
       <button type="button" class="btn small ghost" id="p-fetch">Fetch models</button>
       <span class="tiny faint" id="p-test-result"></span>
-    </div>
-  </div>
-  <label class="field"><span class="lbl">Default model <span class="tiny faint">(preselected for new chats)</span></span>
-    <select id="p-default-model">
+    </div>` }),
+    formRow({
+      labelHtml: 'Default model <span class="tiny faint">(preselected for new chats)</span>',
+      control: `<select id="p-default-model">
       <option value="">— none —</option>
       ${p?.default_model ? `<option value="${esc(p.default_model)}" selected>${esc(p.default_model)}</option>` : ''}
-    </select>
-    <span class="hint">Fetch the models above (or run the connection test) to pick from the host's list.</span>
-  </label>
-  <div class="field"><span class="lbl">Tags</span>
-    <div id="p-tags"></div>
-    <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span>
-  </div>`;
+    </select>`,
+      hint: `Fetch the models above (or run the connection test) to pick from the host's list.`,
+    }),
+    formRow({ label: 'Tags', as: 'div',
+      control: '<div id="p-tags"></div>',
+      hint: 'Press Enter or a comma to add a tag; unknown names are created on the fly.' }),
+  ].join('');
 }
 
 function openProviderModal(ctx, p) {

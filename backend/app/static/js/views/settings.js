@@ -1,5 +1,5 @@
 import { api, setToken, token } from '../api.js';
-import { esc, icon, toast, fmtTime, infoButton } from '../ui.js';
+import { esc, icon, toast, fmtTime, infoButton, formRow } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 import { copilotInvalidate } from '../copilot.js';
 import { launchOnboarding } from './onboarding.js';
@@ -201,29 +201,25 @@ function copilotCard(copilot, providers) {
       model; with neither picked, no helper buttons appear anywhere. The toggles only gate
       the automatic bits — everything is also available on demand.</p>
     <div class="two">
-      <label class="field"><span class="lbl">Provider</span>
-        <select id="copilot-provider">
+      ${formRow({ label: 'Provider', control: `<select id="copilot-provider">
           <option value="">— none (helper off) —</option>
           ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
-        </select></label>
-      <label class="field"><span class="lbl">Reasoning effort</span>
-        <select id="copilot-effort">
+        </select>` })}
+      ${formRow({ label: 'Reasoning effort', control: `<select id="copilot-effort">
           ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
-        </select></label>
+        </select>` })}
     </div>
-    <label class="field"><span class="lbl">Model</span>
-      <span class="row settings-model-row">
+    ${formRow({ label: 'Model', control: `<span class="row settings-model-row">
         <select id="copilot-model" class="flex1 minw-0">
           ${copilot.model
             ? `<option value="${esc(copilot.model)}" selected>${esc(copilot.model)}</option>`
             : '<option value="">— fetch models first —</option>'}
         </select>
         <button type="button" class="btn" id="copilot-fetch-models">Fetch models</button>
-      </span>
-      <span class="hint">Pick from the provider's models (Fetch models), like a provider's default model.</span>
-    </label>
-    <label class="field"><span class="lbl">Extra system prompt <span class="tiny faint">(optional)</span></span>
-      <textarea id="copilot-system" class="settings-prose" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea></label>
+      </span>`,
+      hint: 'Pick from the provider\'s models (Fetch models), like a provider\'s default model.' })}
+    ${formRow({ labelHtml: 'Extra system prompt <span class="tiny faint">(optional)</span>',
+      control: `<textarea id="copilot-system" class="settings-prose" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea>` })}
     <div class="settings-feat-head">
       <span class="lbl">Features</span>
       <span class="tiny faint">Turning a switch off hides only that button or automation.</span>

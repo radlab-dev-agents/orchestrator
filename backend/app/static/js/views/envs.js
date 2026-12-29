@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+         filterBox, wireFilter, infoButton, toolbar } from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -46,11 +46,9 @@ function setCard(set, collapsed) {
         <p class="dim">${esc(set.description || 'no description')} · ${vars.length} var.
           · used by ${set.agents} agent(s)</p>
       </div>
-      <div class="row">
-        <button class="btn ghost sm" data-edit-set="${set.id}" title="Edit set">Edit</button>
-        <button class="btn ghost sm" data-add-var="${set.id}">+ variable</button>
-        <button class="btn ghost sm danger" data-del-set="${set.id}">Delete set</button>
-      </div>
+      ${toolbar(`<button class="btn ghost sm" data-edit-set="${set.id}" title="Edit set">Edit</button>`
+    + `<button class="btn ghost sm" data-add-var="${set.id}">+ variable</button>`
+    + `<button class="btn ghost sm danger" data-del-set="${set.id}">Delete set</button>`)}
     </header>
     <div class="env-set-body">
     ${vars.length ? `<table class="table">

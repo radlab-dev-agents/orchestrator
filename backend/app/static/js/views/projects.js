@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
+         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport, card } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -296,20 +296,15 @@ async function projectDetail(projectId, ctx) {
       <div class="tab" data-tab="runs">Runs <span class="n">${counts.runs ?? 0}</span></div>
     </div>
 
-    <div class="card" id="p-approvals" ${pending.length ? '' : 'hidden'}>
-      <div class="row mb-6">
-        <b>${icon('approval', 14)}&nbsp;Awaiting approval</b>
-        <span class="tiny faint right">the work stops until a human decides</span>
-      </div>
-      <div id="p-approval-rows">${pending.map(approvalRow).join('')}</div>
-    </div>
+    ${card({ id: 'p-approvals', hidden: !pending.length, icon: 'approval', title: 'Awaiting approval',
+      actions: '<span class="tiny faint right">the work stops until a human decides</span>',
+      body: `<div id="p-approval-rows">${pending.map(approvalRow).join('')}</div>` })}
 
     <div class="proj-grid2">
       <div class="flex flex-col gap-14 minw-0">
-        <div class="card">
-          <div class="row mb-8"><b>Repositories</b>
-            <button class="btn small ghost right" id="p-repos">Edit</button></div>
-          <table class="table"><tbody>
+        ${card({ title: 'Repositories', headCls: 'row mb-8',
+          actions: '<button class="btn small ghost right" id="p-repos">Edit</button>',
+          body: `<table class="table"><tbody>
             ${repos.map((r) => `<tr>
               <td>${r.url ? `<b class="mono">${esc(r.url)}</b>` : '<b>local only</b>'}
                 <div class="tiny mono faint">${esc(r.path || project.root_path)}</div></td>
@@ -320,33 +315,27 @@ async function projectDetail(projectId, ctx) {
             <div class="tiny faint mt-8">extra paths</div>
             <div class="row wrap card-tags mt-4">
               ${project.extra_paths.map((p) => `<span class="proj-path">${esc(p)}</span>`).join('')}
-            </div>` : ''}
-        </div>
+            </div>` : ''}` })}
 
-        <div class="card">
-          <div class="row mb-6"><b>Flows</b>
-            <button class="btn small ghost right" id="p-all-flows">open in Flows →</button></div>
-          ${ownFlows.length ? ownFlows.slice(0, 6).map((f) => `
+        ${card({ title: 'Flows',
+          actions: '<button class="btn small ghost right" id="p-all-flows">open in Flows →</button>',
+          body: ownFlows.length ? ownFlows.slice(0, 6).map((f) => `
             <div class="proj-list-row" data-flow="${esc(f.id)}">
               ${icon('flow', 14)} <b class="tiny">${esc(f.name)}</b>
               <span class="tiny faint right">${(f.graph?.nodes || []).length} nodes</span>
-            </div>`).join('') : '<div class="tiny faint">no flows yet</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">no flows yet</div>' })}
 
-        <div class="card">
-          <div class="row mb-6"><b>Plans</b></div>
-          ${chains.length ? chains.slice(0, 5).map((c) => `
+        ${card({ title: 'Plans',
+          body: chains.length ? chains.slice(0, 5).map((c) => `
             <div class="proj-list-row cursor-default">
               ${icon('clock', 14)} <b class="tiny">${esc(c.name)}</b>
               <span class="tiny faint right">${(c.steps || []).length} steps</span>
-            </div>`).join('') : '<div class="tiny faint">no plans yet</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">no plans yet</div>' })}
       </div>
 
       <div class="flex flex-col gap-14 minw-0">
-        <div class="card">
-          <b>In this project</b>
-          <div class="row wrap card-tags mt-10">
+        ${card({ title: 'In this project', headCls: null,
+          body: `<div class="row wrap card-tags mt-10">
             <span class="chip">${counts.sessions ?? 0} sessions</span>
             <span class="chip">${counts.flows ?? 0} flows</span>
             <span class="chip">${counts.plans ?? 0} plans</span>
@@ -355,13 +344,11 @@ async function projectDetail(projectId, ctx) {
           </div>
           <div class="tiny faint mt-10">
             This project uses its own agents and commands plus every global one.
-          </div>
-        </div>
+          </div>` })}
 
-        <div class="card">
-          <div class="row mb-6"><b>Agents of this project</b>
-            <button class="btn small ghost right" id="p-all-agents">all →</button></div>
-          ${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
+        ${card({ title: 'Agents of this project',
+          actions: '<button class="btn small ghost right" id="p-all-agents">all →</button>',
+          body: `${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
             <div class="proj-list-row" data-agent="${esc(a.id)}">
               <span class="tiny">${a.emoji ? esc(a.emoji) : icon('agent', 13)}</span>
               <span class="tiny flex1 truncate"><b>${esc(a.name)}</b></span>
@@ -369,29 +356,24 @@ async function projectDetail(projectId, ctx) {
             </div>`).join('') : '<div class="tiny faint">no agents bound to this project</div>'}
           <div class="tiny faint mt-8">
             ${scopedAgents.length - ownAgents.length} global agent(s) available here as well.
-          </div>
-        </div>
+          </div>` })}
 
-        <div class="card">
-          <div class="row mb-6"><b>Recent sessions</b>
-            <button class="btn small ghost right" id="p-all-sessions">all →</button></div>
-          ${sessions.length ? sessions.map((s) => `
+        ${card({ title: 'Recent sessions',
+          actions: '<button class="btn small ghost right" id="p-all-sessions">all →</button>',
+          body: sessions.length ? sessions.map((s) => `
             <div class="proj-list-row" data-session="${esc(s.id)}">
               <span class="tiny flex1 truncate">${esc(s.title)}</span>
               <span class="tiny faint">${fmtTime(s.last_activity_at || s.created_at)}</span>
-            </div>`).join('') : '<div class="tiny faint">no sessions</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">no sessions</div>' })}
 
-        <div class="card">
-          <div class="row mb-6"><b>Recent runs</b>
-            <button class="btn small ghost right" id="p-all-runs">all →</button></div>
-          ${runs.length ? runs.map((r) => `
+        ${card({ title: 'Recent runs',
+          actions: '<button class="btn small ghost right" id="p-all-runs">all →</button>',
+          body: runs.length ? runs.map((r) => `
             <div class="proj-list-row" data-run="${esc(r.id)}">
               ${statusBadge(r.status)}
               <span class="tiny flex1 truncate">${esc(flowsById[r.flow_id]?.name || 'flow')}</span>
               <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
-            </div>`).join('') : '<div class="tiny faint">no runs</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">no runs</div>' })}
       </div>
     </div>`;
 

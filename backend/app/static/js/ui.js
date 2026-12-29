@@ -119,6 +119,55 @@ export function approvalChip(waiting) {
 }
 
 // --------------------------------------------------------------------------- #
+//  Shared markup helpers — the card, the form field and the action row
+// --------------------------------------------------------------------------- #
+// Views used to spell the same three shapes out over and over, each file with
+// its own indentation and its own idea of spacing. These builders are the one
+// place that knows what a `.card`, a `.field` and a `.row` of buttons look
+// like; a view passes content, not markup. The output matches the markup the
+// views used to hand-write, so styling and behaviour stay exactly as they were.
+
+/**
+ * The framed box every list and detail view is built from. `title` opens the
+ * optional head bar (`headCls`, default `row mb-6`) — an icon, the escaped
+ * title and whatever `actions` (raw HTML, e.g. a right-aligned button) sit at
+ * its end. `body` is raw HTML. Pass `headCls: null` for a card whose title is
+ * a bare `<b>` with no bar around it.
+ */
+export function card({ cls = '', id, hidden = false, title, icon: iconName,
+                      actions = '', headCls = 'row mb-6', body = '' } = {}) {
+  const bar = title
+    ? `<b>${iconName ? `${icon(iconName, 14)}&nbsp;` : ''}${esc(title)}</b>${actions}`
+    : '';
+  const head = !title ? '' : headCls == null ? bar : `<div class="${headCls}">${bar}</div>`;
+  return `<div class="card${cls ? ` ${cls}` : ''}"${id ? ` id="${id}"` : ''}`
+    + `${hidden ? ' hidden' : ''}>${head}${body}</div>`;
+}
+
+/**
+ * One `.field`: a label, its control (raw HTML) and an optional hint (raw
+ * HTML). `label` is escaped text; `labelHtml` is raw markup — for a label with
+ * an aside such as "(optional)". With neither, the `.lbl` span is left out
+ * (a checkbox row that labels itself). `as: 'div'` closes a `div` instead of
+ * a `label`, for content that is not a form control.
+ */
+export function formRow({ label = '', labelHtml, hint = '', control = '',
+                         cls = '', id, as = 'label' } = {}) {
+  const tag = as === 'div' ? 'div' : 'label';
+  const lbl = labelHtml != null ? labelHtml : (label ? esc(label) : '');
+  const lblHtml = lbl ? `<span class="lbl">${lbl}</span>` : '';
+  const clsAttr = cls ? ` ${cls}` : '';
+  const idAttr = id ? ` id="${id}"` : '';
+  return `<${tag} class="field${clsAttr}"${idAttr}>${lblHtml}${control}`
+    + `${hint ? `<span class="hint">${hint}</span>` : ''}</${tag}>`;
+}
+
+/** A `.row` of buttons / actions — the same shape in every view. */
+export function toolbar(children, cls = 'row') {
+  return `<div class="${cls}">${children}</div>`;
+}
+
+// --------------------------------------------------------------------------- #
 //  Tiles ↔ list — one remembered layout per view
 // --------------------------------------------------------------------------- #
 const viewStorageKey = (key) => `orch_view_${key}`;
