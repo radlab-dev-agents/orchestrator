@@ -1,10 +1,11 @@
 import { api } from '../api.js';
 import {
   esc, icon, modal, toast, confirmAction, emptyState, viewMode, wireViewToggle, wireFilter,
-  infoButton, listBar, moreMenu, moreOptions,
+  infoButton, listBar, moreOptions,
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { inSight, pinnedFirst, thingMenu } from '../marks.js';
 
 let commandTagFilter = [];
 
@@ -31,7 +32,7 @@ function commandCard(cmd, runners, projects) {
         <b>${esc(cmd.name)}</b>
         <div class="card-meta truncate">${esc(cmd.description || 'No description')}</div>
       </div>
-      ${commandMenu()}
+      ${commandMenu(cmd)}
     </div>
     <div class="mono tiny cmd-code">${esc(cmd.command)}</div>
     <div class="row wrap card-foot card-tags">
@@ -40,7 +41,7 @@ function commandCard(cmd, runners, projects) {
   </div>`;
 }
 
-const commandMenu = () => moreMenu([
+const commandMenu = (cmd) => thingMenu('command', cmd, [
   { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
   '-',
   { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
@@ -58,22 +59,23 @@ export async function commandsView(_args, ctx) {
       and every flow that uses it follows. It can read the inputs of the run:
       <span class="mono">{{ inputs.task }}</span>.`));
   wireViewToggle(() => commandsView(_args, ctx));
-  const [commands, runners, projects] = await Promise.all([
-    api.get(`/api/commands?${listQuery()}${tagFilterQuery(commandTagFilter)}`), api.get('/api/runners'),
+  const [found, runners, projects] = await Promise.all([
+    api.get(`/api/commands?archived=false&${listQuery()}${tagFilterQuery(commandTagFilter)}`), api.get('/api/runners'),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
+  const commands = pinnedFirst(found);
 
   const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}" data-card='[data-act="edit"]' tabindex="0">
     <td><b>${esc(c.name)}</b>
       <div class="card-meta truncate maxw-240">${esc(c.description || '')}</div></td>
     <td class="mono maxw-320 truncate" title="${esc(c.command)}">${esc(c.command)}</td>
     <td><span class="row wrap card-tags">${commandChips(c, runners, projects)}</span></td>
-    <td class="right nowrap">${commandMenu()}</td>
+    <td class="right nowrap">${commandMenu(c)}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'commands', mode, tags: 'command-tag-filter' })}
+    ${listBar({ key: 'commands', mode, tags: 'command-tag-filter', archives: 'commands' })}
     ${commands.length
       ? (mode === 'list'
         ? `<table class="table">
@@ -112,7 +114,7 @@ export async function commandsView(_args, ctx) {
 }
 
 export function openCommandForm(cmd, ctx, runners, projects = []) {
-  const machines = (runners || []).filter((r) => r.status !== 'revoked');
+  const machines = inSight(runners, cmd?.runner_id).filter((r) => r.status !== 'revoked');
   // A new command joins the current context; an existing one keeps its scope.
   const scopeDefault = cmd ? (cmd.project_id || '') : currentProjectId();
   let tagPicker = null;

@@ -32,7 +32,7 @@ function staticEntries() {
     group: 'Create', icon: ico, label, run: () => goAndPress(route, selector),
   }));
   const active = currentProjectId();
-  const projects = [{ id: '', name: 'All projects' }, ...getProjects()].map((p) => ({
+  const projects = [{ id: '', name: 'All projects' }, ...getProjects().filter((p) => !p.archived || p.id === active)].map((p) => ({
     group: 'Work in', icon: p.id ? 'folder' : 'globe', label: p.name, hint: p.id === active ? 'current' : '',
     run: () => setProjectId(p.id),
   }));
@@ -41,14 +41,14 @@ function staticEntries() {
 
 async function loadedEntries() {
   const id = currentProjectId();
-  const scope = id ? `project_id=${encodeURIComponent(id)}` : '';
+  const scope = `archived=false${id ? `&project_id=${encodeURIComponent(id)}` : ''}`;
   const get = (url) => api.get(url).catch(() => []);       // a missing part never breaks the box
   const [agents, flows, chats] = await Promise.all([
     get(`/api/agents?${scope}`), get(`/api/flows?${scope}`), get(`/api/sessions?limit=100&${scope}`),
   ]);
   return [
     ...flows.map((f) => ({ group: 'Flows', icon: 'flow', label: f.name, run: go(`#/flows/${f.id}`) })),
-    ...agents.filter((a) => !a.is_archived).map((a) => ({
+    ...agents.map((a) => ({
       group: 'Agents', icon: 'agent', label: a.name, run: () => goAndPress('agents', `[data-agent="${a.id}"] [data-act="edit"]`),
     })),
     ...chats.map((s) => ({ group: 'Chats', icon: 'chat', label: s.title || 'Chat', run: go(`#/sessions/${s.id}`) })),

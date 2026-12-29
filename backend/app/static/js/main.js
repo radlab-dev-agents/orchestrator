@@ -22,6 +22,8 @@ import { plannedView } from './views/planned.js';
 import { projectsView } from './views/projects.js';
 import { howtoView } from './views/howto.js';
 import { definitionsView } from './views/definitions.js';
+import { archiveView, pinnedView } from './views/marks.js';
+import { inSight } from './marks.js';
 import { launchOnboarding, getOnboardingCompleted } from './views/onboarding.js';
 
 const viewEl = document.getElementById('view');
@@ -74,6 +76,8 @@ const routes = {
   stats: statsView,
   howto: howtoView,
   definitions: definitionsView,
+  pinned: pinnedView,
+  archive: archiveView,
 };
 
 // --------------------------------------------------------------------------- //
@@ -110,7 +114,7 @@ function openCtxMenu() {
   openMenu(box.left, box.bottom + 4, [
     { header: 'Work in' },
     entry('', 'All projects', 'globe'),
-    ...getProjects().map((p) => entry(p.id, p.name, 'folder')),
+    ...inSight(getProjects(), active).map((p) => entry(p.id, p.name, 'folder')),
     '-',
     { label: 'Manage projects…', icon: icon('settings', 13), onClick: () => { location.hash = '#/projects'; } },
   ]);
@@ -169,11 +173,14 @@ async function paintWaiting() {
   } catch { /* no token yet, or offline: the badge stays as it is */ }
 }
 
+const FILTERED = ['pinned', 'archive'];
+
 async function route({ switched = false } = {}) {
   const raw = (location.hash || '#/home').replace(/^#\/?/, '');
   const [name, ...args] = raw.split('/').filter(Boolean);
   const view = routes[name] || homeView;
-  paintNav(routes[name] ? name : 'home', args);
+  // The kind picked on Pinned and Archive is a filter of the page, not a page below it.
+  paintNav(routes[name] ? name : 'home', FILTERED.includes(name) ? [] : args);
   paintWaiting();
   closeAllSockets();
   const viewCtx = createViewContext();
@@ -298,6 +305,16 @@ bootFooter();
 setInterval(bootFooter, 60000);
 setInterval(paintWaiting, 15000);
 window.addEventListener('orch:approvals', paintWaiting);
+// Something was pinned or archived: the lists are drawn again where they stand. An open
+// thing stays as it is, and so does the open chat (its list on the left redraws itself).
+window.addEventListener('orch:marks', async (event) => {
+  if (event.detail.type === 'project') refreshProjects();
+  const [name, ...args] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (['sessions', 'chat'].includes(name) || (args.length && !FILTERED.includes(name))) return;
+  const top = viewEl.scrollTop;
+  await route();
+  viewEl.scrollTop = top;
+});
 window.addEventListener('orch:system-changed', bootFooter);
 // The Projects view creates/deletes projects — keep the switcher's list fresh.
 window.addEventListener('orch:projects', () => refreshProjects());

@@ -54,6 +54,7 @@ const ICONS = {
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   git: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5.5-9.5 7"/>',
   branch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
   pin: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
   search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
@@ -228,19 +229,21 @@ function openMoreMenu(btn) {
 
 /**
  * The one bar on top of every list: search on the left, then the filters, and on the
- * right "Select" (for bulk actions) and the tiles/list switch.
+ * right "Select" (for bulk actions), the tiles/list switch and the way to what is archived
+ * (`archives` is the kind on the Archive page, `archive` the type "Select" can archive).
  */
 export function listBar({ key, placeholder = 'Search by name…', mode = null, tags = '', filters = '',
-                          select = false, movable = true } = {}) {
+                          select = false, movable = true, archive = '', archives = '' } = {}) {
   return `<div class="list-bar">
     ${filterBox(key, placeholder)}
     ${filters}
     ${tags ? `<div class="tag-filter-bar" id="${esc(tags)}" hidden></div>` : ''}
     <span class="right row gap-8">
-      ${select ? '<button type="button" class="btn small ghost" data-select-toggle title="Pick several to delete or move">Select</button>' : ''}
+      ${select ? '<button type="button" class="btn small ghost" data-select-toggle title="Pick several to archive, delete or move">Select</button>' : ''}
       ${mode ? viewToggle(key, mode) : ''}
+      ${archives ? `<a class="btn small ghost ico-only" href="#/archive/${esc(archives)}" title="What is archived here" aria-label="Archived">${icon('archive', 14)}</a>` : ''}
     </span>
-  </div>${select ? bulkBarHtml({ movable }) : ''}`;
+  </div>${select ? bulkBarHtml({ movable, archive }) : ''}`;
 }
 
 // --------------------------------------------------------------------------- #
@@ -634,12 +637,13 @@ export function filterBox(key, placeholder = 'Search by name…') {
 // fresh state. A checkbox click never opens the card/row it sits on.
 const bulkRoots = new WeakMap();   // root element -> { current: {selected, sync} }
 
-export function bulkBarHtml({ movable = true } = {}) {
+export function bulkBarHtml({ movable = true, archive = '' } = {}) {
   return `<div class="bulk-bar" hidden>
     <b class="bulk-count"></b>
     ${movable ? `<span class="tiny faint">Move to:</span>
     <select class="bulk-project"></select>
     <button type="button" class="btn small" data-bulk-move>Move</button>` : ''}
+    ${archive ? `<button type="button" class="btn small" data-bulk-archive="${esc(archive)}">Archive</button>` : ''}
     <button type="button" class="btn small danger" data-bulk-delete>Delete</button>
     <button type="button" class="btn small ghost" data-bulk-clear>Cancel</button>
   </div>`;
@@ -652,7 +656,8 @@ export function wireBulkBar(root, { selected, projects = [], onDelete, onMove } 
     const bar = root.querySelector('.bulk-bar');
     if (!bar) return;
     bar.hidden = !root.classList.contains('selecting');
-    bar.querySelectorAll('[data-bulk-delete], [data-bulk-move]').forEach((b) => { b.disabled = !selected.size; });
+    bar.querySelectorAll('[data-bulk-archive]').forEach((b) => { b.dataset.ids = JSON.stringify([...selected]); });
+    bar.querySelectorAll('[data-bulk-delete], [data-bulk-move], [data-bulk-archive]').forEach((b) => { b.disabled = !selected.size; });
     const toggle = root.querySelector('[data-select-toggle]');
     if (toggle) toggle.classList.toggle('on', root.classList.contains('selecting'));
     bar.querySelector('.bulk-count').textContent = `${selected.size} selected`;

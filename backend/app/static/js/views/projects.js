@@ -4,10 +4,11 @@ import { approvalRowHtml, wireApprovals } from '../approvals.js';
 import {
   esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip,
   viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport, card, listBar,
-  moreMenu, moreOptions,
+   moreOptions,
 } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { inSight, pinnedFirst, thingMenu } from '../marks.js';
 
 let projectTagFilter = [];
 
@@ -54,13 +55,12 @@ export async function projectsView(args, ctx) {
     infoButton(`A project is a folder with your code. Chats, flows and runs belong to the project picked at the top of the
       sidebar; <b>global</b> agents and flows can be used in every one.`));
   wireViewToggle(() => projectsView(args, ctx));
-  const tagQs = projectTagFilter.length ? `?${tagFilterQuery(projectTagFilter).slice(1)}` : '';
-  const projects = await api.get(`/api/projects${tagQs}`);
+  const projects = pinnedFirst(await api.get(`/api/projects?archived=false${tagFilterQuery(projectTagFilter)}`));
   if (ctx.stale) return;
 
   const active = currentProjectId();
 
-  const projectMenu = (p) => moreMenu([
+  const projectMenu = (p) => thingMenu('project', p, [
     { label: 'Open', attrs: `data-open="${esc(p.id)}"`, icon: 'folder' },
     p.id !== active && { label: 'Work in this project', attrs: `data-ctx="${esc(p.id)}"`, icon: 'check' },
     '-',
@@ -103,7 +103,8 @@ export async function projectsView(args, ctx) {
     </div>`).join('')}</div>`;
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'projects', mode, tags: 'project-tag-filter', select: true, movable: false })}
+    ${listBar({ key: 'projects', mode, tags: 'project-tag-filter', select: true, movable: false,
+      archive: 'project', archives: 'projects' })}
     ${projects.length ? (mode === 'list' ? listHtml : gridHtml)
       : projectTagFilter.length ? emptyState('No matching projects', 'No project carries the selected tags.')
         : emptyState('No projects yet', 'Add the folder with your code — a git repository works best.',
@@ -178,11 +179,11 @@ async function projectDetail(projectId, ctx) {
   if (ctx.stale) return;
   const [flows, sessions, runs, chains, scopedAgents, pending] = await Promise.all([
     api.get(`/api/flows?project_id=${encodeURIComponent(projectId)}`),
-    api.get(`/api/sessions?origin=chat&project_id=${encodeURIComponent(projectId)}&limit=8`),
-    api.get(`/api/flow-runs?project_id=${encodeURIComponent(projectId)}&limit=8`),
-    api.get(`/api/flow-chains?project_id=${encodeURIComponent(projectId)}`),
+    api.get(`/api/sessions?archived=false&origin=chat&project_id=${encodeURIComponent(projectId)}&limit=8`),
+    api.get(`/api/flow-runs?archived=false&project_id=${encodeURIComponent(projectId)}&limit=8`),
+    api.get(`/api/flow-chains?archived=false&project_id=${encodeURIComponent(projectId)}`),
     // the global library plus this project's own agents
-    api.get(`/api/agents?project_id=${encodeURIComponent(projectId)}`),
+    api.get(`/api/agents?archived=false&project_id=${encodeURIComponent(projectId)}`),
     // what is waiting for a human right now — the section below
     api.get(`/api/approvals/pending?project_id=${encodeURIComponent(projectId)}`),
   ]);
@@ -195,11 +196,12 @@ async function projectDetail(projectId, ctx) {
 
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
   // the list and its count are about the project's own flows (not the global ones)
-  const ownFlows = flows.filter((f) => f.project_id === projectId);
+  const ownFlows = inSight(flows).filter((f) => f.project_id === projectId);
   ctx.setChrome(`${project.name}`, `
     <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} Working here` : 'Work here'}</button>
     <button class="btn" id="p-edit">Edit</button>
-    <button class="btn primary" id="p-new-flow">+ New flow</button>`,
+    <button class="btn primary" id="p-new-flow">+ New flow</button>
+    ${thingMenu('project', project, [])}`,
     infoButton(`Everything about this project in one place. <b>Work here</b> makes it the current project: new chats, flows and runs will belong to it.`));
 
   ctx.view.innerHTML = `

@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ...db import session_scope
 from ...models import Agent, Approval, ChatSession, Flow, FlowChain, FlowRun, NodeRun, Project, Turn
 from ...services import worktrees
+from ...services.marks import only_archived, with_marks
 from .common import _log, _rows
 from .schemas import ProjectIn, ProjectPatchIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
@@ -81,13 +82,15 @@ async def _enrich(item: dict) -> dict:
 #  Projects
 # --------------------------------------------------------------------------- #
 @router.get("/projects")
-async def list_projects(tag_ids: list[str] | None = Query(default=None)):
+async def list_projects(tag_ids: list[str] | None = Query(default=None),
+                        archived: bool | None = None):
     if not isinstance(tag_ids, list):
         tag_ids = None
     async with session_scope() as db:
         stmt = sa.select(Project).order_by(Project.created_at)
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "project", tag_ids)
+        stmt = only_archived(stmt, "project", archived)
         rows = (await db.execute(stmt)).scalars().all()
         tags_by_id = await embed_many(db, "project", [p.id for p in rows])
         out = []
@@ -95,7 +98,7 @@ async def list_projects(tag_ids: list[str] | None = Query(default=None)):
             item = await _enrich(_rows(project))
             item["tags"] = tags_by_id.get(project.id, [])
             out.append(item)
-        return out
+        return await with_marks(db, "project", out)
 
 
 @router.get("/projects/{project_id}")

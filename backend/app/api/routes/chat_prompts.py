@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...models import ChatPrompt, Project
+from ...services.marks import only_archived, with_marks
 from .common import _log, _rows
 from .schemas import BulkDeleteIn, ChatPromptIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
@@ -31,7 +32,8 @@ def _order():
 
 @router.get("/chat-prompts")
 async def list_chat_prompts(project_id: str | None = None, strict: bool = False,
-                            tag_ids: list[str] | None = Query(default=None)):
+                            tag_ids: list[str] | None = Query(default=None),
+                            archived: bool | None = None):
     """`project_id` — a project id = the global library plus that project's own
     prompts; `global` = only the global library; absent = everything.
     `strict` (the Prompts tab) lists only the scope's own prompts: a project
@@ -52,9 +54,11 @@ async def list_chat_prompts(project_id: str | None = None, strict: bool = False,
                                      ChatPrompt.project_id == project_id))
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "prompt", tag_ids)
+        stmt = only_archived(stmt, "prompt", archived)
         rows = (await db.execute(stmt)).scalars().all()
         tags_by_id = await embed_many(db, "prompt", [row.id for row in rows])
-        return [{**_rows(row), "tags": tags_by_id.get(row.id, [])} for row in rows]
+        return await with_marks(db, "prompt", [
+            {**_rows(row), "tags": tags_by_id.get(row.id, [])} for row in rows])
 
 
 @router.post("/chat-prompts")

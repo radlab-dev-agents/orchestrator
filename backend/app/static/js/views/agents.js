@@ -12,6 +12,7 @@ import { wireEmoji } from '../emoji.js';
 import {
   agentCardHtml, agentRowHtml, agentsListHtml, agentFormBodyHtml,
 } from '../templates/agents.js';
+import { pinnedFirst } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
@@ -23,21 +24,22 @@ export async function agentsView(_args, ctx) {
     infoButton(`An agent is who does the work: an engine (Claude Code, Codex…), an instruction and what it may do.
       Each chat and each flow step starts it afresh. Agents marked <b>global</b> work in every project.`));
   wireViewToggle(() => agentsView(_args, ctx));
-  const [agents, projects, engineInfo, envSets, runners] = await Promise.all([
-    api.get(`/api/agents?${listQuery()}${tagFilterQuery(agentTagFilter)}`), api.get('/api/projects'),
+  const [found, projects, engineInfo, envSets, runners] = await Promise.all([
+    api.get(`/api/agents?archived=false&${listQuery()}${tagFilterQuery(agentTagFilter)}`), api.get('/api/projects'),
     getEngines(), api.get('/api/env-sets'), api.get('/api/runners'),
   ]);
   if (ctx.stale) return;
+  const agents = pinnedFirst(found);
   const engines = {};
   (engineInfo.engines || []).forEach((e) => { engines[e.name] = e; });
 
-  const cards = agents.filter((a) => !a.is_archived)
+  const cards = agents
     .map((agent) => agentCardHtml(agent, { engines, projects, runners }))
     .join('');
 
   // The same agents as one row each — every data-act button the bindings below
   // expect is present, so either layout wires up the same way.
-  const listRows = agents.filter((a) => !a.is_archived)
+  const listRows = agents
     .map((agent) => agentRowHtml(agent, { engines, projects, runners }))
     .join('');
 
@@ -50,21 +52,6 @@ export async function agentsView(_args, ctx) {
     onChange: (ids) => { agentTagFilter = ids; agentsView(_args, ctx); },
   });
   wireFilter(ctx.view, 'agents');
-  ctx.view.querySelectorAll('[data-unarchive]').forEach((chip) => {
-    chip.onclick = async () => {
-      const agent = agents.find((a) => a.id === chip.dataset.unarchive);
-      if (!await confirmAction(
-        `Unarchive agent "${agent.name}"? It returns to the active list.`, 'Unarchive')) return;
-      try {
-        await api.post(`/api/agents/${agent.id}/unarchive`);
-        toast('Agent unarchived', 'ok');
-      } catch (err) {
-        toast(err.message || 'Could not unarchive the agent', 'err');
-        return;
-      }
-      agentsView(_args, ctx);
-    };
-  });
   wireBulkBar(ctx.view, {
     selected: new Set(), projects,
     onDelete: async (ids) => {
@@ -98,12 +85,6 @@ export async function agentsView(_args, ctx) {
       } catch (err) {
         toast(err.message || 'Could not duplicate the agent', 'err');
       }
-      agentsView(_args, ctx);
-    };
-    card.querySelector('[data-act="archive"]').onclick = async () => {
-      if (!await confirmAction(`Archive agent "${agent.name}"?`, 'Archive')) return;
-      await api.del(`/api/agents/${agent.id}`);
-      toast('Agent archived', 'ok');
       agentsView(_args, ctx);
     };
     card.querySelector('[data-act="delete"]').onclick = async () => {

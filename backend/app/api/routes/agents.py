@@ -1,10 +1,9 @@
 """Agents: definitions, env-set attachment, smoke test."""
 from __future__ import annotations
 
-from typing import Annotated
-
 import asyncio
 import copy
+from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query
@@ -14,9 +13,11 @@ from ...db import session_scope
 from ...engines.registry import engine_names
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
-from ...services import agent_files, tags as tag_svc, versions
+from ...services import agent_files, versions
+from ...services import tags as tag_svc
 from ...services.capabilities import MAX_ATTACHMENTS, takes_files
 from ...services.envs import agent_env_summary
+from ...services.marks import only_archived, with_marks
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import AgentFilesIn, AgentIn, ProjectMoveIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
@@ -38,7 +39,8 @@ def _new_files(refs: list, have: list | None) -> list[dict]:
 # --------------------------------------------------------------------------- #
 @router.get("/agents")
 async def list_agents(project_id: str | None = None, strict: bool = False,
-                      tag_ids: list[str] | None = Query(default=None)):
+                      tag_ids: list[str] | None = Query(default=None),
+                      archived: bool | None = None):
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
@@ -64,6 +66,7 @@ async def list_agents(project_id: str | None = None, strict: bool = False,
                                      Agent.project_id == project_id))
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "agent", tag_ids)
+        stmt = only_archived(stmt, "agent", archived)
         agents = (await db.execute(stmt)).scalars().all()
         by_tags = await tag_svc.tags_by_entity(db, "agent", [a.id for a in agents])
         counts = dict((await db.execute(
@@ -86,7 +89,7 @@ async def list_agents(project_id: str | None = None, strict: bool = False,
             item["tags"] = by_tags.get(agent.id, [])
             item["tags"] = tags_by_id.get(agent.id, [])
             out.append(item)
-        return out
+        return await with_marks(db, "agent", out)
 
 
 @router.post("/agents")

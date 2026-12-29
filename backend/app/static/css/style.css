@@ -3526,3 +3526,25 @@ a.line-row:hover { background: var(--bg-hover); text-decoration: none; }
 /* overflow */
 .overflow-auto { overflow: auto !important; }
 .overflow-x-auto { overflow-x: auto !important; }
+
+/* ---------- pinned and archived ---------- */
+.is-pinned { color: var(--accent); }
+.card-top .is-pinned { align-self: flex-start; margin: -4px -8px -4px auto; }
+.card-top .is-pinned + .more { margin-left: 0; }
+.chat-list .pins-end { cursor: default; border-bottom: 1px solid var(--border-soft); }
+.chat-list .pins-end:hover { background: none; }
+.is-pinned .svg-ico, .is-pinned svg { fill: currentColor; }
+/* On top of the list of chats and always in sight: the bar it sits in does not scroll away. */
+.chat-pins { margin: 6px -12px -12px; border-top: 1px solid var(--border-soft); max-height: 38vh; overflow: auto; }
+.chat-pins .run-group-head { position: sticky; top: 0; z-index: 1; background: var(--bg-soft); }
+.pin-item { position: relative; }
+.pin-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pin-item .pin-off { position: absolute; right: 8px; top: 8px; opacity: 0; background: var(--bg-hover); }
+.pin-item:hover .pin-off, .pin-item:focus-within .pin-off { opacity: 1; }
+@media (hover: none) { .pin-item .pin-off { opacity: 1; } }
+.mark-row[data-card] { cursor: pointer; }
+.mark-row[data-card]:hover { background: var(--bg-hover); }
+.mark-row [data-open-mark] {
+  all: unset; cursor: pointer; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mark-row [data-open-mark]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-1); }

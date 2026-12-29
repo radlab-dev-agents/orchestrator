@@ -2,7 +2,13 @@
 // sections, the tabs under the top bar show the pages, and Ctrl+K lists them all.
 // Routes never moved — an old link or bookmark still opens the same page.
 export const NAV = [
-  { key: 'home', label: 'Home', icon: 'home', pages: [{ route: 'home', label: 'Home' }] },
+  {
+    key: 'home', label: 'Home', icon: 'home', pages: [
+      { route: 'home', label: 'Home' },
+      { route: 'pinned', label: 'Pinned' },
+      { route: 'archive', label: 'Archive' },
+    ],
+  },
   { key: 'chats', label: 'Chats', icon: 'chat', pages: [{ route: 'sessions', label: 'Chats' }] },
   {
     key: 'flows', label: 'Flows', icon: 'flow', pages: [

@@ -3,6 +3,7 @@ import { approvalRowHtml, wireApprovals } from '../approvals.js';
 import { currentProjectId } from '../context.js';
 import { goAndPress } from '../palette.js';
 import { card, emptyState, esc, fmtTime, icon, statusBadge, toast } from '../ui.js';
+import { inSight, pinnedFirst } from '../marks.js';
 
 // Home: start something, decide what waits for you, get back to what you were doing.
 // It owns no data of its own — every row leads to the page that does.
@@ -49,16 +50,17 @@ export async function homeView(_args, ctx) {
   const projectId = currentProjectId();
   const scope = projectId ? `project_id=${encodeURIComponent(projectId)}` : '';
   ctx.setChrome('Home', '');
-  const [allAgents, projects, sessions, runs, flowList, pending] = await Promise.all([
+  const [allAgents, allProjects, sessions, runs, flowList, pending] = await Promise.all([
     api.get(`/api/agents${scope ? `?${scope}` : ''}`),
     api.get('/api/projects'),
-    api.get(`/api/sessions?origin=chat&limit=6${scope ? `&${scope}` : ''}`),
-    api.get(`/api/flow-runs?limit=20${scope ? `&${scope}` : ''}`),
+    api.get(`/api/sessions?archived=false&origin=chat&limit=6${scope ? `&${scope}` : ''}`),
+    api.get(`/api/flow-runs?archived=false&limit=20${scope ? `&${scope}` : ''}`),
     api.get(`/api/flows${scope ? `?${scope}` : ''}`),
     api.get(`/api/approvals/pending${scope ? `?${scope}` : ''}`),
   ]);
   if (ctx.stale) return;
-  const agents = allAgents.filter((a) => !a.is_archived);
+  const agents = pinnedFirst(inSight(allAgents));
+  const projects = inSight(allProjects);
   const agentsById = Object.fromEntries(allAgents.map((a) => [a.id, a]));
   const flowsById = Object.fromEntries(flowList.map((f) => [f.id, f]));
   const active = runs.filter((run) => ACTIVE_RUN.includes(run.status));

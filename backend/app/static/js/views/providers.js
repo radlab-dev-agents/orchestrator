@@ -1,10 +1,11 @@
 import { api } from '../api.js';
 import {
   esc, icon, modal, toast, confirmAction, emptyState, infoButton, viewMode, wireViewToggle,
-  wireFilter, wireBulkBar, formRow, listBar, moreMenu,
+  wireFilter, wireBulkBar, formRow, listBar,
 } from '../ui.js';
 import { currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { pinnedFirst, thingMenu } from '../marks.js';
 
 let providerTagFilter = [];
 
@@ -39,7 +40,7 @@ function card(p) {
   </div>`;
 }
 
-const providerMenu = (p) => moreMenu([
+const providerMenu = (p) => thingMenu('provider', p, [
   { label: 'Edit', attrs: `data-edit="${p.id}"`, icon: 'settings' },
   { label: 'Models', attrs: `data-models="${p.id}"`, icon: 'list' },
   { label: 'Test connection', attrs: `data-test="${p.id}"`, icon: 'check' },
@@ -307,10 +308,10 @@ export async function providersView(_args, ctx) {
     infoButton(`A provider is a model you talk to directly, without an agent: a local Ollama or any OpenAI-compatible
       address. It also powers the built-in helper (Settings → General). Agents do not use it — they have their own engines.`));
   wireViewToggle(() => providersView([], ctx));
-  const tagQs = providerTagFilter.length ? `?${tagFilterQuery(providerTagFilter).slice(1)}` : '';
-  const providers = await api.get(`/api/model-providers${tagQs}`);
+  const providers = pinnedFirst(await api.get(`/api/model-providers?archived=false${tagFilterQuery(providerTagFilter)}`));
   if (ctx.stale) return;
-  ctx.view.innerHTML = listBar({ key: 'providers', mode, tags: 'provider-tag-filter', select: true, movable: false })
+  ctx.view.innerHTML = listBar({ key: 'providers', mode, tags: 'provider-tag-filter', select: true, movable: false,
+    archive: 'provider', archives: 'providers' })
     + (providers.length
       ? (mode === 'list'
         ? `<table class="table">

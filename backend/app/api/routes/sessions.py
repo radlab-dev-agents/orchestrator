@@ -23,11 +23,24 @@ from fastapi.responses import FileResponse
 from ...config import settings
 from ...db import session_scope
 from ...flows.engine import RerunError, apply_rerun
-from ...models import Agent, Approval, Artifact, ChatBranch, ChatSession, Flow, FlowRun, NodeRun, Project, RunEvent, Turn
+from ...models import (
+    Agent,
+    Approval,
+    Artifact,
+    ChatBranch,
+    ChatSession,
+    Flow,
+    FlowRun,
+    NodeRun,
+    Project,
+    RunEvent,
+    Turn,
+)
 from ...realtime import bus
 from ...runner import runner
 from ...services import chat_branches as branches
-from ...services import flow_draft, tags as tag_svc, worktrees
+from ...services import flow_draft, worktrees
+from ...services import tags as tag_svc
 from ...services.capabilities import (
     IMAGE_TYPES,
     MAX_ATTACHMENTS,
@@ -50,6 +63,7 @@ from ...services.capabilities import (
     upload_root,
     validate_image_header,
 )
+from ...services.marks import archived_run_sessions, only_archived, with_marks
 from ...services.search import forget_turns
 from .common import _log, _rows
 from .schemas import (
@@ -79,7 +93,8 @@ ACTIVE_TURNS = ("queued", "running", "waiting_approval")
 @router.get("/sessions")
 async def list_sessions(agent_id: str | None = None, limit: int = 100,
                         origin: str = "chat", project_id: str | None = None,
-                        tag_ids: list[str] | None = Query(default=None)):
+                        tag_ids: list[str] | None = Query(default=None),
+                        archived: bool | None = None):
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
@@ -95,8 +110,12 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
             stmt = stmt.where(ChatSession.project_id.is_(None))
         elif project_id:
             stmt = stmt.where(ChatSession.project_id == project_id)
+        if archived is False and origin == "flow":
+            # The chats of an archived run leave with it.
+            stmt = stmt.where(ChatSession.id.not_in(archived_run_sessions()))
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "session", tag_ids)
+        stmt = only_archived(stmt, "session", archived)
         rows = (await db.execute(stmt)).scalars().all()
         # Which of these chats is mid-turn right now (queued, running or
         # waiting on an approval) — the list breathes on those rows.
@@ -112,6 +131,7 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
         tags_by_id = await embed_many(db, "session", [s.id for s in rows])
         result = [{**_rows(s), "generating": s.id in generating,
                    "tags": tags_by_id.get(s.id, [])} for s in rows]
+        await with_marks(db, "session", result)
         if origin != "flow" or not rows:
             return result
         # Flow sessions only: enrich from NodeRun.session_id -> FlowRun -> Flow
@@ -139,7 +159,8 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
                 "_sort": (flow_run.started_at or flow_run.created_at)
                          if flow_run else None,
             })
-        from datetime import UTC as _UTC, datetime as _dt
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
 
         _MIN = _dt.min.replace(tzinfo=_UTC)
 

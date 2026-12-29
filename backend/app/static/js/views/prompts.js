@@ -1,10 +1,11 @@
 import { api } from '../api.js';
 import {
   esc, icon, modal, toast, confirmAction, emptyState, viewMode, wireViewToggle, wireFilter,
-  infoButton, wireBulkBar, listBar, moreMenu, moreOptions,
+  infoButton, wireBulkBar, listBar, moreOptions,
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { pinnedFirst, thingMenu } from '../marks.js';
 
 let promptTagFilter = [];
 
@@ -32,7 +33,7 @@ function promptCard(prompt, projects) {
         <b>${esc(prompt.name)}</b>
         <div class="card-meta truncate">${esc(prompt.description || 'No description')}</div>
       </div>
-      ${promptMenu()}
+      ${promptMenu(prompt)}
     </div>
     <div class="tiny faint prompt-body">${esc(bodyPreview(prompt.body))}</div>
     <div class="row wrap card-foot card-tags">
@@ -42,7 +43,7 @@ function promptCard(prompt, projects) {
   </div>`;
 }
 
-const promptMenu = () => moreMenu([
+const promptMenu = (prompt) => thingMenu('prompt', prompt, [
   { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
   '-',
   { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
@@ -54,10 +55,11 @@ export async function promptsView(_args, ctx) {
     infoButton(`A ready-made instruction for designing flows in a chat: switch on <b>Draft flow</b> under the
       message box, press <b>Prompts</b>, pick one, add your specifics and send.`));
   wireViewToggle(() => promptsView(_args, ctx));
-  const [prompts, projects] = await Promise.all([
-    api.get(`/api/chat-prompts?${listQuery()}${tagFilterQuery(promptTagFilter)}`), api.get('/api/projects'),
+  const [found, projects] = await Promise.all([
+    api.get(`/api/chat-prompts?archived=false&${listQuery()}${tagFilterQuery(promptTagFilter)}`), api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
+  const prompts = pinnedFirst(found);
 
   const listRows = prompts.map((p) => `<tr data-prompt="${p.id}" data-filter-name="${esc(p.name)}" data-card='[data-act="edit"]' tabindex="0">
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select prompt"></td>
@@ -65,11 +67,12 @@ export async function promptsView(_args, ctx) {
       <div class="card-meta truncate maxw-240">${esc(p.description || '')}</div></td>
     <td class="tiny faint maxw-340 truncate" title="${esc(bodyPreview(p.body))}">${esc(bodyPreview(p.body))}</td>
     <td><span class="row wrap card-tags">${scopeChip(p.project_id, { projects })}${p.tags?.length ? renderTags(p.tags) : ''}</span></td>
-    <td class="right nowrap">${promptMenu()}</td>
+    <td class="right nowrap">${promptMenu(p)}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'prompts', mode, tags: 'prompt-tag-filter', select: true, movable: false })}
+    ${listBar({ key: 'prompts', mode, tags: 'prompt-tag-filter', select: true, movable: false,
+      archive: 'prompt', archives: 'prompts' })}
     ${prompts.length
       ? (mode === 'list'
         ? `<table class="table">

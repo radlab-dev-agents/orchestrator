@@ -12,6 +12,7 @@ import { mountFlowDiagram } from './flow-diagram.js';
 import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
 import { mountTagPicker, renderTags, sameIdSet } from '../tags.js';
 import { mountChatList } from './chat-list.js';
+import { inSight, setMarks, thingMenu } from '../marks.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
 // (localStorage, like the sidebar and the scope switcher).
@@ -460,10 +461,10 @@ export async function chatView(args, ctx) {
   list.reload = () => mountChatList(listEl, list);
   await list.reload();
   if (ctx.stale) return;
-  document.getElementById('new-session').onclick = () => newSessionModal(agents, ctx, modelProviders);
+  document.getElementById('new-session').onclick = () => newSessionModal(inSight(agents), ctx, inSight(modelProviders));
 
   if (modelRoute && providerChatId) {
-    await providerChatsMode(listEl, paneEl, { providerChatId, modelProviders, ctx });
+    await providerChatsMode(listEl, paneEl, { providerChatId, messageId: args[2], modelProviders, list, ctx });
     return;
   }
   if (!sessionId) {
@@ -541,7 +542,7 @@ export async function chatView(args, ctx) {
     const key = pid || 'global';
     if (!force && state.draftPrompts && state.draftPromptsKey === key) return state.draftPrompts;
     try {
-      const items = await api.get(`/api/chat-prompts?project_id=${encodeURIComponent(key)}`);
+      const items = await api.get(`/api/chat-prompts?archived=false&project_id=${encodeURIComponent(key)}`);
       state.draftPrompts = items || [];
       state.draftPromptsKey = key;
     } catch { state.draftPrompts = []; state.draftPromptsKey = key; }
@@ -686,7 +687,7 @@ export async function chatView(args, ctx) {
             <select id="branch-switch" title="Each version is another way this chat went">${branchOptionsHtml()}</select></span>
           <button class="btn small ghost" id="btn-pins" title="Pinned messages" hidden></button>
           <button class="btn small ghost ico-only${state.showTools ? ' on' : ''}" id="btn-find" title="Search in this chat" aria-label="Search in this chat">${icon('search', 14)}</button>
-          ${moreMenu([
+          ${thingMenu('session', session, [
     { label: 'Rename and tags', attrs: 'id="sess-edit"', icon: 'settings' },
     { label: 'Details', attrs: 'id="btn-side"', icon: 'info' },
     { label: 'What I always allow', attrs: 'id="btn-rules"', icon: 'approval' },
@@ -3345,7 +3346,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             const updated = await api.post(`/api/turns/${turnId}/pin`, { pinned: !turn.pinned });
             turn.pinned = updated.pinned;
             paintPins();
-            if (turn.pinned) toast('Pinned — find it under the pin at the top of the chat', 'ok');
+            window.dispatchEvent(new CustomEvent('orch:marks', { detail: { type: 'turn', ids: [turnId], pinned: turn.pinned } }));
+            if (turn.pinned) toast('Pinned — it is now on top of the list of chats', 'ok');
             if (state.pinnedOnly && !turn.pinned) applyTranscriptFilter();
             else {
               const el = paneEl.querySelector(`[data-turn="${turnId}"]`);
@@ -3682,7 +3684,32 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     }
   }
 
+  // A pinned message picked on the left: here it is scrolled to, from elsewhere it comes
+  // with the address of the chat.
+  list.openMessage = (id) => {
+    const turn = state.turns.find((t) => t.id === id);
+    if (turn) goToTurn(turn);
+    else toast('This message is in another version of the chat — switch Version at the top');
+  };
+  // Unpinned from the list on the left: the open chat shows it too.
+  const onMarks = ({ detail }) => {
+    if (ctx.stale) { window.removeEventListener('orch:marks', onMarks); return; }
+    if (['session', 'turn'].includes(detail.type) && 'pinned' in detail) {
+      if (detail.type === 'session' && detail.ids.includes(sessionId)) state.session.pinned = detail.pinned;
+      const changed = detail.type === 'turn' ? state.turns.filter((t) => detail.ids.includes(t.id) && t.pinned !== detail.pinned) : [];
+      changed.forEach((turn) => {
+        turn.pinned = detail.pinned;
+        const el = paneEl.querySelector(`#transcript [data-turn="${CSS.escape(turn.id)}"]`);
+        if (el) renderTurnBody(el, turn);
+      });
+      if (changed.length) paintPins();
+    }
+    if (detail.type === 'session' && 'archived' in detail && detail.ids.includes(sessionId)) state.session.archived = detail.archived;
+  };
+  window.addEventListener('orch:marks', onMarks);
+
   await load();
+  if (args[1] && !ctx.stale) setTimeout(() => list.openMessage(args[1]), 60);
 }
 
 function summarizeInput(input) {
@@ -3820,6 +3847,9 @@ function pchatSlots(messages) {
   });
 }
 
+const pchatPinHtml = (m) => `<button class="btn small ghost${m.pinned ? ' on' : ''}" data-pact="pin" data-msg="${m.id}"
+  aria-pressed="${Boolean(m.pinned)}">${icon('pin', 12)} ${m.pinned ? 'Pinned' : 'Pin'}</button>`;
+
 function pchatSlotHtml(slot) {
   const { root, variants, active } = slot;
   const bubble = `<div class="bubble">${pchatThinkHtml(active)}<div class="md-view">${md(active.content || '')}</div></div>`;
@@ -3829,6 +3859,7 @@ function pchatSlotHtml(slot) {
       <div class="pchat-body">${bubble}
         <div class="turn-actions row wrap">
           <span class="tiny faint pchat-time mr-auto">${fmtTime(root.created_at)}</span>
+          ${pchatPinHtml(root)}
           <button class="btn small ghost" data-pact="copy" data-msg="${root.id}">Copy</button>
           <button class="btn small ghost" data-pact="delete" data-msg="${root.id}">Delete</button>
         </div>
@@ -3846,6 +3877,7 @@ function pchatSlotHtml(slot) {
         <span class="tiny faint pchat-time mr-auto">${fmtTime(active.created_at)}</span>
         ${pager}
         <button class="btn small ghost" data-pact="regenerate" data-root="${root.id}">Regenerate</button>
+        ${pchatPinHtml(active)}
         <button class="btn small ghost" data-pact="copy" data-msg="${active.id}">Copy</button>
         <button class="btn small ghost" data-pact="delete" data-msg="${active.id}">Delete</button>
       </div>
@@ -3860,7 +3892,7 @@ function pchatTranscriptHtml(messages) {
     : '<div class="empty tiny p-24">No messages yet — say hello.</div>';
 }
 
-async function providerChatsMode(listEl, paneEl, { providerChatId, modelProviders, ctx }) {
+async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, modelProviders, list, ctx }) {
   await refreshThinkingCap();
   await loadCopilot();
   let data;
@@ -3876,7 +3908,7 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, modelProvider
   paneEl.innerHTML = `<div class="pchat-pane">
     <div class="pchat-head">
       <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
-      <span class="right">${moreMenu([
+      <span class="right">${thingMenu('chat', chat, [
     { label: 'Title and instruction', attrs: 'id="pchat-edit"', icon: 'settings' },
     '-',
     { label: 'Delete chat', attrs: 'id="pchat-delete"', icon: 'x', danger: true },
@@ -3894,7 +3926,7 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, modelProvider
           <span class="spinner"></span><span class="tiny faint" id="pchat-copilot-busy-label">Helper is working…</span>
         </div>
         <div class="pchat-composer-bar">
-          <select id="pchat-provider" title="Provider">${modelProviders.map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+          <select id="pchat-provider" title="Provider">${inSight(modelProviders, chat.provider_id).map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
           <select id="pchat-model" title="Model"><option value="">…</option></select>
           <button type="button" class="btn small ico-only" id="pchat-refresh-models" title="Refresh the provider's model list">${icon('refresh', 14)}</button>
           <select id="pchat-effort" title="Reasoning effort">
@@ -3929,6 +3961,25 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, modelProvider
   const scrollDown = () => { transcriptEl.scrollTop = transcriptEl.scrollHeight; };
   scrollDown();
   input.focus();
+
+  list.openMessage = (id) => {
+    const el = transcriptEl.querySelector(`.pchat-msg:has([data-pact="copy"][data-msg="${CSS.escape(id)}"])`);
+    if (!el) { toast('This answer is another variant — use ‹ › under the answers to see it'); return; }
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    el.classList.add('turn-hl');
+    setTimeout(() => el.classList.remove('turn-hl'), 1600);
+  };
+  if (messageId) setTimeout(() => list.openMessage(messageId), 60);
+  const onMarks = ({ detail }) => {
+    if (ctx.stale) { window.removeEventListener('orch:marks', onMarks); return; }
+    if (detail.type !== 'message') return;
+    chatMessages.filter((m) => detail.ids.includes(m.id)).forEach((m) => {
+      m.pinned = detail.pinned;
+      const btn = transcriptEl.querySelector(`[data-pact="pin"][data-msg="${CSS.escape(m.id)}"]`);
+      if (btn) btn.outerHTML = pchatPinHtml(m);
+    });
+  };
+  window.addEventListener('orch:marks', onMarks);
 
   const models = await fetchProviderModels(chat.provider_id);
   if (ctx.stale) return;
@@ -4195,6 +4246,11 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, modelProvider
     const btn = event.target.closest('[data-pact]');
     if (!btn) return;
     const act = btn.dataset.pact;
+    if (act === 'pin') {
+      const msg = chatMessages.find((m) => m.id === btn.dataset.msg);
+      if (msg) await setMarks('message', [msg.id], { pinned: !msg.pinned });   // onMarks paints it
+      return;
+    }
     if (act === 'copy') {
       const msg = chatMessages.find((m) => m.id === btn.dataset.msg);
       const text = msg?.content || '';

@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db import session_scope
 from ...models import Agent, CommandDef, Flow, GroupTemplate, Project
+from ...services.marks import only_archived, with_marks
 from .common import _log, _rows
 from .flows import _graph
 from .schemas import GroupTemplateIn, GroupTemplatePatchIn
@@ -142,7 +143,8 @@ def _row(template: GroupTemplate, *, full: bool = True) -> dict:
 
 @router.get("/node-groups")
 async def list_node_groups(project_id: str | None = None,
-                           tag_ids: list[str] | None = Query(default=None)):
+                           tag_ids: list[str] | None = Query(default=None),
+                           archived: bool | None = None):
     """The library. `project_id` = the global groups plus the groups of that
     project (what a project's editor palette needs); `global` = only the global
     ones; absent = everything."""
@@ -157,9 +159,11 @@ async def list_node_groups(project_id: str | None = None,
                                      GroupTemplate.project_id == project_id))
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "group", tag_ids)
+        stmt = only_archived(stmt, "group", archived)
         rows = (await db.execute(stmt)).scalars().all()
         tags_by_id = await embed_many(db, "group", [t.id for t in rows])
-        return [{**_row(t), "tags": tags_by_id.get(t.id, [])} for t in rows]
+        return await with_marks(db, "group", [
+            {**_row(t), "tags": tags_by_id.get(t.id, [])} for t in rows])
 
 
 @router.get("/node-groups/{template_id}")

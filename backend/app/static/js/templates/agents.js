@@ -4,9 +4,10 @@
 // (esc, icon, scopeChip, renderTags) are imported so the templates stay
 // self-contained and readable.
 
-import { esc, icon, emptyState, listBar, moreMenu, moreOptions } from '../ui.js';
+import { esc, icon, emptyState, listBar, moreOptions } from '../ui.js';
 import { scopeChip } from '../context.js';
 import { renderTags } from '../tags.js';
+import { inSight, thingMenu } from '../marks.js';
 import { effortSelect } from '../views/effort.js';
 import { attachedFilesHtml } from '../attached-files.js';
 import { emojiFieldHtml, emojiPanelHtml } from '../emoji.js';
@@ -21,13 +22,12 @@ export const PRESets = {
 };
 
 /** Everything an agent can do besides talking — the same menu on a card and in a row. */
-const agentMenu = () => moreMenu([
+const agentMenu = (agent) => thingMenu('agent', agent, [
   { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
   { label: 'Test', attrs: 'data-act="test"', icon: 'check' },
   { label: 'Versions', attrs: 'data-act="versions"', icon: 'history' },
   { label: 'Duplicate', attrs: 'data-act="duplicate"', icon: 'copy' },
   '-',
-  { label: 'Archive', attrs: 'data-act="archive"', icon: 'folder' },
   { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
 ]);
 
@@ -60,7 +60,7 @@ export function agentCardHtml(agent, { engines = {}, projects = [], runners = []
         <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
         <div class="flex1"><b>${esc(agent.name)}</b>
           <div class="card-meta truncate">${agentMeta(agent, engines)}</div></div>
-        ${agentMenu()}
+        ${agentMenu(agent)}
       </div>
       <p class="card-desc">${esc(agent.description || 'No description')}</p>
       <div class="row wrap card-foot">
@@ -78,18 +78,15 @@ export function agentRowHtml(agent, { engines = {}, projects = [], runners = [] 
         <div><b>${esc(agent.name)}</b><div class="card-meta">${agentMeta(agent, engines)}</div></div></div></td>
       <td class="tiny faint maxw-340 truncate" title="${esc(agent.description || '')}">${esc(agent.description || '')}</td>
       <td><span class="row wrap card-tags">${agentBadges(agent, { engines, projects, runners })}</span></td>
-      <td class="right nowrap"><button class="btn small" data-act="chat">New chat</button> ${agentMenu()}</td>
+      <td class="right nowrap"><button class="btn small" data-act="chat">New chat</button> ${agentMenu(agent)}</td>
     </tr>`;
 }
 
-/** The whole agents list view: the list bar, grid or table, and the archived
- *  section. `cards`/`listRows` are the pre-rendered per-agent markup. */
+/** The whole agents list view: the list bar, grid or table. `cards`/`listRows` are the pre-rendered per-agent markup. */
 export function agentsListHtml({ agents, mode, cards, listRows, filtered = false }) {
-  const active = agents.filter((a) => !a.is_archived);
-  const archived = agents.filter((a) => a.is_archived);
   return `
-    ${listBar({ key: 'agents', mode, tags: 'tag-filter-bar', select: true })}
-    ${active.length
+    ${listBar({ key: 'agents', mode, tags: 'tag-filter-bar', select: true, archive: 'agent', archives: 'agents' })}
+    ${agents.length
       ? (mode === 'list'
         ? `<table class="table">
             <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Agent</th><th>Description</th><th></th><th></th></tr></thead>
@@ -97,9 +94,7 @@ export function agentsListHtml({ agents, mode, cards, listRows, filtered = false
         : `<div class="grid">${cards}</div>`)
       : filtered ? emptyState('No matching agents', 'No agent carries the selected tags.')
         : emptyState('No agents yet', 'An agent is who does the work: a name, an engine and an instruction. The demo engine needs no account.',
-          { label: 'Create an agent', click: '#new-agent' })}
-    ${archived.length ? `<details class="mt-24"><summary class="faint pointer">Archived (${archived.length})</summary>
-         <div class="row wrap mt-8">${archived.map((a) => `<button type="button" class="chip" data-filter-name="${esc(a.name)}" data-unarchive="${a.id}" title="Bring back">${esc(a.emoji)} ${esc(a.name)}</button>`).join('')}</div></details>` : ''}`;
+          { label: 'Create an agent', click: '#new-agent' })}`;
 }
 
 /** The body of the New/Edit agent form modal. `a` is the agent being edited
@@ -107,6 +102,7 @@ export function agentsListHtml({ agents, mode, cards, listRows, filtered = false
  *  engine, environment and runner selects. `attached` is the set of env-set
  *  ids currently checked, so the env rows render as selected. */
 export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = [], runners = [], attached = new Set(), scopeDefault = '' } = {}) {
+  const pickable = inSight(envSets, ...attached);
   const turnsUnlimited = a.max_turns === 0;
   const caps = a.capabilities || {};
   const schemaText = caps.output && caps.output.schema
@@ -176,7 +172,7 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
     <label class="field"><span class="lbl">Runs on</span>
       <select id="f-runner">
         <option value="" ${a.runner_id ? '' : 'selected'}>This computer</option>
-        ${runners.filter((r) => r.status !== 'revoked').map((r) =>
+        ${inSight(runners, a.runner_id).filter((r) => r.status !== 'revoked').map((r) =>
           `<option value="${r.id}" ${a.runner_id === r.id ? 'selected' : ''}>${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
       </select>
     </label>
@@ -194,8 +190,8 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
     </label>
     <div class="field">
       <span class="lbl">Environments</span>
-      ${envSets.length ? `<div class="env-pick">
-        ${envSets.map((set) => `<label class="env-opt ${attached.has(set.id) ? 'sel' : ''}">
+      ${pickable.length ? `<div class="env-pick">
+        ${pickable.map((set) => `<label class="env-opt ${attached.has(set.id) ? 'sel' : ''}">
           <input type="checkbox" value="${set.id}" ${attached.has(set.id) ? 'checked' : ''} class="w-auto">
           <span><b>${esc(set.name)}</b>
             <small class="dim">${set.vars.length} vars · ${esc((set.vars || []).map((v) => v.key).join(', ') || 'empty')}</small></span>

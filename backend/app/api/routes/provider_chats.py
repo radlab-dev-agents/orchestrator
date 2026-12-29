@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from ...db import session_scope
 from ...models import ModelProvider, Project, ProviderChat, ProviderMessage
 from ...services import tags as tag_svc
+from ...services.marks import only_archived, with_marks
 from ...services.model_providers import EFFORTS, ProviderError, stream_chat_events
 from .common import _log, _rows
 from .schemas import ActivateVariantIn, BulkDeleteIn, ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
@@ -49,7 +50,8 @@ def _chat_row(chat: ProviderChat, provider_name: str | None = None,
 
 @router.get("/provider-chats")
 async def list_provider_chats(project_id: str | None = None, limit: int = 100,
-                              tag_ids: list[str] | None = Query(default=None)):
+                              tag_ids: list[str] | None = Query(default=None),
+                              archived: bool | None = None):
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
@@ -65,6 +67,7 @@ async def list_provider_chats(project_id: str | None = None, limit: int = 100,
             stmt = stmt.where(ProviderChat.project_id == project_id)
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "chat", tag_ids)
+        stmt = only_archived(stmt, "chat", archived)
         rows = (await db.execute(stmt)).all()
         tags_by_id = await embed_many(db, "chat", [chat.id for chat, _, _ in rows])
         out = []
@@ -72,7 +75,7 @@ async def list_provider_chats(project_id: str | None = None, limit: int = 100,
             item = _chat_row(chat, name, kind)
             item["tags"] = tags_by_id.get(chat.id, [])
             out.append(item)
-        return out
+        return await with_marks(db, "chat", out)
 
 
 @router.post("/provider-chats")
@@ -120,7 +123,7 @@ async def get_provider_chat(chat_id: str):
                               provider.kind if provider else None),
                 "chat", chat.id),
             "provider": _rows(provider) if provider else None,
-            "messages": [_rows(m) for m in messages],
+            "messages": await with_marks(db, "message", [_rows(m) for m in messages]),
             "generating": chat_id in _ACTIVE,
         }
 

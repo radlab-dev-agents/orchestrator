@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { currentProjectId, getProjects, listQuery } from '../context.js';
+import { markButton, markHref, setMarks } from '../marks.js';
 import { renderTags, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { confirmAction, esc, filterBox, fmtTime, icon, makeResizable, statusBadge, toast, wireFilter } from '../ui.js';
 
@@ -13,6 +14,12 @@ const KINDS = [
 ];
 let tagFilter = [];              // kept across re-renders, applied by the server
 let liveTimer = null;
+
+// The pinned chats and messages stay on top of the list, whatever is filtered below them.
+const PINS_FOLD_KEY = 'orch_chat_pins_folded';
+let marksChanged = null;         // the handler of the list that is on the screen
+globalThis.window?.addEventListener('orch:marks', (event) => marksChanged?.(event.detail));
+const pinsFolded = () => { try { return localStorage.getItem(PINS_FOLD_KEY) === '1'; } catch { return false; } };
 
 // The runs folded in "From flow runs", by id — the list comes back the way it was left.
 const FOLD_KEY = 'orch_run_groups_folded';
@@ -55,7 +62,7 @@ export function groupFlowSessions(sessions) {
 
 /** What the list shows, both kinds in one shape: `{key, type, id, title, sub, when, …}`. */
 async function fetchRows(kind, agentsById) {
-  const query = `${listQuery()}&limit=150${tagFilterQuery(tagFilter)}`;
+  const query = `archived=false&${listQuery()}&limit=150${tagFilterQuery(tagFilter)}`;
   const [sessions, models] = await Promise.all([
     kind === 'chats' ? [] : api.get(`/api/sessions?origin=${kind === 'flow' ? 'flow' : 'chat'}&${query}`),
     kind === 'all' || kind === 'chats' ? api.get(`/api/provider-chats?${query}`) : [],
@@ -113,14 +120,39 @@ function runGroupsHtml(rows, activeId) {
       ${body(ungrouped)}</div>` : '');
 }
 
+const isMessage = (pin) => ['turn', 'message'].includes(pin.entity_type);
+
+function pinsHtml(pins, activeId) {
+  if (!pins.length) return '';
+  const folded = pinsFolded();
+  return `<div class="run-group${folded ? ' collapsed' : ''}">
+    <div class="run-group-head" id="pins-toggle" role="button" tabindex="0" aria-expanded="${!folded}" title="Fold or unfold">
+      <span class="run-group-chevron">${icon('chevronDown', 12)}</span><span>Pinned</span><small class="run-group-time">${pins.length}</small></div>
+    <div class="run-group-body">${pins.map((pin) => `<div class="item pin-item${!isMessage(pin) && pin.id === activeId ? ' active' : ''}" tabindex="0"
+        data-pin="${esc(pin.id)}" data-filter-name="${esc(`${pin.title} ${isMessage(pin) ? `${pin.sub} ${pin.note}` : ''}`)}" data-filter-extra>
+      <b><span class="chat-item-ico">${isMessage(pin) ? icon('pin', 12) : pin.emoji ? esc(pin.emoji) : icon(pin.entity_type === 'chat' ? 'brain' : 'chat', 13)}</span>
+        <span class="chat-item-title">${esc(pin.title)}</span></b>
+      <small>${isMessage(pin) ? `in “${esc(pin.sub)}”` : esc(pin.sub)}</small>
+      ${markButton('pinned', pin.entity_type, { ...pin, pinned: true }, { cls: 'tiny ghost pin-off' })}</div>`).join('')}</div></div>`;
+}
+
 /**
- * Draw the list into `listEl` and wire it. `activeId` is the open chat; `reload` redraws
- * the whole view (another kind or tag was picked).
+ * Draw the list into `listEl` and wire it. `list.activeId` is the open chat; `list.reload`
+ * redraws the whole list (another kind or tag was picked). The open chat may set
+ * `list.openMessage(id)`: a pinned message of it is then scrolled to, not opened again.
  */
-export async function mountChatList(listEl, { ctx, agentsById, activeId, reload }) {
+export async function mountChatList(listEl, list) {
+  const { ctx, agentsById, activeId, reload } = list;
   clearInterval(liveTimer);
   const kind = savedKind();
-  const rows = await fetchRows(kind, agentsById);
+  const fetchPins = async () => {
+    try {
+      const query = listQuery();
+      return (await api.get(`/api/pins${query ? `?${query}` : ''}`))
+        .filter((pin) => ['session', 'chat', 'turn', 'message'].includes(pin.entity_type));
+    } catch { return []; }               // the chats are worth more than their pins
+  };
+  const [rows, firstPins] = await Promise.all([fetchRows(kind, agentsById), fetchPins()]);
   if (ctx.stale) return;
   const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
 
@@ -135,11 +167,14 @@ export async function mountChatList(listEl, { ctx, agentsById, activeId, reload 
       </div>
       <div class="row gap-6" id="pick-actions" hidden>
         <button type="button" class="btn small ghost" id="pick-all" title="Every chat listed (the search applies)">All</button>
-        <button type="button" class="btn small danger right" id="pick-delete" disabled>Delete (0)</button>
+        <button type="button" class="btn small right" id="pick-archive" disabled>Archive</button>
+        <button type="button" class="btn small danger" id="pick-delete" disabled>Delete (0)</button>
       </div>
+      <div class="chat-pins" id="chat-pins" hidden></div>
     </div>
     ${kind === 'flow' && rows.some((row) => row.raw.flow_run_id) ? `<div class="fold-bar"><span class="tiny faint">${
       new Set(rows.map((row) => row.raw.flow_run_id).filter(Boolean)).size} runs</span><button type="button" class="btn tiny ghost" id="fold-all"></button></div>` : ''}
+    <div class="run-group-head pins-end" id="pins-end" hidden>Chats</div>
     <div id="session-items">${rows.length
       ? (kind === 'flow' ? runGroupsHtml(rows, activeId) : rows.map((row) => rowHtml(row, activeId)).join(''))
       : `<div class="empty tiny p-24">${tagFilter.length ? 'No chat carries these tags' : 'No chats here yet'}</div>`}</div>
@@ -166,6 +201,46 @@ export async function mountChatList(listEl, { ctx, agentsById, activeId, reload 
       group.hidden = inside.length > 0 && inside.every((row) => row.hidden);
     });
   });
+
+  // --- pinned: on top and always there ---
+  const pinsEl = listEl.querySelector('#chat-pins');
+  let pins = [];
+  const paintPins = (next) => {
+    pins = next;
+    const top = pinsEl.scrollTop;
+    pinsEl.innerHTML = pinsHtml(pins, activeId);
+    pinsEl.hidden = !pins.length;
+    listEl.querySelector('#pins-end').hidden = !pins.length || kind === 'flow';   // runs have heads of their own
+    pinsEl.scrollTop = top;
+    refilter?.();
+    const head = pinsEl.querySelector('#pins-toggle');
+    if (!head) return;
+    head.onclick = () => {
+      const on = !pinsFolded();
+      try { localStorage.setItem(PINS_FOLD_KEY, on ? '1' : '0'); } catch { /* not remembered */ }
+      paintPins(pins);
+      pinsEl.querySelector('#pins-toggle').focus();
+    };
+    head.onkeydown = (event) => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); head.onclick(); }
+    };
+    pinsEl.querySelectorAll('[data-pin]').forEach((item) => {
+      item.onclick = (event) => {
+        if (event.target.closest('button')) return;
+        const pin = pins.find((p) => p.id === item.dataset.pin);
+        if (isMessage(pin) && pin.parent_id === activeId && list.openMessage) list.openMessage(pin.id);
+        else ctx.navigate(markHref(pin));
+      };
+    });
+  };
+  paintPins(firstPins);
+  marksChanged = async (change) => {
+    if (ctx.stale || !listEl.isConnected) return;
+    if ('archived' in change) { reload(); return; }
+    const next = await fetchPins();
+    if (!ctx.stale && listEl.isConnected) paintPins(next);
+  };
+
   const search = listEl.querySelector('[data-list-filter="chats"]');
   const hits = listEl.querySelector('#chat-search-hits');
   let searchTimer = null;
@@ -201,6 +276,7 @@ export async function mountChatList(listEl, { ctx, agentsById, activeId, reload 
   let picking = false;
   let anchor = null;
   const deleteBtn = listEl.querySelector('#pick-delete');
+  const archiveBtn = listEl.querySelector('#pick-archive');
   const paint = () => {
     items().forEach((row) => {
       const on = picked.has(row.dataset.row);
@@ -209,6 +285,7 @@ export async function mountChatList(listEl, { ctx, agentsById, activeId, reload 
     });
     deleteBtn.textContent = `Delete (${picked.size})`;
     deleteBtn.disabled = !picked.size;
+    archiveBtn.disabled = !picked.size;
   };
   const setPicking = (on) => {
     picking = on;
@@ -241,6 +318,15 @@ export async function mountChatList(listEl, { ctx, agentsById, activeId, reload 
   });
   listEl.onkeydown = (event) => {
     if (event.key === 'Enter' && event.target.matches('.item')) event.target.click();
+  };
+  archiveBtn.onclick = async () => {
+    archiveBtn.disabled = true;
+    const ids = [...picked];
+    for (const [mark, type] of [['session', 'session'], ['chat', 'pchat']]) {
+      const some = ids.filter((id) => byId[id]?.type === type);
+      if (some.length) await setMarks(mark, some, { archived: true });
+    }
+    if (listEl.isConnected) paint();
   };
   deleteBtn.onclick = async () => {
     const ids = [...picked];

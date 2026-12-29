@@ -1,10 +1,11 @@
 import { api } from '../api.js';
 import {
   esc, icon, modal, closeModal, confirmAction, emptyState, toast, viewMode, wireViewToggle,
-  wireFilter, infoButton, listBar, moreMenu,
+  wireFilter, infoButton, listBar,
 } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { pinnedFirst, thingMenu } from '../marks.js';
 
 let groupTagFilter = [];
 
@@ -57,7 +58,7 @@ function groupCard(template, projectName = null) {
         <b>${esc(template.name)}</b>
         <div class="card-meta truncate">${template.node_count} ${template.node_count === 1 ? 'step' : 'steps'}${template.description ? ` · ${esc(template.description)}` : ''}</div>
       </div>
-      ${groupMenu()}
+      ${groupMenu(template)}
     </div>
     ${members(template)}
     <div class="row wrap card-foot">
@@ -67,7 +68,7 @@ function groupCard(template, projectName = null) {
   </div>`;
 }
 
-const groupMenu = () => moreMenu([
+const groupMenu = (template) => thingMenu('group', template, [
   { label: 'Edit', attrs: 'data-act="rename"', icon: 'settings' },
   '-',
   { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
@@ -85,8 +86,7 @@ async function openFlowPicker(template, ctx) {
     // group drops into any of them; a project group stays with its own project's
     // flows — the editor of any other flow does not list it.
     const projectId = currentProjectId();
-    flows = await api.get(projectId
-      ? `/api/flows?project_id=${encodeURIComponent(projectId)}` : '/api/flows');
+    flows = await api.get(`/api/flows?archived=false${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`);
     if (template.project_id) {
       flows = flows.filter((flow) => flow.project_id === template.project_id);
     }
@@ -130,13 +130,14 @@ export async function groupsView(_args, ctx) {
   // library; Global shows the shared library only.
   const tagQs = tagFilterQuery(groupTagFilter);
   const groupsUrl = projectId
-    ? `/api/node-groups?project_id=${encodeURIComponent(projectId)}${tagQs}`
-    : `/api/node-groups${tagQs ? `?${tagQs.slice(1)}` : ''}`;
-  const [templates, projects] = await Promise.all([
+    ? `/api/node-groups?archived=false&project_id=${encodeURIComponent(projectId)}${tagQs}`
+    : `/api/node-groups?archived=false${tagQs}`;
+  const [found, projects] = await Promise.all([
     api.get(groupsUrl),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
+  const templates = pinnedFirst(found);
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
 
@@ -150,12 +151,12 @@ export async function groupsView(_args, ctx) {
       <td class="tiny nowrap">${t.node_count} ${t.node_count === 1 ? 'step' : 'steps'}</td>
       <td><span class="row wrap card-tags">${scope}${t.tags?.length ? renderTags(t.tags) : ''}</span></td>
       <td class="tiny faint nowrap">${esc(when(t.created_at))}</td>
-      <td class="right nowrap"><button class="btn small" data-act="insert">Use in a flow</button> ${groupMenu()}</td>
+      <td class="right nowrap"><button class="btn small" data-act="insert">Use in a flow</button> ${groupMenu(t)}</td>
     </tr>`;
   }).join('');
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'groups', mode, tags: 'group-tag-filter' })}
+    ${listBar({ key: 'groups', mode, tags: 'group-tag-filter', archives: 'groups' })}
     ${templates.length
       ? (mode === 'list'
         ? `<table class="table">

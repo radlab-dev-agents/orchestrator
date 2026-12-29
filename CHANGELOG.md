@@ -35,8 +35,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   download only when the file will hold readable secrets.
 - **The icon of an agent** is a button showing the icon itself, with some 160 icons in groups and
   a search in English and Polish.
-- **Pinned messages** are listed under a pin at the top of the chat. Chats *from flow runs* fold
-  all at once, and the list remembers what was folded.
+- Chats *from flow runs* fold all at once, and the list remembers what was folded.
 - The **Runs** list filters by one flow at a time (it used to take several).
 - **Approve** and **Try again** on the page of a run act at once, without a second question.
 
@@ -46,10 +45,22 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - `GET /api/search?project_id=…` always answered with an empty list.
 - The list of tags was cut off by the window it was in; a submenu near the edge covered its menu;
   the tabs of a section showed a scroll bar.
+- The dates under the chart in *Analytics* overlapped at both ends and stood unevenly.
 - A click on a top bar button right after a page opened was lost while its data was loading.
 
 ### Added
 
+- **Pin anything.** Chats, single messages, flows, runs, plans, agents, projects, prompts, commands,
+  groups, machines, environments and providers have *Pin* in their ⋯ menu. Pinned things come first
+  in their lists and are collected in **Home → Pinned**. Pinned chats and messages also stay on top
+  of the list in **Chats**, whichever chat is open; a click goes to the very message. Pins live in the
+  database, so every browser shows the same ones (`GET /api/pins`, `POST /api/marks`).
+- **Archive anything** but a message, one by one or after *Select*. It leaves the lists and the pickers,
+  keeps working where it is already used, and comes back whole from **Home → Archive**
+  (`GET /api/archive`; every list takes `archived=true|false`). What still runs or starts by itself is
+  refused, with the reason. This replaces the archive of agents at the bottom of their page.
+- **A disconnected machine can be connected again**: it gets a new secret and keeps its name, tags,
+  agents and commands (`POST /api/runners/{id}/restore`).
 - **Flows and runs can be filtered by status.** `GET /api/flow-runs` takes `status` (repeatable) and
   `latest=true`, which answers with the newest run of every flow.
 - **Remote engines install with the vendor's own installer script — and you can watch

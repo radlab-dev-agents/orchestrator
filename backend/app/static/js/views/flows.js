@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction,
   emptyState, viewMode, wireViewToggle, wireFilter, closeModal, infoButton, wireBulkBar,
-  bulkReport, listBar, moreMenu, moreOptions,
+  bulkReport, listBar, moreOptions,
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
@@ -15,6 +15,7 @@ import { loadCopilot, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
+import { inSight, pinnedFirst, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
@@ -50,19 +51,20 @@ export async function flowsView(args, ctx) {
 
   const projectId = currentProjectId();
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
-  const flowQs = `?${listQuery()}${tagFilterQuery(flowTagFilter)}`;
+  const flowQs = `?archived=false&${listQuery()}${tagFilterQuery(flowTagFilter)}`;
   const mode = viewMode('flows', 'grid');
   ctx.setChrome('Flows', '<button class="btn primary" id="new-flow">+ New flow</button>',
     infoButton(`A flow is a set of steps you can run again and again: one agent finishes, the next one starts.
       A <b>global</b> flow has no project of its own — you pick one when you run it.`));
   wireViewToggle(() => flowsView(args, ctx));
-  const [allFlows, runs, projects, pending] = await Promise.all([
+  const [found, runs, projects, pending] = await Promise.all([
     api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs?latest=true${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`), api.get('/api/projects'),
     // everything still waiting on a human — grouped per flow for the chip
     api.get(`/api/approvals/pending${qs}`),
     loadCopilot(),
   ]);
   if (ctx.stale) return;
+  const allFlows = pinnedFirst(found);
   const lastRun = {};
   runs.forEach((r) => { if (!lastRun[r.flow_id]) lastRun[r.flow_id] = r; });
   const pendingByFlow = {};
@@ -82,7 +84,7 @@ export async function flowsView(args, ctx) {
     <option value="">Any status (${allFlows.length})</option>
     ${FLOW_STATES.filter(([key]) => perState[key] || key === flowStateFilter).map(([key, label]) =>
       `<option value="${key}" ${key === flowStateFilter ? 'selected' : ''}>${label} (${perState[key] || 0})</option>`).join('')}</select>`;
-  const flowMenu = (flow, run) => moreMenu([
+  const flowMenu = (flow, run) => thingMenu('flow', flow, [
     { label: 'Edit', attrs: `data-open="${flow.id}"`, icon: 'settings' },
     run && { label: 'Open the last run', attrs: `data-run="${run.id}"`, icon: 'runs' },
     { label: 'Start automatically…', attrs: `data-triggers="${flow.id}"`, icon: 'clock' },
@@ -131,7 +133,8 @@ export async function flowsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'flows', mode, filters: stateFilterHtml, tags: 'tag-filter-bar', select: true })}
+    ${listBar({ key: 'flows', mode, filters: stateFilterHtml, tags: 'tag-filter-bar', select: true,
+      archive: 'flow', archives: 'flows' })}
     ${flows.length ? (mode === 'list' ? listHtml : gridHtml)
       : flowTagFilter.length || flowStateFilter ? emptyState('No matching flows', 'Change the filters above to see more.')
         : emptyState('No flows yet', 'Chain agents, scripts and approvals into something you can run again and again.',
@@ -219,7 +222,7 @@ export async function flowsView(args, ctx) {
  * the same inputs, so a triggered run sees exactly what was typed here.
  */
 async function runFlowModal(flowId, allFlows, ctx) {
-  const others = allFlows.filter((f) => f.id !== flowId);   // a flow cannot start after itself
+  const others = inSight(allFlows).filter((f) => f.id !== flowId);   // a flow cannot start after itself
   // Read the flow as it is saved now: the dialog offers one field per input it reads
   // and per [[KEY]] its steps need.
   let flow; let commands; let projects; let form;
@@ -417,7 +420,7 @@ async function triggersModal(flowId, ctx) {
     api.get(`/api/flows/${flowId}/triggers`), api.get('/api/flows'),
   ]);
   if (ctx.stale) return;
-  const others = flows.filter((f) => f.id !== flowId);      // a flow cannot wait for itself
+  const others = inSight(flows).filter((f) => f.id !== flowId);      // a flow cannot wait for itself
   const listHtml = triggers.length ? triggers.map((t) => `
     <div class="row gap-8 py-8 border-b-soft">
       <span class="badge">${t.kind === 'flow_run' ? 'after flow' : esc(t.kind)}</span>
@@ -567,7 +570,8 @@ async function editor(flowId, ctx) {
   const flowProject = flow.project_id || '';
   const scope = flowProject ? `?project_id=${encodeURIComponent(flowProject)}` : '';
   const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id]));
-  const usable = (item) => Boolean(flowProject) || !item.project_id || used.has(item.id);
+  const usable = (item) => used.has(item.id)
+    || (!item.archived && (Boolean(flowProject) || !item.project_id));
   const [agents, projects, runs, commands, allFlows, allPlans, allRunners] = await Promise.all([
     api.get(`/api/agents${scope}`), api.get('/api/projects'),
     api.get(`/api/flow-runs?flow_id=${flowId}`), api.get(`/api/commands${scope}`),
@@ -577,14 +581,14 @@ async function editor(flowId, ctx) {
     ? await api.get(`/api/node-groups?project_id=${encodeURIComponent(flowProject)}`)
     : (await api.get('/api/node-groups')).filter((g) => !g.project_id);
   if (ctx.stale) return;
-  const activeAgents = agents.filter((a) => !a.is_archived && usable(a));
+  const activeAgents = agents.filter((a) => (!a.is_archived || used.has(a.id)) && usable(a));
   const usableCommands = (commands || []).filter(usable);
   const commandsById = Object.fromEntries(usableCommands.map((c) => [c.id, c]));
   let graph = JSON.parse(JSON.stringify(flow.graph || { nodes: [], edges: [] }));
   graph.nodes = graph.nodes || [];
   graph.edges = graph.edges || [];
   graph.groups = graph.groups || [];
-  let groupTemplates = groupLibrary || [];
+  let groupTemplates = inSight(groupLibrary);
   // The definition is the source of truth — refresh the display snapshot of every
   // node that points at a predefined command (the text may have changed since).
   graph.nodes.forEach((n) => {
@@ -598,7 +602,7 @@ async function editor(flowId, ctx) {
     <button class="btn small ghost" id="btn-flow-settings" aria-expanded="false" title="Name, project, description, tags and files">${icon('settings', 13)} Settings</button>
     <button class="btn small" id="btn-save" title="Ctrl+S">Save</button>
     <button class="btn small primary" id="btn-run">${icon('play', 12)} Run</button>
-    ${moreMenu([
+    ${thingMenu('flow', flow, [
     { label: 'Start automatically…', attrs: 'id="btn-triggers"', icon: 'clock' },
     { label: 'Check for problems', attrs: 'id="btn-validate"', icon: 'check' },
     { label: 'Versions', attrs: 'id="btn-versions"', icon: 'history' },
@@ -823,7 +827,7 @@ async function editor(flowId, ctx) {
     },
     // Every flow but this one — the sub-flow / fan-out picker in the inspector
     // must not offer the flow itself (validation refuses that too).
-    flows: (allFlows || []).filter((f) => f.id !== flowId),
+    flows: inSight(allFlows, ...(graph.nodes || []).map((n) => n.flow_id)).filter((f) => f.id !== flowId),
     // The group library: saving a selection, and keeping the palette in sync with it.
     // A plain save joins the flow's project (the global library when the flow
     // has none); a global share (global: true) goes to the shared library and

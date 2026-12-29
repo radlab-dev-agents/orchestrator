@@ -1,8 +1,9 @@
 import { api } from '../api.js';
 import {
   esc, icon, modal, toast, confirmAction, viewMode, wireViewToggle, wireFilter, infoButton,
-  listBar, moreMenu, emptyState,
+  listBar, emptyState,
 } from '../ui.js';
+import { pinnedFirst, thingMenu } from '../marks.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -61,7 +62,7 @@ function setCard(set, folded) {
   </section>`;
 }
 
-const setMenu = (set) => moreMenu([
+const setMenu = (set) => thingMenu('env', set, [
   { label: 'Edit', attrs: `data-edit-set="${set.id}"`, icon: 'settings' },
   '-',
   { label: 'Delete', attrs: `data-del-set="${set.id}"`, icon: 'x', danger: true },
@@ -75,7 +76,7 @@ export async function envsView(args, ctx) {
       every run. Values are stored encrypted and secret ones never come back to the browser.
       For engine settings see <a href="#/howto/principles">Help → Principles</a>.`));
   wireViewToggle(() => envsView(args, ctx));
-  const sets = await api.get('/api/env-sets');
+  const sets = pinnedFirst(await api.get('/api/env-sets?archived=false'));
   if (ctx.stale) return;
 
   // One row per set with its variables in the row below; both layouts fold the same sets.
@@ -102,7 +103,7 @@ export async function envsView(args, ctx) {
 
   ctx.view.innerHTML = `
     ${listBar({ key: 'envs', mode, filters: sets.length > 1 ? `<button type="button" class="btn small ghost" id="env-toggle-all">${
-      sets.every((s) => collapsed.has(s.id)) ? 'Unfold all' : 'Fold all'}</button>` : '' })}
+      sets.every((s) => collapsed.has(s.id)) ? 'Unfold all' : 'Fold all'}</button>` : '', archives: 'envs' })}
     ${sets.length ? (mode === 'list' ? listHtml : `<div class="env-grid">${sets.map((set) => setCard(set, collapsed.has(set.id))).join('')}</div>`)
       : emptyState('No environments yet', 'Keep keys and settings in one place and attach them to the agents that need them.',
         { label: 'Create a set', click: '#new-env-set' })}

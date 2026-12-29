@@ -22,7 +22,9 @@ from datetime import datetime
 import sqlalchemy as sa
 
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger, utcnow
-from ...services import tags as tag_svc, triggers as svc
+from ...services import tags as tag_svc
+from ...services import triggers as svc
+from ...services.marks import with_marks
 from ...services.triggers import CronError, parse_cron
 from .common import _rows
 from .triggers import _out
@@ -241,6 +243,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
                             "steps": steps,
                             "last_plan_run": mine[0] if mine else None,
                             "active_plan_run": active})
+    await with_marks(db, "plan", chain_items)
 
     # --- the graph: the flows of the chains plus the flows the triggers touch -------
     # A disabled trigger waits in the list only: it does not add nodes or edges until

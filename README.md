@@ -1072,7 +1072,7 @@ and the CLI of the engine you want to use.
 * The client secret is shown **once**; the database only keeps its SHA-256, compared in
   constant time.
 * **Revoke** drops the connection immediately and invalidates the secret (the worker cannot
-  come back without a new one).
+  come back without a new one). **Connect again** issues that new one and keeps the machine as it was.
 * The worker has no access to the database or to the orchestrator API — it only receives the
   job payload.
 * The agent sends to the machine **only** the variables from its env sets (secrets are
@@ -1242,6 +1242,8 @@ GET  /api/system, /api/system/engines          environment and engine state
 GET  /api/fs/browse?path=&show_hidden=         directory browser (working directory picker)
 CRUD /api/projects, /api/agents, /api/flows
 GET  /api/flows?project_id=<id>|global         a project's flows + global ones | global only
+GET  /api/pins, /api/archive[?project_id=]     everything pinned / archived, newest first
+POST /api/marks                                {"entity_type", "ids", "pinned"?, "archived"?} — the lists take ?archived=
 POST /api/agents/{id}/duplicate, /api/flows/{id}/duplicate   a copy "Name (copy 00)"
 POST /api/agents/{id}/smoke                    "does the CLI answer" test
 GET  /api/sessions?origin=chat|flow|all        the chat list
@@ -1268,6 +1270,7 @@ POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
 CRUD /api/commands                             the predefined-command library (machine per command)
 GET|POST /api/node-groups, PATCH|DELETE /{id}  the group library (reusable pieces of a flow)
 GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret shown once)
+POST /api/runners/{id}/restore                 a revoked machine again, with a new secret
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
 POST /api/node-runs/{id}/approve|retry         gates; retry = run again from that node
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree

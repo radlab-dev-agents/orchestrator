@@ -9,6 +9,7 @@ import { md } from '../md.js';
 import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { inSight, thingMenu } from '../marks.js';
 
 let runTagFilter = [];
 
@@ -246,10 +247,10 @@ export async function runsView(args, ctx) {
   const selectedMark = readMarkPick();
   const markQs = selectedMark === 'all' ? '' : `&mark_status=${encodeURIComponent(selectedMark)}`;
   const tagQs = tagFilterQuery(runTagFilter);
-  const countsQs = `${qs}${flowQs}${tagQs}`.replace(/^&/, '?');
+  const countsQs = `&archived=false${qs}${flowQs}${tagQs}`.replace(/^&/, '?');
   const stateQs = (RUN_STATES[runStateFilter]?.status || []).map((s) => `&status=${s}`).join('');
   const [found, counts] = await Promise.all([
-    api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}${markQs}${tagQs}${stateQs}`),
+    api.get(`/api/flow-runs?archived=false&limit=${limit}${qs}${flowQs}${markQs}${tagQs}${stateQs}`),
     api.get(`/api/flow-runs/mark-status-counts${countsQs}`),
   ]);
   if (ctx.stale) return;
@@ -273,7 +274,7 @@ export async function runsView(args, ctx) {
   const filtersHtml = `
       ${flows.length > 1 ? `<select data-flow-filter aria-label="Flow">
         <option value="">All flows</option>
-        ${flows.map((f) => `<option value="${f.id}" ${selectedFlows.includes(f.id) ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
+        ${inSight(flows, ...selectedFlows).map((f) => `<option value="${f.id}" ${selectedFlows.includes(f.id) ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
       </select>` : ''}
       <select data-state-filter aria-label="Status">
         <option value="">Any status</option>
@@ -283,7 +284,7 @@ export async function runsView(args, ctx) {
         <option value="all">Any mark (${counts.all ?? runs.length})</option>
         ${MARK_STATUSES.map((mark) => `<option value="${mark.key}" ${selectedMark === mark.key ? 'selected' : ''}>${mark.label} (${counts[mark.key] ?? 0})</option>`).join('')}
       </select>`;
-  const runMenu = (run) => moreMenu([
+  const runMenu = (run) => thingMenu('run', run, [
     { label: 'Open', attrs: `data-open-run="${run.id}"`, icon: 'runs' },
     { label: 'Edit tags', attrs: `data-edit-tags="${run.id}"`, icon: 'tag' },
     '-',
@@ -328,7 +329,7 @@ export async function runsView(args, ctx) {
 
   const narrowed = runTagFilter.length || selectedMark !== 'all' || selectedFlows.length || runStateFilter;
   ctx.view.innerHTML = listBar({ key: 'runs', mode, placeholder: 'Search by flow name…', filters: filtersHtml,
-    tags: 'run-tag-filter', select: true })
+    tags: 'run-tag-filter', select: true, archive: 'run', archives: 'runs' })
     + (runs.length ? (mode === 'list' ? listTable : gridHtml)
       : narrowed ? emptyState('No matching runs', 'Change the filters above to see more.')
         : emptyState('No runs yet', 'Run a flow and follow it here, step by step.', { label: 'Open flows', href: '#/flows' }));
@@ -631,7 +632,7 @@ async function detail(runId, ctx) {
     ctx.setChrome(`Run of ${flow?.name || 'a deleted flow'}`, `
        ${['running', 'pending'].includes(run.status) ? '<button class="btn small danger" id="cancel-run">Stop</button>' : ''}
        ${flow ? `<a class="btn small" href="#/flows/${esc(flow.id)}">Open the flow</a>` : ''}
-       ${moreMenu([
+       ${thingMenu('run', run, [
     { label: 'Refresh', attrs: 'id="reload-btn"', icon: 'refresh' },
     { label: 'Edit tags', attrs: 'id="edit-run-tags"', icon: 'tag' },
     flowVersion && { label: `The flow as it was (v${flowVersion.version_no}${flowChanged ? ', changed since' : ''})`, attrs: 'id="run-flow-version"', icon: 'history' },

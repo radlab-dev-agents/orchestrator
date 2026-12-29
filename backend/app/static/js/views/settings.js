@@ -3,6 +3,7 @@ import { esc, icon, toast, fmtTime, infoButton, formRow } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 import { copilotInvalidate } from '../copilot.js';
 import { launchOnboarding } from './onboarding.js';
+import { inSight } from '../marks.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
 const LIMITS = [
@@ -203,7 +204,7 @@ function copilotCard(copilot, providers) {
     <div class="two">
       ${formRow({ label: 'Provider', control: `<select id="copilot-provider">
           <option value="">— none (helper off) —</option>
-          ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
+          ${inSight(providers, copilot.provider_id).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
         </select>` })}
       ${formRow({ label: 'Reasoning effort', control: `<select id="copilot-effort">
           ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}

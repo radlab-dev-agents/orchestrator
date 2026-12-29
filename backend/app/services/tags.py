@@ -41,6 +41,7 @@ from ..models import (
     ChatPrompt,
     ChatSession,
     CommandDef,
+    EntityMark,
     EntityTag,
     Flow,
     FlowChain,
@@ -637,11 +638,13 @@ async def purge_entity_tags(session, entity_type, entity_id) -> None:
     """Drops an entity's assignments without requiring the entity to exist.
 
     For entity deletion: the row is going away, so requiring it to still be
-    present would be backwards. This only ever touches `entity_tags`.
+    present would be backwards. The marks of the entity (pinned, archived) go too.
     """
     entity_type = normalize_entity_type(entity_type)
     await _execute(session, sa.delete(EntityTag).where(
         EntityTag.entity_type == entity_type, EntityTag.entity_id == entity_id))
+    await _execute(session, sa.delete(EntityMark).where(
+        EntityMark.entity_type == entity_type, EntityMark.entity_id == entity_id))
     await _flush(session)
 
 

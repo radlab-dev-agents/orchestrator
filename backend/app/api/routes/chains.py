@@ -26,7 +26,9 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import copilot, merge_conflict, run_check, run_files, tags as tag_svc, worktrees
+from ...services import copilot, merge_conflict, run_check, run_files, worktrees
+from ...services import tags as tag_svc
+from ...services.marks import only_archived, with_marks
 from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
 from .common import _log, _rows
 from .planned import _chain_row, _chain_steps, _planned_payload
@@ -171,12 +173,14 @@ def _with_secrets(out: dict, secrets: dict[str, str]) -> dict:
 
 
 async def _chains_out(db, project_id: str | None = None,
-                      tag_ids: list[str] | None = None) -> list[dict]:
+                      tag_ids: list[str] | None = None,
+                      archived: bool | None = None) -> list[dict]:
     stmt = sa.select(FlowChain).order_by(FlowChain.created_at)
     if project_id:
         stmt = stmt.where(FlowChain.project_id == project_id)
     if tag_ids is not None:
         stmt = await filter_by_tags(db, stmt, "plan", tag_ids)
+    stmt = only_archived(stmt, "plan", archived)
     rows = (await db.execute(stmt)).scalars().all()
     tags_by_id = await embed_many(db, "plan", [row.id for row in rows])
     out: list[dict] = []
@@ -184,7 +188,7 @@ async def _chains_out(db, project_id: str | None = None,
         item = _chain_row(row, await _chain_steps(db, row.steps or []))
         item["tags"] = tags_by_id.get(row.id, [])
         out.append(item)
-    return out
+    return await with_marks(db, "plan", out)
 
 
 # --------------------------------------------------------------------------- #
@@ -192,13 +196,14 @@ async def _chains_out(db, project_id: str | None = None,
 # --------------------------------------------------------------------------- #
 @router.get("/flow-chains")
 async def list_chains(project_id: str | None = None,
-                      tag_ids: list[str] | None = Query(default=None)):
+                      tag_ids: list[str] | None = Query(default=None),
+                      archived: bool | None = None):
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
     """Every plan (the cross-project index) or the plans of one project."""
     async with session_scope() as db:
-        return await _chains_out(db, project_id, tag_ids)
+        return await _chains_out(db, project_id, tag_ids, archived)
 
 
 @router.get("/flow-chains/{chain_id}")
@@ -543,7 +548,8 @@ def _suggested_name(names: dict[str, str], flow_id: str, kind: str,
 # --------------------------------------------------------------------------- #
 @router.get("/planned-runs")
 async def list_planned_runs(project_id: str | None = None,
-                            tag_ids: list[str] | None = Query(default=None)):
+                            tag_ids: list[str] | None = Query(default=None),
+                            archived: bool | None = None):
     """Everything **Planned** draws, in one read: every trigger (the list), the chains
     (the lines drawn over them) and the flows that take part in either (the graph).
 
@@ -567,6 +573,7 @@ async def list_planned_runs(project_id: str | None = None,
         chain_stmt = sa.select(FlowChain).order_by(FlowChain.created_at)
         if tag_ids is not None:
             chain_stmt = await filter_by_tags(db, chain_stmt, "plan", tag_ids)
+        chain_stmt = only_archived(chain_stmt, "plan", archived)
         chains = list((await db.execute(chain_stmt)).scalars().all())
         plan_runs = list((await db.execute(
             sa.select(PlanRun).order_by(PlanRun.created_at.desc()).limit(40))).scalars().all())

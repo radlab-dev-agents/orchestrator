@@ -11,6 +11,7 @@ import { mountFlowDiagram, nodeDoublePickTarget } from './flow-diagram.js';
 import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
+import { inSight, pinnedFirst, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the Plans section: kept across re-renders so
 // toggling a chip refetches /api/planned-runs with the repeatable tag_ids
@@ -494,8 +495,7 @@ export async function plannedView(args, ctx) {
 
   const projectId = currentProjectId();
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
-  const plannedQs = qs ? `${qs}${tagFilterQuery(plannedTagFilter)}`
-    : (plannedTagFilter.length ? `?${tagFilterQuery(plannedTagFilter).slice(1)}` : '');
+  const plannedQs = `?archived=false${qs.replace('?', '&')}${tagFilterQuery(plannedTagFilter)}`;
   ctx.setChrome('Schedule', `
     <button class="btn ghost" id="refresh">Refresh</button>
     ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}`,
@@ -506,13 +506,13 @@ export async function plannedView(args, ctx) {
   ]);
   if (ctx.stale) return;
   const items = data.items || [];
-  const chains = data.chains || [];
+  const chains = pinnedFirst(data.chains || []);
   const planRuns = data.plan_runs || [];
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'planned', tags: 'tag-filter-bar' })}
+    ${listBar({ key: 'planned', tags: 'tag-filter-bar', archives: 'plans' })}
     ${chains.length ? card({ cls: 'mb-16', title: 'Plans',
       actions: `<span class="badge right">${chains.length}</span>`,
       body: `
@@ -529,7 +529,7 @@ export async function plannedView(args, ctx) {
           ${projectId ? `
           <span class="right flex gap-6">
             <button class="btn small primary" data-run="${esc(chain.id)}">${icon('play', 11)} Run</button>
-            ${moreMenu([
+            ${thingMenu('plan', chain, [
     { label: 'Edit', attrs: `data-draw="${esc(chain.id)}"`, icon: 'settings' },
     { label: 'Rename', attrs: `data-rename="${esc(chain.id)}"`, icon: 'note' },
     { label: chain.enabled ? 'Pause' : 'Resume', attrs: `data-toggle="${esc(chain.id)}" data-on="${chain.enabled}"`, icon: chain.enabled ? 'stop' : 'play' },
@@ -698,10 +698,12 @@ async function editor(ctx, chainId = null) {
     }
   }
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
-  const [flows, stored] = await Promise.all([
+  const [allFlows, stored] = await Promise.all([
     api.get(`/api/flows${qs}`), api.get(`/api/flow-chains${qs}`),
   ]);
   if (ctx.stale) return;
+  // An archived flow is not offered, but a plan that has it keeps showing it.
+  const flows = inSight(allFlows, ...stored.flatMap((c) => (c.steps || []).map((s) => s.flow_id)));
   if (!projectId) {
     toast('Pick a project first — plans live inside a project.', 'err');
     ctx.navigate('#/planned');

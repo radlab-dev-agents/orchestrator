@@ -1,9 +1,10 @@
 import { api, ApiError, openSocket } from '../api.js';
 import {
   esc, icon, modal, toast, fmtTime, confirmAction, emptyState, viewMode, wireViewToggle,
-  wireFilter, infoButton, listBar, moreMenu,
+  wireFilter, infoButton, listBar, card as uiCard,
 } from '../ui.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { pinnedFirst, thingMenu } from '../marks.js';
 
 let machineTagFilter = [];
 
@@ -58,11 +59,11 @@ function card(runner) {
   </div>`;
 }
 
-const machineMenu = (runner) => moreMenu([
+const machineMenu = (runner) => thingMenu('machine', runner, [
   { label: 'Details and engines', attrs: `data-info="${runner.id}"`, icon: 'machine' },
   { label: 'Edit', attrs: `data-rename="${runner.id}"`, icon: 'settings' },
   '-',
-  runner.status !== 'revoked' && { label: 'Disconnect for good', attrs: `data-revoke="${runner.id}"`, icon: 'env', danger: true,
+  runner.status !== 'revoked' && { label: 'Disconnect', attrs: `data-revoke="${runner.id}"`, icon: 'env', danger: true,
     title: 'Revokes its secret' },
   { label: 'Delete', attrs: `data-del="${runner.id}"`, icon: 'x', danger: true },
 ]);
@@ -73,8 +74,7 @@ export async function machinesView(_args, ctx) {
     infoButton(`Agents run on this computer unless you add another one. Start <span class="mono">./run-worker.sh</span> there and it
       connects by itself — no ports to open. Its secret is shown only once.`));
   wireViewToggle(() => machinesView(_args, ctx));
-  const tagQs = machineTagFilter.length ? `?${tagFilterQuery(machineTagFilter).slice(1)}` : '';
-  const runners = await api.get(`/api/runners${tagQs}`);
+  const runners = pinnedFirst(await api.get(`/api/runners?archived=false${tagFilterQuery(machineTagFilter)}`));
   if (ctx.stale) return;
 
   // The same machines as one row each — both action buttons live in the row,
@@ -99,7 +99,7 @@ export async function machinesView(_args, ctx) {
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'machines', mode, tags: 'machine-tag-filter' })}
+    ${listBar({ key: 'machines', mode, tags: 'machine-tag-filter', archives: 'machines' })}
     ${live.length
       ? (mode === 'list'
         ? `<table class="table">
@@ -110,9 +110,14 @@ export async function machinesView(_args, ctx) {
         : emptyState('Everything runs on this computer', 'Add another machine when you want agents to work there too.',
           { label: 'Add a machine', click: '#new-machine' })}
     ${runners.some((r) => r.status === 'revoked')
-      ? `<h3 class="faint mt-24 mb-8 fs-2">Revoked (${runners.filter((r) => r.status === 'revoked').length})</h3>
-         <div class="row wrap">${runners.filter((r) => r.status === 'revoked')
-            .map((r) => `<span class="chip" data-filter-name="${esc(r.name)}">${esc(r.name)}</span>`).join('')}</div>` : ''}
+      ? uiCard({ cls: 'mt-24 maxw-720', title: 'Disconnected machines', icon: 'machine',
+        body: `<p class="tiny faint mt-0">Their secret was revoked, so they cannot come back by themselves. <b>Connect again</b> gives a machine
+          a new secret; its name, tags, agents and commands stay as they were.</p>${runners.filter((r) => r.status === 'revoked').map((r) => `
+          <div class="line-row" data-filter-name="${esc(r.name)}"><span class="line-ico">${icon('machine', 14)}</span>
+            <span class="line-main"><b>${esc(r.name)}</b><span class="tiny faint">${esc(r.host || 'no hostname')}${
+              r.agents ? ` · ${r.agents} agent(s) wait for it` : ''}</span></span>
+            <button type="button" class="btn small" data-restore="${r.id}">Connect again</button>
+            ${machineMenu(r)}</div>`).join('')}` }) : ''}
   `;
 
   ctx.view.querySelectorAll('[data-info]').forEach((btn) => {
@@ -128,11 +133,22 @@ export async function machinesView(_args, ctx) {
 
   ctx.view.querySelectorAll('[data-revoke]').forEach((btn) => {
     btn.onclick = async () => {
-      if (!await confirmAction('Revoke the secret? The worker loses its connection and cannot come back without a new one.',
+      if (!await confirmAction('Revoke the secret? The worker loses its connection. You can connect the machine again later, with a new secret.',
                                'Disconnect')) return;
       await api.post(`/api/runners/${btn.dataset.revoke}/revoke`, {});
       toast('Secret revoked', 'ok');
       machinesView([], ctx);
+    };
+  });
+  ctx.view.querySelectorAll('[data-restore]').forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        showSecret(await api.post(`/api/runners/${btn.dataset.restore}/restore`, {}), ctx);
+      } catch (err) {
+        toast(err.message || 'Could not connect the machine again', 'err');
+        btn.disabled = false;
+      }
     };
   });
   ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
@@ -607,7 +623,7 @@ function showSecret(created, ctx) {
     body: `<div class="notice warn mb-12">
         This is the only moment you see the client secret. Only its hash stays in the database —
         after closing this window (including the <b>Esc</b> key or a click on the backdrop) it cannot
-        be recovered. Your only option then is to revoke the secret and create a new one.
+        be recovered. If you lose it: disconnect the machine and choose <b>Connect again</b> for a new one.
       </div>
       <label class="field"><span class="lbl">Command to run on the machine "${esc(created.name)}"</span>
         <textarea id="cmd" readonly class="minh-98 mono fs-1">${esc(command)}</textarea>
