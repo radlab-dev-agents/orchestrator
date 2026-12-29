@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<title>Przewodnik po Syqenzie: instalacja, pierwsze flow, wszystkie funkcje</title>
+<meta name="description" content="Zainstaluj Syqenzę, podłącz Claude Code, Codex lub innego agenta, narysuj flow i uruchom je. Ze zrzutami, które pokazują, gdzie kliknąć.">
+<meta property="og:title" content="Przewodnik po Syqenzie">
+<meta property="og:description" content="Od instalacji do flow, które działają same. Każde kliknięcie pokazane.">
+<meta property="og:type" content="article">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#09090b">
+<link rel="icon" href="../assets/img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+<script>
+  try { const t = localStorage.getItem('syqenza_lp_theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+  document.documentElement.classList.add('js');
+</script>
+
+</head>
+<body class="guide">
+<a class="skip" href="#main">Przejdź do treści</a>
+<header class="top">
+  <a class="brand" href="index.html"><img src="../assets/img/logo.svg" width="28" height="28" alt=""><span>Syqenza</span></a>
+  <nav aria-label="Główna">
+    <a class="nav-guide" href="guide.html">Przewodnik</a>
+    <a class="nav-git" href="https://github.com/radlab-dev-group/syqenza">GitHub</a>
+    <a class="lang" href="../guide.html" hreflang="en" lang="en" title="English version">EN</a>
+    <button type="button" class="theme" data-theme-toggle aria-label="Jasny lub ciemny" title="Jasny lub ciemny"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
+    <a class="btn primary small nav-start" href="guide.html#install">Zacznij</a>
+  </nav>
+</header>
+<div class="guide-in">
+<nav class="toc" id="toc" aria-label="Na tej stronie">
+  <a href="#find">Gdzie kliknąć?</a>
+  <a href="#install">Instalacja</a>
+  <a href="#first">Pierwsze pięć minut</a>
+  <a href="#engines">Podłącz silnik</a>
+  <a href="#map">Mapa aplikacji</a>
+  <a href="#agents">Agenci</a>
+  <a href="#chats">Czaty</a>
+  <a href="#draft">Draft flow</a>
+  <a href="#editor">Edytor flow</a>
+  <a href="#runs">Runy</a>
+  <a href="#automatic">Automatyczny start</a>
+  <a href="#library">Prompty, komendy, grupy</a>
+  <a href="#machines">Inne maszyny</a>
+  <a href="#secrets">Zmienne i sekrety</a>
+  <a href="#order">Porządek</a>
+  <a href="#settings">Ustawienia</a>
+  <a href="#safety">Bezpieczeństwo</a>
+  <a href="#trouble">Gdy coś nie działa</a>
+</nav>
+
+<main id="main">
+<article>
+<h1>Od zera do działającego flow</h1>
+<p>Pierwsze trzy rozdziały prowadzą do ukończonego runu w około pięć minut, bez konta u dostawcy modeli. Reszta opisuje każdą część aplikacji i możesz ją czytać w dowolnej kolejności.</p>
+<p>Aplikacja jest po angielsku, dlatego nazwy przycisków zostawiamy w oryginale.</p>
+
+<section id="find">
+<h2>Gdzie kliknąć?</h2>
+<div class="finder">
+<label for="finder-input">Chcę…</label>
+<input id="finder-input" type="search" autocomplete="off" placeholder="zatwierdzić, harmonogram, scalić, sekret">
+<ul class="finder-list" id="finder-list"><li><b>Dodać projekt</b><span class="path"><span>Settings</span><span>Projects</span><span>+ New project</span></span></li><li><b>Utworzyć agenta</b><span class="path"><span>Library</span><span>Agents</span><span>+ New agent</span></span></li><li><b>Wypróbować aplikację bez konta u dostawcy</b><span class="path"><span>+ New agent</span><span>Engine</span><span>Demo</span></span></li><li><b>Porozmawiać z agentem</b><span class="path"><span>Library</span><span>Agents</span><span>New chat</span></span></li><li><b>Szybko zlecić zadanie</b><span class="path"><span>Home</span><span>wpisz zadanie</span><span>Start</span></span></li><li><b>Dostać flow narysowane z opisu</b><span class="path"><span>Chats</span><span>Draft flow</span><span>Send</span></span></li><li><b>Narysować flow ręcznie</b><span class="path"><span>Flows</span><span>+ New flow</span></span></li><li><b>Zacząć od gotowego przykładu</b><span class="path"><span>Flows</span><span>otwórz flow</span><span>⋯</span><span>Insert an example</span></span></li><li><b>Zatrzymać run i zapytać mnie</b><span class="path"><span>Edytor flow</span><span>Approval</span></span></li><li><b>Uruchomić flow</b><span class="path"><span>Flows</span><span>Run</span></span></li><li><b>Zatwierdzić czekający run</b><span class="path"><span>Flows</span><span>Runs</span><span>otwórz run</span><span>Approve</span></span></li><li><b>Powtórzyć run od jednego kroku</b><span class="path"><span>Run</span><span>kliknij krok</span><span>Run again from here</span></span></li><li><b>Uruchomić raz, później</b><span class="path"><span>Run</span><span>Start later</span><span>When</span></span></li><li><b>Uruchamiać co noc</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Start automatically…</span><span>cron</span></span></li><li><b>Uruchamiać z GitHuba lub innego narzędzia</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Start automatically…</span><span>webhook</span></span></li><li><b>Uruchomić kilka flow po kolei</b><span class="path"><span>Flows</span><span>Schedule</span><span>+ New plan</span></span></li><li><b>Nie ruszać moich plików, gdy agent pracuje</b><span class="path"><span>Chat</span><span>on a separate copy</span></span></li><li><b>Zobaczyć, co agent zmienił</b><span class="path"><span>Chat</span><span>pod odpowiedzią</span><span>Changes</span></span></li><li><b>Scalić pracę agenta z moimi plikami</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Merge the changes into my files</span></span></li><li><b>Porównać dwie odpowiedzi</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Compare answers</span></span></li><li><b>Zadać to samo inaczej</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Try another way from here</span></span></li><li><b>Sprawdzić, na co zawsze pozwalam</b><span class="path"><span>Chat</span><span>⋯</span><span>What I always allow</span></span></li><li><b>Zapisać czat do pliku</b><span class="path"><span>Chat</span><span>⋯</span><span>Export to Markdown</span></span></li><li><b>Dać agentowi klucz API lub zmienną</b><span class="path"><span>Settings</span><span>Environments</span><span>+ New set</span></span></li><li><b>Użyć innego komputera</b><span class="path"><span>Settings</span><span>Machines</span><span>+ New machine</span></span></li><li><b>Połączyć maszynę ponownie</b><span class="path"><span>Settings</span><span>Machines</span><span>Connect again</span></span></li><li><b>Ograniczyć pieniądze, czas lub kroki</b><span class="path"><span>Agent</span><span>Effort and limits</span></span></li><li><b>Zmienić uprawnienia agenta</b><span class="path"><span>Agent</span><span>Permissions</span></span></li><li><b>Wrócić do starszej wersji flow</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Versions</span></span></li><li><b>Zapisać komendę dla wielu flow</b><span class="path"><span>Library</span><span>Commands</span></span></li><li><b>Zapisać prompt na później</b><span class="path"><span>Library</span><span>Prompts</span></span></li><li><b>Przypiąć coś</b><span class="path"><span>menu elementu ⋯</span><span>Pin</span></span></li><li><b>Znaleźć coś w archiwum</b><span class="path"><span>Home</span><span>Archive</span></span></li><li><b>Przeszukać wszystko</b><span class="path"><span>Ctrl+K</span></span></li><li><b>Zobaczyć tokeny i koszt</b><span class="path"><span>Settings</span><span>Analytics</span></span></li><li><b>Przenieść konfigurację na inny komputer</b><span class="path"><span>Settings</span><span>Backup</span></span></li><li><b>Pozwolić większej liczbie agentów działać naraz</b><span class="path"><span>Settings</span><span>General</span><span>Parallel work</span></span></li><li><b>Włączyć wbudowanego Helpera</b><span class="path"><span>Settings</span><span>General</span><span>Helper model</span></span></li><li><b>Zmienić jasny i ciemny wygląd</b><span class="path"><span>Settings</span><span>General</span><span>Appearance</span></span></li><li><b>Obejrzeć wprowadzenie jeszcze raz</b><span class="path"><span>Settings</span><span>General</span><span>Onboarding tour</span></span></li></ul>
+<p class="nothing" id="finder-none" hidden>Nic nie pasuje. Spróbuj jednego, krótszego słowa albo naciśnij Ctrl+K w aplikacji.</p>
+</div>
+</section>
+
+<section id="install">
+<h2>Instalacja</h2>
+<p>Potrzebujesz <b>Pythona 3.11 lub nowszego</b> i <b>gita</b>, na Linuksie lub macOS. Na Windowsie użyj WSL2 i uruchamiaj wszystko w środku. Nie ma Dockera, Redisa ani kroku budowania.</p>
+<div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><pre>git clone https://github.com/radlab-dev-group/syqenza.git
+cd syqenza
+./init.sh --insert-demo
+./run.sh</pre></div>
+<p>Potem otwórz <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a>. Ctrl+C w terminalu zatrzymuje aplikację.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Komenda</th><th>Co robi</th></tr></thead>
+<tbody>
+<tr><td><code>./init.sh</code></td><td>Przygotowuje pakiety Pythona, ustawienia i pustą bazę. Można uruchamiać wielokrotnie.</td></tr>
+<tr><td><code>./init.sh --insert-demo</code></td><td>To samo oraz projekt demo z trzema agentami i flow.</td></tr>
+<tr><td><code>./run.sh --port 8090</code></td><td>Uruchamia na innym porcie.</td></tr>
+</tbody></table></div>
+<p>Aby zaktualizować, wykonaj <code>git pull</code> i uruchom aplikację ponownie. Baza zaktualizuje się sama i nic z niej nie zniknie.</p>
+</section>
+
+<section id="first">
+<h2>Pierwsze pięć minut</h2>
+<p>Silnik <b>demo</b> udaje agenta. Odpowiada na żywo, zmienia plik i nic nie kosztuje, więc poznasz aplikację, zanim podłączysz prawdziwy.</p>
+<h3>1. Wskaż swój kod</h3>
+<p>Projekt to folder na dysku, najlepiej z repozytorium git. Otwórz <b>Settings → Projects → + New project</b>.</p>
+<figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/project-light.webp" width="900" height="494" loading="lazy" decoding="async" alt="Okno nowego projektu"><img class="on-dark" src="../assets/img/project-dark.webp" width="900" height="494" loading="lazy" decoding="async" alt="Okno nowego projektu"><i class="spot" style="left:2.64%;top:24.56%;width:94.72%;height:8.1%"><b>1</b></i><i class="spot" style="left:2.64%;top:41.52%;width:81.06%;height:7.59%"><b>2</b></i><i class="spot above" style="left:88.33%;top:89.37%;width:9.03%;height:7.34%"><b>3</b></i></div><ol><li>Nadaj nazwę, którą rozpoznasz.</li><li>Wskaż folder z repozytorium.</li><li>Utwórz. Przycisk obok otworzy też czat, który zaplanuje flow dla tego projektu.</li></ol></figure>
+<h3>2. Utwórz agenta</h3>
+<p>Agent to silnik z instrukcją i uprawnieniami. Otwórz <b>Library → Agents → + New agent</b> i na razie wybierz silnik <b>Demo</b>.</p>
+<figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/agent-form-light.webp" width="1200" height="881" loading="lazy" decoding="async" alt="Okno nowego agenta"><img class="on-dark" src="../assets/img/agent-form-dark.webp" width="1200" height="881" loading="lazy" decoding="async" alt="Okno nowego agenta"><i class="spot" style="left:8.23%;top:13.76%;width:89.79%;height:4.54%"><b>1</b></i><i class="spot" style="left:1.98%;top:23.26%;width:96.04%;height:15.6%"><b>2</b></i><i class="spot" style="left:1.98%;top:44.68%;width:47.4%;height:4.82%"><b>3</b></i><i class="spot" style="left:50.62%;top:44.68%;width:47.4%;height:4.54%"><b>4</b></i><i class="spot above" style="left:87.48%;top:94.04%;width:10.54%;height:4.11%"><b>5</b></i></div><ol><li>Nazwa, na przykład Implementer.</li><li>Jak ma pracować, zwykłymi zdaniami. Dołączamy to do każdego zadania.</li><li>Który program wykonuje pracę.</li><li>Z jakiego modelu ten program korzysta. Puste pole to jego domyślny model.</li><li>Utwórz agenta. Zwinięte części mogą poczekać.</li></ol></figure>
+<h3>3. Zleć mu zadanie</h3>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/home-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Home z polem zadania"><img class="on-dark" src="../assets/img/home-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Home z polem zadania"><i class="spot above" style="left:0.56%;top:7.11%;width:14.1%;height:3.67%"><b>1</b></i><i class="spot" style="left:25.49%;top:19.06%;width:64.31%;height:9.33%"><b>2</b></i><i class="spot above" style="left:25.49%;top:29.94%;width:9.79%;height:3.78%"><b>3</b></i><i class="spot above" style="left:86.08%;top:30.22%;width:3.71%;height:3.22%"><b>4</b></i><i class="spot above" style="left:82.9%;top:1.06%;width:9.74%;height:3.56%"><b>5</b></i></div><ol><li>Wybierz projekt, nad którym pracujesz.</li><li>Napisz, co ma się wydarzyć.</li><li>Wybierz agenta.</li><li>Uruchom. Otworzy się czat, a odpowiedź pojawi się na żywo.</li><li>Ctrl+K przeniesie Cię wszędzie z każdego miejsca.</li></ol></figure>
+<h3>4. Uruchom flow i zatwierdź je</h3>
+<ol>
+<li>Otwórz <b>Flows → + New flow</b>, potem <b>⋯ → Insert an example</b>.</li>
+<li>Naciśnij <b>Save</b>, potem <b>Run</b> i napisz, nad czym ma pracować.</li>
+<li>Pierwszy krok się wykona, a run zatrzyma się na <b>Approval</b>. Przeczytaj plan i naciśnij <b>Approve</b>.</li>
+<li>Obserwuj, jak kończą się pozostałe kroki. Kliknij dowolny, aby przeczytać wynik.</li>
+</ol>
+</section>
+
+<section id="engines">
+<h2>Podłącz silnik</h2>
+<p>Silnik to agent z terminala zainstalowany na Twoim komputerze. Syqenza uruchamia go za Ciebie, więc abonament lub klucz zostaje tam, gdzie jest. Zainstaluj go, zaloguj się raz w terminalu i wybierz go w formularzu agenta.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Silnik</th><th>Instalacja</th></tr></thead>
+<tbody>
+<tr><td>Claude Code</td><td><code>curl -fsSL https://claude.ai/install.sh | bash</code></td></tr>
+<tr><td>Codex</td><td><code>curl -fsSL https://chatgpt.com/codex/install.sh | sh</code></td></tr>
+<tr><td>Copilot CLI</td><td><code>curl -fsSL https://gh.io/copilot-install | bash</code></td></tr>
+<tr><td>Gemini CLI</td><td><code>npm install -g @google/gemini-cli</code></td></tr>
+<tr><td>OpenCode</td><td><code>curl -fsSL https://opencode.ai/v2/install | bash</code></td></tr>
+<tr><td>Qwen Code</td><td>Zobacz <a href="https://github.com/QwenLM/qwen-code">github.com/QwenLM/qwen-code</a></td></tr>
+</tbody></table></div>
+<p><b>Settings → General → Engines</b> pokazuje, które zostały znalezione.</p>
+<h3>Własna komenda</h3>
+<p>Wybierz silnik <b>Custom CLI</b> i wpisz dowolną komendę powłoki. Syqenza podstawi <code>{prompt}</code>, <code>{model}</code>, <code>{session_ref}</code> i <code>{cwd}</code>.</p>
+<div class="code"><pre>my-agent --model {model} {prompt}</pre></div>
+<p>Modele na własnym sprzęcie opisuje, silnik po silniku, katalog <a href="https://github.com/radlab-dev-group/syqenza/tree/main/docs/howto">docs/howto</a>.</p>
+</section>
+
+<section id="map">
+<h2>Mapa aplikacji</h2>
+<p>Wszystko jest w pięciu miejscach po lewej. Przełącznik projektu nad nimi zawęża każdą listę do jednego projektu.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Miejsce</th><th>Co tam jest</th></tr></thead>
+<tbody>
+<tr><td><b>Home</b></td><td>Pole zadania, co czeka na Ciebie i co teraz działa. Także <b>Pinned</b> i <b>Archive</b>.</td></tr>
+<tr><td><b>Chats</b></td><td>Rozmowy z agentami oraz Draft flow.</td></tr>
+<tr><td><b>Flows</b></td><td>Narysowane <b>Flows</b>, ich <b>Runs</b> i <b>Schedule</b>.</td></tr>
+<tr><td><b>Library</b></td><td>Rzeczy do wielokrotnego użycia: <b>Agents</b>, <b>Prompts</b>, <b>Commands</b>, <b>Groups</b>.</td></tr>
+<tr><td><b>Settings</b></td><td>Projekty, maszyny, zmienne, dostawcy, tagi, kopia, statystyki.</td></tr>
+</tbody></table></div>
+<figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/palette-light.webp" width="700" height="691" loading="lazy" decoding="async" alt="Wyszukiwarka otwarta przez Ctrl+K"><img class="on-dark" src="../assets/img/palette-dark.webp" width="700" height="691" loading="lazy" decoding="async" alt="Wyszukiwarka otwarta przez Ctrl+K"><i class="spot" style="left:0.18%;top:0.18%;width:99.64%;height:8.5%"><b>1</b></i></div><ol><li>Naciśnij Ctrl+K i wpisz nazwę czatu, flow, agenta albo strony.</li></ol></figure>
+<h3>Pięć słów, które warto znać</h3>
+<ul>
+<li><b>Agent</b>: silnik z instrukcją, uprawnieniami i limitami.</li>
+<li><b>Flow</b>: kroki połączone strzałkami. Plan, który uruchomisz wiele razy.</li>
+<li><b>Run</b>: jedno wykonanie flow ze wszystkimi wynikami.</li>
+<li><b>Osobna kopia</b>: git worktree, w którym agent pracuje bez ruszania Twoich plików.</li>
+<li><b>Plan</b>: kilka flow uruchamianych jedno po drugim.</li>
+</ul>
+</section>
+
+<section id="agents">
+<h2>Agenci</h2>
+<p>Zamiast jednego agenta od wszystkiego zrób kilku wąskich: jeden planuje i tylko czyta, drugi pisze, trzeci sprawdza. Flow połączy ich pracę.</p>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/agents-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Lista agentów"><img class="on-dark" src="../assets/img/agents-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Lista agentów"><i class="spot above" style="left:75.17%;top:1.22%;width:6.9%;height:3.22%"><b>1</b></i><i class="spot above" style="left:17.85%;top:30.28%;width:4.86%;height:2.89%"><b>2</b></i><i class="spot above" style="left:40.51%;top:18.72%;width:2.15%;height:2.89%"><b>3</b></i><i class="spot above" style="left:87.2%;top:12.78%;width:3.71%;height:2.89%"><b>4</b></i><i class="spot above" style="left:96.53%;top:12.78%;width:2.08%;height:2.89%"><b>5</b></i></div><ol><li>Utwórz agenta.</li><li>Otwórz czat z tym agentem.</li><li>Edytuj, kopiuj, przypnij, archiwizuj, zobacz starsze wersje.</li><li>Zaznacz kilku i zmień ich razem.</li><li>Agenci odłożeni do archiwum.</li></ol></figure>
+<h3>Uprawnienia</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Read only</b></td><td>Czyta pliki i odpowiada. Dla planujących i sprawdzających.</td></tr>
+<tr><td><b>Edit files</b></td><td>Zmienia pliki w swoim katalogu roboczym.</td></tr>
+<tr><td><b>Edit files + internet</b></td><td>To samo z dostępem do sieci, na przykład do instalacji pakietów.</td></tr>
+<tr><td><b>No limits</b></td><td>O nic nie pyta. Działa tylko z <code>ALLOW_YOLO=1</code> w pliku <code>.env</code>.</td></tr>
+</tbody></table></div>
+<h3>Zwinięte części formularza</h3>
+<ul>
+<li><b>Where it works</b>: projekty, które go widzą, katalog roboczy, maszyna i zestawy zmiennych.</li>
+<li><b>Effort and limits</b>: wysiłek rozumowania, kroki na odpowiedź, budżet, limit czasu, liczba czatów naraz.</li>
+<li><b>Abilities</b>: pliki zawsze w załączniku, przegląd pull requestów, odpowiedź o ustalonej strukturze i pola <code>[[KEY]]</code> uzupełniane przy każdym zadaniu.</li>
+</ul>
+</section>
+
+<section id="chats">
+<h2>Czaty</h2>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/chat-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Czat z agentem"><img class="on-dark" src="../assets/img/chat-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Czat z agentem"><i class="spot above" style="left:75.72%;top:1.22%;width:6.35%;height:3.22%"><b>1</b></i><i class="spot above" style="left:15.28%;top:15.44%;width:17.71%;height:17.22%"><b>2</b></i><i class="spot above" style="left:84.95%;top:94.22%;width:6.23%;height:2.89%"><b>3</b></i><i class="spot" style="left:38.26%;top:85.89%;width:56.53%;height:5.78%"><b>4</b></i><i class="spot above" style="left:91.46%;top:94.22%;width:3.34%;height:2.89%"><b>5</b></i><i class="spot above" style="left:96.6%;top:7.67%;width:2.15%;height:2.89%"><b>6</b></i></div><ol><li>Zacznij nowy czat.</li><li>Przypięte czaty zostają na górze.</li><li>Poproś o narysowane flow zamiast zwykłej odpowiedzi.</li><li>Napisz zadanie. Możesz dołączyć pliki.</li><li>Wyślij.</li><li>Zmień nazwę, otaguj, streść, wyeksportuj, przypnij, archiwizuj.</li></ol></figure>
+<h3>Twoje pliki albo osobna kopia</h3>
+<p>Przełącznik w nagłówku czatu mówi, gdzie agent pracuje. <b>Directly on your files</b> zmienia je od razu. <b>On a separate copy</b> trzyma pracę z boku, aż wybierzesz <b>Merge the changes into my files</b>.</p>
+<h3>Co zrobisz z odpowiedzią</h3>
+<ul>
+<li><b>Changes</b> pokazuje różnice w każdym pliku.</li>
+<li><b>Try another way from here</b> zaczyna drugą wersję rozmowy, a <b>Compare answers</b> zestawia obie.</li>
+<li><b>Continue in a new chat</b> zabiera wynik i zostawia długą historię.</li>
+<li><b>Explain simply</b> i <b>Suggest next steps</b> korzystają z modelu Helpera z ustawień.</li>
+<li><b>Technical log</b> pokazuje każde zdarzenie wysłane przez silnik.</li>
+</ul>
+</section>
+
+<section id="draft">
+<h2>Draft flow</h2>
+<p>Najszybsza droga do flow. Opisz pracę, a agent odpowie rysunkiem złożonym z agentów, komend i maszyn, które masz.</p>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/draft-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Draft flow włączony na czacie"><img class="on-dark" src="../assets/img/draft-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Draft flow włączony na czacie"><i class="spot above" style="left:38.12%;top:81.22%;width:6.23%;height:2.89%"><b>1</b></i><i class="spot above" style="left:44.77%;top:81.22%;width:7.09%;height:2.89%"><b>2</b></i><i class="spot above" style="left:52.27%;top:81.22%;width:5.81%;height:2.89%"><b>3</b></i><i class="spot above" style="left:91.46%;top:94.22%;width:3.34%;height:2.89%"><b>4</b></i></div><ol><li>Włącz Draft flow.</li><li>Zdecyduj, czy użyć tylko rzeczy tego projektu, czy wszystkich.</li><li>Weź jeden z zapisanych promptów.</li><li>Wyślij opis.</li></ol></figure>
+<p>Dobry opis mówi, od czego zacząć, co ma się wydarzyć, jak to sprawdzić i gdzie zapytać Ciebie:</p>
+<div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><pre>Zaktualizuj przestarzałe pakiety, każdy w osobnym commicie.
+Uruchom pytest. Jeśli zawiedzie, niech agent to naprawi i sprawdzi jeszcze raz.
+Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
+<p>Flow pojawi się na czacie. Poproś o poprawki w kolejnej wiadomości albo zapisz je i otwórz edytor.</p>
+</section>
+
+<section id="editor">
+<h2>Edytor flow</h2>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/editor-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Edytor flow"><img class="on-dark" src="../assets/img/editor-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Edytor flow"><i class="spot above" style="left:16.74%;top:8.11%;width:15.14%;height:89.56%"><b>1</b></i><i class="spot above" style="left:71.35%;top:1.39%;width:3.29%;height:2.89%"><b>2</b></i><i class="spot above" style="left:75.19%;top:1.39%;width:4.17%;height:2.89%"><b>3</b></i><i class="spot above" style="left:79.92%;top:1.39%;width:2.15%;height:2.89%"><b>4</b></i><i class="spot" style="left:70.54%;top:8.11%;width:28.0%;height:89.56%"><b>5</b></i></div><ol><li>Kroki do dodania. Kliknij albo przeciągnij na płótno.</li><li>Zapisz. Każdy zapis tworzy wersję.</li><li>Uruchom.</li><li>Automatyczny start, sprawdzanie, wersje, układanie, przykłady.</li><li>Ustawienia zaznaczonego kroku.</li></ol></figure>
+<h3>Rodzaje kroków</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Agent</b></td><td>Zleca zadanie jednemu z Twoich agentów.</td></tr>
+<tr><td><b>Approval</b></td><td>Zatrzymuje się i czeka na Twoją decyzję.</td></tr>
+<tr><td><b>Script</b></td><td>Uruchamia komendę powłoki. Kod wyjścia 0 to sukces.</td></tr>
+<tr><td><b>Decision</b></td><td>Wybiera drogę według warunku.</td></tr>
+<tr><td><b>Repeat for each</b></td><td>Robi to samo dla każdego elementu listy.</td></tr>
+<tr><td><b>Another flow</b></td><td>Uruchamia całe flow jako jeden krok.</td></tr>
+<tr><td><b>Note</b></td><td>Notatka na rysunku. W runie nic nie robi.</td></tr>
+</tbody></table></div>
+<h3>Strzałki</h3>
+<p>Przeciągnij od krawędzi jednego kroku do drugiego. Kliknij strzałkę, aby wskazać, kiedy działa: zawsze, gdy poprzedni krok się udał, gdy zawiódł albo według własnego wyrażenia. Gdy schodzi się kilka strzałek, <b>Σ all</b> czeka na wszystkie, a <b>Σ any</b> na pierwszą. Strzałki nie mogą tworzyć pętli.</p>
+<h3>Przekazywanie wyników</h3>
+<p>Wpisz je w prompcie lub komendzie. Zostaną podstawione, gdy krok ruszy.</p>
+<div class="table-wrap"><table><tbody>
+<tr><td><code>{{ inputs.task }}</code></td><td>To, co wpisano w oknie Run.</td></tr>
+<tr><td><code>{{ nodes.plan.text }}</code></td><td>Odpowiedź kroku o kluczu <code>plan</code>.</td></tr>
+</tbody></table></div>
+<h3>Skróty</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><kbd>Ctrl+S</kbd></td><td>Zapisz</td></tr>
+<tr><td><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Shift+Z</kbd></td><td>Cofnij, ponów</td></tr>
+<tr><td><kbd>Ctrl+C</kbd> <kbd>Ctrl+V</kbd> <kbd>Ctrl+D</kbd></td><td>Kopiuj, wklej, powiel</td></tr>
+<tr><td><kbd>Ctrl+klik</kbd> <kbd>Shift+przeciągnięcie</kbd> <kbd>Ctrl+A</kbd></td><td>Zaznacz więcej, zaznacz obszar, zaznacz wszystko</td></tr>
+<tr><td><kbd>Ctrl+G</kbd></td><td>Połącz zaznaczone kroki w grupę</td></tr>
+<tr><td><kbd>Delete</kbd></td><td>Usuń zaznaczone</td></tr>
+</tbody></table></div>
+<p>Prawy przycisk na kroku lub płótnie otwiera menu z tymi samymi czynnościami.</p>
+</section>
+
+<section id="runs">
+<h2>Runy</h2>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/flows-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Lista flow"><img class="on-dark" src="../assets/img/flows-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Lista flow"><i class="spot above" style="left:75.82%;top:1.22%;width:6.25%;height:3.22%"><b>1</b></i><i class="spot above" style="left:17.85%;top:32.61%;width:4.17%;height:2.89%"><b>2</b></i><i class="spot above" style="left:40.51%;top:18.72%;width:2.15%;height:2.89%"><b>3</b></i><i class="spot above" style="left:36.67%;top:12.5%;width:10.62%;height:3.44%"><b>4</b></i></div><ol><li>Narysuj nowe flow.</li><li>Uruchom prosto z listy.</li><li>Edytuj, kopiuj, przypnij, archiwizuj.</li><li>Pokaż tylko flow z wybranym stanem ostatniego runu.</li></ol></figure>
+<figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/run-dialog-light.webp" width="900" height="711" loading="lazy" decoding="async" alt="Okno Run"><img class="on-dark" src="../assets/img/run-dialog-dark.webp" width="900" height="711" loading="lazy" decoding="async" alt="Okno Run"><i class="spot" style="left:33.78%;top:17.05%;width:59.13%;height:5.98%"><b>1</b></i><i class="spot above" style="left:5.97%;top:34.36%;width:1.81%;height:2.28%"><b>2</b></i><i class="spot" style="left:5.42%;top:76.8%;width:91.94%;height:5.98%"><b>3</b></i><i class="spot above" style="left:90.44%;top:92.62%;width:6.92%;height:5.1%"><b>4</b></i></div><ol><li>Nad czym ten run ma pracować.</li><li>Pracuj na osobnej kopii, a Twoje pliki zostaną bez zmian.</li><li>Zostaw puste, aby ruszyć teraz, albo podaj czas.</li><li>Uruchom.</li></ol></figure>
+<p>W części <b>Safe copy and merging</b> możesz też dać każdemu agentowi własną kopię i scalić wynik automatycznie, gdy run się powiedzie.</p>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/run-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Run czekający na zgodę"><img class="on-dark" src="../assets/img/run-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Run czekający na zgodę"><i class="spot" style="left:16.74%;top:10.89%;width:47.81%;height:87.22%"><b>1</b></i><i class="spot" style="left:64.61%;top:16.11%;width:33.93%;height:82.0%"><b>2</b></i><i class="spot above" style="left:66.07%;top:29.78%;width:4.49%;height:2.89%"><b>3</b></i><i class="spot above" style="left:79.92%;top:1.39%;width:2.15%;height:2.89%"><b>4</b></i></div><ol><li>Flow ze stanem każdego kroku. Kliknij krok, aby go otworzyć.</li><li>Te same kroki w postaci listy.</li><li>Zatwierdź lub odrzuć. Run poczeka tyle, ile trzeba.</li><li>Inne czynności dla runu.</li></ol></figure>
+<p>Krok zawiódł? Otwórz go, przeczytaj wynik, popraw flow albo agenta i wybierz <b>Run again from here</b>. Ukończone wcześniej kroki nie będą powtarzane.</p>
+</section>
+
+<section id="automatic">
+<h2>Automatyczny start</h2>
+<p>W edytorze flow otwórz <b>⋯ → Start automatically…</b></p>
+<figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/triggers-light.webp" width="900" height="671" loading="lazy" decoding="async" alt="Okno z wyzwalaczami flow"><img class="on-dark" src="../assets/img/triggers-dark.webp" width="900" height="671" loading="lazy" decoding="async" alt="Okno z wyzwalaczami flow"><i class="spot" style="left:2.64%;top:55.64%;width:94.72%;height:6.34%"><b>1</b></i><i class="spot" style="left:2.64%;top:69.06%;width:94.72%;height:4.1%"><b>2</b></i><i class="spot above" style="left:81.2%;top:92.17%;width:6.83%;height:5.4%"><b>3</b></i></div><ol><li>Wybierz, co je uruchamia: czas, adres albo inne flow.</li><li>Dla czasu: pięć pól crona.</li><li>Dodaj.</li></ol></figure>
+<div class="table-wrap"><table>
+<thead><tr><th>Cron</th><th>Start</th></tr></thead><tbody>
+<tr><td><code>0 2 * * *</code></td><td>codziennie o 2:00</td></tr>
+<tr><td><code>0 7 * * 1</code></td><td>w każdy poniedziałek o 7:00</td></tr>
+<tr><td><code>*/30 * * * *</code></td><td>co pół godziny</td></tr>
+</tbody></table></div>
+<h3>Z innego programu</h3>
+<p>Webhook dostaje własny adres i sekret pokazywany raz. Wysłany JSON jest dostępny we flow jako <code>{{ inputs.payload }}</code>.</p>
+<div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><pre>curl -X POST http://127.0.0.1:8080/hooks/TRIGGER_ID \
+  -H "X-Trigger-Secret: SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"ref": "main"}'</pre></div>
+<h3>Plany</h3>
+<p>Plan uruchamia kilka flow po kolei i przekazuje wynik każdego następnemu. Najpierw wybierz projekt po lewej.</p>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/schedule-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Schedule z planami"><img class="on-dark" src="../assets/img/schedule-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Schedule z planami"><i class="spot above" style="left:75.72%;top:1.22%;width:6.35%;height:3.22%"><b>1</b></i><i class="spot above" style="left:90.76%;top:23.28%;width:4.1%;height:2.89%"><b>2</b></i></div><ol><li>Utwórz plan i ustaw flow w kolejności.</li><li>Uruchom teraz cały plan.</li></ol></figure>
+<div class="note"><p>Automatyczny start działa tylko wtedy, gdy Syqenza jest uruchomiona. Na serwerze uruchom ją jako usługę.</p></div>
+</section>
+
+<section id="library">
+<h2>Prompty, komendy, grupy</h2>
+<ul>
+<li><b>Prompts</b>: teksty, których często używasz. Wstawisz je do wiadomości przyciskiem <b>Prompts</b>.</li>
+<li><b>Commands</b>: komendy powłoki dla kroków Script. Popraw komendę tutaj, a dostanie ją każde flow, które z niej korzysta.</li>
+<li><b>Groups</b>: kilka kroków zapisanych razem, gotowych do wstawienia w innym flow.</li>
+</ul>
+<figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/commands-light.webp" width="900" height="601" loading="lazy" decoding="async" alt="Komenda w bibliotece"><img class="on-dark" src="../assets/img/commands-dark.webp" width="900" height="601" loading="lazy" decoding="async" alt="Komenda w bibliotece"></div></figure>
+</section>
+
+<section id="machines">
+<h2>Inne maszyny</h2>
+<p>Agent może pracować na innym komputerze: mocniejszym, z GPU albo z innym systemem.</p>
+<ol>
+<li>Otwórz <b>Settings → Machines → + New machine</b>, nazwij ją i wybierz <b>Create and show secret</b>.</li>
+<li>Skopiuj komendę. Sekret zobaczysz tylko teraz.</li>
+<li>Na drugim komputerze sklonuj Syqenzę i uruchom komendę w jej folderze.</li>
+<li>W formularzu agenta otwórz <b>Where it works → Runs on</b> i wybierz maszynę.</li>
+</ol>
+<figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/machines-light.webp" width="1200" height="519" loading="lazy" decoding="async" alt="Sekret i komenda nowej maszyny"><img class="on-dark" src="../assets/img/machines-dark.webp" width="1200" height="519" loading="lazy" decoding="async" alt="Sekret i komenda nowej maszyny"><i class="spot" style="left:1.98%;top:40.48%;width:96.04%;height:23.61%"><b>1</b></i><i class="spot above" style="left:78.82%;top:89.88%;width:12.19%;height:6.99%"><b>2</b></i></div><ol><li>Komenda z gotowym adresem, identyfikatorem i sekretem.</li><li>Skopiuj ją.</li></ol></figure>
+<div class="note"><p>Drugi komputer łączy się z Twoim, więc musi go widzieć. W pliku <code>.env</code> ustaw <code>APP_HOST=0.0.0.0</code> oraz <code>SYQENZA_PUBLIC_URL</code> na adres, który tamten otworzy. Token dostępu utworzy się wtedy sam. Poza zaufaną siecią użyj VPN lub HTTPS.</p></div>
+<p>Odłączona maszyna wróci po <b>Connect again</b>, z nowym sekretem.</p>
+</section>
+
+<section id="secrets">
+<h2>Zmienne i sekrety</h2>
+<p>Trzymaj klucze i ustawienia w nazwanych zestawach i przypisuj je agentom, którzy ich potrzebują.</p>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/envs-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Zestawy zmiennych"><img class="on-dark" src="../assets/img/envs-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Zestawy zmiennych"><i class="spot above" style="left:76.22%;top:1.22%;width:5.85%;height:3.22%"><b>1</b></i><i class="spot above" style="left:17.85%;top:29.72%;width:5.1%;height:2.89%"><b>2</b></i></div><ol><li>Utwórz zestaw.</li><li>Dodaj zmienną. Oznacz ją jako sekret, aby ukryć wartość.</li></ol></figure>
+<p>Sekrety są zaszyfrowane w bazie i nie da się ich ponownie wyświetlić. Klucz do nich to <code>data/secret.key</code> albo <code>SYQENZA_SECRET_KEY</code>. Zachowaj kopię, bo bez niego trzeba je wpisać od nowa.</p>
+</section>
+
+<section id="order">
+<h2>Porządek</h2>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/pinned-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Pinned"><img class="on-dark" src="../assets/img/pinned-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Pinned"><i class="spot" style="left:15.28%;top:5.78%;width:84.72%;height:4.5%"><b>1</b></i><i class="spot above" style="left:36.67%;top:12.5%;width:8.54%;height:3.44%"><b>2</b></i><i class="spot above" style="left:93.86%;top:24.92%;width:3.57%;height:2.89%"><b>3</b></i></div><ol><li>Home, Pinned i Archive.</li><li>Pokaż jeden rodzaj, na przykład czaty.</li><li>Odepnij.</li></ol></figure>
+<ul>
+<li><b>Pin</b> umieszcza rzecz na górze listy i na stronie Pinned.</li>
+<li><b>Archive</b> usuwa ją z widoku, ale nic nie kasuje. W każdej chwili ją przywrócisz.</li>
+<li><b>Tags</b> łączą czaty, agentów i flow na jeden temat. Zarządzasz nimi w <b>Settings → Tags</b>.</li>
+<li><b>Backup</b> zapisuje konfigurację do pliku JSON. Wczytaj go na innym komputerze i pracuj dalej.</li>
+<li><b>Analytics</b> pokazuje tokeny, koszt i czas według dni, agentów i tagów.</li>
+</ul>
+</section>
+
+<section id="settings">
+<h2>Ustawienia</h2>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/settings-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Ustawienia ogólne"><img class="on-dark" src="../assets/img/settings-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Ustawienia ogólne"><i class="spot above" style="left:70.52%;top:1.22%;width:6.02%;height:3.22%"><b>1</b></i></div><ol><li>Otwórz wszystkie karty naraz.</li></ol></figure>
+<ul>
+<li><b>Parallel work</b>: ilu agentów pracuje jednocześnie. Na początku trzech, reszta czeka w kolejce.</li>
+<li><b>Providers</b>: adresy i klucze modeli używanych bezpośrednio, także tych na Twoim komputerze.</li>
+<li><b>Helper model</b>: mały model do szkicowania kroków, wyjaśniania błędów i streszczeń. Wybierz dostawcę i model.</li>
+<li><b>Thinking display</b>: ile rozumowania agenta widzisz.</li>
+<li><b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.</li>
+</ul>
+<p>Aby dostawać gdzie indziej wiadomości o zgodach i ukończonych runach, ustaw <code>NOTIFY_WEBHOOK_URL</code> w pliku <code>.env</code>.</p>
+</section>
+
+<section id="safety">
+<h2>Bezpieczeństwo</h2>
+<p>Agenci uruchamiają programy na Twoim komputerze i na Twoim koncie. Spokój dają cztery nawyki:</p>
+<ol>
+<li>Zaczynaj od <b>Read only</b> i dodawaj uprawnienia, gdy są potrzebne.</li>
+<li>Agentom, którzy piszą, daj osobną kopię.</li>
+<li>Wstaw krok <b>Approval</b> przed wszystkim, czego nie cofniesz: scaleniem, wydaniem, wiadomością do ludzi.</li>
+<li>Ustaw budżet i limit czasu, zwłaszcza dla flow, które startują same.</li>
+</ol>
+<p>Domyślnie aplikacja jest dostępna tylko z Twojego komputera. Gdy otworzysz ją na sieć, wymaga <code>APP_TOKEN</code>.</p>
+</section>
+
+<section id="trouble">
+<h2>Gdy coś nie działa</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Co widzisz</th><th>Co zrobić</th></tr></thead><tbody>
+<tr><td>Strona się nie otwiera</td><td>Zajrzyj do terminala z <code>./run.sh</code>. Jeśli port jest zajęty, dodaj <code>--port 8090</code>.</td></tr>
+<tr><td>Python jest za stary</td><td><code>PYTHON=/usr/local/bin/python3.12 ./init.sh</code></td></tr>
+<tr><td>Nie znaleziono silnika</td><td>Uruchom jego komendę w terminalu. Jeśli tam działa, zrestartuj Syqenzę z tego samego terminala.</td></tr>
+<tr><td>Silnik prosi o zalogowanie</td><td>Uruchom go raz w terminalu, zaloguj się i wyślij zadanie jeszcze raz.</td></tr>
+<tr><td>Zadanie stoi w kolejce</td><td>Inni agenci zajęli wszystkie miejsca. Poczekaj albo zwiększ <b>Parallel work</b>.</td></tr>
+<tr><td>Flow nie chce ruszyć</td><td>W edytorze wybierz <b>⋯ → Check for problems</b>.</td></tr>
+<tr><td>Maszyna jest odłączona</td><td>Sprawdź, czy jej skrypt nadal działa i czy otwiera ona adres Syqenzy.</td></tr>
+</tbody></table></div>
+<p>Coś innego? <a href="https://github.com/radlab-dev-group/syqenza/issues">Zgłoś to na GitHubie</a>. Pełny opis jest w <a href="https://github.com/radlab-dev-group/syqenza#readme">README</a>.</p>
+</section>
+</article>
+</main>
+</div>
+<footer class="foot">
+  <a class="brand" href="index.html"><img src="../assets/img/logo.svg" width="24" height="24" alt=""><span>Syqenza</span></a>
+  <p>Otwarte źródła na licencji MIT. © 2026 Radlab.dev</p>
+  <nav aria-label="Stopka">
+    <a href="guide.html">Przewodnik</a>
+    <a href="https://github.com/radlab-dev-group/syqenza">GitHub</a>
+    <a href="https://github.com/radlab-dev-group/syqenza/issues">Zgłoś problem</a>
+    <a href="../guide.html" hreflang="en" lang="en">In English</a>
+  </nav>
+</footer>
+<script type="module" src="../assets/site.js"></script>
+<script type="module" src="../assets/guide.js"></script>
+</body>
+</html>

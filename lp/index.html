@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Syqenza: describe the work, agents run it, you decide</title>
+<meta name="description" content="Turn a sentence into a flow of steps for Claude Code, Codex, Gemini and other command line agents. Runs on your computer, stops where you want to approve. Open source.">
+<meta property="og:title" content="Syqenza">
+<meta property="og:description" content="Describe the work. Agents run it. You decide.">
+<meta property="og:type" content="website">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#09090b">
+<link rel="icon" href="assets/img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+<script>
+  try { const t = localStorage.getItem('syqenza_lp_theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+  document.documentElement.classList.add('js');
+</script>
+
+</head>
+<body class="landing">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="index.html"><img src="assets/img/logo.svg" width="28" height="28" alt=""><span>Syqenza</span></a>
+  <nav aria-label="Main">
+    <a class="nav-guide" href="guide.html">Guide</a>
+    <a class="nav-git" href="https://github.com/radlab-dev-group/syqenza">GitHub</a>
+    <a class="lang" href="pl/index.html" hreflang="pl" lang="pl" title="Polska wersja">PL</a>
+    <button type="button" class="theme" data-theme-toggle aria-label="Light or dark" title="Light or dark"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
+    <a class="btn primary small nav-start" href="guide.html#install">Get started</a>
+  </nav>
+</header>
+<canvas id="field" aria-hidden="true"></canvas>
+<nav class="rail" id="rail" aria-label="Steps of this page"></nav>
+
+<main id="main">
+<svg id="wire" aria-hidden="true"><path class="wire-base"/><path class="wire-done"/><rect class="signal" width="14" height="14" rx="2"/></svg>
+
+<section class="hero" id="start">
+  <div class="hero-pin">
+    <div class="hero-text">
+      <h1><span>Describe the work.</span> <span>Agents run it.</span> <em>You decide.</em></h1>
+      <p class="lead">Syqenza turns a sentence into a flow: a drawn sequence of steps for Claude Code, Codex, Gemini and other command line agents. It runs on your computer and stops wherever you want a say.</p>
+      <div class="actions">
+        <a class="btn primary" href="guide.html#install">Get started</a>
+        <a class="btn" href="https://github.com/radlab-dev-group/syqenza">Code on GitHub</a>
+      </div>
+      <p class="hint">Scroll. This page is a flow too, and you have just started it.</p>
+    </div>
+    <div class="stage" id="stage" aria-hidden="true">
+      <svg class="stage-wires"><path/><path/><path/></svg>
+      <div class="tile" data-kind="agent" data-tile="white"><span><b>Plan</b><small>Claude Code</small></span></div>
+      <div class="tile" data-kind="approval" data-tile="blue"><span><b>Approval</b><small>waits for you</small></span></div>
+      <div class="tile" data-kind="script" data-tile="gray"><span><b>Tests</b><small>pytest -q</small></span></div>
+      <div class="tile" data-kind="agent" data-tile="white"><span><b>Build</b><small>Codex</small></span></div>
+    </div>
+  </div>
+</section>
+
+<section class="step" id="plan" data-kind="agent" data-side="left" data-label="Plan">
+  <div class="node"><span class="node-ico" data-ico="agent"></span><b>Plan</b><small>agent</small><i class="state"></i></div>
+  <div class="body">
+    <h2>A sentence is enough to start</h2>
+    <p>Switch on <b>Draft flow</b> under a chat message and say what you want. The agent knows your agents, commands and machines, so it answers with a flow made of things you really have. Look at the drawing, change what you like, save.</p>
+    <div class="sentence" id="sentence">
+      <div class="examples" role="group" aria-label="Examples">
+        <button type="button" data-example="0">Update packages</button>
+        <button type="button" data-example="1">Fix a bug</button>
+        <button type="button" data-example="2">Release notes</button>
+      </div>
+      <p class="say" id="say" aria-live="polite"></p>
+      <div class="drawn" id="drawn"></div>
+    </div>
+    <script type="application/json" id="examples">[
+      [["agent","Update the packages","Update"],["script",", run the tests","Tests"],["decision"," and, if they pass,","Passed?"],["approval"," ask me","Approval"],["script"," before the release.","Release"]],
+      [["agent","Find out why login fails","Find the cause"],["agent",", fix it","Fix"],["script",", prove it with a test","Test"],["agent"," and let a second agent review it.","Review"]],
+      [["script","Every Friday, collect what was merged","Merged work"],["foreach",", describe each change","For each change"],["agent",", write the release notes","Notes"],["approval"," and show me before sending.","Approval"]]
+    ]</script>
+  </div>
+</section>
+
+<section class="step gate" id="approval" data-kind="approval" data-side="right" data-label="Approval">
+  <div class="gate-fill" aria-hidden="true"></div>
+  <div class="node"><span class="node-ico" data-ico="approval"></span><b>Approval</b><small>gate</small><i class="state"></i></div>
+  <div class="body">
+    <h2 class="gate-wait">Nothing goes on until you say so</h2>
+    <p>Put an <b>Approval</b> step anywhere in a flow. The run stops there, keeps its state even through a restart, and waits. Reject it and the steps behind it do not run.</p>
+    <div class="ask" id="ask">
+      <p id="ask-text">This page has stopped too. Let it go on?</p>
+      <div class="actions">
+        <button type="button" class="btn ink" id="approve">Approve</button>
+        <button type="button" class="btn line" id="reject">Reject</button>
+      </div>
+      <p class="answer" id="gate-answer" tabindex="-1" role="status" data-yes="Approved by you at" data-no="Rejected. In Syqenza the run would end here, and only a path drawn for “on failure” would go on. Changed your mind?"></p>
+    </div>
+  </div>
+</section>
+
+<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Tests</span><span>Schedule</span><span>Review</span><p>Four steps are waiting for your decision</p></div>
+
+<div id="after">
+<section class="step" id="build" data-kind="agent" data-side="left" data-label="Build">
+  <div class="node"><span class="node-ico" data-ico="agent"></span><b>Build</b><small>agents</small><i class="state"></i></div>
+  <div class="body wide">
+    <h2>Several agents at once, none in the other’s way</h2>
+    <p>Steps that do not depend on each other start together. Each agent can work on its own copy of the repository, a git worktree. You read the changes, then merge them with one button.</p>
+    <div class="lanes" id="lanes">
+      <div class="lane"><header><b>Claude Code</b><small>orders-api</small></header><pre data-type>read  api/orders.py
+think one query per page
+edit  api/orders.py
++ def list_orders(page, size=50):
++     return query.offset(page * size)
+run   pytest tests/orders
+ok    14 passed</pre></div>
+      <div class="lane"><header><b>Codex</b><small>orders-ui</small></header><pre data-type>read  ui/orders.js
+think keep the page in the URL
+edit  ui/orders.js
++ const page = params.get('page') ?? 0
++ renderPager(page, total)
+run   npm test
+ok    31 passed</pre></div>
+      <div class="lane"><header><b>Gemini CLI</b><small>orders-docs</small></header><pre data-type>read  docs/orders.md
+think show one full example
+edit  docs/orders.md
++ GET /orders?page=2&size=50
++ `total` counts every order
+ok    1 file changed</pre></div>
+    </div>
+    <div class="merge" id="merge"><svg aria-hidden="true" viewBox="0 0 600 60" preserveAspectRatio="none"><path d="M100 0v22q0 8 8 8h184q8 0 8 8v22"/><path d="M300 0v60"/><path d="M500 0v22q0 8-8 8h-184q-8 0-8 8v22"/></svg><span>main <b class="plus">+86</b> <b class="minus">−12</b></span></div>
+    <p class="engines">Works with <b>Claude Code</b>, <b>Codex</b>, <b>Copilot CLI</b>, <b>Gemini CLI</b>, <b>Qwen Code</b>, <b>OpenCode</b> and any command of your own. The built-in <b>demo</b> engine costs nothing and needs no account.</p>
+  </div>
+</section>
+
+<section class="step" id="tests" data-kind="script" data-side="right" data-label="Tests">
+  <div class="node"><span class="node-ico" data-ico="script"></span><b>Tests</b><small>script</small><i class="state"></i></div>
+  <div class="body">
+    <h2>The result picks the road</h2>
+    <p>Every arrow has a condition: after success, after failure, always, or an expression you write. Break the test and see where the run goes.</p>
+    <div class="fork" id="fork" data-result="pass">
+      <svg aria-hidden="true" viewBox="0 0 640 260" preserveAspectRatio="none"><path class="f-pass" d="M190 130h70q10 0 10-10V66q0-10 10-10h110"/><path class="f-fail" d="M190 130h70q10 0 10 10v54q0 10 10 10h110"/><rect class="f-dot" x="-7" y="-7" width="14" height="14" rx="2"/></svg>
+      <div class="mini m-test" data-kind="script"><b>Tests</b><small data-pass="42 passed" data-fail="1 failed, 41 passed">42 passed</small></div>
+      <div class="mini m-pass" data-kind="agent"><b>Review</b><small>after success</small></div>
+      <div class="mini m-fail" data-kind="agent"><b>Repair</b><small>after failure</small></div>
+      <button type="button" class="btn" id="break" aria-pressed="false" data-break="Break the test" data-fix="Mend the test">Break the test</button>
+    </div>
+    <p>Something still went wrong? <b>Run again from here</b> repeats one step and what follows. The steps before it keep their results.</p>
+  </div>
+</section>
+
+<section class="step" id="schedule" data-kind="foreach" data-side="left" data-label="Schedule">
+  <div class="node"><span class="node-ico" data-ico="clock"></span><b>Schedule</b><small>triggers</small><i class="state"></i></div>
+  <div class="body">
+    <h2>It works while you sleep, on the machines you pick</h2>
+    <p>A flow starts at a set time, after another flow, or when something calls its address. Join several into a plan and they run one after another.</p>
+    <div class="day" id="day" data-next="would start in">
+      <div class="day-line"><i class="now"></i>
+        <span style="--h:2" data-hour="2" data-name="Nightly checks">02:00</span><span style="--h:7" data-hour="7" data-name="Dependency update">07:00</span><span style="--h:18" data-hour="18" data-name="Release notes">18:00</span></div>
+      <p id="day-text"></p>
+    </div>
+    <p>Need a stronger computer or another system? Start one script there. The machine connects to Syqenza by itself, so you open no ports, and it gets only the work and the variables you gave the agent.</p>
+  </div>
+</section>
+
+<section class="step" id="review" data-kind="decision" data-side="right" data-label="Review">
+  <div class="node"><span class="node-ico" data-ico="check"></span><b>Review</b><small>run</small><i class="state"></i></div>
+  <div class="body wide">
+    <h2>You can see everything it did</h2>
+    <p>A run looks just like the flow you drew. Click a step to read what it was told, what it answered, what it changed and what it cost.</p>
+    <div class="screen"><img class="on-light" src="assets/img/run-light.webp" width="1800" height="1125" loading="lazy" alt="A run in Syqenza waiting for approval"><img class="on-dark" src="assets/img/run-dark.webp" width="1800" height="1125" loading="lazy" alt="A run in Syqenza waiting for approval"></div>
+    <dl class="facts">
+      <div><dt>Yours</dt><dd>One process and a SQLite file on your computer. Models see what the agents send them, nothing else leaves.</dd></div>
+      <div><dt>Secrets</dt><dd>Keys are encrypted and never come back to the browser. An agent gets only the sets you attach.</dd></div>
+      <div><dt>Limits</dt><dd>Read only, edit files, or more. A cap on steps, time and money for every agent.</dd></div>
+      <div><dt>Versions</dt><dd>Every change of an agent or a flow is kept. Compare two, go back to one.</dd></div>
+      <div><dt>Order</dt><dd>Pin what matters, archive what does not, tag the rest. Ctrl+K finds all of it.</dd></div>
+      <div><dt>Backup</dt><dd>The whole setup in one JSON file, ready for another computer.</dd></div>
+    </dl>
+  </div>
+</section>
+</div>
+
+<section class="finish" id="finish" data-label="Done">
+  <div class="node done-node"><span class="node-ico" data-ico="check"></span><b>Done</b><small>output</small><i class="state"></i></div>
+  <div class="finish-in">
+    <div>
+      <h2>Your run is done. Start a real one.</h2>
+      <p>You need Python 3.11 or newer and git. The demo project comes with three agents and a flow that uses no model, so the first run is free.</p>
+      <div class="actions"><a class="btn ink" href="guide.html#install">Open the guide</a><a class="btn line" href="https://github.com/radlab-dev-group/syqenza">Code on GitHub</a></div>
+      <div class="code"><button type="button" data-copy data-done="Copied">Copy</button><pre>git clone https://github.com/radlab-dev-group/syqenza.git
+cd syqenza
+./init.sh --insert-demo
+./run.sh</pre></div>
+    </div>
+    <dl class="receipt" id="receipt">
+      <div><dt>Started by</dt><dd>your visit</dd></div>
+      <div><dt>Started</dt><dd id="r-start">–</dd></div>
+      <div><dt>Approved</dt><dd id="r-ok" data-none="not yet">–</dd></div>
+      <div><dt>Took</dt><dd id="r-took">–</dd></div>
+      <div><dt>Steps</dt><dd id="r-steps">–</dd></div>
+      <div><dt>Cost</dt><dd>$0.00</dd></div>
+    </dl>
+  </div>
+</section>
+</main>
+<footer class="foot">
+  <a class="brand" href="index.html"><img src="assets/img/logo.svg" width="24" height="24" alt=""><span>Syqenza</span></a>
+  <p>Open source under the MIT license. © 2026 Radlab.dev</p>
+  <nav aria-label="Footer">
+    <a href="guide.html">Guide</a>
+    <a href="https://github.com/radlab-dev-group/syqenza">GitHub</a>
+    <a href="https://github.com/radlab-dev-group/syqenza/issues">Report a problem</a>
+    <a href="pl/index.html" hreflang="pl" lang="pl">Po polsku</a>
+  </nav>
+</footer>
+<script type="module" src="assets/site.js"></script>
+<script type="module" src="assets/flow.js"></script>
+</body>
+</html>

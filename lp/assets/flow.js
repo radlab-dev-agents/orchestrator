@@ -1,0 +1,452 @@
+// The landing page is a run: a signal follows the wire from step to step as you scroll, the
+// gate holds it until you decide, and the last step hands you the receipt.
+const $ = (selector, from = document) => from.querySelector(selector);
+const $$ = (selector, from = document) => [...from.querySelectorAll(selector)];
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const store = {
+  get(key) { try { return sessionStorage.getItem(key); } catch { return null; } },
+  set(key, value) { try { sessionStorage.setItem(key, value); } catch { /* lasts for this page */ } },
+};
+const clamp = (n, low = 0, high = 1) => Math.min(high, Math.max(low, n));
+const mix = (a, b, t) => a + (b - a) * t;
+const ease = (t) => (t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
+const root = document.documentElement;
+const main = $('#main');
+const clock = (time) => new Date(time).toLocaleTimeString(root.lang, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+const ICONS = {
+  agent: '<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V3M9.5 15h5M9.5 11.5v.01M14.5 11.5v.01"/>',
+  approval: '<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  script: '<path d="M4 17l6-6-6-6M12 19h8"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<path d="M4 12.5l5 5L20 6.5"/>',
+};
+$$('[data-ico]').forEach((el) => {
+  el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[el.dataset.ico]}</svg>`;
+});
+
+const started = Number(store.get('syq_start')) || Date.now();
+store.set('syq_start', started);
+let approvedAt = Number(store.get('syq_ok')) || 0;
+let rejected = false;
+const gate = $('#approval');
+const steps = $$('.step, .finish');
+
+// --- the squares of the logo, and the steps they become ---------------------
+const stage = $('#stage');
+const tiles = $$('.tile', stage);
+const wires = $$('.stage-wires path', stage);
+const hero = $('.hero');
+const pin = $('.hero-pin');
+const pointer = { x: -999, y: -999, px: 0, py: 0 };
+let born = calm ? 1 : 0;                  // 0 = one square, 1 = the whole logo
+
+function heroProgress() {
+  if (calm) return 1;
+  const way = hero.offsetHeight - pin.offsetHeight;
+  return way > 0 ? clamp((scrollY - way * .06) / (way * .88)) : clamp(scrollY / (innerHeight * .3));   // too low a screen to pin
+}
+
+function drawStage() {
+  const size = stage.clientWidth;
+  const high = stage.clientHeight || size;
+  const t = ease(heroProgress());
+  const start = ease(born);
+  const square = Math.min(size, high) * .3;
+  const gap = Math.min(size, high) * .2;
+  const cardW = Math.min(size * .46, 210);
+  const cardH = Math.max(54, Math.min(high * .2, 88));
+  const spots = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([col, row]) => {
+    const logoX = size / 2 + (col ? gap / 2 : -gap / 2 - square);
+    const logoY = high / 2 + (row ? gap / 2 : -gap / 2 - square);
+    const cardX = col ? size - cardW : 0;
+    const cardY = high * (row ? .7 : .3) - cardH / 2;
+    return {
+      x: mix(mix((size - square) / 2, logoX, start), cardX, t), y: mix(mix((high - square) / 2, logoY, start), cardY, t),
+      w: mix(square, cardW, t), h: mix(square, cardH, t),
+    };
+  });
+  tiles.forEach((tile, i) => {
+    const { x, y, w, h } = spots[i];
+    // The logo leans a little towards the pointer; the drawn flow stands still.
+    const lean = (1 - t) * (i === 1 ? 26 : 13);
+    tile.style.cssText = `width:${w}px;height:${h}px;transform:translate(${x + pointer.px * lean}px,${y + pointer.py * lean}px);`
+      + `--fill:${1 - clamp(t * 1.6)};--words:${clamp(t * 2.6 - 1.6)}`;
+  });
+  const [plan, approval, tests, build] = spots;
+  const lines = [
+    [plan.x + plan.w, plan.y + plan.h / 2, approval.x, approval.y + approval.h / 2],
+    [approval.x + approval.w / 2, approval.y + approval.h, build.x + build.w / 2, build.y],
+    [build.x, build.y + build.h / 2, tests.x + tests.w, tests.y + tests.h / 2],
+  ];
+  lines.forEach(([x1, y1, x2, y2], i) => {
+    const part = clamp(t * 4 - 1.6 - i * .65);
+    wires[i].setAttribute('d', `M${x1} ${y1}L${mix(x1, x2, part)} ${mix(y1, y2, part)}`);
+    wires[i].style.opacity = part > 0 ? 1 : 0;
+  });
+}
+
+function wake() {
+  if (calm) { drawStage(); return; }
+  const from = performance.now() + 250;
+  const frame = (now) => {
+    born = clamp((now - from) / 800);
+    drawStage();
+    if (born < 1) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+// --- the wire ----------------------------------------------------------------
+const svg = $('#wire');
+const base = $('.wire-base');
+const done = $('.wire-done');
+const signal = $('.signal');
+const probe = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+let total = 0;
+let heights = [];                         // the lowest point reached after every 6 px of wire
+let stops = [];                           // where the wire enters every visible step
+let head = 0;
+
+function place(el) {
+  const box = el.getBoundingClientRect();
+  const from = main.getBoundingClientRect();
+  return { x: box.left - from.left, y: box.top - from.top, w: box.width, h: box.height };
+}
+
+function measure() {
+  const narrow = innerWidth <= 860;
+  const shown = steps.filter((step) => step.offsetParent !== null);
+  // Where the last card of the drawn flow stands once the hero is over.
+  const pinTop = calm ? place(pin).y : hero.offsetTop + hero.offsetHeight - pin.offsetHeight;
+  const cardH = Math.max(54, Math.min(stage.clientHeight * .2, 88));
+  const inPin = { x: stage.offsetLeft, y: stage.offsetTop };
+  const from = { x: inPin.x + pin.offsetLeft + Math.min(stage.clientWidth * .46, 210) / 2, y: pinTop + inPin.y + stage.clientHeight * .7 + cardH / 2 };
+  let x = from.x;
+  let y = from.y;
+  let d = `M${x} ${y}`;
+  stops = [];
+  shown.forEach((step) => {
+    const node = place($('.node', step));
+    const toX = narrow && !step.matches('.finish') ? 22 : node.x + node.w / 2;
+    const toY = node.y;
+    const turn = Math.min(step.offsetTop + (step.matches('.finish') ? -70 : 40), toY - 20);
+    if (Math.abs(toX - x) > 24 && turn - y > 20) {
+      const side = Math.sign(toX - x);
+      d += `V${turn - 12}q0 12 ${12 * side} 12H${toX - 12 * side}q${12 * side} 0 ${12 * side} 12`;
+    } else if (Math.abs(toX - x) > .5) d += `V${Math.max(y, toY - 14)}L${toX} ${toY}`;
+    d += `V${toY}`;
+    probe.setAttribute('d', d);
+    stops.push({ step, at: probe.getTotalLength() });
+    if (!step.matches('.finish')) d += `V${toY + node.h}`;
+    x = toX;
+    y = step.matches('.finish') ? toY : toY + node.h;
+  });
+  svg.setAttribute('width', main.clientWidth);
+  svg.setAttribute('height', main.offsetHeight);
+  [base, done].forEach((path) => path.setAttribute('d', d));
+  total = base.getTotalLength();
+  heights = [];
+  for (let at = 0; at <= total; at += 6) heights.push(base.getPointAtLength(at).y);
+  done.style.strokeDasharray = `${total} ${total}`;
+}
+
+function aim() {
+  const end = scrollY + innerHeight >= root.scrollHeight - 4;
+  if (end && approvedAt) return total;
+  const line = scrollY - main.offsetTop + innerHeight * .56;
+  let low = 0;
+  let high = heights.length;
+  while (low < high) {                    // the wire only goes down or sideways, so this is sorted
+    const mid = (low + high) >> 1;
+    if (heights[mid] <= line) low = mid + 1; else high = mid;
+  }
+  const target = Math.min(total, low * 6);
+  const wall = approvedAt ? Infinity : stops.find((stop) => stop.step === gate)?.at ?? Infinity;
+  return Math.min(target, wall);
+}
+
+const WORDS = root.lang === 'pl'
+  ? { queued: 'w kolejce', running: 'w toku', waiting: 'czeka na zgodę', done: 'gotowe', rejected: 'odrzucone' }
+  : { queued: 'queued', running: 'running', waiting: 'needs approval', done: 'done', rejected: 'rejected' };
+
+function paintStates() {
+  const at = stops.filter((stop) => head >= stop.at - 1).length - 1;
+  steps.forEach((step) => {
+    const i = stops.findIndex((stop) => stop.step === step);
+    let state = i < 0 || i > at ? 'queued' : i < at || step.matches('.finish') ? 'done' : 'running';
+    if (step === gate && i >= 0 && i <= at) state = approvedAt ? 'done' : rejected ? 'rejected' : 'waiting';
+    const node = $('.node', step);
+    if (node.dataset.state === state) return;
+    node.dataset.state = state;
+    $('.state', node).textContent = WORDS[state];
+    const link = $(`#rail a[href="#${step.id}"]`);
+    if (link) link.dataset.state = state;
+    if (state !== 'queued') arrive(step);
+  });
+}
+
+let moving = false;
+function tick() {
+  const target = aim();
+  head = calm || Math.abs(target - head) < .5 ? target : mix(head, target, .1);
+  done.style.strokeDashoffset = total - head;
+  const spot = base.getPointAtLength(head);
+  signal.setAttribute('x', spot.x - 7);
+  signal.setAttribute('y', spot.y - 7);
+  signal.style.opacity = heroProgress() > .99 && head > 2 && head < total - 1 ? 1 : 0;
+  base.style.opacity = done.style.opacity = heroProgress() > .99 ? 1 : 0;
+  paintStates();
+  if (head !== target) requestAnimationFrame(tick); else moving = false;
+}
+function go() { if (!moving) { moving = true; requestAnimationFrame(tick); } }
+
+// --- the dots of the canvas answer the pointer and carry a wave --------------
+const field = $('#field');
+const ink = field.getContext('2d');
+const PITCH = 28;
+const waves = [];
+let fieldBusy = false;
+function drawField(now) {
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  if (field.width !== Math.round(innerWidth * ratio) || field.height !== Math.round(innerHeight * ratio)) {
+    field.width = Math.round(innerWidth * ratio);
+    field.height = Math.round(innerHeight * ratio);
+  }
+  ink.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ink.clearRect(0, 0, innerWidth, innerHeight);
+  const shift = -(scrollY % PITCH) + PITCH / 2;
+  const mark = (x, y, force, color) => {
+    const size = 2 + 5 * force;
+    ink.globalAlpha = clamp(force * 1.2);
+    ink.fillStyle = color;
+    ink.fillRect(x - size / 2, y - size / 2, size, size);
+  };
+  const each = (cx, cy, radius, fn) => {
+    const left = Math.max(0, Math.floor((cx - radius) / PITCH));
+    const right = Math.min(innerWidth / PITCH, (cx + radius) / PITCH);
+    const top = Math.max(-1, Math.floor((cy - radius - shift) / PITCH));
+    const bottom = Math.min((innerHeight - shift) / PITCH, (cy + radius - shift) / PITCH);
+    for (let row = top; row <= bottom; row += 1) for (let col = left; col <= right; col += 1) {
+      const x = col * PITCH + PITCH / 2;
+      const y = row * PITCH + shift;
+      fn(x, y, Math.hypot(x - cx, y - cy));
+    }
+  };
+  const accent = getComputedStyle(root).getPropertyValue('--accent').trim();
+  each(pointer.x, pointer.y, 130, (x, y, far) => { if (far < 130) mark(x, y, (1 - far / 130) ** 1.6 * .9, accent); });
+  for (let i = waves.length - 1; i >= 0; i -= 1) {
+    const wave = waves[i];
+    const radius = (now - wave.born) * 1.15;
+    if (radius > Math.hypot(innerWidth, innerHeight) + 200) { waves.splice(i, 1); continue; }
+    each(wave.x, wave.y, radius + 90, (x, y, far) => {
+      const off = Math.abs(far - radius);
+      if (off < 90) mark(x, y, (1 - off / 90) * clamp(1.2 - radius / 2400, .25), wave.color);
+    });
+  }
+  fieldBusy = waves.length > 0;
+  if (fieldBusy) requestAnimationFrame(drawField);
+}
+function stirField() { if (!fieldBusy && !calm) { fieldBusy = true; requestAnimationFrame(drawField); } }
+function wave(x, y, color) { if (!calm) { waves.push({ x, y, color, born: performance.now() }); stirField(); } }
+
+// --- the gate ------------------------------------------------------------------
+const answer = $('#gate-answer');
+function release(event) {
+  approvedAt = approvedAt || Date.now();
+  store.set('syq_ok', approvedAt);
+  const button = $('#approve');
+  const box = gate.getBoundingClientRect();
+  const from = button.getBoundingClientRect();
+  if (event && from.width) {
+    const x = from.left + from.width / 2;
+    const y = from.top + from.height / 2;
+    gate.style.setProperty('--x', `${x}px`);
+    gate.style.setProperty('--y', `${y - box.top}px`);
+    wave(x, y, '#f59e0b');
+    wave(x, y, '#2563eb');
+  }
+  root.classList.remove('held');
+  gate.classList.add('approved');
+  answer.textContent = `${answer.dataset.yes} ${clock(approvedAt)}`;
+  measure();
+  go();
+}
+$('#approve').addEventListener('click', (event) => {
+  release(event);
+  answer.focus({ preventScroll: true });       // the button is gone; the keyboard goes on from here
+  setTimeout(() => $('#build').scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' }), calm ? 0 : 1000);
+});
+$('#reject').addEventListener('click', () => {
+  rejected = true;
+  answer.textContent = answer.dataset.no;
+  go();
+});
+
+// --- the sentence that turns into steps -----------------------------------------
+const examples = JSON.parse($('#examples').textContent);
+const say = $('#say');
+const drawn = $('#drawn');
+let telling = 0;
+async function tell(index) {
+  const mine = ++telling;
+  const parts = examples[index];
+  $$('[data-example]').forEach((button) => button.setAttribute('aria-pressed', String(Number(button.dataset.example) === index)));
+  drawn.replaceChildren();
+  say.className = 'say typing';
+  say.replaceChildren(...parts.map(([kind]) => {
+    const span = document.createElement('span');
+    span.dataset.kind = kind;
+    return span;
+  }));
+  for (const [i, [, words]] of parts.entries()) {
+    if (calm) { say.children[i].textContent = words; continue; }
+    for (const letter of words) {
+      say.children[i].textContent += letter;
+      await new Promise((resolve) => { setTimeout(resolve, 17); });
+      if (mine !== telling) return;
+    }
+  }
+  say.className = 'say told';
+  drawn.replaceChildren(...parts.map(([kind, , label]) => {
+    const mini = document.createElement('div');
+    mini.className = 'mini';
+    mini.dataset.kind = kind;
+    mini.append(Object.assign(document.createElement('b'), { textContent: label }));
+    return mini;
+  }));
+  if (calm) return;
+  [...drawn.children].forEach((mini, i) => {      // every step leaves the words it comes from
+    const from = say.children[i].getClientRects()[0];
+    const to = mini.getBoundingClientRect();
+    mini.animate([
+      { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(.9)`, opacity: 0 },
+      { opacity: 1, offset: .35 },
+      { transform: 'none', opacity: 1 },
+    ], { duration: 620, delay: 120 + i * 150, easing: 'cubic-bezier(.3, .7, .2, 1)', fill: 'backwards' });
+  });
+}
+$$('[data-example]').forEach((button) => button.addEventListener('click', () => tell(Number(button.dataset.example))));
+
+// --- three agents at work -----------------------------------------------------------
+const lanes = $$('[data-type]').map((pre) => {
+  const lines = pre.textContent.split('\n');
+  pre.style.minHeight = `${pre.offsetHeight}px`;
+  return { pre, lines };
+});
+function lineOf(text) {
+  const row = document.createElement('div');
+  const [, word, rest] = text.match(/^(read|think|edit|run|ok)\s+(.*)$/) || [];
+  if (!word) row.className = 'add';
+  if (word === 'ok') row.className = 'ok';
+  if (word) row.append(Object.assign(document.createElement('i'), { textContent: word.padEnd(6) }), rest);
+  else row.textContent = text;
+  return row;
+}
+function work() {
+  let left = lanes.length;
+  lanes.forEach(({ pre, lines }, lane) => {
+    pre.replaceChildren();
+    const next = (i) => {
+      if (i === lines.length) { left -= 1; if (!left) $('#merge').classList.add('on'); return; }
+      pre.append(lineOf(lines[i]));
+      if (calm) next(i + 1); else setTimeout(() => next(i + 1), 260 + ((lane * 137 + i * 211) % 420));
+    };
+    next(0);
+  });
+}
+
+// --- the road the result picks ---------------------------------------------------------
+const fork = $('#fork');
+let trip = 0;
+function takeRoad() {
+  const mine = ++trip;
+  const road = $(`.f-${fork.dataset.result}`, fork);
+  const dot = $('.f-dot', fork);
+  dot.before(road);                       // on top of the other one where they share the way
+  const long = road.getTotalLength();
+  const from = performance.now();
+  const frame = (now) => {
+    if (mine !== trip) return;
+    const t = calm ? 1 : clamp((now - from) / 900);
+    const { x, y } = road.getPointAtLength(long * ease(t));
+    dot.setAttribute('transform', `translate(${x} ${y}) scale(${640 / fork.clientWidth} ${260 / fork.clientHeight})`);
+    if (t < 1) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+$('#break').addEventListener('click', (event) => {
+  const broken = fork.dataset.result === 'pass';
+  fork.dataset.result = broken ? 'fail' : 'pass';
+  event.currentTarget.textContent = event.currentTarget.dataset[broken ? 'fix' : 'break'];
+  event.currentTarget.setAttribute('aria-pressed', String(broken));
+  const note = $('.m-test small', fork);
+  note.textContent = note.dataset[broken ? 'fail' : 'pass'];
+  takeRoad();
+});
+
+// --- the day, with the visitor's own time on it --------------------------------------------
+function paintDay() {
+  const now = new Date();
+  const hours = now.getHours() + now.getMinutes() / 60;
+  const day = $('#day');
+  day.style.setProperty('--now', `${hours / 24 * 100}%`);
+  const next = $$('[data-hour]', day).map((el) => ({ name: el.dataset.name, wait: (Number(el.dataset.hour) - hours + 24) % 24 }))
+    .sort((a, b) => a.wait - b.wait)[0];
+  const minutes = Math.max(1, Math.round(next.wait * 60));
+  $('#day-text').replaceChildren(Object.assign(document.createElement('b'), { textContent: next.name }),
+    ` ${day.dataset.next} ${minutes >= 60 ? `${Math.floor(minutes / 60)} h ` : ''}${minutes % 60} min.`);
+}
+
+function paintReceipt() {
+  const seconds = Math.round((Date.now() - started) / 1000);
+  $('#r-start').textContent = clock(started);
+  $('#r-ok').textContent = approvedAt ? clock(approvedAt) : $('#r-ok').dataset.none;
+  $('#r-took').textContent = `${seconds >= 60 ? `${Math.floor(seconds / 60)} min ` : ''}${seconds % 60} s`;
+  const finished = steps.filter((step) => $('.node', step).dataset.state === 'done').length;
+  $('#r-steps').textContent = `${finished} / ${steps.length}`;
+}
+
+// The first time the signal reaches a step, the step does its thing.
+const met = new Set();
+function arrive(step) {
+  if (met.has(step.id)) return;
+  met.add(step.id);
+  if (step.id === 'build') work();
+  if (step.id === 'tests') takeRoad();
+  if (step.id === 'finish') paintReceipt();
+}
+
+// --- start ---------------------------------------------------------------------------------------
+$('#rail').innerHTML = steps.map((step) => `<a href="#${step.id}" aria-label="${step.dataset.label}">${$('.node-ico', step).innerHTML}<span>${step.dataset.label}</span></a>`).join('');
+const behind = (hash) => Boolean(hash && $('#after, .finish') && [...$$('#after .step'), $('#finish')].some((el) => `#${el.id}` === hash));
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('#rail a');
+  if (!link || approvedAt || !behind(link.hash)) return;
+  event.preventDefault();                 // the run cannot jump over the gate: show what it waits for
+  gate.scrollIntoView({ behavior: calm ? 'auto' : 'smooth' });
+});
+if (approvedAt || behind(location.hash)) {
+  release();
+  if (location.hash) $(location.hash)?.scrollIntoView();
+} else root.classList.add('held');
+
+paintDay();
+setInterval(paintDay, 30000);
+new IntersectionObserver((entries, watcher) => {
+  if (entries[0].isIntersecting) { watcher.disconnect(); tell(0); }
+}, { threshold: .35 }).observe($('#sentence'));
+
+addEventListener('scroll', () => { drawStage(); stirField(); go(); }, { passive: true });
+addEventListener('pointermove', (event) => {
+  if (event.pointerType === 'touch') return;
+  Object.assign(pointer, { x: event.clientX, y: event.clientY, px: event.clientX / innerWidth - .5, py: event.clientY / innerHeight - .5 });
+  stirField();
+  if (heroProgress() < 1) drawStage();
+}, { passive: true });
+document.addEventListener('pointerleave', () => { pointer.x = pointer.y = -999; stirField(); });
+new ResizeObserver(() => { drawStage(); measure(); go(); }).observe(main);
+addEventListener('resize', () => { drawStage(); measure(); stirField(); go(); });
+measure();
+wake();
+go();
