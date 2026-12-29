@@ -12,7 +12,7 @@ import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream,
 import { mountFlowDiagram } from './flow-diagram.js';
 import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
 import { mountTagPicker, renderTags, sameIdSet } from '../tags.js';
-import { mountChatList } from './chat-list.js';
+import { mountChatList, savedKind } from './chat-list.js';
 import { inSight, setMarks, thingMenu } from '../marks.js';
 
 // Inspector panel visibility: hidden by default, remembered across visits
@@ -462,7 +462,7 @@ export async function chatView(args, ctx) {
   list.reload = () => mountChatList(listEl, list);
   await list.reload();
   if (ctx.stale) return;
-  document.getElementById('new-session').onclick = () => newSessionModal(inSight(agents), ctx, inSight(modelProviders));
+  document.getElementById('new-session').onclick = () => newChat(inSight(agents), ctx, inSight(modelProviders));
 
   if (modelRoute && providerChatId) {
     await providerChatsMode(listEl, paneEl, { providerChatId, messageId: args[2], modelProviders, list, ctx });
@@ -3737,7 +3737,19 @@ function fillModelSelect(select, models, current) {
   select.title = select.value || '';
 }
 
-function providerChatNewModal(modelProviders, ctx) {
+/** "New chat" makes the kind of chat the list shows; from either window the other is a click away. */
+function newChat(agents, ctx, modelProviders) {
+  const projectId = currentProjectId();
+  // Only agents usable in this context: the global library plus the ones
+  // bound to the current project — a project's agent never leaks elsewhere.
+  const usable = agents.filter((a) => !a.is_archived && (!a.project_id || a.project_id === projectId));
+  const withModel = () => providerChatNewModal(modelProviders, ctx, usable.length ? withAgent : null);
+  const withAgent = () => newSessionModal(usable, ctx, modelProviders.length ? withModel : null);
+  if (savedKind() === 'chats' || (!usable.length && modelProviders.length)) withModel();
+  else withAgent();
+}
+
+function providerChatNewModal(modelProviders, ctx, withAgent = null) {
   if (!modelProviders.length) {
     toast('Add a provider first: Settings → Providers', 'err');
     return;
@@ -3761,6 +3773,7 @@ function providerChatNewModal(modelProviders, ctx) {
     <div class="field"><span class="lbl">Tags</span>
       <div id="pc-tags"></div></div>`)}`,
     actions: [
+      ...(withAgent ? [{ label: 'Talk to an agent instead', kind: 'ghost', onClick: () => { withAgent(); return false; } }] : []),
       { label: 'Cancel', kind: 'ghost' },
       {
         label: 'Create chat', kind: 'primary',
@@ -4437,13 +4450,9 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
   if (data.generating) attachToGeneration();
 }
 
-function newSessionModal(agents, ctx, modelProviders = []) {
+function newSessionModal(active, ctx, withModel = null) {
   const project = currentProject();
   const projectId = currentProjectId();
-  // Only agents usable in this context: the global library plus the ones
-  // bound to the current project — a project's agent never leaks elsewhere.
-  const active = agents.filter((a) => !a.is_archived
-    && (!a.project_id || a.project_id === projectId));
   if (!active.length) {
     toast(projectId
       ? 'No agents in this project — create one (or use a global agent) first.'
@@ -4501,10 +4510,7 @@ function newSessionModal(agents, ctx, modelProviders = []) {
       sync();
     },
     actions: [
-      ...(modelProviders.length ? [{
-        label: 'Talk to a model instead', kind: 'ghost',
-        onClick: () => { providerChatNewModal(modelProviders, ctx); return false; },
-      }] : []),
+      ...(withModel ? [{ label: 'Talk to a model instead', kind: 'ghost', onClick: () => { withModel(); return false; } }] : []),
       { label: 'Cancel', kind: 'ghost' },
       {
         label: 'Create', kind: 'primary',
