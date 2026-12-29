@@ -1,6 +1,8 @@
 import { api, closeAllSockets } from './api.js';
 import { esc, icon, toast } from './ui.js';
 import { initTheme, toggleTheme } from './theme.js';
+import { wireSearch } from './search.js';
+import { renderOverview, getDecisionCount } from './views/overview.js';
 import { getProjects, setProjects, currentProjectId, setProjectId } from './context.js';
 import { agentsView } from './views/agents.js';
 import { chatView } from './views/chat.js';
@@ -52,6 +54,7 @@ function createViewContext() {
 export const ctx = { navigate: (hash) => { location.hash = hash; } };
 
 const routes = {
+  overview: (_args, ctx) => renderOverview(ctx),
   projects: projectsView,
   agents: agentsView,
   sessions: chatView,     // the renamed Chats view
@@ -73,7 +76,7 @@ const routes = {
 };
 
 // --------------------------------------------------------------------------- //
-//  Project context switcher (top bar)
+//  Project context switcher
 // --------------------------------------------------------------------------- //
 async function refreshProjects() {
   try {
@@ -90,6 +93,9 @@ function renderCtxSwitch() {
   if (!btn || !menu) return;
   const project = currentProjectId();
   const name = getProjects().find((p) => p.id === project)?.name;
+  const crumb = document.getElementById('breadcrumb');
+  crumb.textContent = name || (project ? 'Project' : 'Global');
+  crumb.href = name ? `#/projects/${project}` : '#/projects';
   btn.innerHTML = project
     ? `<span class="ico">${icon('folder', 14)}</span><span class="ctx-name">${esc(name || 'project')}</span><span class="chev">${icon('chevronDown', 12)}</span>`
     : `<span class="ico">${icon('globe', 14)}</span><span class="ctx-name">Global</span><span class="chev">${icon('chevronDown', 12)}</span>`;
@@ -132,6 +138,7 @@ function wireCtxSwitch() {
   window.addEventListener('hashchange', () => { menu.hidden = true; });
   window.addEventListener('orch:ctx', () => {
     renderCtxSwitch();
+    refreshDecisions();
     route({ switched: true });   // every view refetches under the new context
   });
 }
@@ -141,25 +148,35 @@ function wireCtxSwitch() {
 const NO_CTX_VIEWS = new Set(['stats', 'envs', 'backup', 'settings', 'howto', 'definitions']);
 
 async function route({ switched = false } = {}) {
-  const raw = (location.hash || '#/agents').replace(/^#\/?/, '');
+  const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
   const [name, ...args] = raw.split('/').filter(Boolean);
-  const view = routes[name] || agentsView;
+  const view = Object.hasOwn(routes, name) ? routes[name] : routes.overview;
+  const section = ['definitions', 'backup'].includes(name) ? 'settings' : name === 'chat' ? 'sessions' : name;
   document.querySelectorAll('#nav a').forEach((a) => {
-    a.classList.toggle('active', a.dataset.route === name || (!name && a.dataset.route === 'agents'));
+    const active = a.dataset.route === (view === routes.overview ? 'overview' : section);
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+    if (active && a.closest('#infra')) setInfrastructure(true);
   });
+  if (compact.matches) document.documentElement.dataset.sidebar = 'collapsed';
+  syncSidebarButton();
   // These views are global-by-default (their own project filter lives in
   // their toolbar), so the shared context switcher is hidden there and
   // restored when leaving the view.
   const ctxSwitch = document.getElementById('ctx-switch');
   if (ctxSwitch) ctxSwitch.style.display = NO_CTX_VIEWS.has(name) ? 'none' : '';
+  document.getElementById('breadcrumb').hidden = NO_CTX_VIEWS.has(name);
   closeAllSockets();
   const viewCtx = createViewContext();
   viewCtx.switched = switched;          // drawn again because the project context changed
   viewEl.className = 'content';
-  viewCtx.view.innerHTML = '<div class="empty">loading…</div>';
+  viewCtx.setChrome(document.querySelector('#nav .active .nav-lbl')?.textContent || 'Overview');
+  viewCtx.view.innerHTML = '<div class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i></div>';
   try {
     await view(args, viewCtx);
   } catch (err) {
+    if (viewCtx.stale) return;
     console.error(err);
     // 401 = the server wants APP_TOKEN. Settings has the form for it (it
     // renders even without authorization) — send the user there instead of a
@@ -169,7 +186,8 @@ async function route({ switched = false } = {}) {
       return;
     }
     viewCtx.view.innerHTML =
-      `<div class="notice err">Failed to load the view: ${esc(err.message)}</div>`;
+      `<div class="notice err" role="alert">Failed to load the view: ${esc(err.message)} <button class="btn small">Retry</button></div>`;
+    viewCtx.view.querySelector('button').onclick = () => route();
   }
 }
 
@@ -200,12 +218,31 @@ async function bootFooter() {
 //  Collapsible sidebar menu
 // --------------------------------------------------------------------------- //
 const SIDEBAR_KEY = 'orch_sidebar_collapsed';
+const compact = window.matchMedia('(max-width: 900px)');
+
+function setInfrastructure(open) {
+  document.getElementById('infra-toggle').setAttribute('aria-expanded', String(open));
+  document.getElementById('infra').hidden = !open;
+}
+
+async function refreshDecisions() {
+  const project = currentProjectId();
+  const count = document.getElementById('decision-count');
+  count.hidden = true;
+  try {
+    const total = await getDecisionCount(project);
+    if (project !== currentProjectId()) return;
+    count.textContent = total;
+    count.hidden = !total;
+  } catch { /* The counter is optional when offline or signed out. */ }
+}
 
 function syncSidebarButton() {
   const btn = document.getElementById('sidebar-toggle');
   if (!btn) return;
   const collapsed = document.documentElement.dataset.sidebar === 'collapsed';
   btn.setAttribute('aria-expanded', String(!collapsed));
+  if (collapsed) setInfrastructure(true);
   btn.title = collapsed ? 'Expand menu (Ctrl+B)' : 'Collapse menu (Ctrl+B)';
 }
 
@@ -213,15 +250,27 @@ function toggleSidebar() {
   const collapsed = document.documentElement.dataset.sidebar === 'collapsed';
   if (collapsed) {
     delete document.documentElement.dataset.sidebar;
-    try { localStorage.removeItem(SIDEBAR_KEY); } catch { /* ignore */ }
+    if (!compact.matches) try { localStorage.removeItem(SIDEBAR_KEY); } catch { /* ignore */ }
   } else {
     document.documentElement.dataset.sidebar = 'collapsed';
-    try { localStorage.setItem(SIDEBAR_KEY, '1'); } catch { /* ignore */ }
+    if (!compact.matches) try { localStorage.setItem(SIDEBAR_KEY, '1'); } catch { /* ignore */ }
   }
   syncSidebarButton();
 }
 
 function wireSidebarToggle() {
+  document.querySelector('[data-route="overview"] .ico').innerHTML = icon('grid');
+  document.querySelector('[data-route="overview"]').insertAdjacentHTML('beforeend',
+    '<span class="count" id="decision-count" title="Pending decisions" hidden></span>');
+  const infra = document.getElementById('infra-toggle');
+  infra.innerHTML += icon('chevronDown', 14);
+  infra.onclick = () => setInfrastructure(document.getElementById('infra').hidden);
+  compact.addEventListener('change', () => {
+    let collapsed = compact.matches;
+    try { collapsed ||= localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { /* optional */ }
+    document.documentElement.dataset.sidebar = collapsed ? 'collapsed' : '';
+    syncSidebarButton();
+  });
   document.querySelectorAll('#nav a').forEach((link) => {
     const label = link.querySelector('.nav-lbl')?.textContent.trim() || link.textContent.trim();
     if (label) {
@@ -244,6 +293,9 @@ function wireSidebarToggle() {
 
 initTheme();
 wireSidebarToggle();
+wireSearch();
+refreshDecisions();
+setInterval(refreshDecisions, 30000);
 document.getElementById('theme-toggle').addEventListener('click', () => toggleTheme());
 wireCtxSwitch();
 

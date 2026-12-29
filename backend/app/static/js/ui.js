@@ -75,13 +75,19 @@ export function h(html) {
 
 export function toast(message, kind = '') {
   const root = document.getElementById('toasts');
-  const node = h(`<div class="toast ${kind}">${esc(message)}</div>`);
+  const node = h(`<div class="toast ${kind}" role="${kind === 'err' ? 'alert' : 'status'}">${esc(message)}</div>`);
   root.appendChild(node);
+  if (kind === 'err') {
+    const dismiss = h(`<button class="btn tiny ghost" aria-label="Dismiss error">${icon('x')}</button>`);
+    dismiss.onclick = () => node.remove();
+    node.append(dismiss);
+    return;
+  }
   setTimeout(() => {
     node.style.opacity = '0';
     node.style.transition = 'opacity .2s';
     setTimeout(() => node.remove(), 220);
-  }, kind === 'err' ? 6500 : 3200);
+  }, 3200);
 }
 
 export function statusBadge(status) {
@@ -236,18 +242,54 @@ export function money(value) {
   return n === 0 ? '$0' : `$${n.toFixed(n < 0.01 ? 4 : 2)}`;
 }
 
+let menuId = 0;
+
+// The top layer escapes scrolling table containers without moving the actions
+// out of their card (existing delegated click handlers still see the resource).
+export function actionMenu(html) {
+  const id = `actions-${++menuId}`;
+  return `<span class="action-menu">
+    <button type="button" class="btn small ghost ico-only" popovertarget="${id}" aria-label="More actions" title="More actions">•••</button>
+    <span id="${id}" class="action-list" popover>${html}</span>
+  </span>`;
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('beforetoggle', (event) => {
+    const list = event.target;
+    if (!list.classList.contains('action-list') || event.newState !== 'open') return;
+    const trigger = list.previousElementSibling;
+    for (const button of list.querySelectorAll('button')) {
+      if (!button.textContent.trim()) button.append(button.getAttribute('aria-label') || button.title);
+    }
+    requestAnimationFrame(() => {
+      if (!list.matches(':popover-open')) return;
+      const rect = trigger.getBoundingClientRect();
+      const y = rect.bottom + list.offsetHeight + 6 > innerHeight ? rect.top - list.offsetHeight - 4 : rect.bottom + 4;
+      placeMenu(list, rect.right, y, true);
+      list.querySelector('button:enabled, a[href]')?.focus({ preventScroll: true });
+    });
+  }, true);
+  document.addEventListener('click', (event) => {
+    const list = event.target.closest('.action-list:popover-open');
+    if (list && event.target.closest('button, a')) list.hidePopover();
+  }, true);
+}
+
 let modalEsc = null;
 let modalOnClose = null;
 
 export function modal({ title, body, actions = [], onMount, onClose, wide = false,
-                        size = '', confirmClose = null }) {
+                        size = '', confirmClose = null, drawer = false }) {
   closeModal();
+  const previous = document.activeElement;
   const root = document.getElementById('modal-root');
   const actionHtml = actions.map((a, i) =>
     `<button class="btn ${a.kind || ''}" data-action="${i}">${esc(a.label)}</button>`).join('');
-  const overlay = h(`<div class="overlay">
-    <div class="modal${size === 'xl' ? ' modal-xl' : ''}${wide ? ' maxw-960' : ''}">
-      <header><h2>${esc(title)}</h2><div class="right"></div></header>
+  const overlay = h(`<div class="overlay${drawer ? ' drawer' : ''}">
+    <div role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1" class="modal${size === 'xl' ? ' modal-xl' : ''}${wide ? ' maxw-960' : ''}">
+      <header><h2 id="dialog-title">${esc(title)}</h2><div class="right"></div>
+        <button type="button" class="btn ghost small dialog-close" aria-label="Close">${icon('x')}</button></header>
       <div class="body"></div>
       <footer>${actionHtml}</footer>
     </div>
@@ -255,14 +297,29 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
   const bodyEl = overlay.querySelector('.body');
   if (typeof body === 'string') bodyEl.innerHTML = body;
   else bodyEl.appendChild(body);
-  overlay.querySelectorAll('[data-action]').forEach((btn) => {
+  let dirty = false;
+  if (drawer) {
+    const markDirty = () => { dirty = true; };
+    bodyEl.addEventListener('input', markDirty);
+    bodyEl.addEventListener('change', markDirty);
+  }
+  async function mayClose() {
+    if (confirmClose) return confirmClose();
+    return !dirty || window.confirm('Discard unsaved changes?');
+  }
+  async function dismiss() {
+    if (await mayClose() && overlay.isConnected) closeModal();
+  }
+  overlay.querySelector('.dialog-close').onclick = dismiss;
+  overlay.querySelectorAll('.modal > footer > [data-action]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const action = actions[Number(btn.dataset.action)];
       if (!action) return;
+      if (drawer && action.label === 'Cancel' && !(await mayClose())) return;
       btn.disabled = true;
       try {
         const keep = await action.onClick?.(overlay);
-        if (keep !== false) closeModal();
+        if (keep !== false && overlay.isConnected) closeModal();
         else btn.disabled = false;              // the window stays: so does the button
       } catch (err) {
         toast(err.message || 'Error', 'err');
@@ -284,21 +341,38 @@ export function modal({ title, body, actions = [], onMount, onClose, wide = fals
   });
   overlay.addEventListener('click', async (event) => {
     if (pressedOnBackdrop && releasedOnBackdrop && event.target === overlay) {
-      if (confirmClose && !(await confirmClose())) return;
-      closeModal();
+      await dismiss();
     }
     pressedOnBackdrop = false;
     releasedOnBackdrop = false;
   });
-  modalOnClose = onClose || null;
+  const app = document.querySelector('.app');
+  app.inert = true;
+  modalOnClose = () => {
+    app.inert = false;
+    previous?.focus({ preventScroll: true });
+    onClose?.();
+  };
   modalEsc = async (event) => {
-    if (event.key !== 'Escape') return;
-    if (confirmClose && !(await confirmClose())) return;
-    closeModal();
+    if (event.defaultPrevented || overlay.querySelector(':popover-open')) return;
+    if (event.key === 'Escape') return dismiss();
+    if (event.key !== 'Tab') return;
+    const focusable = [...overlay.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
+      .filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
+    const first = focusable[0], last = focusable.at(-1);
+    if (!focusable.includes(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
   };
   document.addEventListener('keydown', modalEsc);
   root.appendChild(overlay);
   onMount?.(overlay);
+  if (overlay.isConnected && !overlay.contains(document.activeElement)) {
+    const field = [...bodyEl.querySelectorAll('input:enabled, textarea:enabled, select:enabled')]
+      .find((el) => el.getClientRects().length);
+    (field || overlay.querySelector('.modal')).focus({ preventScroll: true });
+  }
   return overlay;
 }
 
