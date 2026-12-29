@@ -9,20 +9,8 @@ import { scopeChip } from '../context.js';
 import { renderTags } from '../tags.js';
 import { effortSelect } from '../views/effort.js';
 import { attachedFilesHtml } from '../attached-files.js';
+import { emojiFieldHtml, emojiPanelHtml } from '../emoji.js';
 import { dirPickerButton, dirPickerPanel } from '../dir-picker.js';
-
-// Emoji picker list for the agent form. Single characters only (no ZWJ
-// sequences) so they render everywhere, including older systems without a
-// profession-family emoji font.
-export const EMOJIS = [
-  '🤖', '🛠️', '🧠', '💻', '👷', '🕵️', '🔬', '🏫', '📐', '🧩',
-  '📚', '📝', '🔍', '🔎', '🧪', '⚙️', '🔧', '🔨', '🪛', '🧰',
-  '🚀', '🛰️', '⚡', '🔥', '💡', '🎯', '🏗️', '🧱', '🗂️', '📦',
-  '🧭', '🗺️', '📊', '📈', '💰', '⏱️', '📅', '✅', '⚠️', '🛡️',
-  '🔐', '🔑', '🌐', '☁️', '🗄️', '🐳', '🐍', '🐙', '🦀', '🧬',
-  '🎨', '🖌️', '🎬', '🎧', '📷', '✍️', '📖', '🗣️', '👀', '🫡',
-  '⚖️', '🛰️', '🦉', '🐝', '🦊', '🐺', '🐧', '🦄', '🌈', '⭐',
-];
 
 // Permission presets — the four options shown in the agent form.
 export const PRESets = {
@@ -133,19 +121,12 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
 
   // What every agent needs comes first; the rest is folded by topic, each fold saying
   // what in it already differs from the default.
-  return `<div class="two">
-      <label class="field"><span class="lbl">Name</span>
-        <input type="text" id="f-name" value="${esc(a.name)}" placeholder="e.g. Implementer">
-      </label>
-      <label class="field"><span class="lbl">Emoji</span>
-        <div class="row gap-6">
-          <input type="text" id="f-emoji" value="${esc(a.emoji)}" maxlength="4" class="flex1">
-          <button type="button" class="btn small ghost" id="emoji-open" title="Pick from the list">${icon('grid', 14)} Pick</button>
-        </div>
-        <div class="emoji-panel" id="emoji-panel" hidden>
-          ${EMOJIS.map((e) => `<button type="button" class="emoji" data-emoji="${e}">${e}</button>`).join('')}
-        </div>
-      </label>
+  return `<div class="field"><div class="row gap-8 items-end">
+        ${emojiFieldHtml(a.emoji)}
+        <label class="field flex1 m-0"><span class="lbl">Name</span>
+          <input type="text" id="f-name" value="${esc(a.name)}" placeholder="e.g. Implementer"></label>
+      </div>
+      ${emojiPanelHtml(a.emoji)}
     </div>
     <label class="field"><span class="lbl">Instruction</span>
       <textarea id="f-system" class="minh-110 prose" placeholder="Who it is and how it should work. E.g. You are a careful engineer. Make small changes and run the tests.">${esc(a.system_prompt)}</textarea>

@@ -25,7 +25,7 @@ function varRow(v, setId) {
   const value = v.is_secret
     ? `<span class="mono dim">${esc(v.preview)}</span>`
     : `<span class="mono">${esc(v.value ?? '')}</span>`;
-  return `<tr>
+  return `<tr data-card="[data-edit-var]" tabindex="0" title="Click to change">
     <td class="mono">${esc(v.key)}</td>
     <td>${value}</td>
     <td>${badges}</td>
@@ -39,16 +39,17 @@ function varRow(v, setId) {
 const TILE_ROWS = 6;            // a longer set shows the rest on request
 
 /** One set as a tile: its variables line by line, a click on a line edits the value. */
-function setCard(set) {
+function setCard(set, folded) {
   const vars = set.vars || [];
-  return `<section class="card env-set" data-set="${set.id}" data-filter-name="${esc(set.name)}">
-    <div class="card-top">
-      <div class="agent-avatar">${icon('env', 16)}</div>
+  return `<section class="card env-set${folded ? ' collapsed' : ''}" data-set="${set.id}" data-filter-name="${esc(set.name)}">
+    <div class="card-top" data-card="[data-collapse-set]">
+      <button type="button" class="btn ghost sm ico-only env-chev" data-collapse-set="${set.id}" aria-expanded="${!folded}"
+        title="Fold or unfold" aria-label="Fold or unfold ${esc(set.name)}">${icon('chevronDown', 14)}</button>
       <div class="flex1"><b>${esc(set.name)}</b>
         <div class="card-meta truncate" title="${esc(set.description || '')}">${vars.length} ${vars.length === 1 ? 'variable' : 'variables'} · used by ${set.agents} ${set.agents === 1 ? 'agent' : 'agents'}${set.description ? ` · ${esc(set.description)}` : ''}</div></div>
       ${setMenu(set)}
     </div>
-    <div class="env-lines">${vars.length ? vars.map((v) => `<div class="env-line">
+    <div class="env-body"><div class="env-lines">${vars.length ? vars.map((v) => `<div class="env-line">
         <button type="button" class="env-pair" data-edit-var="${v.id}" data-var-key="${esc(v.key)}" data-set-id="${set.id}"
           title="${esc(v.key)} — click to change"><span class="mono">${esc(v.key)}</span><span class="mono dim">${
             v.is_secret ? esc(v.preview) : esc(v.value ?? '')}</span></button>
@@ -56,7 +57,7 @@ function setCard(set) {
         <button type="button" class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete ${esc(v.key)}" aria-label="Delete ${esc(v.key)}">${icon('x', 12)}</button>
       </div>`).join('') : '<p class="tiny faint m-0">Empty — add the first variable.</p>'}</div>
     ${vars.length > TILE_ROWS ? `<button type="button" class="btn small ghost env-all" data-env-all>Show all ${vars.length}</button>` : ''}
-    <div class="row card-foot"><button class="btn small" data-add-var="${set.id}">+ Variable</button></div>
+    <div class="row card-foot"><button class="btn small" data-add-var="${set.id}">+ Variable</button></div></div>
   </section>`;
 }
 
@@ -77,37 +78,32 @@ export async function envsView(args, ctx) {
   const sets = await api.get('/api/env-sets');
   if (ctx.stale) return;
 
-  // One row per set, its variables folded into a <details> underneath — the
-  // same varRow (and the same data-del-var binding) as inside the card.
+  // One row per set with its variables in the row below; both layouts fold the same sets.
   const listHtml = `<table class="table">
     <thead><tr><th>Set</th><th>Variables</th><th>Used by</th><th></th></tr></thead>
     <tbody>${sets.map((set) => {
       const vars = set.vars || [];
-      const isCollapsed = collapsed.has(set.id);
-      return `<tr data-set="${set.id}" data-filter-name="${esc(set.name)}">
-        <td><b><span class="env-chev" data-collapse-set="${set.id}" title="${isCollapsed ? 'Expand' : 'Collapse'} set" role="button" tabindex="0">${icon('chevronDown', 13)}</span> ${icon('env', 13)} ${esc(set.name)}</b>
-          <div class="tiny faint">${esc(set.description || 'no description')}</div></td>
+      const folded = collapsed.has(set.id);
+      return `<tr class="env-row${folded ? ' collapsed' : ''}" data-set="${set.id}" data-filter-name="${esc(set.name)}" data-card="[data-collapse-set]">
+        <td><div class="row gap-6"><button type="button" class="btn ghost sm ico-only env-chev" data-collapse-set="${set.id}" aria-expanded="${!folded}"
+            title="Fold or unfold" aria-label="Fold or unfold ${esc(set.name)}">${icon('chevronDown', 14)}</button>
+          <div><b>${esc(set.name)}</b><div class="card-meta">${esc(set.description || '')}</div></div></div></td>
         <td class="tiny nowrap">${vars.length}</td>
-        <td class="tiny">${set.agents} agent(s)</td>
-        <td class="right">
+        <td class="tiny nowrap">${set.agents} ${set.agents === 1 ? 'agent' : 'agents'}</td>
+        <td class="right nowrap">
           <button class="btn small" data-add-var="${set.id}">+ Variable</button> ${setMenu(set)}
         </td>
       </tr>
-      ${vars.length ? `<tr data-filter-name="${esc(set.name)}" data-filter-extra><td colspan="4" class="pt-0">
-        <details${isCollapsed ? '' : ' open'} class="mb-8">
-          <summary class="tiny faint pointer">${isCollapsed ? 'show' : 'hide'} ${vars.length} variable(s)</summary>
-          <table class="table mt-6">
-            <thead><tr><th>Key</th><th>Value</th><th>Kind</th><th></th></tr></thead>
-            <tbody>${vars.map((v) => varRow(v, set.id)).join('')}</tbody>
-          </table>
-        </details>
-      </td></tr>` : ''}`;
+      <tr class="env-vars" data-filter-name="${esc(set.name)}" data-filter-extra><td colspan="4">${vars.length ? `
+          <table class="table"><thead><tr><th>Key</th><th>Value</th><th>Kind</th><th></th></tr></thead>
+            <tbody>${vars.map((v) => varRow(v, set.id)).join('')}</tbody></table>`
+        : '<p class="tiny faint m-0">Empty — add the first variable.</p>'}</td></tr>`;
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'envs', mode, filters: mode === 'list' && sets.length > 1 ? `<button type="button" class="btn small ghost" id="env-toggle-all">${
-      sets.every((s) => collapsed.has(s.id)) ? 'Expand all' : 'Collapse all'}</button>` : '' })}
-    ${sets.length ? (mode === 'list' ? listHtml : `<div class="env-grid">${sets.map(setCard).join('')}</div>`)
+    ${listBar({ key: 'envs', mode, filters: sets.length > 1 ? `<button type="button" class="btn small ghost" id="env-toggle-all">${
+      sets.every((s) => collapsed.has(s.id)) ? 'Unfold all' : 'Fold all'}</button>` : '' })}
+    ${sets.length ? (mode === 'list' ? listHtml : `<div class="env-grid">${sets.map((set) => setCard(set, collapsed.has(set.id))).join('')}</div>`)
       : emptyState('No environments yet', 'Keep keys and settings in one place and attach them to the agents that need them.',
         { label: 'Create a set', click: '#new-env-set' })}
   `;
@@ -141,23 +137,24 @@ export async function envsView(args, ctx) {
     };
   });
 
+  const toggleAll = document.getElementById('env-toggle-all');
+  const setFolded = (ids, on) => {
+    const known = collapsedSets();
+    ids.forEach((id) => {
+      if (on) known.add(id); else known.delete(id);
+      const el = ctx.view.querySelector(`[data-set="${id}"]`);
+      el?.classList.toggle('collapsed', on);
+      el?.querySelector('[data-collapse-set]').setAttribute('aria-expanded', String(!on));
+    });
+    rememberCollapsed(known);
+    if (toggleAll) toggleAll.textContent = sets.every((s) => known.has(s.id)) ? 'Unfold all' : 'Fold all';
+  };
   ctx.view.querySelectorAll('[data-collapse-set]').forEach((btn) => {
-    const toggle = () => {
-      const id = btn.dataset.collapseSet;
-      const next = collapsedSets();
-      if (next.has(id)) next.delete(id); else next.add(id);
-      rememberCollapsed(next);
-      const details = ctx.view.querySelector(`[data-set="${id}"] + tr details`);
-      if (details) {
-        details.open = !next.has(id);
-        details.querySelector('summary').textContent =
-          `${next.has(id) ? 'show' : 'hide'} ${details.querySelectorAll('tbody tr').length} variable(s)`;
-      }
-      btn.title = (next.has(id) ? 'Expand' : 'Collapse') + ' set';
-    };
-    btn.onclick = toggle;
-    btn.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+    btn.onclick = () => setFolded([btn.dataset.collapseSet], !collapsedSets().has(btn.dataset.collapseSet));
   });
+  if (toggleAll) {
+    toggleAll.onclick = () => setFolded(sets.map((s) => s.id), !sets.every((s) => collapsedSets().has(s.id)));
+  }
 
   ctx.view.querySelectorAll('[data-env-all]').forEach((btn) => {
     btn.onclick = () => {
@@ -165,17 +162,6 @@ export async function envsView(args, ctx) {
       btn.textContent = all ? 'Show less' : `Show all ${btn.closest('.env-set').querySelectorAll('.env-line').length}`;
     };
   });
-
-  const toggleAll = document.getElementById('env-toggle-all');
-  if (toggleAll) {
-    toggleAll.onclick = () => {
-      const next = collapsedSets();
-      const expand = sets.every((s) => next.has(s.id));
-      sets.forEach((s) => (expand ? next.delete(s.id) : next.add(s.id)));
-      rememberCollapsed(next);
-      envsView([], ctx);
-    };
-  }
 
   ctx.view.querySelectorAll('[data-add-var]').forEach((btn) => {
     btn.onclick = () => openVarForm(btn.dataset.addVar, ctx);

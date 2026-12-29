@@ -20,6 +20,13 @@ import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar
 // chip refetches with the selection instead of losing it.
 let flowTagFilter = [];
 
+// The state of a flow is the state of its last run; a decision it waits for goes first.
+const FLOW_STATES = [
+  ['waiting', 'Needs approval'], ['running', 'Running'], ['succeeded', 'Done'], ['failed', 'Failed'],
+  ['cancelled', 'Cancelled'], ['never', 'Never run'],
+];
+let flowStateFilter = '';
+
 // The run-preview double-click handoff: one-shot, five minutes at most — a
 // stale pending highlight must not surprise an unrelated editor visit.
 const FLOW_HIGHLIGHT_TTL_MS = 5 * 60 * 1000;
@@ -49,8 +56,8 @@ export async function flowsView(args, ctx) {
     infoButton(`A flow is a set of steps you can run again and again: one agent finishes, the next one starts.
       A <b>global</b> flow has no project of its own — you pick one when you run it.`));
   wireViewToggle(() => flowsView(args, ctx));
-  const [flows, runs, projects, pending] = await Promise.all([
-    api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs${qs}`), api.get('/api/projects'),
+  const [allFlows, runs, projects, pending] = await Promise.all([
+    api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs?latest=true${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`), api.get('/api/projects'),
     // everything still waiting on a human — grouped per flow for the chip
     api.get(`/api/approvals/pending${qs}`),
     loadCopilot(),
@@ -62,6 +69,19 @@ export async function flowsView(args, ctx) {
   pending.forEach((a) => {
     if (a.flow_id) (pendingByFlow[a.flow_id] = pendingByFlow[a.flow_id] || []).push(a);
   });
+  const stateOf = (flow) => {
+    const status = lastRun[flow.id]?.status;
+    if ((pendingByFlow[flow.id] || []).length) return 'waiting';
+    if (!status) return 'never';
+    return ['pending', 'running', 'waiting'].includes(status) ? 'running' : status;
+  };
+  const perState = {};
+  allFlows.forEach((flow) => { perState[stateOf(flow)] = (perState[stateOf(flow)] || 0) + 1; });
+  const flows = flowStateFilter ? allFlows.filter((flow) => stateOf(flow) === flowStateFilter) : allFlows;
+  const stateFilterHtml = `<select data-state-filter aria-label="Status">
+    <option value="">Any status (${allFlows.length})</option>
+    ${FLOW_STATES.filter(([key]) => perState[key] || key === flowStateFilter).map(([key, label]) =>
+      `<option value="${key}" ${key === flowStateFilter ? 'selected' : ''}>${label} (${perState[key] || 0})</option>`).join('')}</select>`;
   const flowMenu = (flow, run) => moreMenu([
     { label: 'Edit', attrs: `data-open="${flow.id}"`, icon: 'settings' },
     run && { label: 'Open the last run', attrs: `data-run="${run.id}"`, icon: 'runs' },
@@ -111,12 +131,16 @@ export async function flowsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'flows', mode, tags: 'tag-filter-bar', select: true })}
+    ${listBar({ key: 'flows', mode, filters: stateFilterHtml, tags: 'tag-filter-bar', select: true })}
     ${flows.length ? (mode === 'list' ? listHtml : gridHtml)
-      : flowTagFilter.length ? emptyState('No matching flows', 'No flow carries the selected tags.')
+      : flowTagFilter.length || flowStateFilter ? emptyState('No matching flows', 'Change the filters above to see more.')
         : emptyState('No flows yet', 'Chain agents, scripts and approvals into something you can run again and again.',
           { label: 'Create a flow', click: '#new-flow' })}
   `;
+  ctx.view.querySelector('[data-state-filter]').onchange = (event) => {
+    flowStateFilter = event.target.value;
+    flowsView(args, ctx);
+  };
   const tagBar = ctx.view.querySelector('#tag-filter-bar');
   if (tagBar) wireTagFilterBar(tagBar, {
     selected: flowTagFilter,
@@ -173,7 +197,7 @@ export async function flowsView(args, ctx) {
     };
   });
   ctx.view.querySelectorAll('[data-run-flow]').forEach((b) => {
-    b.onclick = () => runFlowModal(b.dataset.runFlow, flows, ctx);
+    b.onclick = () => runFlowModal(b.dataset.runFlow, allFlows, ctx);
   });
   ctx.view.querySelectorAll('[data-run]').forEach((b) => {
     b.onclick = () => ctx.navigate(`#/runs/${b.dataset.run}`);

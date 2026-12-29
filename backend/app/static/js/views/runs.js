@@ -75,6 +75,17 @@ const MARK_STATUSES = [
 ];
 const MARK_PICK_KEY = 'orch_run_mark_status';
 
+// The state the engine gives a run. "Needs approval" is not one of its own: it is an
+// unfinished run with a decision pending, so it is told apart here.
+const RUN_STATES = {
+  waiting: { label: 'Needs approval', status: ['pending', 'running', 'waiting'] },
+  running: { label: 'Running', status: ['pending', 'running', 'waiting'] },
+  succeeded: { label: 'Done', status: ['succeeded'] },
+  failed: { label: 'Failed', status: ['failed'] },
+  cancelled: { label: 'Cancelled', status: ['cancelled'] },
+};
+let runStateFilter = '';
+
 function normalizeMark(value) {
   return MARK_STATUSES.some((mark) => mark.key === value) ? value : 'not-run';
 }
@@ -236,8 +247,9 @@ export async function runsView(args, ctx) {
   const markQs = selectedMark === 'all' ? '' : `&mark_status=${encodeURIComponent(selectedMark)}`;
   const tagQs = tagFilterQuery(runTagFilter);
   const countsQs = `${qs}${flowQs}${tagQs}`.replace(/^&/, '?');
-  const [runs, counts] = await Promise.all([
-    api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}${markQs}${tagQs}`),
+  const stateQs = (RUN_STATES[runStateFilter]?.status || []).map((s) => `&status=${s}`).join('');
+  const [found, counts] = await Promise.all([
+    api.get(`/api/flow-runs?limit=${limit}${qs}${flowQs}${markQs}${tagQs}${stateQs}`),
     api.get(`/api/flow-runs/mark-status-counts${countsQs}`),
   ]);
   if (ctx.stale) return;
@@ -245,6 +257,9 @@ export async function runsView(args, ctx) {
   pending.forEach((a) => {
     if (a.run_id) (pendingByRun[a.run_id] = pendingByRun[a.run_id] || []).push(a);
   });
+  const waits = (run) => (pendingByRun[run.id] || []).length > 0;
+  const runs = runStateFilter === 'waiting' ? found.filter(waits)
+    : runStateFilter === 'running' ? found.filter((run) => !waits(run)) : found;
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
   // Where a run worked: its own project (a global flow has none), else the flow's.
@@ -260,6 +275,10 @@ export async function runsView(args, ctx) {
         <option value="">All flows</option>
         ${flows.map((f) => `<option value="${f.id}" ${selectedFlows.includes(f.id) ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
       </select>` : ''}
+      <select data-state-filter aria-label="Status">
+        <option value="">Any status</option>
+        ${Object.entries(RUN_STATES).map(([key, state]) => `<option value="${key}" ${key === runStateFilter ? 'selected' : ''}>${state.label}</option>`).join('')}
+      </select>
       <select data-mark-filter aria-label="Mark">
         <option value="all">Any mark (${counts.all ?? runs.length})</option>
         ${MARK_STATUSES.map((mark) => `<option value="${mark.key}" ${selectedMark === mark.key ? 'selected' : ''}>${mark.label} (${counts[mark.key] ?? 0})</option>`).join('')}
@@ -307,7 +326,7 @@ export async function runsView(args, ctx) {
       <div class="row wrap card-foot card-tags">${runState(run)}${markMenu(run)}${runGit(run)}${projectId ? '' : runChip(run)}${runPlan(run)}${run.tags?.length ? renderTags(run.tags) : ''}</div>
     </div>`).join('')}</div>`;
 
-  const narrowed = runTagFilter.length || selectedMark !== 'all' || selectedFlows.length;
+  const narrowed = runTagFilter.length || selectedMark !== 'all' || selectedFlows.length || runStateFilter;
   ctx.view.innerHTML = listBar({ key: 'runs', mode, placeholder: 'Search by flow name…', filters: filtersHtml,
     tags: 'run-tag-filter', select: true })
     + (runs.length ? (mode === 'list' ? listTable : gridHtml)
@@ -344,6 +363,10 @@ export async function runsView(args, ctx) {
   const flowFilter = ctx.view.querySelector('[data-flow-filter]');
   if (flowFilter) flowFilter.onchange = () => {
     writeFlowPick(flowFilter.value ? [flowFilter.value] : []);
+    runsView([], ctx);
+  };
+  ctx.view.querySelector('[data-state-filter]').onchange = (event) => {
+    runStateFilter = event.target.value;
     runsView([], ctx);
   };
   const markFilter = ctx.view.querySelector('[data-mark-filter]');
@@ -543,6 +566,11 @@ function childRuns({ outputs }) {
     .map((child) => ({ id: child.id, index: child.index, status: done.get(child.id) }));
 }
 
+// The list of steps can shrink to a strip of icons, leaving the room to the diagram.
+const MINI_KEY = 'orch_run_side_mini';
+function sideIsMini() { try { return localStorage.getItem(MINI_KEY) === '1'; } catch { return false; } }
+function rememberMini(on) { try { localStorage.setItem(MINI_KEY, on ? '1' : '0'); } catch { /* not remembered */ } }
+
 async function detail(runId, ctx) {
   let socket = null;
   let diagram = null;
@@ -656,14 +684,15 @@ async function detail(runId, ctx) {
       ].filter(Boolean).join('');
       const preview = open ? previewHtml(previewBlocks(node, definition, agent, cmdsById)) : '';
       return `<div class="tl-item${open ? ' sel' : ''}" data-tl="${esc(node.node_key)}">
-        <div class="tl-head" role="button" tabindex="0" aria-expanded="${open}">
+        <div class="tl-head" data-st="${esc(node.status)}" role="button" tabindex="0" aria-expanded="${open}"
+            title="${esc(`${step ? `${step}. ` : ''}${definition.label || node.node_key}`)}">
           <span class="tl-n">${step || ''}</span>
           <span class="tl-ico">${
             node.kind === 'approval' ? icon('approval', 14) : node.kind === 'script' ? icon('script', 14)
               : node.kind === 'subflow' ? icon('subflow', 14) : node.kind === 'foreach' ? icon('repeat', 14)
                 : node.kind === 'decision' ? icon('decision', 14) : node.kind === 'note' ? icon('note', 14)
                   : (agent?.emoji ? esc(agent.emoji) : icon('agent', 14))}</span>
-          <span class="key" title="${esc(definition.label || node.node_key)}">${esc(definition.label || node.node_key)}</span>
+          <span class="key">${esc(definition.label || node.node_key)}</span>
           <span class="tl-time">${node.attempt > 1 ? `${node.attempt}× · ` : ''}${node.started_at && node.status !== 'queued'
             ? fmtDuration(node.started_at, node.finished_at) : ''}</span>
           ${node.status === 'succeeded' ? `<span class="tl-ok" title="done">${icon('check', 14)}</span>` : statusBadge(node.status)}
@@ -721,8 +750,9 @@ async function detail(runId, ctx) {
       ${ctxInfo.worktree_error ? `<div class="notice warn">Could not make a separate copy: ${esc(ctxInfo.worktree_error)}</div>` : ''}
       <div class="run-split">
         <div class="run-map" id="fd-host"></div>
-        <aside class="run-side">
-          <div class="run-side-head"><b>Steps</b><span class="tiny faint">${doneCount} of ${stepCount} done</span></div>
+        <aside class="run-side${sideIsMini() ? ' mini' : ''}">
+          <div class="run-side-head"><b>Steps</b><span class="tiny faint">${doneCount} of ${stepCount} done</span>
+            <button type="button" class="btn small ghost ico-only" id="run-side-toggle"></button></div>
           <div class="run-steps timeline">
             ${Object.keys(run.inputs || {}).length ? `<details class="tool run-given"><summary>What it was given</summary>
               <div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
@@ -745,10 +775,25 @@ async function detail(runId, ctx) {
       storageKey: 'orch_run_side_w', min: 320, max: Math.max(480, Math.round(window.innerWidth * 0.6)), edge: 'left',
     });
 
+    const side = ctx.view.querySelector('.run-side');
+    const sideBtn = ctx.view.querySelector('#run-side-toggle');
+    const setMini = (on) => {
+      side.classList.toggle('mini', on);
+      rememberMini(on);
+      sideBtn.innerHTML = icon(on ? 'panelOpen' : 'panelClose', 15);
+      sideBtn.title = on ? 'Show the steps' : 'Shrink to icons';
+      sideBtn.setAttribute('aria-label', sideBtn.title);
+    };
+    setMini(sideIsMini());
+    sideBtn.onclick = () => setMini(!side.classList.contains('mini'));
+
     /** Open one step (again: close it) and bring it into view in the list — only there. */
     const showStep = (key, { toggle = false } = {}) => {
       picked = true;
-      openStep = toggle && openStep === key ? null : key;
+      // From the strip a click always means "show me this one", so the list comes back.
+      const wasMini = side.classList.contains('mini');
+      if (wasMini) rememberMini(false);
+      openStep = toggle && !wasMini && openStep === key ? null : key;
       if (openStep) diagram?.pick(openStep);
       const top = listEl.scrollTop;
       load({ reuse: true }).then(() => {

@@ -23,11 +23,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   six cards instead of sixteen.
 - **The page of a run fits one screen.** The diagram and the list of steps stand side by side;
   a step is one line and opens in place with its answer, so a run of fifteen steps no longer
-  scrolls away. The side panel can be widened.
+  scrolls away. The side panel can be widened, or shrunk to a strip of icons with a dot for the
+  state of each step.
 - **Flow editor:** the name, project, tags and files of a flow moved to a panel behind
   *Settings*; the prompt of a step fills the panel, opens in a large window, and *Insert* puts
   the result of another step into it. The panel can be widened.
-- **Environments** are tiles, three in a row, with their variables on them.
+- **Environments** are tiles, four in a row on a wide screen, with their variables on them. A set
+  folds in both layouts, and in the list a click on a variable opens it too.
+- **Tags** show a chart of what each tag is used on; the table is one click away.
+- **Backup** picks the sections as tiles, takes a file dropped on the page, and asks before a
+  download only when the file will hold readable secrets.
+- **The icon of an agent** is a button showing the icon itself, with some 160 icons in groups and
+  a search in English and Polish.
 - **Pinned messages** are listed under a pin at the top of the chat. Chats *from flow runs* fold
   all at once, and the list remembers what was folded.
 - The **Runs** list filters by one flow at a time (it used to take several).
@@ -35,6 +42,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- A flow last run long ago was shown as *never run* once other flows had fifty newer runs.
 - `GET /api/search?project_id=…` always answered with an empty list.
 - The list of tags was cut off by the window it was in; a submenu near the edge covered its menu;
   the tabs of a section showed a scroll bar.
@@ -42,6 +50,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Flows and runs can be filtered by status.** `GET /api/flow-runs` takes `status` (repeatable) and
+  `latest=true`, which answers with the newest run of every flow.
 - **Remote engines install with the vendor's own installer script — and you can watch
   it.** `Install` on a machine used to run `nash install <package>` (an npm-style
   package manager that does not exist); it now runs the CLI's official installer,

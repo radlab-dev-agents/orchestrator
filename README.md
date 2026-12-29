@@ -1273,6 +1273,7 @@ POST /api/node-runs/{id}/approve|retry         gates; retry = run again from tha
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
 PATCH /api/flow-runs/{id}/mark-status           {"mark_status": …} — hand-set mark on a run
+GET /api/flow-runs?status=…&latest=true         runs by state; `latest` = the newest one of every flow
 GET /api/flow-runs/mark-status-counts           how many in-scope runs carry each mark
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
 PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now

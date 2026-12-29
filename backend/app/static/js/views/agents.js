@@ -8,6 +8,7 @@ import { openVersions } from './versions.js';
 import { mountTagPicker, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { attachmentBoxes } from '../attached-files.js';
 import { wireDirPicker } from '../dir-picker.js';
+import { wireEmoji } from '../emoji.js';
 import {
   agentCardHtml, agentRowHtml, agentsListHtml, agentFormBodyHtml,
 } from '../templates/agents.js';
@@ -276,24 +277,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
           box.onchange = () => { field.style.display = box.checked ? '' : 'none'; };
         }
       }
-      // --- emoji: the picker panel ---
-      const emojiPanel = overlay.querySelector('#emoji-panel');
-      const emojiInput = overlay.querySelector('#f-emoji');
-      overlay.querySelector('#emoji-open').onclick = () => {
-        emojiPanel.hidden = !emojiPanel.hidden;
-        if (!emojiPanel.hidden) emojiPanel.scrollIntoView({ block: 'nearest' });
-      };
-      emojiPanel.querySelectorAll('[data-emoji]').forEach((btn) => {
-        btn.onclick = () => {
-          emojiInput.value = btn.dataset.emoji;
-          emojiPanel.hidden = true;
-          emojiPanel.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
-          btn.classList.add('sel');
-        };
-      });
-      emojiPanel.querySelectorAll('[data-emoji]').forEach((btn) => {
-        if (btn.dataset.emoji === emojiInput.value.trim()) btn.classList.add('sel');
-      });
+      wireEmoji(overlay);
 
       wireDirPicker(overlay, overlay.querySelector('#f-cwd'));
 

@@ -13,7 +13,7 @@ import {
 
 export async function backupView(_args, ctx) {
   ctx.setChrome('Backup', '',
-    infoButton(`Export downloads one JSON file with the selected definitions — agents, machines, commands, projects, environments, flows, triggers, model providers, prompts and settings. History (chats, runs, events) is not exported and stays in the database. Import reads such a file back, section by section. With <b>Secret values</b> on, environment secrets travel in plain text — treat the file like a password.`));
+    infoButton('Your whole setup in one file: move it to another computer or keep it as a copy. Chats and runs are not part of it.'));
   const counts = await api.get('/api/transfer/sections');
   if (ctx.stale) return;
 
@@ -23,37 +23,36 @@ export async function backupView(_args, ctx) {
   ctx.view.innerHTML = backupGridHtml(counts);
 
   const el = (id) => ctx.view.querySelector(`#${id}`);
-  const exportHint = el('export-hint');
-  const secretsNote = el('secrets-note');
+  const boxes = () => [...ctx.view.querySelectorAll('[data-sec]')];
+  const toggleAll = el('export-all');
 
   function refreshExportHint() {
-    const only = [...ctx.view.querySelectorAll('[data-sec]:checked')].map((input) => input.dataset.sec);
-    exportHint.textContent = only.length === SECTIONS.length
-      ? 'all sections' : `${only.length} of ${SECTIONS.length} sections`;
-    const withSecrets = el('inc-secrets').checked && only.includes('env_sets');
-    secretsNote.style.display = withSecrets ? '' : 'none';
+    const only = boxes().filter((input) => input.checked).map((input) => input.dataset.sec);
+    const items = only.reduce((sum, key) => sum + (counts[key] || 0), 0);
+    el('export-hint').textContent = only.length ? `${items} ${items === 1 ? 'item' : 'items'} from ${only.length} ${only.length === 1 ? 'section' : 'sections'}` : 'Nothing chosen';
+    el('do-export').disabled = !only.length;
+    toggleAll.textContent = only.length === SECTIONS.length ? 'Clear all' : 'Choose all';
+    const secrets = el('inc-secrets').checked;
+    el('secrets-note').hidden = !secrets;
+    el('secrets-off').hidden = secrets;
+    ctx.view.querySelector('.backup-secrets').classList.toggle('on', secrets);
   }
-  ctx.view.querySelectorAll('[data-sec], #inc-secrets').forEach((input) => {
-    input.addEventListener('change', refreshExportHint);
-  });
+  [...boxes(), el('inc-secrets')].forEach((input) => input.addEventListener('change', refreshExportHint));
+  toggleAll.onclick = () => {
+    const on = !boxes().every((input) => input.checked);
+    boxes().forEach((input) => { input.checked = on; });
+    refreshExportHint();
+  };
   refreshExportHint();
 
   el('do-export').onclick = async () => {
     const btn = el('do-export');
     const only = [...ctx.view.querySelectorAll('[data-sec]:checked')].map((input) => input.dataset.sec);
     if (!only.length) { toast('Select at least one section to export', 'err'); return; }
-    // One misclick here downloads the whole configuration — with secret values
-    // in plain text when that box is on — so spell out exactly what is about
-    // to leave before the file is built.
+    // Nothing in the app changes, so only a file with readable secrets is worth a question.
     const withSecrets = el('inc-secrets').checked && only.includes('env_sets');
-    const labels = SECTIONS.filter(([key]) => only.includes(key)).map(([, label]) => label);
-    const scopeText = only.length === SECTIONS.length
-      ? `all ${SECTIONS.length} sections (${labels.join(', ')})`
-      : `${labels.length} section(s): ${labels.join(', ')}`;
-    if (!await confirmAction(
-      `Download the backup JSON now — ${scopeText}?`
-      + (withSecrets ? ' Secret values are included in plain text: treat the file like a password.' : '')
-      + ' Nothing in the app changes; this only downloads a file.', 'Export')) return;
+    if (withSecrets && !await confirmAction(
+      'Secret values will be readable in the file: treat it like a password. Download it?', 'Download')) return;
     btn.disabled = true;
     try {
       const params = new URLSearchParams({ include_secrets: String(el('inc-secrets').checked) });
@@ -79,17 +78,32 @@ export async function backupView(_args, ctx) {
 
   // --- import ----------------------------------------------------------------
   const fileInput = el('import-file');
-  el('pick-file').onclick = () => fileInput.click();
+  const zone = el('pick-file');
+  zone.onclick = () => fileInput.click();
+  // The whole card takes the drop: a file let go beside the box must not open in the browser.
+  const card = zone.closest('.card');
+  card.addEventListener('dragover', (event) => { event.preventDefault(); zone.classList.add('over'); });
+  card.addEventListener('dragleave', (event) => { if (!card.contains(event.relatedTarget)) zone.classList.remove('over'); });
+  card.addEventListener('drop', (event) => {
+    event.preventDefault();
+    zone.classList.remove('over');
+    readFile(event.dataTransfer.files[0]);
+  });
+  fileInput.onchange = () => {
+    readFile(fileInput.files && fileInput.files[0]);
+    fileInput.value = '';                  // the same file can be chosen again
+  };
 
-  fileInput.onchange = async () => {
-    const file = fileInput.files && fileInput.files[0];
+  async function readFile(file) {
     if (!file) return;
     fileName = file.name;
     el('file-name').textContent = file.name;
+    el('file-note').textContent = 'click to choose another one';
+    zone.classList.add('has-file');
     try {
       const doc = JSON.parse(await file.text());
       if (!doc || typeof doc !== 'object' || !doc.sections || typeof doc.sections !== 'object') {
-        throw new Error('this does not look like an orchestrator backup file');
+        throw new Error('This is not a Syqenza backup file');
       }
       parsed = doc;
       renderPreview();
@@ -97,14 +111,14 @@ export async function backupView(_args, ctx) {
       parsed = null;
       el('import-preview').innerHTML =
         `<div class="notice err tiny mt-12">${esc(err.message)}</div>`;
-      el('on-match').style.display = 'none';
+      el('import-options').hidden = true;
       el('do-import').disabled = true;
     }
-  };
+  }
 
   function renderPreview() {
     el('import-preview').innerHTML = importPreviewHtml(parsed);
-    el('on-match').style.display = '';
+    el('import-options').hidden = false;
     el('do-import').disabled = false;
   }
 
@@ -115,8 +129,8 @@ export async function backupView(_args, ctx) {
     if (!only.length) { toast('Pick at least one section', 'err'); return; }
     const total = only.reduce((sum, key) => sum + (parsed.sections[key] || []).length, 0);
     if (!await confirmAction(
-      `Import ${total} entit${total === 1 ? 'y' : 'ies'} (${only.map((key) => LABELS[key]).join(', ')}) ` +
-      `from “${fileName}”? Existing matches are ${el('on-match').value === 'skip' ? 'skipped' : 'updated'}.`,
+      `Import ${total} ${total === 1 ? 'item' : 'items'} (${only.map((key) => LABELS[key]).join(', ')}) ` +
+      `from “${fileName}”? What is already here ${el('on-match').value === 'skip' ? 'stays as it is' : 'is replaced'}.`,
       'Import')) return;
     const btn = el('do-import');
     btn.disabled = true;
@@ -135,9 +149,10 @@ export async function backupView(_args, ctx) {
       // The report stays on screen; only the export card's counters refresh.
       const fresh = await api.get('/api/transfer/sections');
       Object.assign(counts, fresh);
+      refreshExportHint();
       for (const [key, value] of Object.entries(fresh)) {
         const input = ctx.view.querySelector(`[data-sec="${key}"]`);
-        if (input) input.closest('.check-row').querySelector('.badge').textContent = value;
+        if (input) input.closest('.pick-tile').querySelector('[data-count]').textContent = value;
       }
     } catch (err) {
       el('import-status').textContent = '';
@@ -149,5 +164,7 @@ export async function backupView(_args, ctx) {
 
   function renderReport(report) {
     el('import-preview').innerHTML = importReportHtml(report);
+    el('import-options').hidden = true;
+    parsed = null;
   }
 }

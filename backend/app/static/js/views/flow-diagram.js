@@ -1073,11 +1073,18 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
 
   /** Zooms so that the point under (`x`, `y`) of the stage stays where it is. */
   function zoomAt(next, x, y) {
-    const px = (stage.scrollLeft + x) / zoom;
-    const py = (stage.scrollTop + y) / zoom;
+    // Where the drawing starts inside the stage: a small one stands in the middle.
+    const inset = () => {
+      const box = scaler.getBoundingClientRect(), around = stage.getBoundingClientRect();
+      return { x: box.left - around.left + stage.scrollLeft, y: box.top - around.top + stage.scrollTop };
+    };
+    const before = inset();
+    const px = (stage.scrollLeft + x - before.x) / zoom;
+    const py = (stage.scrollTop + y - before.y) / zoom;
     applyZoom(next);
-    stage.scrollLeft = px * zoom - x;
-    stage.scrollTop = py * zoom - y;
+    const after = inset();
+    stage.scrollLeft = px * zoom - x + after.x;
+    stage.scrollTop = py * zoom - y + after.y;
     touched = true;
   }
 
