@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -336,3 +337,41 @@ def test_list_flow_runs_filters_by_several_flows(temp_db, monkeypatch):
     assert {r["flow_id"] for r in two} == {a_id, b_id}
     one = asyncio.run(listed(flow_id=a_id))            # a bare string still works
     assert [r["flow_id"] for r in one] == [a_id]
+    # by the state the engine gave the run
+    done = asyncio.run(listed(flow_id=None, status=["succeeded"]))
+    assert {r["flow_id"] for r in done} == {a_id, c_id}
+    ended = asyncio.run(listed(flow_id=None, status=["succeeded", "failed"]))
+    assert len(ended) == 3
+
+
+def test_list_flow_runs_latest_gives_every_flow_its_newest_run(temp_db, monkeypatch):
+    """The list of flows: a busy flow must not push the last run of a quiet one out."""
+    from app.api.routes import flows as flows_routes
+
+    @asynccontextmanager
+    async def scope():
+        async with temp_db() as db:
+            yield db
+
+    monkeypatch.setattr(flows_routes, "session_scope", scope)
+    now = datetime.now(UTC)
+
+    async def seed():
+        async with temp_db() as db:
+            quiet = Flow(name="quiet", graph={"nodes": [], "edges": []})
+            busy = Flow(name="busy", graph={"nodes": [], "edges": []})
+            db.add_all([quiet, busy])
+            await db.flush()
+            db.add(FlowRun(flow_id=quiet.id, status="failed", inputs={}, context={},
+                           created_at=now - timedelta(days=30)))
+            db.add_all([FlowRun(flow_id=busy.id, status="failed" if n else "succeeded", inputs={},
+                                context={}, created_at=now - timedelta(minutes=n)) for n in range(6)])
+            await db.commit()
+            return quiet.id, busy.id
+
+    quiet_id, busy_id = asyncio.run(seed())
+    rows = asyncio.run(flows_routes.list_flow_runs(flow_id=None, limit=2, latest=True))
+    assert {r["flow_id"]: r["status"] for r in rows} == {quiet_id: "failed", busy_id: "succeeded"}
+    # the status narrows the newest runs: it does not dig out an older one that fits
+    failed = asyncio.run(flows_routes.list_flow_runs(flow_id=None, latest=True, status=["failed"]))
+    assert [r["flow_id"] for r in failed] == [quiet_id]

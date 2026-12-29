@@ -1,8 +1,11 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar } from '../ui.js';
-import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
+import {
+  esc, icon, modal, toast, confirmAction, emptyState, viewMode, wireViewToggle, wireFilter,
+  infoButton, wireBulkBar, listBar, moreOptions,
+} from '../ui.js';
+import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { pinnedFirst, thingMenu } from '../marks.js';
 
 let promptTagFilter = [];
 
@@ -22,79 +25,63 @@ function bodyPreview(body) {
 }
 
 function promptCard(prompt, projects) {
-  return `<div class="card" data-prompt="${prompt.id}" data-filter-name="${esc(prompt.name)}">
-    <div class="row">
+  return `<div class="card" data-prompt="${prompt.id}" data-filter-name="${esc(prompt.name)}" data-card='[data-act="edit"]' tabindex="0">
+    <div class="card-top">
       <input type="checkbox" class="bulk-check" data-bulk-id="${prompt.id}" title="Select prompt">
       <div class="agent-avatar">${icon('prompt', 18)}</div>
       <div class="flex1">
         <b>${esc(prompt.name)}</b>
-        <div class="tiny faint" style="min-height:30px">${esc(prompt.description || 'no description')}</div>
+        <div class="card-meta truncate">${esc(prompt.description || 'No description')}</div>
       </div>
+      ${promptMenu(prompt)}
     </div>
     <div class="tiny faint prompt-body">${esc(bodyPreview(prompt.body))}</div>
-    <div class="row wrap card-tags" style="margin-bottom:10px">
+    <div class="row wrap card-foot card-tags">
       ${scopeChip(prompt.project_id, { projects })}
-      <span class="chip">${prompt.body.length} chars</span>
       ${prompt.tags?.length ? renderTags(prompt.tags) : ''}
-    </div>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger right" data-act="delete">Delete</button>
     </div>
   </div>`;
 }
 
+const promptMenu = (prompt) => thingMenu('prompt', prompt, [
+  { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
+  '-',
+  { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
+]);
+
 export async function promptsView(_args, ctx) {
   const mode = viewMode('prompts', 'grid');
-  const projectId = currentProjectId();
-  const projectName = currentProject()?.name || 'project';
-  ctx.setChrome('Prompts', viewToggle('prompts', mode)
-    + '<button class="btn primary" id="new-prompt">+ New prompt</button>', infoButton(`A prompt is a ready-made instruction for the chat's <b>Draft flow</b> mode: in the composer, while Draft flow is on, the <b>Prompts</b> button lists this library and the picked body lands in the message box — edit it, add your specifics, send.
-      Good prompts describe the whole recipe: the shape of the flow, where decision nodes, loops, sub-flows, fan-out, shared maps and approval gates belong, which commands to run, and when to propose a new agent/command definition instead of forcing a catalog fit.
-      ${projectId
-        ? `Scope: only the prompts of <b>${esc(projectName)}</b> are listed here — global prompts are offered in every chat's picker.`
-        : 'Scope: you are in <b>Global</b> context — only global prompts are listed; project prompts show up when that project is selected.'}`));
+  ctx.setChrome('Prompts', '<button class="btn primary" id="new-prompt">+ New prompt</button>',
+    infoButton(`A ready-made instruction for designing flows in a chat: switch on <b>Draft flow</b> under the
+      message box, press <b>Prompts</b>, pick one, add your specifics and send.`));
   wireViewToggle(() => promptsView(_args, ctx));
-  // The list shows only the context's own prompts (strict), like agents:
-  // a project lists its own, Global lists the global library only.
-  const [prompts, projects] = await Promise.all([
-    api.get(`/api/chat-prompts?${ctxQuery()}&strict=true${tagFilterQuery(promptTagFilter)}`), api.get('/api/projects'),
+  const [found, projects] = await Promise.all([
+    api.get(`/api/chat-prompts?archived=false&${listQuery()}${tagFilterQuery(promptTagFilter)}`), api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
+  const prompts = pinnedFirst(found);
 
-  // The same prompts as one row each — both data-act buttons live in the row,
-  // so the bindings below work in either layout. The first column is the bulk
-  // checkbox, matching the cards.
-  const listRows = prompts.map((p) => `<tr data-prompt="${p.id}" data-filter-name="${esc(p.name)}">
+  const listRows = prompts.map((p) => `<tr data-prompt="${p.id}" data-filter-name="${esc(p.name)}" data-card='[data-act="edit"]' tabindex="0">
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select prompt"></td>
     <td><b>${esc(p.name)}</b>
-      <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(p.description || 'no description')}</div>
-      ${p.tags?.length ? `<div style="margin-top:4px">${renderTags(p.tags)}</div>` : ''}</td>
-    <td class="tiny faint" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-      title="${esc(bodyPreview(p.body))}">${esc(bodyPreview(p.body))}</td>
-    <td class="tiny" style="white-space:nowrap">${scopeChip(p.project_id, { projects })}
-      <span class="chip">${p.body.length} chars</span></td>
-    <td class="right" style="white-space:nowrap">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger" data-act="delete">Delete</button>
-    </td>
+      <div class="card-meta truncate maxw-240">${esc(p.description || '')}</div></td>
+    <td class="tiny faint maxw-340 truncate" title="${esc(bodyPreview(p.body))}">${esc(bodyPreview(p.body))}</td>
+    <td><span class="row wrap card-tags">${scopeChip(p.project_id, { projects })}${p.tags?.length ? renderTags(p.tags) : ''}</span></td>
+    <td class="right nowrap">${promptMenu(p)}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="prompt-tag-filter" hidden></div>
-    ${prompts.length ? filterBox('prompts') + bulkBarHtml({ movable: false }) : ''}
+    ${listBar({ key: 'prompts', mode, tags: 'prompt-tag-filter', select: true, movable: false,
+      archive: 'prompt', archives: 'prompts' })}
     ${prompts.length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th style="width:30px"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Prompt</th><th>Body</th><th>Scope</th><th></th></tr></thead>
+            <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Prompt</th><th>Text</th><th></th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${prompts.map((p) => promptCard(p, projects)).join('')}</div>`)
-      : emptyState(promptTagFilter.length ? 'No matching prompts' : 'No prompts yet',
-        promptTagFilter.length
-          ? 'No prompts carry the selected tag(s).'
-          : projectId
-            ? `This project has no prompts of its own — global ones are offered in the chat picker. Create one that captures how this project likes its flows drafted.`
-            : 'Create your first prompt — a recipe that drops into the chat while Draft flow is on.')}
+      : promptTagFilter.length ? emptyState('No matching prompts', 'No prompt carries the selected tags.')
+        : emptyState('No prompts yet', 'A recipe you can drop into a chat when you design a flow.',
+          { label: 'Create a prompt', click: '#new-prompt' })}
   `;
 
   wireTagFilterBar(ctx.view.querySelector('#prompt-tag-filter'), {
@@ -143,31 +130,24 @@ export function openPromptForm(prompt, ctx, projects = []) {
   modal({
     title: prompt ? 'Edit prompt' : 'New prompt',
     body: `<label class="field"><span class="lbl">Name</span>
-        <input type="text" id="p-name" value="${esc(prompt?.name || '')}"
-          placeholder="e.g. Bugfix pipeline">
-        <span class="hint">Shown in the composer's Prompts menu.</span>
+        <input type="text" id="p-name" value="${esc(prompt?.name || '')}" placeholder="e.g. Bugfix pipeline"></label>
+      <label class="field"><span class="lbl">Prompt</span>
+        <textarea id="p-body" class="minh-260 prose"
+          placeholder="What kind of flow should the agent design? Which steps, approvals and commands should it use?">${esc(prompt?.body || '')}</textarea>
+        <span class="hint">Lands in the message box when you pick it under Draft flow — you can still edit it there.</span>
       </label>
-      <label class="field"><span class="lbl">Scope</span>
-        <select id="p-project">
-          <option value="" ${scopeDefault ? '' : 'selected'}>Global — offered in every project</option>
-          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-        </select>
-        <span class="hint">A <b>global</b> prompt is offered in every chat. One bound to a
-          <b>project</b> appears only while that project is the context.</span>
-      </label>
-      <label class="field"><span class="lbl">Description</span>
+      ${moreOptions('Description, tags and project', `<label class="field"><span class="lbl">Description</span>
         <input type="text" id="p-desc" value="${esc(prompt?.description || '')}"
-          placeholder="One line saying when to pick this prompt"></label>
+          placeholder="When to pick this prompt"></label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="p-tags"></div>
-        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
-      <label class="field"><span class="lbl">Prompt (the instruction)</span>
-        <textarea id="p-body" style="min-height:260px"
-          placeholder="Describe the recipe: the flow shape, gates, loops, commands, what to propose when the catalog lacks a fit...">${esc(prompt?.body || '')}</textarea>
-        <span class="hint">Inserted into the message box while Draft flow is on — the user
-          edits it before sending. Speak to the drafting agent: it already receives the
-          catalog (agents, commands, flows, maps) in its system prompt.</span>
-      </label>`,
+        <div id="p-tags"></div></div>
+      <label class="field"><span class="lbl">Available in</span>
+        <select id="p-project">
+          <option value="" ${scopeDefault ? '' : 'selected'}>Every project</option>
+          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+        </select></label>`,
+    [prompt?.description, ...(prompt?.tags || []).map((t) => t.name),
+      scopeDefault && (projects.find((p) => p.id === scopeDefault)?.name || 'one project')])}`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {

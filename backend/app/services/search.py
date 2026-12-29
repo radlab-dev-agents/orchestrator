@@ -124,7 +124,8 @@ async def search_turns(db: AsyncSession, query: str, limit: int = 30,
     else:
         stmt = stmt.where(SearchDoc.text.ilike(f"%{query}%"))
     if project_id:
-        stmt = stmt.where(SearchDoc.project_id == project_id)
+        # The chat knows its project; the index row never had it filled in.
+        stmt = stmt.where(ChatSession.project_id == project_id)
     stmt = stmt.order_by(SearchDoc.updated_at.desc()).limit(limit)
 
     out: list[dict] = []

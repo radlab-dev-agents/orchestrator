@@ -1,6 +1,8 @@
 import { api, ApiError } from '../../api.js';
-import { esc, modal, toast, confirmAction, emptyState, filterBox, wireFilter, infoButton } from '../../ui.js';
-import { fetchTags, invalidateTagsCache, findTagByName, isValidTagColor, createTag, tagDotHtml, tagChipHtml } from '../../tags.js';
+import {
+  esc, modal, toast, confirmAction, emptyState, wireFilter, infoButton, listBar, moreMenu, viewMode, wireViewToggle,
+} from '../../ui.js';
+import { fetchTags, invalidateTagsCache, findTagByName, isValidTagColor, createTag, tagChipHtml } from '../../tags.js';
 
 // Tags section under Definitions — global colored labels assignable across all
 // supported entity types. Exported as a standalone section module so future
@@ -11,8 +13,8 @@ const ENTITY_TYPES = [
   ['agent', 'Agents'],
   ['flow', 'Flows'],
   ['plan', 'Plans'],
-  ['session', 'Sessions'],
-  ['chat', 'Chats'],
+  ['session', 'Chats'],
+  ['chat', 'Model chats'],
   ['project', 'Projects'],
   ['prompt', 'Prompts'],
   ['machine', 'Machines'],
@@ -68,14 +70,6 @@ async function lookupTag(name, tags) {
   return tags.find((t) => String(t.name || '').trim().toLowerCase() === wanted) || null;
 }
 
-function dotHtml(tag) {
-  try {
-    const html = tagDotHtml(tag);
-    if (typeof html === 'string' && html.includes(tag.color)) return html;
-  } catch { /* fall through */ }
-  return `<span class="tag-dot" style="background:${esc(tag.color)}" aria-hidden="true"></span>`;
-}
-
 function chipHtml(tag) {
   try {
     const html = tagChipHtml(tag);
@@ -108,10 +102,10 @@ function tagFormHtml({ name = '', color = randomColor() } = {}) {
       <span class="hint">Names are unique case-insensitively and are trimmed.</span>
     </label>
     <div class="field"><span class="lbl">Color</span>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <input type="color" id="tag-color" value="${esc(color)}" style="width:44px;height:32px;padding:2px">
-        <input type="text" id="tag-color-hex" class="mono" value="${esc(color)}"
-          placeholder="#6366f1" style="width:110px" aria-label="Color as hex">
+      <div class="flex gap-8 items-center flex-wrap">
+        <input type="color" id="tag-color" value="${esc(color)}" class="w-44 h-32 p-2">
+        <input type="text" id="tag-color-hex" class="mono w-110" value="${esc(color)}"
+          placeholder="#6366f1" aria-label="Color as hex">
         <button type="button" class="btn small" id="tag-color-random" title="Pick another random palette color">Random</button>
       </div>
       <span class="hint">A <b>#RRGGBB</b> value. Defaults to a random palette color.</span>
@@ -217,11 +211,92 @@ async function deleteTag(ctx, tag) {
   tagsDefinitionSection(ctx);
 }
 
+// The chart folds the twelve kinds into four that carry nearly all the tags, plus the
+// rest: more colours than that cannot be told apart in a thin bar. The colour belongs to
+// the kind, never to its rank, and the table view has every kind in a column of its own.
+const PARTS = [
+  ['flows', 'Flows', ['flow', 'plan', 'group']],
+  ['runs', 'Runs', ['run']],
+  ['chats', 'Chats', ['session', 'chat']],
+  ['agents', 'Agents', ['agent']],
+  ['other', 'Everything else', ['project', 'prompt', 'machine', 'provider', 'command']],
+];
+let tagSort = 'use';
+
+const partsOf = (tag) => {
+  const usage = usageOf(tag);
+  return PARTS.map(([key, label, types]) => ({ key, label, value: types.reduce((sum, type) => sum + usage[type], 0) }));
+};
+
+/** What a tag is on, spelled out: the tooltip of its bar and what a screen reader says. */
+const spelled = (tag) => {
+  const usage = usageOf(tag);
+  const names = Object.fromEntries(ENTITY_TYPES);
+  return PARTS.flatMap(([, , types]) => types).filter((key) => usage[key]).map((key) => `${names[key]} ${usage[key]}`);
+};
+
+function chartHtml(tags, menu) {
+  const most = Math.max(1, ...tags.map(usageTotal));
+  const present = PARTS.filter((_, i) => tags.some((tag) => partsOf(tag)[i].value));
+  return `<div class="card tag-chart">
+    <div class="viz-legend">${present.map(([key, label]) => `<span><i class="viz-${key}"></i>${esc(label)}</span>`).join('')}</div>
+    ${tags.map((tag) => {
+      const sum = usageTotal(tag);
+      const words = spelled(tag);
+      return `<div class="tag-row" data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0"
+          data-tip="${esc(words.join('\n') || 'Not used yet')}" aria-label="${esc(`${tag.name}: ${words.join(', ') || 'not used yet'}`)}">
+        <span class="tag-row-name">${chipHtml(tag)}</span>
+        <span class="tag-track">${sum ? `<span class="tag-bar" style="width:${(sum / most) * 100}%">${partsOf(tag).filter((part) => part.value)
+          .map((part) => `<i class="viz-${part.key}" style="flex:${part.value}"></i>`).join('')}</span>` : ''}<b>${sum || ''}</b>${sum ? '' : '<span class="tiny faint">not used yet</span>'}</span>
+        ${menu()}</div>`;
+    }).join('')}</div>`;
+}
+
+function tableHtml(tags, menu) {
+  const kinds = ENTITY_TYPES.filter(([key]) => tags.some((tag) => usageOf(tag)[key]));
+  return `<div class="overflow-x-auto"><table class="table">
+    <thead><tr><th>Tag</th>${kinds.map(([, label]) => `<th class="right">${esc(label)}</th>`).join('')}<th class="right">Total</th><th></th></tr></thead>
+    <tbody>${tags.map((tag) => {
+      const usage = usageOf(tag);
+      return `<tr data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0">
+        <td>${chipHtml(tag)}</td>${kinds.map(([key]) => `<td class="right">${usage[key] || '<span class="faint">–</span>'}</td>`).join('')}
+        <td class="right"><b>${usageTotal(tag)}</b></td><td class="right nowrap">${menu()}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
+}
+
+/** The tooltip of the bars: it follows the pointer, and shows on keyboard focus too. */
+function wireTips(root) {
+  const tip = document.createElement('div');
+  tip.className = 'viz-tip';
+  tip.hidden = true;
+  root.appendChild(tip);
+  const show = (row, x, y) => {
+    tip.textContent = row.dataset.tip;
+    tip.hidden = false;
+    const box = tip.getBoundingClientRect();
+    tip.style.left = `${Math.min(x + 14, window.innerWidth - box.width - 8)}px`;
+    tip.style.top = `${Math.min(y + 14, window.innerHeight - box.height - 8)}px`;
+  };
+  root.querySelectorAll('[data-tip]').forEach((row) => {
+    row.addEventListener('pointermove', (event) => {
+      if (event.target.closest('.more')) { tip.hidden = true; return; }
+      show(row, event.clientX, event.clientY);
+    });
+    row.addEventListener('pointerleave', () => { tip.hidden = true; });
+    row.addEventListener('focus', () => {
+      if (!row.matches(':focus-visible')) return;
+      const box = row.querySelector('.tag-track').getBoundingClientRect();
+      show(row, box.left, box.bottom - 10);
+    });
+    row.addEventListener('blur', () => { tip.hidden = true; });
+  });
+}
+
 export async function tagsDefinitionSection(ctx) {
-  ctx.setChrome('Definitions',
+  ctx.setChrome('Tags',
     '<button class="btn primary" id="new-tag">+ New tag</button>',
-    infoButton('Tags are <b>global</b> — visible from every project context and assignable to agents, flows, plans, sessions, chats, projects, prompts, machines, providers, commands, groups and runs. '
-      + 'Deleting a tag removes only its assignments; the tagged entities are kept.'));
+    infoButton('Coloured labels for anything: agents, flows, runs, chats, projects… Every list can be filtered by them. '
+      + 'Deleting a tag only takes the label off.'));
   ctx.view.innerHTML = '<div class="empty">loading…</div>';
 
   let tags;
@@ -230,35 +305,37 @@ export async function tagsDefinitionSection(ctx) {
   } catch (err) {
     if (ctx.stale) return;
     ctx.view.innerHTML = `<div class="notice err">Could not load the tags: ${esc(err.message)}</div>
-      <p style="margin-top:12px"><button class="btn" id="retry-tags">Retry</button></p>`;
+      <p class="mt-12"><button class="btn" id="retry-tags">Retry</button></p>`;
     ctx.view.querySelector('#retry-tags').onclick = () => tagsDefinitionSection(ctx);
     return;
   }
   if (ctx.stale) return;
 
-  const rows = tags.map((tag) => {
-    const usage = usageOf(tag);
-    return `<tr data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}">
-      <td><span style="display:inline-flex;align-items:center;gap:8px">${dotHtml(tag)}<b>${esc(tag.name)}</b>${chipHtml(tag)}</span>
-        <div class="tiny faint mono">${esc(tag.color)}</div></td>
-      ${ENTITY_TYPES.map(([key]) => `<td class="right">${usage[key]}</td>`).join('')}
-      <td class="right"><b>${usageTotal(tag)}</b></td>
-      <td class="right" style="white-space:nowrap">
-        <button class="btn small" data-act="edit">Edit</button>
-        <button class="btn small danger" data-act="delete">Delete</button>
-      </td>
-    </tr>`;
-  }).join('');
+  const mode = viewMode('definitions', 'grid');
+  wireViewToggle(() => tagsDefinitionSection(ctx));
+  const total = tags.reduce((sum, tag) => sum + usageTotal(tag), 0);
+  const unused = tags.filter((tag) => !usageTotal(tag)).length;
+  const sorted = [...tags].sort((a, b) => (tagSort === 'name' ? 0 : usageTotal(b) - usageTotal(a))
+    || a.name.localeCompare(b.name));
+  const menu = () => moreMenu([
+    { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
+    '-',
+    { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
+  ]);
 
   ctx.view.innerHTML = tags.length
-    ? `${filterBox('definitions', 'Search tags…')}
-       <div style="overflow-x:auto">
-         <table class="table">
-           <thead><tr><th>Tag</th>${ENTITY_TYPES.map(([, label]) => `<th class="right">${label}</th>`).join('')}<th class="right">Total</th><th></th></tr></thead>
-           <tbody>${rows}</tbody>
-         </table>
-       </div>`
-    : emptyState('No tags yet', 'Create your first tag — it can then be attached to projects, agents, flows, plans, runs, sessions, chats, prompts, machines, providers, commands and groups.');
+    ? `<div class="tag-page">
+        ${listBar({ key: 'definitions', mode, filters: `<select id="tag-sort" aria-label="Order">
+          <option value="use" ${tagSort === 'use' ? 'selected' : ''}>Most used first</option>
+          <option value="name" ${tagSort === 'name' ? 'selected' : ''}>By name</option></select>` })}
+        ${mode === 'list' ? tableHtml(sorted, menu) : chartHtml(sorted, menu)}
+        <p class="tiny faint">${tags.length} ${tags.length === 1 ? 'tag' : 'tags'} · used ${total} ${total === 1 ? 'time' : 'times'}${unused ? ` · ${unused} not used yet` : ''}</p>
+      </div>`
+    : emptyState('No tags yet', 'Coloured labels that help you find things in long lists.',
+      { label: 'Create a tag', click: '#new-tag' });
+  const sortEl = document.getElementById('tag-sort');
+  if (sortEl) sortEl.onchange = () => { tagSort = sortEl.value; tagsDefinitionSection(ctx); };
+  wireTips(ctx.view);
 
   document.getElementById('new-tag').onclick = () => openCreateForm(ctx, tags);
   wireFilter(ctx.view, 'definitions');

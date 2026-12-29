@@ -67,15 +67,35 @@ flows until you explicitly apply it:
 
 ![Settings and Helper model](docs/screens/05-settings-helper.png)
 
-## Visual tour
+## Finding your way around
 
-| Flows | Agents | Sessions |
-| :---: | :---: | :---: |
-| ![Flows](docs/screens/01-flows.png) | ![Agents](docs/screens/03-agents.png) | ![Sessions](docs/screens/04-sessions.png) |
+![Home](docs/screens/00-home.png)
 
-| Group library | Predefined commands | Model providers |
+The sidebar has five sections; the pages of a section are tabs under the top bar:
+
+| Section | What is there |
+| --- | --- |
+| **Home** | type a task and press **Start**; what needs your approval, what runs now, recent chats and runs |
+| **Chats** | every conversation in one list — with agents, with bare models, from flow runs (a filter picks the kind) |
+| **Flows** | *Flows* · *Runs* · *Schedule* (plans and triggers) |
+| **Library** | *Agents* · *Prompts* · *Commands* · *Groups* |
+| **Settings** | *General* · *Projects* · *Machines* · *Environments* · *Providers* · *Tags* · *Backup* · *Analytics* |
+
+- The switch at the top of the sidebar picks the **project** you work in: new things belong to it,
+  and lists show its own items plus the *global* ones. *All projects* shows everything.
+- **Ctrl+K** goes to any page, flow, agent or chat and searches the text of the chats.
+- Every list works the same: search, filters, **Select** for several items at once, tiles or a
+  table. Click an item to open it; everything else you can do with it is under **⋯**.
+- Forms ask for the few things that are needed; other options are folded, and the fold says what
+  already differs from the default.
+
+| Flows | Agents | Chats |
 | :---: | :---: | :---: |
-| ![Groups](docs/screens/06-groups.png) | ![Commands](docs/screens/07-commands.png) | ![Providers](docs/screens/08-providers.png) |
+| ![Flows](docs/screens/01-flows.png) | ![Agents](docs/screens/03-agents.png) | ![Chats](docs/screens/04-sessions.png) |
+
+| Run of a flow | Commands | Providers |
+| :---: | :---: | :---: |
+| ![Run](docs/screens/10-run.png) | ![Commands](docs/screens/07-commands.png) | ![Providers](docs/screens/08-providers.png) |
 
 ## What it does
 
@@ -86,7 +106,7 @@ flows until you explicitly apply it:
   reasoning block visible live**, tool calls, cost and tokens, the raw process log, the diff
   of changes. Events stream over WebSocket. Sending while a turn runs **queues the message**
   (the queue survives a restart; a queued prompt can still be edited, a finished one can be
-  run again), and the **search box** in the session list finds any transcript by full text.
+  run again), and the **search box** of the chat list finds titles and the text of any message.
   **Select** in the list picks several chats (Shift+click picks a range) and deletes them at once.
 - **Readable answers** — Markdown with tables, lists and code blocks; in a chat the files an
   answer names are links that open in a viewer ([more](#answers-markdown-and-file-links)).
@@ -97,16 +117,12 @@ flows until you explicitly apply it:
   the `[[KEY]]` values its steps need ([more](#files-for-a-run)).
 - **Files that stay** — attach files from your computer to an agent or to a flow; they reach
   the agents with *Attachments* ([more](#files-attached-to-agents-and-flows)).
-- **Tiles or list** — every collection (Flows, Agents, Commands, Groups, Machines, Runs,
-  Projects, Environments) switches between card layout and one-row-per-item with the
-  two-button toggle in the top bar; the choice is remembered per view.
-- **Filter by name, duplicate** — every list has a *Filter by name* box (case and accents
-  make no difference); the **Runs** list additionally has a row of flow chips above it —
-  pick one or several flows and only their runs are fetched (the choice is remembered
-  between visits), and a row of **Status** chips above those filtering by the run's
-  hand-set mark — *not run*, *in progress*, *running*, *done* or *failed* (separate from
-  the execution state the engine owns) — with the count of runs carrying each mark.
-  The mark is changed from a picker in a list row or on the run's page.
+- **Tiles or list** — every collection switches between cards and a table with the two-button
+  toggle on its bar; the choice is remembered per view.
+- **Search, filter, duplicate** — every list has a search box (case and accents make no
+  difference) and a filter by tag; **Runs** can also be narrowed to one flow and to a **mark** —
+  your own note on a run (*in progress*, *running*, *done*, *failed*), separate from the state the
+  engine owns. The mark is changed from a picker in a list row or on the run's page.
   An agent or a flow can be duplicated in one click
   (`Name (copy 00)`, `01`, …; an agent keeps its environment sets, a flow keeps its graph —
   triggers and history stay with the original).
@@ -146,7 +162,7 @@ flows until you explicitly apply it:
 - **Per-tool approvals** — Claude Code asks you to approve a specific call
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
   goes back to the CLI through the MCP bridge. You can also "remember for this session" —
-  and the **rules** button in the chat header lists them and forgets them one by one.
+  and **What I always allow** in the ⋯ menu of the chat lists them and forgets them one by one.
 - **Durable queue** — job state lives in the database: restarting the process does not lose
   turns, orphaned processes are killed, there is a heartbeat and recovery.
 - **Cost and permission control** — presets (read only → no questions), budget limits,
@@ -205,14 +221,14 @@ there is never a mix of "venv here, system python there". To point at your own i
 ### First 5 minutes
 
 1. **Settings → Projects → add** a directory with a git repo (e.g. `/home/you/repos/mine`).
-2. **Agents → + New agent**:
+2. **Library → Agents → + New agent**:
    - name `Implementer`, emoji 🛠️,
    - engine: pick **Demo (no model)** first — to check that everything works,
-   - project: the one from step 1, permissions: "Edit in directory",
-   - system prompt: `You are a concise engineer. Answer in short sentences.`
-3. **Open chat** → type a task → watch the events stream in (text deltas, tool calls, file
+   - project: the one from step 1, permissions: "Edit files",
+   - instruction: `You are a concise engineer. Answer in short sentences.`
+3. **New chat** on its card (or **Home**) → type a task → watch the events stream in (text deltas, tool calls, file
    changes) and, at the end, the diff and the cost.
-4. **Flows → + New flow → Insert example → Validate → Run** — you get
+4. **Flows → + New flow → ⋯ → Insert an example → Run** — you get
    plan → approval → implementation → tests → review. Approve the gate in the UI.
 5. Once the path works on demo, switch the agent's engine to `claude` or `codex`.
 
@@ -313,7 +329,7 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
 * **Undo / redo** — **Ctrl/Cmd+Z** takes an edit back, **Ctrl/Cmd+Shift+Z** (or **Ctrl+Y**)
   brings it again; the ↶ ↷ buttons beside the zoom do the same. What you type into one field
   is one step (while the cursor is in a field, the keys undo its text as usual). Undo only
-  changes the drawing — save as usual afterwards. The same works on the **Planned** canvas;
+  changes the drawing — save as usual afterwards. The same works on the canvas of a plan;
   there the history starts over after a save, or after a saved plan is deleted, because both
   change triggers on the server.
 * **Inspector** (right column) — label, key, agent, prompt with one-click variable insertion
@@ -396,7 +412,7 @@ keys** (so nothing collides), the layout, the prompts and a frame named after th
 Right-click an entry to insert it, rename it or delete it from the library. This is the
 "build it once, drop it into every flow" path — the same way agents and commands work.
 
-**Managing the shelf** — **Groups** in the left sidebar is the library's own view: every
+**Managing the shelf** — **Library → Groups** is the library's own view: every
 group with the nodes it holds, how many (and which kinds), and the two things that need a
 home outside the canvas — **Rename** and **Delete** (*Use in a flow…* asks which flow and
 opens its editor, where the group waits under *Groups*). Deleting removes the template only:
@@ -417,7 +433,7 @@ A script node can type its command inline — or point at a definition from the 
 * **in the flow editor**: pick it in the inspector (*Predefined command*), or drag it from
   the new **Commands** section of the left column (a double click inserts a node);
 * **the definition is the source of truth**: changing the text, the timeout or the machine
-  in the Commands tab updates every flow that uses it — the node keeps only a display
+  in **Library → Commands** updates every flow that uses it — the node keeps only a display
   snapshot for the diagram;
 * **templates work** in library commands (`pytest -k {{ inputs.task }}`): they are rendered
   with the flow's context, just like prompts (an inline command still runs exactly as
@@ -503,7 +519,7 @@ reason. A value built from step outputs (`{{ nodes.plan.output.pr }}`) can only 
 when its step starts — an empty one fails that step.
 
 **Run again from a node** — every executable node (agent, script, approval) has a
-*rerun from here* button, on the graph (hover the node) and in its timeline entry. That
+*Run again from here*, on the graph (hover the node) and in its timeline entry. That
 node **and everything that depends on it** is reset to `pending` and runs a second time;
 the steps above keep their results and are reused, so a mistake in step 3 does not cost
 steps 1-2. Pressing it on the approval does not re-run the planning that fed it, and
@@ -580,7 +596,7 @@ the trigger list:
   `X-Trigger-Secret` header or as `?secret=`. The JSON body (e.g. the GitHub push payload)
   arrives under `inputs.payload`, so a node can use `{{ inputs.payload.ref }}`.
   Non-JSON bodies are accepted too — the hook still fires.
-  **New secret** (in the trigger list, in **Planned** next to each webhook and on the trigger's
+  **New secret** (in the trigger list, in **Schedule** under ⋯ of each webhook and on the trigger's
   page) replaces the secret: the URL
   stays, the old secret stops working at once. A trigger that stops being a webhook (a plan
   step switched to a cron or to *after another flow*) loses its secret, so its URL answers
@@ -614,7 +630,7 @@ too**: the export keeps `source_flow_id` / `source_outcome`, and an import remap
 flow to the local one (by id, then by name) — so a `flow_run` trigger never lands pointing at a
 flow that does not exist.
 
-**Planned** turns the whole schedule into a picture: a nav entry next to **Runs** that
+**Schedule** turns the whole schedule into a picture: **Flows → Schedule**, a page that
 lists every trigger of every flow — for a cron the upcoming firing times, for a `flow_run`
 trigger the flow it follows and the outcome it waits for — and picking one opens a
 **read-only diagram of the scheduled network**: flow nodes coloured by their latest run,
@@ -628,14 +644,14 @@ apart.
 The UI calls a chain a **plan** (the API, the tables and the code keep `flow_chain` — same
 row, older name). There are two ways to make one and they write the same thing.
 
-**Planned → + New plan** is the short way: name the plan, pick the flows top to bottom, say
+**Schedule → + New plan** is the short way: name the plan, pick the flows top to bottom, say
 what lets each one start (*after any finish*, *after success*, *after a failure*) and what
 starts the head of the line (nothing — you press **Run** — a cron, or a webhook). No canvas
 involved: `POST /api/flow-chains` with the steps in order. A plan whose head is a webhook
 answers with its secret **once** (`webhook_secrets`, a map `trigger_id → secret`), because
 only the hash is stored — that is the one moment it can be copied.
 
-**Planned → Draw on canvas** opens the canvas the flow editor uses, drawing *flows* instead
+**Schedule → Edit** on a plan opens the canvas the flow editor uses, drawing *flows* instead
 of steps (`#/planned/chains`). Drag a flow from the palette onto the canvas, drop it **on
 another flow** to connect them, drop it on an empty spot to start a new plan. Every arrow is
 a trigger: click it and say what starts the flow it leads into — *after the previous one
@@ -648,7 +664,7 @@ strip of a saved plan also carries **▶ Run**, so a line can be started where i
 The drawing schedules nothing by itself: **every arrow is an ordinary trigger**, the same one
 the Triggers modal of that flow lists and the scheduler fires. That is what makes the canvas an
 editor rather than a second schedule — set an arrow to a cron and the trigger of that step
-becomes a cron (the Triggers modal says so, and the Planned list shows the next firing);
+becomes a cron (the Triggers modal says so, and the Schedule page shows the next firing);
 delete the drawing and the triggers stay, because they are the schedule now. A plan can be
 renamed, switched off or deleted from the list; the drawing carries the ports its arrows were
 drawn through, so a line comes back the way it was drawn. What a chain can do *besides* being
@@ -686,7 +702,7 @@ PATCH|DELETE /api/triggers/{id}              update (schedule/enabled/inputs/sou
 POST /api/triggers/{id}/fire                 manual fire from the UI
 POST /api/triggers/{id}/secret               webhook: replace the secret (shown once)
 POST /hooks/{trigger_id}                     the hook (X-Trigger-Secret or ?secret=)
-GET /api/planned-runs                        the Planned view — every trigger, the chains
+GET /api/planned-runs                        the Schedule page — every trigger, the chains
                                              and the graph the diagram draws
 GET|POST /api/flow-chains                    list / make a plan (steps in order, each with
                                              its `position` and the arrow before it)
@@ -702,7 +718,7 @@ travel simply drops out of the line.
 
 A chain used to be only a *drawing*: it existed as a pile of ordinary triggers, so executing
 the line meant waiting for its head to fire and then hoping every arrow did its job — with no
-single place saying *how far did it get*. **▶ Run** on a chain in Planned is the missing half:
+single place saying *how far did it get*. **▶ Run** on a plan in Schedule is the missing half:
 the whole line runs as one unit, flow after flow, and you watch it as one thing
 (`#/planned/runs/<id>`, live over `/ws/plan-runs/<id>`).
 
@@ -769,7 +785,7 @@ POST /api/plan-runs/{id}/merge               merge that branch into the reposito
 ```
 
 Two flows pointing at each other are refused **where they are drawn** — in the Triggers modal
-and on the Planned canvas alike (`services/triggers.would_cycle`): an arrow that would close a
+and on the canvas of a plan alike (`services/triggers.would_cycle`): an arrow that would close a
 loop is answered with the path (*One → Two → Three → One*), because such a pair used to be
 accepted and then started each other forever.
 
@@ -816,7 +832,7 @@ What happens:
    call through silently when the link is broken.
 
 "Remember" rules land in the `approval_rules` table and apply to the *agent + session* pair;
-the **rules** button in the chat header lists them for the conversation and forgets them
+**What I always allow** in the ⋯ menu of the chat lists them for the conversation and forgets them
 one by one.
 
 **Waiting in the open.** `GET /api/approvals/pending` collects everything still waiting on
@@ -843,7 +859,7 @@ is logged and swallowed — a notification never breaks the run that triggered i
   **once more** (the transcript shows a warning "the machine came back — retrying the
   dispatch"). If events were already flowing, the turn ends as `failed` — we do not duplicate
   work that cannot be undone. You can also retry any turn by hand:
-  `POST /api/turns/{id}/retry` or the **retry** button next to the turn.
+  `POST /api/turns/{id}/retry` or the **Try again** button under the answer.
 * **Retry is a clean attempt** — the same prompt, chat and engine conversation; the previous
   attempt's events, verdict and cost figures are cleared from the turn (the raw log file of a
   turn run on this machine keeps both attempts).
@@ -946,7 +962,7 @@ the turn and nothing is hidden in the engine layer.
 
 * **`[[KEY]]` variables** — the prompts (the message or step, and the agent's own role and
   skill prompts) may contain `[[PR]]`-style placeholders; names may use any alphabet.
-  The composer shows a **vars** button with a live `vars 2/3 ✓/⚠` indicator and a
+  The composer shows a **Variables** button with a live `vars 2/3 ✓/⚠` indicator and a
   session-scoped modal (`PATCH /api/sessions/{id}/vars`, a full replace). At queue
   time every key is substituted from the map and the *rendered* prompt is stored —
   retries and prompt edits see exactly what the engine saw. An unbound key refuses
@@ -1056,7 +1072,7 @@ and the CLI of the engine you want to use.
 * The client secret is shown **once**; the database only keeps its SHA-256, compared in
   constant time.
 * **Revoke** drops the connection immediately and invalidates the secret (the worker cannot
-  come back without a new one).
+  come back without a new one). **Connect again** issues that new one and keeps the machine as it was.
 * The worker has no access to the database or to the orchestrator API — it only receives the
   job payload.
 * The agent sends to the machine **only** the variables from its env sets (secrets are
@@ -1226,6 +1242,8 @@ GET  /api/system, /api/system/engines          environment and engine state
 GET  /api/fs/browse?path=&show_hidden=         directory browser (working directory picker)
 CRUD /api/projects, /api/agents, /api/flows
 GET  /api/flows?project_id=<id>|global         a project's flows + global ones | global only
+GET  /api/pins, /api/archive[?project_id=]     everything pinned / archived, newest first
+POST /api/marks                                {"entity_type", "ids", "pinned"?, "archived"?} — the lists take ?archived=
 POST /api/agents/{id}/duplicate, /api/flows/{id}/duplicate   a copy "Name (copy 00)"
 POST /api/agents/{id}/smoke                    "does the CLI answer" test
 GET  /api/sessions?origin=chat|flow|all        the chat list
@@ -1252,11 +1270,13 @@ POST /api/env-sets/{id}/vars, DELETE /api/env-vars/{id}
 CRUD /api/commands                             the predefined-command library (machine per command)
 GET|POST /api/node-groups, PATCH|DELETE /{id}  the group library (reusable pieces of a flow)
 GET|POST /api/runners, POST /api/runners/{id}/revoke   remote machines (secret shown once)
+POST /api/runners/{id}/restore                 a revoked machine again, with a new secret
 WS   /ws/runner?id=…&secret=…                  the worker channel (job → event* → result)
 POST /api/node-runs/{id}/approve|retry         gates; retry = run again from that node
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
 PATCH /api/flow-runs/{id}/mark-status           {"mark_status": …} — hand-set mark on a run
+GET /api/flow-runs?status=…&latest=true         runs by state; `latest` = the newest one of every flow
 GET /api/flow-runs/mark-status-counts           how many in-scope runs carry each mark
 GET|POST /api/flows/{flow_id}/triggers         cron/webhook triggers (secret shown once)
 PATCH|DELETE /api/triggers/{id}, POST …/fire   edit / delete / fire right now
@@ -1317,7 +1337,7 @@ The full, prioritized roadmap lives in **[plans/roadmap.md](plans/roadmap.md)**.
   server-side merge of a remote worktree (you merge where the repository lives).
 - **The approval bridge** currently covers Claude Code (`--permission-prompt-tool`). Codex has
   no counterpart in `exec` mode — there the permission preset and the sandbox remain.
-  The "remember" rule is per session; its rules are managed in the chat (**rules** button).
+  The "remember" rule is per session; its rules are managed in the chat (⋯ → *What I always allow*).
 - **Migrations**: `./migrate.sh` adds tables and columns but does not change types or drop
   columns — those changes are done by hand after a review (Alembic is not needed as long as
   the schema only grows).

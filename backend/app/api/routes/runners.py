@@ -25,6 +25,7 @@ from ...realtime import bus
 from ...runners.hub import hub, new_secret
 from ...runners.installs import install_jobs, trim_result
 from ...services import versions
+from ...services.marks import only_archived, with_marks
 from .common import _log
 from .schemas import EngineInstallIn, RunnerIn, RunnerPatchIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
@@ -61,8 +62,14 @@ def _runner_out(row: Runner, online: dict) -> dict:
     }
 
 
+def _worker_command(runner_id: str, secret: str) -> str:
+    return (f"./run-worker.sh --url http://<address-of-this-computer>:8080 "
+            f"--id {runner_id} --secret {secret}")
+
+
 @router.get("/runners")
-async def list_runners(tag_ids: list[str] | None = Query(default=None)):
+async def list_runners(tag_ids: list[str] | None = Query(default=None),
+                       archived: bool | None = None):
     if not isinstance(tag_ids, list):
         tag_ids = None
     online = hub.snapshot()
@@ -70,6 +77,7 @@ async def list_runners(tag_ids: list[str] | None = Query(default=None)):
         stmt = sa.select(Runner).order_by(Runner.created_at)
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "machine", tag_ids)
+        stmt = only_archived(stmt, "machine", archived)
         rows = (await db.execute(stmt)).scalars().all()
         counts = dict((await db.execute(
             sa.select(Agent.runner_id, sa.func.count()).where(Agent.runner_id.is_not(None))
@@ -90,7 +98,7 @@ async def list_runners(tag_ids: list[str] | None = Query(default=None)):
             item["tags"] = tags_by_id.get(row.id, [])
             item["install_last_status"] = last_install.get(row.id)
             out.append(item)
-        return out
+        return await with_marks(db, "machine", out)
 
 
 @router.post("/runners")
@@ -111,8 +119,7 @@ async def create_runner(body: RunnerIn):
             "id": runner_id,
             "name": name,
             "secret": secret,        # shown ONLY now — we never store it in plain text anywhere
-            "command": (f"./run-worker.sh --url http://<address-of-this-computer>:8080 "
-                        f"--id {runner_id} --secret {secret}"),
+            "command": _worker_command(runner_id, secret),
         }
         return await embed_tags(db, out, "machine", runner_id)
 
@@ -187,6 +194,27 @@ async def revoke_runner(runner_id: str):
         with contextlib.suppress(Exception):
             await conn.ws.close(code=4403)
     return {"ok": True}
+
+
+@router.post("/runners/{runner_id}/restore")
+async def restore_runner(runner_id: str):
+    """Lets a revoked machine back in, with its agents, commands and tags as they were.
+
+    The old secret was destroyed on purpose (that is what revoking is for), so the machine
+    gets a new one — shown once, in the answer, exactly like for a new machine."""
+    secret, secret_hash, hint = new_secret()
+    async with session_scope() as db:
+        row = await db.get(Runner, runner_id)
+        if row is None:
+            raise HTTPException(404, "machine does not exist")
+        if row.revoked_at is None:
+            raise HTTPException(409, "this machine is not revoked")
+        row.revoked_at = None
+        row.status = "offline"
+        row.secret_hash, row.secret_hint = secret_hash, hint
+        _log(db, "runner.restored", "runner", runner_id)
+        return {"id": row.id, "name": row.name, "secret": secret,
+                "command": _worker_command(row.id, secret)}
 
 
 # --------------------------------------------------------------------------- #

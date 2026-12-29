@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, toast } from '../ui.js';
+import { esc, icon, infoButton, toast } from '../ui.js';
 import { md } from '../md.js';
 
 // The "Help" view — the How to recipes from docs/howto/, rendered exactly
@@ -127,10 +127,7 @@ function entryCard(entry) {
 }
 
 async function listView(ctx) {
-  ctx.setChrome('Help', '',
-    '<span>Recipes for running the engine CLIs locally — EnvSets, config files, and '
-    + 'gateway setups, each with a verdict and a "prove it" checklist. '
-    + 'The pages are the <code>docs/howto/</code> files, rendered as written.</span>');
+  ctx.setChrome('Help', '', infoButton('How to set up the engines and computers your agents work on. Every guide says when it was last checked.'));
   let data;
   try {
     data = await api.get('/api/howto');

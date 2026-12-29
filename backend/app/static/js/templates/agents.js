@@ -1,0 +1,295 @@
+// Agents view templates — pure HTML-returning functions.
+// Markup for the agents list (cards + table rows) and the agent form body
+// lives here; agents.js keeps the fetch logic and the event wiring. Helpers
+// (esc, icon, scopeChip, renderTags) are imported so the templates stay
+// self-contained and readable.
+
+import { esc, icon, emptyState, listBar, moreOptions } from '../ui.js';
+import { scopeChip } from '../context.js';
+import { renderTags } from '../tags.js';
+import { inSight, thingMenu } from '../marks.js';
+import { effortSelect } from '../views/effort.js';
+import { attachedFilesHtml } from '../attached-files.js';
+import { emojiFieldHtml, emojiPanelHtml } from '../emoji.js';
+import { dirPickerButton, dirPickerPanel } from '../dir-picker.js';
+
+// Permission presets — the four options shown in the agent form.
+export const PRESets = {
+  readonly: { label: 'Read only', desc: 'Looks around, changes nothing.' },
+  'safe-edit': { label: 'Edit files', desc: 'Changes files in its folder and runs safe commands.' },
+  network: { label: 'Edit files + internet', desc: 'Also installs packages and downloads.' },
+  autonomous: { label: 'No limits', warn: true, desc: 'Does anything without asking. Needs ALLOW_YOLO=1 in .env.' },
+};
+
+/** Everything an agent can do besides talking — the same menu on a card and in a row. */
+const agentMenu = (agent) => thingMenu('agent', agent, [
+  { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
+  { label: 'Test', attrs: 'data-act="test"', icon: 'check' },
+  { label: 'Versions', attrs: 'data-act="versions"', icon: 'history' },
+  { label: 'Duplicate', attrs: 'data-act="duplicate"', icon: 'copy' },
+  '-',
+  { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
+]);
+
+/** What deserves a badge: a problem, or something that differs from the ordinary agent. */
+function agentBadges(agent, { engines, projects, runners }) {
+  const engine = engines[agent.engine] || {};
+  const runner = agent.runner_id ? (runners.find((r) => r.id === agent.runner_id) || { name: 'remote' }) : null;
+  const filesOff = (agent.files || []).length && !agent.capabilities?.ingest;
+  return `${engine.installed ? '' : `<span class="badge err dot" title="Its command line tool is not installed — see Settings">${esc(engine.label || agent.engine)} not installed</span>`}
+    ${scopeChip(agent.project_id, { projects })}
+    ${agent.permission_preset === 'autonomous' ? `<span class="badge warn">${icon('warning', 11)} ${esc(PRESets.autonomous.label)}</span>` : ''}
+    ${runner ? `<span class="badge ${runner.online ? 'ok' : 'warn'} dot">${icon('machine', 11)} ${esc(runner.name)}</span>` : ''}
+    ${filesOff ? `<span class="badge warn" title="Attachments is off, so its files are not sent">${icon('attach', 11)} files off</span>` : ''}
+    ${agent.tags?.length ? renderTags(agent.tags) : ''}`;
+}
+
+/** Engine, model and use in one quiet line. */
+function agentMeta(agent, engines) {
+  const engine = engines[agent.engine] || {};
+  return [engine.label || agent.engine, agent.model, agent.effort && `${agent.effort} effort`,
+    `${agent.sessions} ${agent.sessions === 1 ? 'chat' : 'chats'}`].filter(Boolean).map(esc).join(' · ');
+}
+
+/** One agent as a grid card. `engines` maps engine name → info; `projects`
+ *  and `runners` resolve the scope and machine badges. */
+export function agentCardHtml(agent, { engines = {}, projects = [], runners = [] } = {}) {
+  return `<div class="card" data-agent="${agent.id}" data-filter-name="${esc(agent.name)}" data-card='[data-act="edit"]' tabindex="0">
+      <div class="card-top">
+        <input type="checkbox" class="bulk-check" data-bulk-id="${agent.id}" title="Select agent">
+        <div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 18)}</div>
+        <div class="flex1"><b>${esc(agent.name)}</b>
+          <div class="card-meta truncate">${agentMeta(agent, engines)}</div></div>
+        ${agentMenu(agent)}
+      </div>
+      <p class="card-desc">${esc(agent.description || 'No description')}</p>
+      <div class="row wrap card-foot">
+        <button class="btn small primary" data-act="chat">New chat</button>
+        <span class="row wrap card-tags">${agentBadges(agent, { engines, projects, runners })}</span>
+      </div>
+    </div>`;
+}
+
+/** One agent as a table row (list mode). */
+export function agentRowHtml(agent, { engines = {}, projects = [], runners = [] } = {}) {
+  return `<tr data-agent="${agent.id}" data-filter-name="${esc(agent.name)}" data-card='[data-act="edit"]' tabindex="0">
+      <td><input type="checkbox" class="bulk-check" data-bulk-id="${agent.id}" title="Select agent"></td>
+      <td><div class="row"><div class="agent-avatar">${agent.emoji ? esc(agent.emoji) : icon('agent', 16)}</div>
+        <div><b>${esc(agent.name)}</b><div class="card-meta">${agentMeta(agent, engines)}</div></div></div></td>
+      <td class="tiny faint maxw-340 truncate" title="${esc(agent.description || '')}">${esc(agent.description || '')}</td>
+      <td><span class="row wrap card-tags">${agentBadges(agent, { engines, projects, runners })}</span></td>
+      <td class="right nowrap"><button class="btn small" data-act="chat">New chat</button> ${agentMenu(agent)}</td>
+    </tr>`;
+}
+
+/** The whole agents list view: the list bar, grid or table. `cards`/`listRows` are the pre-rendered per-agent markup. */
+export function agentsListHtml({ agents, mode, cards, listRows, filtered = false }) {
+  return `
+    ${listBar({ key: 'agents', mode, tags: 'tag-filter-bar', select: true, archive: 'agent', archives: 'agents' })}
+    ${agents.length
+      ? (mode === 'list'
+        ? `<table class="table">
+            <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Agent</th><th>Description</th><th></th><th></th></tr></thead>
+            <tbody>${listRows}</tbody></table>`
+        : `<div class="grid">${cards}</div>`)
+      : filtered ? emptyState('No matching agents', 'No agent carries the selected tags.')
+        : emptyState('No agents yet', 'An agent is who does the work: a name, an engine and an instruction. The demo engine needs no account.',
+          { label: 'Create an agent', click: '#new-agent' })}`;
+}
+
+/** The body of the New/Edit agent form modal. `a` is the agent being edited
+ *  (or a default blank one for a new agent); the lookups resolve the scope,
+ *  engine, environment and runner selects. `attached` is the set of env-set
+ *  ids currently checked, so the env rows render as selected. */
+export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = [], runners = [], attached = new Set(), scopeDefault = '' } = {}) {
+  const pickable = inSight(envSets, ...attached);
+  const turnsUnlimited = a.max_turns === 0;
+  const caps = a.capabilities || {};
+  const schemaText = caps.output && caps.output.schema
+    ? JSON.stringify(caps.output.schema, null, 2) : '';
+  const engineOptions = Object.entries(engines).map(([name, info]) =>
+    `<option value="${name}" ${a.engine === name ? 'selected' : ''}>${esc(info.label)}${info.installed ? '' : ' (not installed)'}</option>`
+  ).join('');
+
+  const envNames = envSets.filter((set) => attached.has(set.id)).map((set) => set.name);
+  const abilities = [caps.input_vars && 'variables', caps.ingest && 'attachments', caps.review && 'PR review',
+    caps.output && 'structured output', a.approval_bridge && 'asks before commands'];
+
+  // What every agent needs comes first; the rest is folded by topic, each fold saying
+  // what in it already differs from the default.
+  return `<div class="field"><div class="row gap-8 items-end">
+        ${emojiFieldHtml(a.emoji)}
+        <label class="field flex1 m-0"><span class="lbl">Name</span>
+          <input type="text" id="f-name" value="${esc(a.name)}" placeholder="e.g. Implementer"></label>
+      </div>
+      ${emojiPanelHtml(a.emoji)}
+    </div>
+    <label class="field"><span class="lbl">Instruction</span>
+      <textarea id="f-system" class="minh-110 prose" placeholder="Who it is and how it should work. E.g. You are a careful engineer. Make small changes and run the tests.">${esc(a.system_prompt)}</textarea>
+    </label>
+    <div class="two">
+      <label class="field"><span class="lbl">Engine</span>
+        <select id="f-engine">${engineOptions}</select>
+      </label>
+      <label class="field"><span class="lbl">Model</span>
+        <input type="text" id="f-model" value="${esc(a.model)}" placeholder="the default of the engine">
+      </label>
+    </div>
+    <label class="field" id="custom-engine-field"
+      style="${a.engine === 'custom' ? '' : 'display:none'}">
+      <span class="lbl">Command (custom engine)</span>
+      <textarea id="f-command" class="mono minh-70"
+        placeholder="mycli --prompt {prompt}">${esc((a.engine_opts || {}).command || '')}</textarea>
+      <span class="hint">A shell command run for every turn.
+        <span class="mono">{prompt}</span>, <span class="mono">{model}</span>,
+        <span class="mono">{session_ref}</span> and <span class="mono">{cwd}</span>
+        are substituted (shell-quoted); the prompt also arrives as
+        <span class="mono">SYQENZA_PROMPT</span>. Output may be JSONL (the
+        <span class="mono">demo</span> engine's line convention) or plain text —
+        both stream into the chat.</span>
+    </label>
+    <label class="field"><span class="lbl">Permissions</span>
+      <div class="presets" id="f-presets">
+        ${Object.entries(PRESets).map(([key, p]) => `
+          <label class="preset ${a.permission_preset === key ? 'sel' : ''}" data-preset="${key}">
+            <input type="radio" name="preset" value="${key}" ${a.permission_preset === key ? 'checked' : ''}>
+            <div><b>${esc(p.label)}</b><small>${esc(p.desc)}</small></div>
+          </label>`).join('')}
+      </div>
+    </label>
+    ${moreOptions('Description and tags', `    <label class="field"><span class="lbl">Description</span>
+      <input type="text" id="f-desc" value="${esc(a.description)}" placeholder="What this agent does">
+    </label>
+    <div class="field"><span class="lbl">Tags</span>
+      <div id="f-tags"></div>
+    </div>`, [a.description, ...(a.tags || []).map((t) => t.name)])}
+    ${moreOptions('Where it works', `    <label class="field"><span class="lbl">Available in</span>
+      <select id="f-project">
+        <option value="" ${scopeDefault ? '' : 'selected'}>Every project</option>
+        ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+      </select>
+    </label>
+    <label class="field"><span class="lbl">Runs on</span>
+      <select id="f-runner">
+        <option value="" ${a.runner_id ? '' : 'selected'}>This computer</option>
+        ${inSight(runners, a.runner_id).filter((r) => r.status !== 'revoked').map((r) =>
+          `<option value="${r.id}" ${a.runner_id === r.id ? 'selected' : ''}>${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+      </select>
+    </label>
+    <label class="field flex gap-8 items-center">
+      <input type="checkbox" id="f-isolate" ${a.isolate_worktree ? 'checked' : ''} class="w-auto">
+      <span>Work on a separate copy (git worktree) — your files stay untouched</span>
+    </label>
+    <label class="field"><span class="lbl">Working directory</span>
+      <div class="row gap-6">
+        <input type="text" id="f-cwd" value="${esc(a.working_dir)}" placeholder="/home/you/projects/my-project" class="flex1">
+        ${dirPickerButton()}
+      </div>
+      <span class="hint">Only for chats without a project; in a project the agent works in its folder.</span>
+      ${dirPickerPanel()}
+    </label>
+    <div class="field">
+      <span class="lbl">Environments</span>
+      ${pickable.length ? `<div class="env-pick">
+        ${pickable.map((set) => `<label class="env-opt ${attached.has(set.id) ? 'sel' : ''}">
+          <input type="checkbox" value="${set.id}" ${attached.has(set.id) ? 'checked' : ''} class="w-auto">
+          <span><b>${esc(set.name)}</b>
+            <small class="dim">${set.vars.length} vars · ${esc((set.vars || []).map((v) => v.key).join(', ') || 'empty')}</small></span>
+        </label>`).join('')}
+      </div>` : '<p class="hint">None yet — add them in <a href="#/envs">Settings → Environments</a>.</p>'}
+    </div>`,
+    [scopeDefault && (projects.find((p) => p.id === scopeDefault)?.name || 'one project'),
+      a.runner_id && (runners.find((r) => r.id === a.runner_id)?.name || 'another machine'),
+      !a.isolate_worktree && 'works on your files directly', a.working_dir, ...envNames])}
+    ${moreOptions('Effort and limits', `    <label class="field"><span class="lbl">Reasoning effort</span>
+      ${effortSelect('f-effort', a.effort)}
+      <span class="hint">More effort: better thinking, more tokens and time.</span>
+    </label>
+    <div class="three">
+      <label class="field"><span class="lbl">Steps per answer</span>
+        <input type="number" id="f-maxturns" value="${turnsUnlimited ? '' : (a.max_turns || 40)}"
+               placeholder="${turnsUnlimited ? '∞' : ''}" min="1" max="10000"
+               ${turnsUnlimited ? 'disabled' : ''}>
+        <label class="tiny flex gap-6 items-center mt-6">
+          <input type="checkbox" id="f-unlimited" ${turnsUnlimited ? 'checked' : ''} class="w-auto">
+          <span>unlimited</span>
+        </label>
+      </label>
+      <label class="field"><span class="lbl">Budget in USD (0 = no limit)</span>
+        <input type="number" id="f-budget" value="${a.max_budget_usd ?? ''}" step="0.5" min="0">
+      </label>
+      <label class="field"><span class="lbl">Time limit (seconds)</span>
+        <input type="number" id="f-timeout" value="${a.turn_timeout_s}" min="30">
+      </label>
+    </div>
+    <label class="field"><span class="lbl">Chats at the same time</span>
+      <input type="number" id="f-concurrency" value="${a.concurrency_limit || 1}" min="1" max="100"
+             class="maxw-140">
+      <span class="hint">Steps of a flow do not count here.</span>
+    </label>`,
+    [a.effort && `${a.effort} effort`, turnsUnlimited ? 'unlimited steps' : a.max_turns !== 40 && `${a.max_turns} steps`,
+      a.max_budget_usd && `$${a.max_budget_usd}`, a.turn_timeout_s !== 1800 && `${a.turn_timeout_s} s`,
+      a.concurrency_limit > 1 && `${a.concurrency_limit} chats at once`])}
+    ${moreOptions('Abilities', `    <label class="field flex gap-8 items-start">
+      <input type="checkbox" id="f-bridge" ${a.approval_bridge ? 'checked' : ''} class="w-auto mt-4">
+      <span>Ask me before every new command <span class="tiny faint">(MCP bridge, Claude Code only)</span>
+        <span class="hint block">When the agent wants a tool outside the allowlist, an
+          "Allow / Deny" card appears in the chat. Without this the CLI follows the permission preset.</span></span>
+    </label>
+    <div class="field">
+      <span class="lbl">Abilities</span>
+      <label class="tiny flex gap-6 items-start">
+        <input type="checkbox" id="f-cap-vars" ${caps.input_vars ? 'checked' : ''} class="w-auto mt-2">
+        <span><b>[[KEY]] variables</b>
+          <span class="hint block">The composer shows a variables button; every [[KEY]]
+            is filled in when you send; a message with an empty one is not sent.</span></span>
+      </label>
+      <label class="tiny flex gap-6 items-start mt-8">
+        <input type="checkbox" id="f-cap-ingest" ${caps.ingest ? 'checked' : ''} class="w-auto mt-2">
+        <span><b>Attachments</b>
+          <span class="hint block">Files picked next to Send are copied into the working
+            directory (the folder below, created when missing) before the turn runs. Only an agent
+            with this on gets files at all: its own attached files and those of a flow or a run.</span></span>
+      </label>
+      <div id="ingest-fields" style="display:${caps.ingest ? '' : 'none'}">
+        <label class="field mt-4">
+          <span class="lbl">…inside folder (empty = the working directory itself)</span>
+          <input id="f-ingest-folder" value="${esc(caps.ingest ? (caps.ingest.folder || '') : '')}" placeholder="docs">
+        </label>
+        <div class="field">
+          <span class="lbl">Attached files <span class="tiny faint">— optional</span></span>
+          ${attachedFilesHtml('agent-form')}
+          <span class="hint">Every chat and flow step of this agent gets them: copied into
+            <span class="mono">agent-files/</span> in the working directory for the turn (git ignores
+            that folder) and removed after it, named in the prompt. Remote machines do not receive
+            them.</span>
+        </div>
+      </div>
+      <label class="tiny flex gap-6 items-start mt-8">
+        <input type="checkbox" id="f-cap-review" ${caps.review ? 'checked' : ''} class="w-auto mt-2">
+        <span><b>PR review</b>
+          <span class="hint block">The git diff against the base ref rides along as
+            [[DIFF]] / [[BASE]] / [[HEAD]]; the answer must end with a JSON verdict — stored on the
+            turn and pushed to the notification webhook.</span></span>
+      </label>
+      <label class="field" id="review-base-field" style="display:${caps.review ? '' : 'none'};margin-top:4px">
+        <span class="lbl">Base ref</span>
+        <input id="f-review-base" value="${esc(caps.review ? (caps.review.base || 'main') : 'main')}" placeholder="main">
+      </label>
+      <label class="tiny flex gap-6 items-start mt-8">
+        <input type="checkbox" id="f-cap-output" ${caps.output ? 'checked' : ''} class="w-auto mt-2">
+        <span><b>Structured output</b>
+          <span class="hint block">A JSON schema — enforced natively where the engine can,
+            via an instruction everywhere else; its fields become variables of the chat
+            (so the next turn binds [[field]]) and lands as an artifact.</span></span>
+      </label>
+      <label class="field" id="output-schema-field" style="display:${caps.output ? '' : 'none'};margin-top:4px">
+        <span class="lbl">JSON Schema (object)</span>
+        <textarea id="f-output-schema" rows="4"
+          placeholder='{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}' class="mono fs-1">${esc(schemaText)}</textarea>
+      </label>
+    </div>
+    <label class="field"><span class="lbl">Extra context</span>
+      <textarea id="f-skill" class="minh-70">${esc(a.skill_prompt)}</textarea>
+    </label>`, [...abilities, a.skill_prompt && 'extra context'])}`;
+}

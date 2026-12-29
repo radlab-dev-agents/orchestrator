@@ -238,7 +238,7 @@ def test_run_view_wires_refresh_to_the_same_handler():
     assert "api.post(`/api/flow-runs/${runId}/agents/${agent_id}/refresh`)" in source
     assert "api.post(`/api/flow-runs/${runId}/agents/refresh-all`)" in source
     # a stale chip says so, like the flow version chip does
-    assert "${agentDef.stale ? ' · changed since' : ''}" in source
+    assert "${agentDef.stale ? ', changed since' : ''}" in source
 
 
 def test_refresh_button_has_diagram_styles():

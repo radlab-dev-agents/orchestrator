@@ -6,6 +6,8 @@ from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
 from ...models import AgentEnvSet, EnvSet, EnvVar
+from ...services import marks as marks_svc
+from ...services.marks import only_archived, with_marks
 from ...services.secretbox import encrypt, preview
 from .common import _log, _rows
 from .schemas import EnvSetIn, EnvVarIn
@@ -40,9 +42,10 @@ def _var_out(var: EnvVar) -> dict:
 
 
 @router.get("/env-sets")
-async def list_env_sets():
+async def list_env_sets(archived: bool | None = None):
     async with session_scope() as db:
-        sets = (await db.execute(sa.select(EnvSet).order_by(EnvSet.name))).scalars().all()
+        sets = (await db.execute(only_archived(
+            sa.select(EnvSet).order_by(EnvSet.name), "env", archived))).scalars().all()
         out = []
         for env_set in sets:
             variables = (await db.execute(
@@ -55,7 +58,7 @@ async def list_env_sets():
             item["vars"] = [_var_out(v) for v in variables]
             item["agents"] = used
             out.append(item)
-        return out
+        return await with_marks(db, "env", out)
 
 
 @router.post("/env-sets")
@@ -91,6 +94,7 @@ async def delete_env_set(set_id: str):
         if not env_set:
             raise HTTPException(404, "the set does not exist")
         await db.execute(sa.delete(AgentEnvSet).where(AgentEnvSet.env_set_id == set_id))
+        await marks_svc.forget(db, "env", [set_id])
         await db.delete(env_set)
         _log(db, "env_set.deleted", "env_set", set_id)
         return {"ok": True}

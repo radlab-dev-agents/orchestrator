@@ -154,3 +154,18 @@ export async function streamChat(path, body, { onDelta, onThinking, signal } = {
   if (buf.trim()) handle(buf.trim());
   return done;
 }
+
+let engines = null;
+
+/**
+ * The installed engines. The server probes every command line tool to answer, which takes
+ * a second or more — so the answer is shared for half a minute. `fresh` asks again.
+ */
+export function getEngines({ fresh = false } = {}) {
+  if (fresh || !engines || Date.now() - engines.at > 30000) {
+    const mine = { at: Date.now(), answer: api.get('/api/system/engines') };
+    engines = mine;
+    mine.answer.catch(() => { if (engines === mine) engines = null; });
+  }
+  return engines.answer;
+}

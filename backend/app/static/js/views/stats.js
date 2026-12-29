@@ -79,19 +79,22 @@ function barChart(daily, metric, width, range) {
     return `<rect x="${x.toFixed(2)}" y="${(base - height).toFixed(2)}" width="${barW.toFixed(2)}"
       height="${height.toFixed(2)}" rx="3" class="stat-bar"><title>${esc(d.date)} · ${esc(fmtMetric(metric, value))}</title></rect>`;
   }).join('');
-  // Full dates need about 90px each. Evenly spaced indices include both ends
-  // without the old extra last label colliding with the previous one.
-  const labelCount = Math.min(days, Math.max(1, Math.floor(plotW / 105)));
-  const labels = Array.from({ length: labelCount }, (_, i) => {
-    const day = labelCount === 1 ? Math.floor((days - 1) / 2) : Math.round(i * (days - 1) / (labelCount - 1));
+  // A label every whole number of days, counted back from the last one, so the gaps are all
+  // the same; a label that would run out of the chart on the left is left out.
+  const short = (day) => new Date(start + day * DAY).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const LABEL_W = 48;
+  const every = Math.max(1, Math.ceil((LABEL_W + 22) / slot));
+  const labels = [];
+  for (let day = days - 1; day >= 0; day -= every) {
     const x = left + (day + 0.5) * slot;
-    const anchor = x - left < 36 ? 'start' : W - right - x < 36 ? 'end' : 'middle';
-    const date = new Date(start + day * DAY).toISOString().slice(0, 10);
-    return `<text x="${x.toFixed(2)}" y="${H - 9}" class="stat-tick" text-anchor="${anchor}">${date}</text>`;
-  }).join('');
+    if (x < LABEL_W / 2) break;
+    // Only a very narrow last column has no room for a centred label.
+    const spill = Math.max(0, x + LABEL_W / 2 - W);
+    labels.push(`<text x="${(x - spill).toFixed(2)}" y="${H - 9}" class="stat-tick" text-anchor="middle">${short(day)}</text>`);
+  }
   return `<svg class="stat-chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img"
     aria-label="Daily ${esc(metric)} from ${esc(range?.from?.slice(0, 10) || daily[0].date)} to ${esc(range?.to?.slice(0, 10) || daily[daily.length - 1].date)}">
-    ${grid}${bars}${labels}</svg>`;
+    ${grid}${bars}${labels.join('')}</svg>`;
 }
 
 function agentTable(rows) {

@@ -61,10 +61,13 @@ from ...services import (
     merge_conflict,
     run_check,
     run_files,
-    tags as tag_svc,
     versions,
     worktrees,
 )
+from ...services import (
+    tags as tag_svc,
+)
+from ...services.marks import only_archived, with_marks
 from ...services.secretbox import encrypt, preview
 from .common import _log, _rows, _slugify, copy_name
 from .schemas import (
@@ -216,7 +219,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
 
 @router.get("/flows")
 async def list_flows(project_id: str | None = None, strict: bool = False,
-                     tag_ids: list[str] | None = Query(default=None)):
+                     tag_ids: list[str] | None = Query(default=None),
+                     archived: bool | None = None):
     # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
@@ -239,6 +243,7 @@ async def list_flows(project_id: str | None = None, strict: bool = False,
                                      Flow.project_id.is_(None)))
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "flow", tag_ids)
+        stmt = only_archived(stmt, "flow", archived)
         rows = (await db.execute(stmt)).scalars().all()
         tags_by_id = await embed_many(db, "flow", [flow.id for flow in rows])
         out = []
@@ -246,7 +251,7 @@ async def list_flows(project_id: str | None = None, strict: bool = False,
             item = _rows(flow)
             item["tags"] = tags_by_id.get(flow.id, [])
             out.append(item)
-        return out
+        return await with_marks(db, "flow", out)
 
 
 async def _insert_flow(db, body: FlowIn) -> dict:
@@ -1125,7 +1130,8 @@ async def run_flow(flow_id: str, body: FlowRunIn):
 @router.get("/flow-runs/mark-status-counts")
 async def mark_status_counts(flow_id: list[str] | None = Query(default=None),
                              project_id: str | None = None,
-                             tag_ids: list[str] | None = Query(default=None)):
+                             tag_ids: list[str] | None = Query(default=None),
+                             archived: bool | None = None):
     """How many in-scope runs carry each human mark (`all` plus one key per
     mark) — the numbers on the runs list's status filter. Counted over the
     whole scope, not the page the list shows, so the marks always sum to `all`."""
@@ -1135,6 +1141,7 @@ async def mark_status_counts(flow_id: list[str] | None = Query(default=None),
         stmt = _scoped_runs_stmt(flow_id, project_id)
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "run", tag_ids)
+        stmt = only_archived(stmt, "run", archived)
         marks = (await db.execute(
             stmt.with_only_columns(FlowRun.mark_status)
         )).scalars().all()
@@ -1148,28 +1155,52 @@ async def mark_status_counts(flow_id: list[str] | None = Query(default=None),
 async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit: int = 50,
                          project_id: str | None = None,
                          mark_status: str | None = None,
-                         tag_ids: list[str] | None = Query(default=None)):
+                         tag_ids: list[str] | None = Query(default=None),
+                         status: list[str] | None = Query(default=None),
+                         latest: bool = False, archived: bool | None = None):
     """Runs of one flow (or several, `?flow_id=a&flow_id=b`), or of every flow
     of one project (the project filter), optionally narrowed to one human
-    mark (`mark_status`, models.MARK_STATUSES) and/or tags (`tag_ids`, OR).
+    mark (`mark_status`, models.MARK_STATUSES), tags (`tag_ids`, OR) and/or
+    execution states (`status`, repeatable, OR). `archived` keeps only the
+    archived ones (true) or the others (false); without it both come.
+
+    `latest=true` answers with one run per flow, its newest — what the list of
+    flows shows. `limit` does not apply then: a flow last run long ago must
+    not look like one that never ran.
 
     `Query(...)` on `flow_id` is load-bearing: a bare `list[str]` annotation is
     taken as a request body by FastAPI, and the parameter then silently
     disappears from this GET route."""
     if mark_status is not None and mark_status not in MARK_STATUSES:
         raise HTTPException(400, f"unknown mark status: {mark_status!r}")
+    # A direct coroutine call sees the Query default, not None.
     if not isinstance(tag_ids, list):
         tag_ids = None
+    if not isinstance(status, list):
+        status = None
     async with session_scope() as db:
         stmt = _scoped_runs_stmt(flow_id, project_id)
+        if latest:
+            ranked = stmt.with_only_columns(
+                FlowRun.id, sa.func.row_number().over(
+                    partition_by=FlowRun.flow_id,
+                    order_by=(FlowRun.created_at.desc(), FlowRun.id)).label("place")).subquery()
+            stmt = stmt.where(FlowRun.id.in_(
+                sa.select(ranked.c.id).where(ranked.c.place == 1)))
+        if status:
+            stmt = stmt.where(FlowRun.status.in_(status))
         if mark_status is not None:
             stmt = stmt.where(_mark_status_condition(mark_status))
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "run", tag_ids)
-        stmt = stmt.order_by(FlowRun.created_at.desc()).limit(limit)
+        stmt = only_archived(stmt, "run", archived)
+        stmt = stmt.order_by(FlowRun.created_at.desc())
+        if not latest:
+            stmt = stmt.limit(limit)
         rows = (await db.execute(stmt)).scalars().all()
         tags_by_id = await embed_many(db, "run", [r.id for r in rows])
-        return [{**_run_row(r), "tags": tags_by_id.get(r.id, [])} for r in rows]
+        return await with_marks(db, "run", [
+            {**_run_row(r), "tags": tags_by_id.get(r.id, [])} for r in rows])
 
 
 @router.get("/flow-runs/{flow_run_id}")

@@ -30,7 +30,7 @@ export function fileEntries(files) {
 
 /** The box of one owner (`scope` tells them apart); `attachmentBoxes` makes it work. */
 export const attachedFilesHtml = (scope) => `<div data-af="${esc(scope)}">
-    <div class="row wrap" data-af-chips style="gap:6px;align-items:center"></div>
+    <div class="row wrap gap-6 items-center" data-af-chips></div>
     <div class="row wrap af-buttons">
       <button type="button" class="btn small ghost" data-af-pick="file">${icon('attach', 13)} Add files</button>
       <button type="button" class="btn small ghost" data-af-pick="dir">${icon('folder', 13)} Add a folder</button>
@@ -70,8 +70,7 @@ export function attachmentBoxes(root) {
   esc(fmtSize(entry.files.reduce((sum, ref) => sum + (ref.size || 0), 0)))}">
         ${icon(entry.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(entry.name)}${
   entry.dir ? `/ · ${entry.files.length} file${entry.files.length === 1 ? '' : 's'}` : ''}</span>
-        <button type="button" class="btn small ghost" data-af-remove="${i}" title="Remove"
-          style="border:0;background:none;padding:0 0 0 5px;font-size:11px;line-height:1">✕</button>
+        <button type="button" class="btn small ghost b-0 bg-none p-0 pl-6 fs-1 lh-1" data-af-remove="${i}" title="Remove">✕</button>
       </span>`).join('') + (left ? `<span class="chip dim">uploading ${left}…</span>` : ''))
       || '<span class="tiny faint">no files</span>';
     chips.querySelectorAll('[data-af-remove]').forEach((button) => {

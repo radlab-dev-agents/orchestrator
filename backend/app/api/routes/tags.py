@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException
 from ...db import session_scope
 from ...models import Tag
 from ...services import tags as tag_svc
+from ...services.marks import with_marks
 from ...services.tags import (
     DuplicateTagError,
     EntityNotFoundError,
@@ -74,8 +75,10 @@ async def filter_by_tags(db, stmt, entity_type: str, tag_ids: list[str]):
 
 
 async def embed_tags(db, row: dict, entity_type: str, entity_id: str) -> dict:
-    """Sets `row["tags"]` to the entity's embedded tags (always present)."""
-    return await tag_svc.with_tags(db, row, entity_type, entity_id)
+    """Sets `row["tags"]` to the entity's embedded tags (always present), and its
+    `pinned` / `archived` marks."""
+    row = await tag_svc.with_tags(db, row, entity_type, entity_id)
+    return (await with_marks(db, entity_type, [row]))[0]
 
 
 async def embed_many(db, entity_type: str, entity_ids) -> dict[str, list[dict]]:

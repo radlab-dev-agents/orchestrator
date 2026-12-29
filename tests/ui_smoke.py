@@ -55,6 +55,19 @@ def drop_flow(page, flow_index: int, client_x: float, client_y: float) -> None:
     page.wait_for_timeout(500)
 
 
+def press_more(page, scope, label: str) -> None:
+    """Open the "⋯" menu inside `scope` (a locator or the page) and choose an entry."""
+    scope.locator("[data-more-btn]").last.click()
+    page.locator(".ctx-menu .ctx-item", has_text=label).first.click()
+
+
+def loaded(page) -> None:
+    """The view is drawn: a button pressed before that would land on the old one."""
+    page.wait_for_function(
+        "() => { const v = document.querySelector('#view');"
+        " return v && v.innerText.trim() && !v.innerText.includes('loading…'); }", timeout=20000)
+
+
 def app_token() -> str:
     """The API token of the server under test, where the page reads it from.
 
@@ -200,17 +213,24 @@ def main() -> int:
                 if msg.type == "error" else None)
         page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
 
+        # the first-run tour would cover everything below
+        page.goto(BASE + "/healthz")
+        page.evaluate("""token => fetch('/api/system/onboarding', {method: 'PATCH',
+          headers: {'Content-Type': 'application/json', 'X-App-Token': token},
+          body: JSON.stringify({completed: true})})""", token)
+
         # --- 0. Project context -------------------------------------------
         # Flows and plans live inside projects now: create one first, so the rest
         # of the journey runs in a project context (the switcher keeps it for the
         # whole session — creating the project switches it automatically).
         page.goto(BASE + "/#/projects", wait_until="domcontentloaded")
         page.wait_for_selector("#new-project", timeout=15000)
+        loaded(page)
         page.click("#new-project")
         page.wait_for_selector("#p-name", timeout=10000)
         page.fill("#p-name", "UI Smoke")
         page.fill("#p-path", str(Path(__file__).resolve().parent.parent))
-        page.click(".modal footer .btn.primary")     # "Create & open"
+        page.click(".modal footer .btn.primary")     # "Create"
         page.wait_for_selector(".proj-hero", timeout=15000)
         page.screenshot(path=str(SCREENS / "21-project.png"))
         print("✓ project created — the context switched to it")
@@ -220,28 +240,31 @@ def main() -> int:
         proj_hash = page.evaluate("() => location.hash")
         page.click('.proj-tabs [data-tab="sessions"]')
         page.wait_for_function("() => location.hash === '#/sessions'", timeout=10000)
-        page.wait_for_selector(".chat-list .tabs button.on", timeout=10000)
-        assert page.locator(".chat-list .tabs button.on").inner_text().strip() == "Sessions", \
-            "the Sessions tab did not open the Sessions list"
+        page.wait_for_selector("#chat-kind", timeout=10000)
+        assert page.input_value("#chat-kind") == "all", "the Chats tab did not open all chats"
         page.goto(BASE + "/" + proj_hash, wait_until="domcontentloaded")
         page.wait_for_selector(".proj-tabs", timeout=15000)
         page.click('.proj-tabs [data-tab="flow-sessions"]')
         page.wait_for_function("() => location.hash === '#/sessions'", timeout=10000)
-        page.wait_for_selector(".chat-list .tabs button.on", timeout=10000)
-        assert page.locator(".chat-list .tabs button.on").inner_text().strip() == "Flow Sessions", \
-            "the Flow Sessions tab did not switch the session kind"
-        page.evaluate("localStorage.setItem('orch_chat_origin', 'chat')")
+        page.wait_for_selector("#chat-kind", timeout=10000)
+        assert page.input_value("#chat-kind") == "flow", \
+            "the Flow chats tab did not switch the kind of chats"
+        page.evaluate("localStorage.setItem('orch_chat_origin', 'all')")
         page.goto(BASE + "/" + proj_hash, wait_until="domcontentloaded")
         page.wait_for_selector(".proj-hero", timeout=15000)
-        print("✓ the project tabs navigate (Sessions / Flow Sessions)")
+        print("✓ the project tabs navigate (Chats / Flow chats)")
 
         # --- 1. Agents -----------------------------------------------------
         page.goto(BASE + "/#/agents", wait_until="domcontentloaded")
         page.wait_for_selector("#new-agent")
+        loaded(page)
         page.wait_for_timeout(400)
         page.screenshot(path=str(SCREENS / "00-start.png"))
         page.click("#new-agent")
         page.fill("#f-name", "UI Agent")
+        # the rarely used options are folded; this test walks all of them
+        for fold in page.locator(".modal details.options > summary").all():
+            fold.click()
         page.fill("#f-desc", "Agent created by the UI test")
 
         # emoji from the picker (not typed by hand)
@@ -277,7 +300,7 @@ def main() -> int:
         page.fill("#f-system", "You are a concise assistant.")
         page.screenshot(path=str(SCREENS / "14-agent-limits.png"))
         page.click("button:has-text('Create agent')")
-        page.wait_for_selector("text=UI Agent", timeout=15000)
+        page.wait_for_selector('.card:has-text("UI Agent")', timeout=15000)
         page.screenshot(path=str(SCREENS / "01-agents.png"))
         print("✓ agent created (global scope)")
 
@@ -304,7 +327,7 @@ def main() -> int:
         page.select_option("#f-engine", "demo")
         page.click("button:has-text('Create agent')")
         page.wait_for_selector('.card:has-text("UI Scratch")', timeout=15000)
-        page.click('.card:has-text("UI Scratch") [data-act="delete"]')
+        press_more(page, page.locator('.card:has-text("UI Scratch")'), "Delete")
         page.wait_for_selector(".modal", timeout=8000)
         page.click(".modal footer .btn.danger")
         page.wait_for_selector('.card:has-text("UI Scratch")', state="detached",
@@ -327,12 +350,13 @@ def main() -> int:
         # --- 3. Flow -------------------------------------------------------
         page.goto(BASE + "/#/flows", wait_until="domcontentloaded")
         page.wait_for_selector("#new-flow")
+        loaded(page)
         # The modal may not open if the click lands while the list is being re-rendered —
         # one retry so the test is not flaky.
         for attempt in range(2):
             page.click("#new-flow")
             try:
-                page.wait_for_selector("#btn-example", timeout=10000)
+                page.wait_for_selector("#btn-run", timeout=10000)
                 break
             except Exception:
                 if attempt == 1:
@@ -341,10 +365,10 @@ def main() -> int:
         # the flow this test builds — the list holds the installation's own flows too,
         # so the canvas section below opens *this* one by its route, not the first row
         flow_hash = page.evaluate("() => location.hash")
-        page.click("#btn-example")
+        press_more(page, page.locator("#topbar-actions"), "Insert an example")
         page.wait_for_timeout(300)
-        page.click("#btn-validate")
-        page.wait_for_selector("text=The graph is valid", timeout=15000)
+        press_more(page, page.locator("#topbar-actions"), "Check for problems")
+        page.wait_for_selector("#flow-state:has-text('Ready to run')", timeout=15000)
         page.screenshot(path=str(SCREENS / "03-flow-editor.png"))
         print("✓ flow built from the example and validated")
 
@@ -352,14 +376,14 @@ def main() -> int:
         # one field per input the flow reads — the example reads inputs.task
         page.fill('[data-kv="run-inputs"] .kv-row:has([data-kv-name="task"]) textarea',
                   "UI smoke task", timeout=15000)
-        page.click("button:has-text('START')")
+        page.click(".modal footer .btn.primary")
         page.wait_for_selector("[data-approve]", timeout=90000)
         page.screenshot(path=str(SCREENS / "04-flow-gate.png"))
         print("✓ the flow reached the approval gate")
 
         page.click("[data-approve]")
         page.wait_for_function(
-            "() => document.querySelectorAll('.badge.ok').length >= 4", timeout=90000)
+            "() => document.querySelectorAll('.run-steps .tl-ok').length >= 4", timeout=90000)
         page.wait_for_timeout(600)
         page.screenshot(path=str(SCREENS / "05-flow-done.png"), full_page=True)
         print("✓ the flow finished after approval")
@@ -373,7 +397,7 @@ def main() -> int:
         for attempt in range(2):
             page.click("#new-flow")
             try:
-                page.wait_for_selector("#f-name", timeout=10000)
+                page.wait_for_selector("#btn-run", timeout=10000)
                 break
             except Exception:
                 if attempt == 1:
@@ -384,12 +408,12 @@ def main() -> int:
 
         # --- 4. Settings ---------------------------------------------------
         page.goto(BASE + "/#/settings", wait_until="domcontentloaded")
-        page.wait_for_selector("text=CLI engines")
+        page.wait_for_selector('[data-settings-card="engines"]')
         page.screenshot(path=str(SCREENS / "06-settings.png"))
         print("✓ settings render")
 
         # --- env library ---
-        page.click('#nav a[data-route="envs"]')
+        page.click('#subnav a[href="#/envs"]')
         page.wait_for_selector("#new-env-set", timeout=15000)
         page.wait_for_timeout(700)   # the list loads asynchronously
         if not page.locator(".env-set", has_text="Smoke env set").count():
@@ -399,7 +423,7 @@ def main() -> int:
             page.click(".modal footer .btn.primary")
             page.wait_for_selector("text=Smoke env set", timeout=15000)
         card = page.locator(".env-set", has_text="Smoke env set")
-        card.locator("[data-add-var]").click()
+        card.locator("[data-add-var]").last.click()
         # a key unique per run — otherwise a repeated test gets 409 (the key already exists)
         var_key = f"SMOKE_{int(time.time()) % 100000}"
         page.fill("#v-key", var_key)
@@ -457,6 +481,8 @@ def main() -> int:
         after = page.locator('.fc-node[data-key="code"]').bounding_box()
         assert abs(after["x"] - before[0]) > 30, "dragging a node does not work"
 
+        # the settings panel takes room from the canvas — close it before drawing
+        page.click("#fc-inspector-close")
         # connecting with ports: the last node -> "review" (the ports are named by the
         # side of the card they sit on: `.fc-port[data-port="right"]`)
         last = page.evaluate("() => [...document.querySelectorAll('.fc-node')].pop().dataset.key")
@@ -523,13 +549,13 @@ def main() -> int:
         badge = page.evaluate("() => document.querySelector('#fc-bar-dirty').textContent")
         assert "unsaved" not in badge, f"the bar still asks to be saved after a save: {badge!r}"
 
-        # back to the list ("← list" asks first if anything is still unsaved)
-        page.click("#btn-back")
+        # back to the list (the arrow asks first if anything is still unsaved)
+        page.click("#view-back")
         page.wait_for_timeout(600)
         if page.locator(".modal").count():
             page.locator(".modal button", has_text="Leave").click()
             page.wait_for_timeout(900)
-        assert page.locator("#view-title").inner_text() == "Planned", "“← list” did not go back"
+        assert page.locator("#view-title").inner_text() == "Schedule", "the arrow did not go back"
         assert page.locator(".chain-row", has_text=chain_name).count() == 1, \
             "the drawn chain is not on the list"
         page.screenshot(path=str(SCREENS / "20-planned-list.png"))
@@ -557,13 +583,30 @@ def main() -> int:
         assert page.locator(".card", has_text=machine_name).count() == 1, \
             "the machine did not show up in the list without a refresh"
         # clean up: delete the test machine
-        page.locator(".card", has_text=machine_name).locator("[data-del]").click()
+        press_more(page, page.locator(".card", has_text=machine_name), "Delete")
         page.wait_for_selector(".modal footer .btn.danger", timeout=8000)
         page.click(".modal footer .btn.danger")
         page.wait_for_timeout(600)
         print("✓ machines: secret shown right away, the list is current, cleanup OK")
 
-        # --- 11. Theme toggle (dark / light) -------------------------------
+        # --- 11. Home and Ctrl+K -------------------------------------------
+        page.goto(BASE + "/#/home", wait_until="domcontentloaded")
+        page.wait_for_selector("#start-text", timeout=15000)
+        assert page.locator("#nav a").count() == 5, "the sidebar should hold five sections"
+        page.keyboard.press("Control+k")
+        page.keyboard.type("new agent")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".modal #f-name", timeout=20000)
+        page.keyboard.press("Escape")
+        page.goto(BASE + "/#/home", wait_until="domcontentloaded")
+        page.wait_for_selector("#start-text", timeout=15000)
+        page.fill("#start-text", "Say hello")
+        page.click("#start button[type=submit]")
+        page.wait_for_function("() => location.hash.startsWith('#/sessions/')", timeout=15000)
+        page.wait_for_selector(".badge.ok", timeout=60000)
+        print("✓ Home starts a chat; Ctrl+K opens the agent form")
+
+        # --- 12. Theme toggle (dark / light) -------------------------------
         page.goto(BASE + "/#/agents", wait_until="domcontentloaded")
         page.wait_for_selector("#theme-toggle", timeout=10000)
         page.wait_for_selector("#new-agent", timeout=10000)

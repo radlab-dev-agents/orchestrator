@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ...db import session_scope
 from ...models import CommandDef, Flow, Project, Runner
 from ...runners.hub import hub
+from ...services.marks import only_archived, with_marks
 from .common import _log, _rows
 from .schemas import CommandIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
@@ -48,7 +49,8 @@ def _command_out(row: CommandDef, runners: dict[str, Runner], live: dict,
 
 @router.get("/commands")
 async def list_commands(project_id: str | None = None, strict: bool = False,
-                        tag_ids: list[str] | None = Query(default=None)):
+                        tag_ids: list[str] | None = Query(default=None),
+                        archived: bool | None = None):
     """`project_id` — a project id = global commands plus that project's own;
     `global` = only the global library; absent = everything (old behaviour).
     `strict` (the list tabs) lists only the scope's own commands: a project
@@ -69,6 +71,7 @@ async def list_commands(project_id: str | None = None, strict: bool = False,
                                      CommandDef.project_id == project_id))
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "command", tag_ids)
+        stmt = only_archived(stmt, "command", archived)
         rows = (await db.execute(stmt)).scalars().all()
         runners = {r.id: r for r in (await db.execute(
             sa.select(Runner))).scalars().all()}
@@ -80,7 +83,7 @@ async def list_commands(project_id: str | None = None, strict: bool = False,
             item = _command_out(row, runners, live, used_by)
             item["tags"] = tags_by_id.get(row.id, [])
             out.append(item)
-        return out
+        return await with_marks(db, "command", out)
 
 
 @router.post("/commands")

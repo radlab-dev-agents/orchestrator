@@ -1,8 +1,9 @@
 import { api, setToken, token } from '../api.js';
-import { esc, icon, toast, fmtTime, infoButton } from '../ui.js';
+import { esc, icon, toast, fmtTime, infoButton, formRow } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 import { copilotInvalidate } from '../copilot.js';
 import { launchOnboarding } from './onboarding.js';
+import { inSight } from '../marks.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
 const LIMITS = [
@@ -201,29 +202,25 @@ function copilotCard(copilot, providers) {
       model; with neither picked, no helper buttons appear anywhere. The toggles only gate
       the automatic bits — everything is also available on demand.</p>
     <div class="two">
-      <label class="field"><span class="lbl">Provider</span>
-        <select id="copilot-provider">
+      ${formRow({ label: 'Provider', control: `<select id="copilot-provider">
           <option value="">— none (helper off) —</option>
-          ${(providers || []).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
-        </select></label>
-      <label class="field"><span class="lbl">Reasoning effort</span>
-        <select id="copilot-effort">
+          ${inSight(providers, copilot.provider_id).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
+        </select>` })}
+      ${formRow({ label: 'Reasoning effort', control: `<select id="copilot-effort">
           ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
-        </select></label>
+        </select>` })}
     </div>
-    <label class="field"><span class="lbl">Model</span>
-      <span class="row settings-model-row">
-        <select id="copilot-model" style="flex:1;min-width:0">
+    ${formRow({ label: 'Model', control: `<span class="row settings-model-row">
+        <select id="copilot-model" class="flex1 minw-0">
           ${copilot.model
             ? `<option value="${esc(copilot.model)}" selected>${esc(copilot.model)}</option>`
             : '<option value="">— fetch models first —</option>'}
         </select>
         <button type="button" class="btn" id="copilot-fetch-models">Fetch models</button>
-      </span>
-      <span class="hint">Pick from the provider's models (Fetch models), like a provider's default model.</span>
-    </label>
-    <label class="field"><span class="lbl">Extra system prompt <span class="tiny faint">(optional)</span></span>
-      <textarea id="copilot-system" class="settings-prose" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea></label>
+      </span>`,
+      hint: 'Pick from the provider\'s models (Fetch models), like a provider\'s default model.' })}
+    ${formRow({ labelHtml: 'Extra system prompt <span class="tiny faint">(optional)</span>',
+      control: `<textarea id="copilot-system" class="settings-prose" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea>` })}
     <div class="settings-feat-head">
       <span class="lbl">Features</span>
       <span class="tiny faint">Turning a switch off hides only that button or automation.</span>
@@ -237,12 +234,12 @@ function copilotCard(copilot, providers) {
       ${featGroup('While chatting', [
         ['explain', 'Explain a turn'],
         ['tasks', 'Extract next steps from a reply'],
-        ['summarize', 'Summarize the session'],
+        ['summarize', 'Summarize a chat'],
       ])}
       ${featGroup('Automations', [
         ['suggest_next', 'Suggest next steps after a reply'],
         ['explain_errors', 'Explain failed turns and propose a fix'],
-        ['auto_titles', 'Auto-title sessions after first reply'],
+        ['auto_titles', 'Name chats after the first answer'],
       ])}
       ${featGroup('Flows', [
         ['draft_flow', 'Draft a whole flow with the model'],
@@ -332,13 +329,13 @@ function onboardingCard(completed) {
     <b>Onboarding tour</b>
     <span class="settings-summary-src" hidden>${onboardingSummary(completed)}</span>
     <p class="tiny faint settings-card-intro">An interactive walkthrough of every area —
-      projects, agents, sessions, flows, machines, environments and more. It launches
+      projects, agents, chats and flows. It launches
       automatically on the first app start, and can be replayed whenever you like.</p>
     <label class="settings-feat-row">
       <input type="checkbox" id="onboarding-toggle" ${!completed ? 'checked' : ''}>
       <span>Launch the tour automatically on app startup</span>
     </label>
-    <p class="tiny faint" id="onboarding-hint" style="margin:6px 0 0">
+    <p class="tiny faint mt-6 mb-0" id="onboarding-hint">
       ${completed
         ? 'The tour is finished. Turn the switch on to see it again on the next start — or run it now.'
         : 'The tour will open the next time the app starts.'}
@@ -368,7 +365,7 @@ async function saveOnboardingToggle(card, enabled) {
 // Settings cards collapse by clicking their title row. The per-card choice
 // is remembered in localStorage; until the user touches a card, only CLI
 // engines starts open and every other card starts collapsed.
-const SETTINGS_OPEN_DEFAULT = new Set(['engines']);
+const SETTINGS_OPEN_DEFAULT = new Set(['appearance']);
 const SETTINGS_COLLAPSED_KEY = 'orch_settings_collapsed';
 
 function settingsCollapsedMap() {
@@ -465,7 +462,7 @@ export async function settingsView(_args, ctx) {
   ctx.setChrome('Settings',
     '<button class="btn ghost" id="settings-toggle-all">Expand all</button>'
     + '<button class="btn" id="refresh">Refresh</button>',
-    infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
+    infoButton('Settings of the whole app. The other tabs hold your projects, machines, keys, models and tags.'));
   const refreshBtn = document.getElementById('refresh');
   if (refreshBtn) refreshBtn.onclick = () => settingsView([], ctx);
 
@@ -496,12 +493,12 @@ export async function settingsView(_args, ctx) {
     <div class="settings-page">
       <div class="settings-grid">
         <div class="settings-col">
-          <div class="settings-group-title">Runtime &amp; system</div>
+          <div class="settings-group-title">This computer</div>
           <div class="card settings-card" data-settings-card="engines"
-              data-icon="prompt" data-subtitle="Detected agent runtimes on PATH">
-            <b>CLI engines</b>
+              data-icon="prompt" data-subtitle="The programs your agents run on">
+            <b>Engines</b>
             <span class="settings-summary-src" hidden><span class="badge dot ${installedCount ? 'ok' : 'warn'}">${installedCount} / ${engineList.length} installed</span></span>
-            <p class="tiny faint settings-card-intro">We probe PATH and the login files. The CLI version is recorded on every turn.</p>
+            <p class="tiny faint settings-card-intro">Found on this computer. An agent needs its engine installed and logged in.</p>
             <div class="settings-engine-list">
               ${engineList.map((engine) => `
                 <div class="settings-engine">
@@ -549,7 +546,7 @@ export async function settingsView(_args, ctx) {
               <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
               <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
               <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
-              <dt>"No questions" preset</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
+              <dt>"No limits" permission</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
               <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
             </dl>
             <hr>
@@ -565,7 +562,7 @@ export async function settingsView(_args, ctx) {
               <button class="btn" id="save-token">Save</button>
               <button class="btn ghost" id="clear-token">Clear</button>
             </div>
-            ${info.auth_required ? '<div class="notice warn tiny" style="margin-top:10px">The server requires a token (APP_TOKEN is set).</div>' : ''}
+            ${info.auth_required ? '<div class="notice warn tiny mt-12">The server requires a token (APP_TOKEN is set).</div>' : ''}
           </div>
 
           <div class="card settings-card" data-settings-card="eventlog"
@@ -574,10 +571,10 @@ export async function settingsView(_args, ctx) {
             <span class="settings-summary-src" hidden><span class="badge">${audit.length} ${audit.length === 1 ? 'entry' : 'entries'}</span></span>
             ${audit.length ? `<div class="settings-audit-scroll">
               <table class="table settings-audit-table">
-                <thead><tr><th style="width:96px">Time</th><th>Action</th><th class="right" style="width:92px">Entity</th></tr></thead>
+                <thead><tr><th class="w-96">Time</th><th>Action</th><th class="right w-92">Entity</th></tr></thead>
                 <tbody>
                   ${audit.map((row) => `<tr>
-                    <td class="tiny faint" style="white-space:nowrap">${fmtTime(row.ts)}</td>
+                    <td class="tiny faint nowrap">${fmtTime(row.ts)}</td>
                     <td class="tiny">${esc(row.action)}</td>
                     <td class="tiny mono faint right">${esc((row.entity_id || '').slice(0, 8))}</td>
                   </tr>`).join('')}
@@ -675,9 +672,9 @@ export async function settingsView(_args, ctx) {
 // enforcement writes it there when APP_HOST points outside loopback).
 function tokenGate(ctx) {
   ctx.setChrome('Settings', '',
-    infoButton(`App-wide settings: this browser's API token, appearance, runtime limits (how much may work at once), detected engines, and the recent audit log. The token is <span class="mono">APP_TOKEN</span> from .env — or generated on startup when the app is exposed beyond localhost. Per-project settings live on the project's own page.`));
+    infoButton('Settings of the whole app. The other tabs hold your projects, machines, keys, models and tags.'));
   ctx.view.innerHTML = `
-    <div class="card settings-card" style="max-width:580px">
+    <div class="card settings-card maxw-580">
       <div class="settings-card-head settings-card-head-static">
         <span class="stat-section-icon">${icon('env', 15)}</span>
         <span class="settings-card-title">
@@ -697,7 +694,7 @@ function tokenGate(ctx) {
           <button class="btn primary" id="save-token">Save</button>
           <button class="btn ghost" id="clear-token">Clear</button>
         </div>
-        <p class="tiny faint" style="margin:12px 0 0">
+        <p class="tiny faint mt-12 mb-0">
           Running only on localhost? Set <span class="mono">APP_HOST=127.0.0.1</span> and clear
           <span class="mono">APP_TOKEN</span> in <span class="mono">.env</span>, then restart —
           no token is needed on loopback.

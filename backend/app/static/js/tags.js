@@ -15,7 +15,7 @@
 //   });
 //   ... on save: api.patch(url, { ..., tag_ids: picker.getIds() });
 import { api } from './api.js';
-import { esc, foldName, icon } from './ui.js';
+import { esc, foldName, icon, openMenu } from './ui.js';
 
 // --------------------------------------------------------------------------- //
 //  Cached tag client
@@ -116,8 +116,8 @@ export function tagChipHtml(tag, { removable = false } = {}) {
     ? ` style="background:${esc(tag.color)};color:#fff;font-weight:700;border-color:transparent"`
     : '';
   const x = removable
-    ? `<button type="button" class="tag-chip-x" data-tag-remove="${esc(tag?.id ?? '')}" `
-      + `aria-label="Remove tag ${name}" title="Remove"${valid ? ' style="color:#fff"' : ''}>${icon('x', 11)}</button>`
+    ? `<button type="button" class="tag-chip-x${valid ? ' text-white' : ''}" data-tag-remove="${esc(tag?.id ?? '')}" `
+      + `aria-label="Remove tag ${name}" title="Remove">${icon('x', 11)}</button>`
     : '';
   return `<span class="chip tag-chip"${style}><span class="chip-lbl">${name}</span>${x}</span>`;
 }
@@ -220,8 +220,35 @@ export function mountTagPicker(container, options = {}) {
     }
     listEl.innerHTML = html;
     listEl.hidden = !open;
+    if (open) place();
     input.setAttribute('aria-expanded', String(open));
   }
+
+  /**
+   * The list is `position: fixed`, so a scrolling window or a panel never cuts it. It goes
+   * under the field, or above when there is more room there. Something with a filter or a
+   * transform around it (the backdrop of a window) shifts what "fixed" is measured from —
+   * hence the second step, which corrects by where the list really landed.
+   */
+  function place() {
+    const box = input.getBoundingClientRect();
+    const below = window.innerHeight - box.bottom - 12;
+    const above = box.top - 12;
+    const up = below < 180 && above > below;
+    listEl.style.width = `${box.width}px`;
+    listEl.style.maxHeight = `${Math.max(96, Math.min(260, up ? above : below))}px`;
+    listEl.style.left = '0px';
+    listEl.style.top = '0px';
+    const at = listEl.getBoundingClientRect();
+    listEl.style.left = `${box.left - at.left}px`;
+    listEl.style.top = `${(up ? box.top - 4 - at.height : box.bottom + 4) - at.top}px`;
+  }
+  // (the target of a resize is the window, which no element "contains")
+  const onMove = (event) => {
+    if (open && !(event.target instanceof Node && listEl.contains(event.target))) place();
+  };
+  document.addEventListener('scroll', onMove, true);
+  window.addEventListener('resize', onMove);
 
   function show() { open = true; activeIndex = -1; renderList(); }
   function hide() { open = false; activeIndex = -1; renderList(); }
@@ -383,6 +410,8 @@ export function mountTagPicker(container, options = {}) {
   function destroy() {
     destroyed = true;
     document.removeEventListener('pointerdown', onDocPointerDown);
+    document.removeEventListener('scroll', onMove, true);
+    window.removeEventListener('resize', onMove);
     root.innerHTML = '';
     root.classList.remove('tag-picker');
   }
@@ -404,7 +433,7 @@ export function sameIdSet(a = [], b = []) {
   return a.length === b.length && a.every((id) => b.includes(id));
 }
 
-/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
+/** Fill a `.tag-filter-bar` placeholder: a "Tags" menu and a chip per tag in use.
  *  A failed or empty tag load leaves the bar hidden and the list untouched. */
 export async function wireTagFilterBar(bar, { selected = [], onChange } = {}) {
   let tags = [];
@@ -414,16 +443,22 @@ export async function wireTagFilterBar(bar, { selected = [], onChange } = {}) {
     return;
   }
   bar.hidden = false;
-  bar.innerHTML = `<span class="tiny faint">Tags</span>`
-    + tags.map((t) => `<button type="button" class="chip tag-filter-chip${selected.includes(t.id) ? ' on' : ''}" `
-      + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${selected.includes(t.id)}" `
-      + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
-    + (selected.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
+  const chosen = tags.filter((t) => selected.includes(t.id));
+  bar.innerHTML = `<button type="button" class="btn small ghost" data-tag-filter-open aria-haspopup="menu">${
+    icon('tag', 13)} Tags</button>`
+    + chosen.map((t) => `<button type="button" class="chip tag-filter-chip on" data-tag-filter-id="${esc(t.id)}" `
+      + `aria-pressed="true" title="Stop filtering by this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span>${icon('x', 11)}</button>`).join('')
+    + (chosen.length > 1 ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
+  const toggle = (id) => onChange?.(selected.includes(id)
+    ? selected.filter((x) => x !== id) : [...selected, id]);
+  bar.querySelector('[data-tag-filter-open]').onclick = (event) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    openMenu(box.left, box.bottom + 4, tags.map((t) => ({
+      label: t.name, icon: tagDotHtml(t), hint: selected.includes(t.id) ? '✓' : '', onClick: () => toggle(t.id),
+    })));
+  };
   bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
-    btn.onclick = () => {
-      const id = btn.dataset.tagFilterId;
-      onChange?.(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
-    };
+    btn.onclick = () => toggle(btn.dataset.tagFilterId);
   });
   const clear = bar.querySelector('[data-tag-filter-clear]');
   if (clear) clear.onclick = () => onChange?.([]);

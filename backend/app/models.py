@@ -771,6 +771,17 @@ class EntityTag(Base):
         sa.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)
 
 
+class EntityMark(Base):
+    """The marks of one thing: since when it is pinned and since when archived
+    (services/marks.py). Keyed like `EntityTag` — no foreign key, so deleting the
+    thing drops the row in code. A row exists only while at least one mark is set."""
+    __tablename__ = "entity_marks"
+    entity_type: Mapped[str] = mapped_column(sa.String(20), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    pinned_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
 class ProviderMessage(Base, TimestampMixin):
     """One message of a ProviderChat (role: user | assistant). `thinking`
     carries the model's reasoning stream (assistant only), shown collapsed

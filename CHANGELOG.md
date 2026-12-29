@@ -9,8 +9,60 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Changed
+
+- **A simpler interface.** The sidebar went from seventeen entries to five sections — Home,
+  Chats, Flows, Library, Settings — with their pages as tabs; every old link still works.
+  **Home** starts a chat from one box and shows what needs approval and what runs. **Ctrl+K**
+  goes to any page, flow, agent or chat. All lists share one bar, clickable cards, one main
+  action and a ⋯ menu; checkboxes appear only after *Select*. Inside a project the lists also
+  show the global items it can use. Agent, flow and model chats live in one list. Forms open
+  with the few needed fields and fold the rest, saying what differs from the default. The
+  flow editor checks the flow by itself and says whether it can run. The same things have the
+  same names everywhere (*needs approval*, *done*, *step*, *chat*), and the first-run tour has
+  six cards instead of sixteen.
+- **The page of a run fits one screen.** The diagram and the list of steps stand side by side;
+  a step is one line and opens in place with its answer, so a run of fifteen steps no longer
+  scrolls away. The side panel can be widened, or shrunk to a strip of icons with a dot for the
+  state of each step. Locked, the strip stays folded when a step is clicked.
+- **Flow editor:** the name, project, tags and files of a flow moved to a panel behind
+  *Settings*; the prompt of a step fills the panel, opens in a large window, and *Insert* puts
+  the result of another step into it. The panel can be widened.
+- **Environments** are tiles, four in a row on a wide screen, with their variables on them. A set
+  folds in both layouts, and in the list a click on a variable opens it too.
+- **Tags** show a chart of what each tag is used on; the table is one click away.
+- **Backup** picks the sections as tiles, takes a file dropped on the page, and asks before a
+  download only when the file will hold readable secrets.
+- **The icon of an agent** is a button showing the icon itself, with some 160 icons in groups and
+  a search in English and Polish.
+- Chats *from flow runs* fold all at once, and the list remembers what was folded.
+- The **Runs** list filters by one flow at a time (it used to take several).
+- **Approve** and **Try again** on the page of a run act at once, without a second question.
+
+### Fixed
+
+- A flow last run long ago was shown as *never run* once other flows had fifty newer runs.
+- `GET /api/search?project_id=…` always answered with an empty list.
+- The list of tags was cut off by the window it was in; a submenu near the edge covered its menu;
+  the tabs of a section showed a scroll bar.
+- The dates under the chart in *Analytics* overlapped at both ends and stood unevenly.
+- A click on a top bar button right after a page opened was lost while its data was loading.
+
 ### Added
 
+- **Pin anything.** Chats, single messages, flows, runs, plans, agents, projects, prompts, commands,
+  groups, machines, environments and providers have *Pin* in their ⋯ menu. Pinned things come first
+  in their lists and are collected in **Home → Pinned**. Pinned chats and messages also stay on top
+  of the list in **Chats**, whichever chat is open; a click goes to the very message. Pins live in the
+  database, so every browser shows the same ones (`GET /api/pins`, `POST /api/marks`).
+- **Archive anything** but a message, one by one or after *Select*. It leaves the lists and the pickers,
+  keeps working where it is already used, and comes back whole from **Home → Archive**
+  (`GET /api/archive`; every list takes `archived=true|false`). What still runs or starts by itself is
+  refused, with the reason. This replaces the archive of agents at the bottom of their page.
+- **A disconnected machine can be connected again**: it gets a new secret and keeps its name, tags,
+  agents and commands (`POST /api/runners/{id}/restore`).
+- **Flows and runs can be filtered by status.** `GET /api/flow-runs` takes `status` (repeatable) and
+  `latest=true`, which answers with the newest run of every flow.
 - **Remote engines install with the vendor's own installer script — and you can watch
   it.** `Install` on a machine used to run `nash install <package>` (an npm-style
   package manager that does not exist); it now runs the CLI's official installer,

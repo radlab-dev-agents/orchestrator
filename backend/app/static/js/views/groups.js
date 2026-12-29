@@ -1,8 +1,11 @@
 import { api } from '../api.js';
-import { esc, icon, modal, closeModal, confirmAction, emptyState, toast, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+import {
+  esc, icon, modal, closeModal, confirmAction, emptyState, toast, viewMode, wireViewToggle,
+  wireFilter, infoButton, listBar,
+} from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { pinnedFirst, thingMenu } from '../marks.js';
 
 let groupTagFilter = [];
 
@@ -36,7 +39,7 @@ function members(template) {
   const nodes = template.nodes || [];
   const shown = nodes.slice(0, 6);
   const rest = nodes.length - shown.length;
-  return `<div class="row wrap card-tags" style="margin:10px 0 8px">${shown.map((node) => `
+  return `<div class="row wrap card-tags mt-12 mb-8">${shown.map((node) => `
     <span class="chip" title="${esc(node.kind || 'agent')}">
       ${KIND_ICON[node.kind] || ''} ${esc((node.label || node.key || '').slice(0, 24))}
     </span>`).join('')}
@@ -45,34 +48,31 @@ function members(template) {
 }
 
 function groupCard(template, projectName = null) {
-  const kinds = (template.kinds || []).join(' · ') || 'agent';
   const scope = template.project_id
     ? `<span class="chip proj" title="Belongs to a project">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName || 'project')}</span></span>`
     : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
-  return `<div class="card" data-group="${esc(template.id)}" data-filter-name="${esc(template.name)}">
-    <div class="row">
+  return `<div class="card" data-group="${esc(template.id)}" data-filter-name="${esc(template.name)}" data-card='[data-act="rename"]' tabindex="0">
+    <div class="card-top">
       <div class="agent-avatar">${icon('flow', 18)}</div>
       <div class="flex1">
         <b>${esc(template.name)}</b>
-        <div class="tiny faint">${esc(template.description || 'no description')}</div>
+        <div class="card-meta truncate">${template.node_count} ${template.node_count === 1 ? 'step' : 'steps'}${template.description ? ` · ${esc(template.description)}` : ''}</div>
       </div>
+      ${groupMenu(template)}
     </div>
     ${members(template)}
-    <div class="row wrap card-tags" style="margin-bottom:10px">
-      ${scope}
-      <span class="chip">${template.node_count} node(s)</span>
-      <span class="chip">${template.edge_count} edge(s)</span>
-      <span class="chip">${esc(kinds)}</span>
-      <span class="chip" title="Created">${esc(when(template.created_at))}</span>
-      ${template.tags?.length ? renderTags(template.tags) : ''}
-    </div>
     <div class="row wrap card-foot">
-      <button class="btn small" data-act="rename">Edit</button>
-      <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
-      <button class="btn small danger right" data-act="delete">Delete</button>
+      <button class="btn small" data-act="insert" title="Pick a flow — the group waits in its left column">Use in a flow</button>
+      <span class="row wrap card-tags">${scope}${template.tags?.length ? renderTags(template.tags) : ''}</span>
     </div>
   </div>`;
 }
+
+const groupMenu = (template) => thingMenu('group', template, [
+  { label: 'Edit', attrs: 'data-act="rename"', icon: 'settings' },
+  '-',
+  { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
+]);
 
 /**
  * "Use in a flow…" — pick the flow, land in its editor. There the group waits under
@@ -86,8 +86,7 @@ async function openFlowPicker(template, ctx) {
     // group drops into any of them; a project group stays with its own project's
     // flows — the editor of any other flow does not list it.
     const projectId = currentProjectId();
-    flows = await api.get(projectId
-      ? `/api/flows?project_id=${encodeURIComponent(projectId)}` : '/api/flows');
+    flows = await api.get(`/api/flows?archived=false${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`);
     if (template.project_id) {
       flows = flows.filter((flow) => flow.project_id === template.project_id);
     }
@@ -99,14 +98,13 @@ async function openFlowPicker(template, ctx) {
     toast('No flows yet — create one first', 'err');
     return;
   }
-  const list = flows.map((flow) => `<button type="button" class="btn" data-flow="${esc(flow.id)}"
-      style="justify-content:flex-start;text-align:left;margin-bottom:6px;width:100%">
+  const list = flows.map((flow) => `<button type="button" class="btn justify-start text-left mb-6 w-full" data-flow="${esc(flow.id)}">
       ${icon('flow', 13)} <span class="flex1">${esc(flow.name)}</span>
       <span class="tiny faint">${flow.nodes ?? ''}</span>
     </button>`).join('');
   modal({
     title: `Put “${template.name}” into a flow`,
-    body: `<p class="hint" style="margin-bottom:10px">Pick the flow — its editor opens with the
+    body: `<p class="hint mb-12">Pick the flow — its editor opens with the
       group waiting under <b>Groups</b> in the left column.</p>${list}`,
     actions: [{ label: 'Cancel', kind: 'ghost' }],
     onMount: (root) => {
@@ -122,67 +120,52 @@ async function openFlowPicker(template, ctx) {
 
 export async function groupsView(_args, ctx) {
   const mode = viewMode('groups', 'grid');
-  ctx.setChrome('Groups', viewToggle('groups', mode)
-    + '<button class="btn primary" id="to-flows">Create one in the flow editor</button>', infoButton(`A group is a piece of a flow you build once and drop into any other flow.
-      You make one in the editor: select a few nodes (Ctrl+click or Shift+drag) →
-      right-click → <b>Save selection as a group</b>. A group saved in a project
-      belongs to it (global groups form the shared library). From here you can
-      <b>rename</b> it or <b>delete</b> it. Deleting removes it from this shelf only —
-      flows that already use those nodes keep them, because an inserted group is
-      copied, not linked.`));
+  ctx.setChrome('Groups', '<button class="btn primary" id="to-flows">Open flows</button>',
+    infoButton(`A group is a piece of a flow you can drop into any other flow. To make one, open a flow, select
+      a few steps (Ctrl+click), right-click and choose <b>Save selection as a group</b>. A dropped group is a copy:
+      changing or deleting it here leaves your flows alone.`));
   wireViewToggle(() => groupsView(_args, ctx));
   const projectId = currentProjectId();
   // The palette rule, mirrored: a project sees its own groups + the shared
   // library; Global shows the shared library only.
   const tagQs = tagFilterQuery(groupTagFilter);
   const groupsUrl = projectId
-    ? `/api/node-groups?project_id=${encodeURIComponent(projectId)}${tagQs}`
-    : `/api/node-groups${tagQs ? `?${tagQs.slice(1)}` : ''}`;
-  const [templates, projects] = await Promise.all([
+    ? `/api/node-groups?archived=false&project_id=${encodeURIComponent(projectId)}${tagQs}`
+    : `/api/node-groups?archived=false${tagQs}`;
+  const [found, projects] = await Promise.all([
     api.get(groupsUrl),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
+  const templates = pinnedFirst(found);
   const projectName = (id) => (projects.length ? projects : getProjects())
     .find((p) => p.id === id)?.name || 'project';
 
-  // The same groups as one row each — all three data-act buttons the bindings
-  // below expect, so either layout wires up identically.
   const listRows = templates.map((t) => {
     const scope = t.project_id
       ? `<span class="chip proj" title="Belongs to a project">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName(t.project_id))}</span></span>`
       : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
-    return `<tr data-group="${esc(t.id)}" data-filter-name="${esc(t.name)}">
+    return `<tr data-group="${esc(t.id)}" data-filter-name="${esc(t.name)}" data-card='[data-act="rename"]' tabindex="0">
       <td><b>${esc(t.name)}</b>
-        <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px">${esc(t.description || 'no description')}</div>
-        ${t.tags?.length ? `<div style="margin-top:4px">${renderTags(t.tags)}</div>` : ''}</td>
-      <td class="tiny" style="white-space:nowrap">${esc((t.kinds || []).join(' · ') || 'agent')}
-        <span class="chip">${t.node_count} node(s)</span>
-        <span class="chip">${t.edge_count} edge(s)</span></td>
-      <td class="tiny" style="white-space:nowrap">${scope}
-        <span class="chip" title="Created">${esc(when(t.created_at))}</span></td>
-      <td class="right" style="white-space:nowrap">
-        <button class="btn small" data-act="rename">Edit</button>
-        <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
-        <button class="btn small danger" data-act="delete">Delete</button>
-      </td>
+        <div class="card-meta truncate maxw-260">${esc(t.description || '')}</div></td>
+      <td class="tiny nowrap">${t.node_count} ${t.node_count === 1 ? 'step' : 'steps'}</td>
+      <td><span class="row wrap card-tags">${scope}${t.tags?.length ? renderTags(t.tags) : ''}</span></td>
+      <td class="tiny faint nowrap">${esc(when(t.created_at))}</td>
+      <td class="right nowrap"><button class="btn small" data-act="insert">Use in a flow</button> ${groupMenu(t)}</td>
     </tr>`;
   }).join('');
 
   ctx.view.innerHTML = `
-    ${projectId ? '' : '<div class="notice warn" style="margin-bottom:14px"><b>Global library</b> — project groups are visible inside their project.</div>'}
-    <div class="tag-filter-bar" id="group-tag-filter" hidden></div>
-    ${templates.length ? filterBox('groups') : ''}
+    ${listBar({ key: 'groups', mode, tags: 'group-tag-filter', archives: 'groups' })}
     ${templates.length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th>Group</th><th>Contents</th><th>Scope</th><th></th></tr></thead>
+            <thead><tr><th>Group</th><th>Size</th><th></th><th>Created</th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${templates.map((t) => groupCard(t, projectName(t.project_id))).join('')}</div>`)
-      : emptyState(groupTagFilter.length ? 'No matching groups' : 'The group library is empty',
-        groupTagFilter.length
-          ? 'No groups carry the selected tag(s).'
-          : 'Open a flow, select a few nodes, right-click and save them as a group — it lands here and becomes insertable into every other flow.')}
+      : groupTagFilter.length ? emptyState('No matching groups', 'No group carries the selected tags.')
+        : emptyState('No groups yet', 'Open a flow, select a few steps, right-click and save them as a group. Then you can drop them into any other flow.',
+          { label: 'Open flows', href: '#/flows' })}
   `;
 
   wireTagFilterBar(ctx.view.querySelector('#group-tag-filter'), {

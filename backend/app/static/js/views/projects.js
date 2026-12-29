@@ -1,8 +1,14 @@
 import { api } from '../api.js';
-import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
+import { dirPickerButton, dirPickerPanel, wireDirPicker } from '../dir-picker.js';
+import { approvalRowHtml, wireApprovals } from '../approvals.js';
+import {
+  esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip,
+  viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport, card, listBar,
+   moreOptions,
+} from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { inSight, pinnedFirst, thingMenu } from '../marks.js';
 
 let projectTagFilter = [];
 
@@ -26,8 +32,8 @@ function stopPoll() {
 function websiteHtml(p) {
   const website = (p?.website || '').trim();
   if (!website) return '';
-  return `<a class="proj-website tiny faint mono" href="${esc(website)}" target="_blank"
-    rel="noopener noreferrer" title="Website: ${esc(website)}" style="text-decoration:none">${icon('globe', 11)} ${esc(website)}</a>`;
+  return `<a class="proj-website tiny faint mono no-underline" href="${esc(website)}" target="_blank"
+    rel="noopener noreferrer" title="Website: ${esc(website)}">${icon('globe', 11)} ${esc(website)}</a>`;
 }
 
 function runStatusChip(counts = {}) {
@@ -45,110 +51,64 @@ export async function projectsView(args, ctx) {
   if (projectId) return projectDetail(projectId, ctx);
 
   const mode = viewMode('projects', 'list');
-  ctx.setChrome('Projects', viewToggle('projects', mode)
-    + '<button class="btn primary" id="new-project">+ New project</button>',
-    infoButton(`A project is the basis of work: <b>plans live inside a project</b>, a flow belongs to
-      one or is <b>global</b> (it then runs in the project you pick when you start it), and
-      sessions are created in the project the switcher (top right) points at — or without
-      one, as a global chat. Agents and commands are either <b>global</b> (usable everywhere)
-      or <b>bound to one project</b> — visible only while that project is the context.
-      Environments stay a global library.`));
+  ctx.setChrome('Projects', '<button class="btn primary" id="new-project">+ New project</button>',
+    infoButton(`A project is a folder with your code. Chats, flows and runs belong to the project picked at the top of the
+      sidebar; <b>global</b> agents and flows can be used in every one.`));
   wireViewToggle(() => projectsView(args, ctx));
-  const tagQs = projectTagFilter.length ? `?${tagFilterQuery(projectTagFilter).slice(1)}` : '';
-  const projects = await api.get(`/api/projects${tagQs}`);
+  const projects = pinnedFirst(await api.get(`/api/projects?archived=false${tagFilterQuery(projectTagFilter)}`));
   if (ctx.stale) return;
 
   const active = currentProjectId();
 
-  // Two layouts, one set of bindings: both carry data-open / data-ctx / data-del.
-  const listHtml = `<div class="proj-list">${projects.map((p) => {
+  const projectMenu = (p) => thingMenu('project', p, [
+    { label: 'Open', attrs: `data-open="${esc(p.id)}"`, icon: 'folder' },
+    p.id !== active && { label: 'Work in this project', attrs: `data-ctx="${esc(p.id)}"`, icon: 'check' },
+    '-',
+    { label: 'Delete', attrs: `data-del="${esc(p.id)}"`, icon: 'x', danger: true },
+  ]);
+  // Only what needs attention or is happening right now earns a chip.
+  const projectState = (p) => {
     const counts = p.counts || {};
-    const firstRepo = (p.repos || [])[0];
-    const isActive = p.id === active;
-    return `<div class="proj-row${isActive ? ' active' : ''}" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
-      <input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project">
-      <div class="proj-row-ico">${icon('folder', 16)}</div>
-        <div class="proj-row-main">
-          <div class="proj-row-title">
-            <b>${esc(p.name)}</b>
-            ${isActive ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}
-            ${runStatusChip(counts)}
-            ${approvalChip(counts.waiting_approvals)}
-            ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
-            ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
-            ${p.tags?.length ? renderTags(p.tags) : ''}
-          </div>
-          ${p.description ? `<div class="proj-row-desc muted tiny">${esc(p.description)}</div>` : ''}
-          <div class="proj-row-meta">
-            <span class="proj-path" title="${esc(p.root_path)}">${esc(p.root_path)}</span>
-            ${websiteHtml(p)}
-            ${firstRepo && firstRepo.url ? `<span class="proj-row-repo">
-              <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
-              ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
-              ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1}</span>` : ''}
-            </span>` : ''}
-          </div>
-        </div>
-        <div class="proj-row-stats">
-          <div><b>${counts.sessions ?? 0}</b><span>sessions</span></div>
-          <div><b>${counts.flows ?? 0}</b><span>flows</span></div>
-          <div><b>${counts.plans ?? 0}</b><span>plans</span></div>
-          <div><b>${counts.runs ?? 0}</b><span>runs</span></div>
-          <div><b>${counts.agents ?? 0}</b><span>agents</span></div>
-        </div>
-        <div class="proj-row-actions">
-          ${isActive
-            ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
-            : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
-          <button class="btn small ghost danger-ghost" data-del="${esc(p.id)}" title="Delete project">Delete</button>
-        </div>
-      </div>`;
-  }).join('')}</div>`;
+    return `${p.id === active ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">current</span></span>` : ''}
+      ${approvalChip(counts.waiting_approvals)}
+      ${Number(counts.active_runs || 0) ? runStatusChip(counts) : ''}
+      ${p.exists ? (p.is_git ? '' : '<span class="chip warn" title="Without git an agent works directly on your files">no git</span>') : '<span class="chip err">folder missing</span>'}
+      ${p.tags?.length ? renderTags(p.tags) : ''}`;
+  };
+  const projectCounts = (p) => {
+    const c = p.counts || {};
+    return [[c.sessions, 'chat'], [c.flows, 'flow'], [c.runs, 'run']]
+      .map(([n, word]) => `${n ?? 0} ${word}${n === 1 ? '' : 's'}`).join(' · ');
+  };
 
-  const gridHtml = `<div class="grid">${projects.map((p) => {
-    const counts = p.counts || {};
-    const firstRepo = (p.repos || [])[0];
-    const isActive = p.id === active;
-    return `<div class="card" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}" style="cursor:pointer">
-      <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"><b>${esc(p.name)}</b>
-        ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
-      <p class="muted tiny" style="margin:6px 0 8px;min-height:18px">${esc(p.description || 'no description')}</p>
-      <div class="row wrap card-tags" style="margin-bottom:8px">
-        ${runStatusChip(counts)}
-        ${approvalChip(counts.waiting_approvals)}
-        ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
-        ${p.exists ? '' : '<span class="chip warn">path missing</span>'}
-      </div>
-      ${p.tags?.length ? `<div style="margin:-2px 0 8px">${renderTags(p.tags)}</div>` : ''}
-      <div class="tiny faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-        title="${esc(p.root_path)}">${esc(p.root_path)}</div>
-      ${websiteHtml(p) ? `<div class="row card-tags" style="margin:8px 0;min-width:0">${websiteHtml(p)}</div>` : ''}
-      ${firstRepo && firstRepo.url ? `<div class="row card-tags" style="margin:8px 0;min-width:0">
-        <span class="tiny faint mono proj-repo-url" title="${esc(firstRepo.url)}">${icon('link', 11)} ${esc(firstRepo.url)}</span>
-        ${firstRepo.branch ? `<span class="chip">${esc(firstRepo.branch)}</span>` : ''}
-        ${(p.repos || []).length > 1 ? `<span class="chip">+${p.repos.length - 1} repo</span>` : ''}
-      </div>` : ''}
-      <div class="row wrap card-tags">
-        <span class="chip">${counts.sessions ?? 0} sessions</span>
-        <span class="chip">${counts.flows ?? 0} flows</span>
-        <span class="chip">${counts.plans ?? 0} plans</span>
-        <span class="chip">${counts.runs ?? 0} runs</span>
-        <span class="chip">${counts.agents ?? 0} agents</span>
-      </div>
-      <div class="row" style="margin-top:10px">
-        ${isActive
-          ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
-          : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
-        <button class="btn small ghost danger-ghost right" data-del="${esc(p.id)}" title="Delete project">Delete</button>
-      </div>
-    </div>`;
-  }).join('')}</div>`;
+  const listHtml = `<table class="table">
+    <thead><tr><th class="w-30"><input type="checkbox" class="bulk-check-all" title="Select all"></th><th>Project</th><th></th><th></th><th></th></tr></thead>
+    <tbody>${projects.map((p) => `<tr data-filter-name="${esc(p.name)}" data-card="[data-open]" tabindex="0">
+      <td><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"></td>
+      <td><b>${esc(p.name)}</b>
+        <div class="card-meta mono truncate maxw-440" title="${esc(p.root_path)}">${esc(p.root_path)}</div></td>
+      <td><span class="row wrap card-tags">${projectState(p)}</span></td>
+      <td class="tiny faint nowrap">${projectCounts(p)}</td>
+      <td class="right nowrap">${projectMenu(p)}</td></tr>`).join('')}</tbody></table>`;
+
+  const gridHtml = `<div class="grid">${projects.map((p) => `
+    <div class="card" data-filter-name="${esc(p.name)}" data-card="[data-open]" tabindex="0">
+      <div class="card-top"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project">
+        <div class="agent-avatar">${icon('folder', 18)}</div>
+        <div class="flex1"><b>${esc(p.name)}</b><div class="card-meta">${projectCounts(p)}</div></div>
+        ${projectMenu(p)}</div>
+      <p class="card-desc">${esc(p.description || 'No description')}</p>
+      <div class="card-meta mono truncate mb-8" title="${esc(p.root_path)}">${esc(p.root_path)}</div>
+      <div class="row wrap card-foot card-tags">${projectState(p)}</div>
+    </div>`).join('')}</div>`;
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="project-tag-filter" hidden></div>
-    ${projects.length ? filterBox('projects') + bulkBarHtml({ movable: false }) + (mode === 'list' ? listHtml : gridHtml) : emptyState(
-      projectTagFilter.length ? 'No matching projects' : 'No projects yet',
-      projectTagFilter.length ? 'No projects carry the selected tag(s).' : 'Create the first one — a directory with a git repository the agents work in.')}`;
+    ${listBar({ key: 'projects', mode, tags: 'project-tag-filter', select: true, movable: false,
+      archive: 'project', archives: 'projects' })}
+    ${projects.length ? (mode === 'list' ? listHtml : gridHtml)
+      : projectTagFilter.length ? emptyState('No matching projects', 'No project carries the selected tags.')
+        : emptyState('No projects yet', 'Add the folder with your code — a git repository works best.',
+          { label: 'Add a project', click: '#new-project' })}`;
 
   wireTagFilterBar(ctx.view.querySelector('#project-tag-filter'), {
     selected: projectTagFilter,
@@ -159,8 +119,8 @@ export async function projectsView(args, ctx) {
     selected: new Set(),
     onDelete: async (ids) => {
       if (!await confirmAction(
-        `Delete ${ids.length} project(s)? Their sessions become global chats; `
-        + 'a project that still has flows or plans is refused.', 'Delete')) return;
+        `Delete ${ids.length} project(s)? Their chats stay, without a project. `
+        + 'A project that still has flows or plans is not deleted.', 'Delete')) return;
       const wasCurrent = ids.includes(currentProjectId());
       bulkReport(await Promise.allSettled(
         ids.map((id) => api.del(`/api/projects/${id}`))), 'project', () => {
@@ -171,17 +131,14 @@ export async function projectsView(args, ctx) {
     },
   });
   const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
-  ctx.view.querySelectorAll('[data-open]').forEach((card) => {
-    card.onclick = (event) => {
-      if (event.target.closest('button') || event.target.closest('a')) return;
-      open(card.dataset.open);
-    };
+  ctx.view.querySelectorAll('[data-open]').forEach((btn) => {
+    btn.onclick = () => open(btn.dataset.open);
   });
   ctx.view.querySelectorAll('[data-ctx]').forEach((btn) => {
     btn.onclick = (event) => {
       event.stopPropagation();
       setProjectId(btn.dataset.ctx);
-      toast('Context switched', 'ok');
+      toast('Now working in this project', 'ok');
     };
   });
   ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
@@ -189,7 +146,7 @@ export async function projectsView(args, ctx) {
       event.stopPropagation();
       const id = btn.dataset.del;
       if (!await confirmAction(
-        'Delete this project? Its sessions become global chats; flows and plans '
+        'Delete this project? Your files and its chats stay; its flows and plans '
         + 'must be deleted or moved first.', 'Delete')) return;
       try {
         await api.del(`/api/projects/${id}`);
@@ -222,11 +179,11 @@ async function projectDetail(projectId, ctx) {
   if (ctx.stale) return;
   const [flows, sessions, runs, chains, scopedAgents, pending] = await Promise.all([
     api.get(`/api/flows?project_id=${encodeURIComponent(projectId)}`),
-    api.get(`/api/sessions?origin=chat&project_id=${encodeURIComponent(projectId)}&limit=8`),
-    api.get(`/api/flow-runs?project_id=${encodeURIComponent(projectId)}&limit=8`),
-    api.get(`/api/flow-chains?project_id=${encodeURIComponent(projectId)}`),
+    api.get(`/api/sessions?archived=false&origin=chat&project_id=${encodeURIComponent(projectId)}&limit=8`),
+    api.get(`/api/flow-runs?archived=false&project_id=${encodeURIComponent(projectId)}&limit=8`),
+    api.get(`/api/flow-chains?archived=false&project_id=${encodeURIComponent(projectId)}`),
     // the global library plus this project's own agents
-    api.get(`/api/agents?project_id=${encodeURIComponent(projectId)}`),
+    api.get(`/api/agents?archived=false&project_id=${encodeURIComponent(projectId)}`),
     // what is waiting for a human right now — the section below
     api.get(`/api/approvals/pending?project_id=${encodeURIComponent(projectId)}`),
   ]);
@@ -237,43 +194,23 @@ async function projectDetail(projectId, ctx) {
     ? project.repos : [{ path: project.root_path, branch: '' }];
   const isCtx = currentProjectId() === projectId;
 
-  // One row of the "Awaiting approval" section — reused by the live refresh.
-  const approvalRow = (a) => `
-    <div class="row" style="gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-soft)">
-      <span class="badge wait">${a.kind === 'gate' ? 'gate' : 'tool'}</span>
-      <span class="tiny" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-        title="${esc(a.kind === 'gate' ? `${a.flow_name || 'flow'} · ${a.label}` : (a.tool_name || ''))}">
-        <b>${esc(a.kind === 'gate' ? (a.flow_name || 'flow') : (a.tool_name || 'tool call'))}</b>
-        · ${esc(a.kind === 'gate' ? a.label : (a.session_title || a.flow_name || 'chat'))}
-        ${a.kind === 'gate' && a.message ? ` <span class="faint">— ${esc(a.message)}</span>` : ''}
-        ${a.kind === 'tool' && a.note ? ` <span class="faint">— ${esc(a.note)}</span>` : ''}
-      </span>
-      <span class="tiny faint">${fmtTime(a.created_at)}</span>
-      ${a.run_id ? `<button class="btn small ghost" data-open-run="${esc(a.run_id)}">open run</button>` : ''}
-      ${a.session_id ? `<button class="btn small ghost" data-open-chat="${esc(a.session_id)}">open chat</button>` : ''}
-      ${a.kind === 'gate'
-        ? `<button class="btn small primary" data-gate-ok="${esc(a.id)}">Approve</button>
-           <button class="btn small danger" data-gate-no="${esc(a.id)}">Reject</button>`
-        : `<button class="btn small primary" data-tool-ok="${esc(a.id)}">Allow</button>
-           <button class="btn small danger" data-tool-no="${esc(a.id)}">Deny</button>`}
-    </div>`;
-
   const flowsById = Object.fromEntries(flows.map((f) => [f.id, f]));
   // the list and its count are about the project's own flows (not the global ones)
-  const ownFlows = flows.filter((f) => f.project_id === projectId);
-  ctx.setChrome(`Project: ${project.name}`, `
-    <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} In context` : 'Use as context'}</button>
+  const ownFlows = inSight(flows).filter((f) => f.project_id === projectId);
+  ctx.setChrome(`${project.name}`, `
+    <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} Working here` : 'Work here'}</button>
     <button class="btn" id="p-edit">Edit</button>
-    <button class="btn primary" id="p-new-flow">+ New flow</button>`,
-    infoButton(`This project's home base: its working tree (root path) and git status, counts of sessions, flows, plans, runs and agents, pending approvals, and the project's own flows. <b>Use as context</b> makes it the project the top-right switcher points at — new chats, flows and plans are then created inside it, and lists narrow to it (plus the globals where they belong).`));
+    <button class="btn primary" id="p-new-flow">+ New flow</button>
+    ${thingMenu('project', project, [])}`,
+    infoButton(`Everything about this project in one place. <b>Work here</b> makes it the current project: new chats, flows and runs will belong to it.`));
 
   ctx.view.innerHTML = `
     <div class="proj-hero">
       <div class="proj-ico">${icon('folder', 22)}</div>
       <div class="flex1">
         <h2>${esc(project.name)}</h2>
-        ${project.description ? `<div class="muted tiny" style="margin-top:2px">${esc(project.description)}</div>` : ''}
-        <div class="row wrap card-tags" style="margin-top:8px">
+        ${project.description ? `<div class="muted tiny mt-2">${esc(project.description)}</div>` : ''}
+        <div class="row wrap card-tags mt-8">
           <span class="proj-path" title="${esc(project.root_path)}">${esc(project.root_path)}</span>
           ${websiteHtml(project)}
           ${runStatusChip(counts)}
@@ -288,28 +225,23 @@ async function projectDetail(projectId, ctx) {
 
     <div class="proj-tabs" id="proj-tabs">
       <div class="tab on" data-tab="overview">Overview</div>
-      <div class="tab" data-tab="sessions">Sessions <span class="n">${counts.chats ?? counts.sessions ?? 0}</span></div>
-      <div class="tab" data-tab="flow-sessions">Flow Sessions <span class="n">${counts.flow_sessions ?? 0}</span></div>
+      <div class="tab" data-tab="sessions">Chats <span class="n">${counts.chats ?? counts.sessions ?? 0}</span></div>
+      <div class="tab" data-tab="flow-sessions">Flow chats <span class="n">${counts.flow_sessions ?? 0}</span></div>
       <div class="tab" data-tab="agents">Agents <span class="n">${ownAgents.length}</span></div>
       <div class="tab" data-tab="flows">Flows <span class="n">${counts.flows ?? 0}</span></div>
       <div class="tab" data-tab="plans">Plans <span class="n">${counts.plans ?? 0}</span></div>
       <div class="tab" data-tab="runs">Runs <span class="n">${counts.runs ?? 0}</span></div>
     </div>
 
-    <div class="card" id="p-approvals" ${pending.length ? '' : 'hidden'}>
-      <div class="row" style="margin-bottom:6px">
-        <b>${icon('approval', 14)}&nbsp;Awaiting approval</b>
-        <span class="tiny faint right">the work stops until a human decides</span>
-      </div>
-      <div id="p-approval-rows">${pending.map(approvalRow).join('')}</div>
-    </div>
+    ${card({ id: 'p-approvals', cls: 'attention mb-16', hidden: !pending.length, icon: 'approval', title: 'Needs your approval',
+      actions: '<span class="tiny faint right">the work stops until a human decides</span>',
+      body: `<div id="p-approval-rows">${pending.map(approvalRowHtml).join('')}</div>` })}
 
     <div class="proj-grid2">
-      <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
-        <div class="card">
-          <div class="row" style="margin-bottom:8px"><b>Repositories</b>
-            <button class="btn small ghost right" id="p-repos">Edit</button></div>
-          <table class="table"><tbody>
+      <div class="flex flex-col gap-16 minw-0">
+        ${card({ title: 'Repositories', headCls: 'row mb-8',
+          actions: '<button class="btn small ghost right" id="p-repos">Edit</button>',
+          body: `<table class="table"><tbody>
             ${repos.map((r) => `<tr>
               <td>${r.url ? `<b class="mono">${esc(r.url)}</b>` : '<b>local only</b>'}
                 <div class="tiny mono faint">${esc(r.path || project.root_path)}</div></td>
@@ -317,87 +249,74 @@ async function projectDetail(projectId, ctx) {
             </tr>`).join('')}
           </tbody></table>
           ${(project.extra_paths || []).length ? `
-            <div class="tiny faint" style="margin-top:8px">extra paths</div>
-            <div class="row wrap card-tags" style="margin-top:4px">
+            <div class="tiny faint mt-8">extra paths</div>
+            <div class="row wrap card-tags mt-4">
               ${project.extra_paths.map((p) => `<span class="proj-path">${esc(p)}</span>`).join('')}
-            </div>` : ''}
-        </div>
+            </div>` : ''}` })}
 
-        <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Flows</b>
-            <button class="btn small ghost right" id="p-all-flows">open in Flows →</button></div>
-          ${ownFlows.length ? ownFlows.slice(0, 6).map((f) => `
+        ${card({ title: 'Flows',
+          actions: '<button class="btn small ghost right" id="p-all-flows">Open in Flows</button>',
+          body: ownFlows.length ? ownFlows.slice(0, 6).map((f) => `
             <div class="proj-list-row" data-flow="${esc(f.id)}">
               ${icon('flow', 14)} <b class="tiny">${esc(f.name)}</b>
               <span class="tiny faint right">${(f.graph?.nodes || []).length} nodes</span>
-            </div>`).join('') : '<div class="tiny faint">no flows yet</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">no flows yet</div>' })}
 
-        <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Plans</b></div>
-          ${chains.length ? chains.slice(0, 5).map((c) => `
-            <div class="proj-list-row" style="cursor:default">
+        ${card({ title: 'Plans',
+          body: chains.length ? chains.slice(0, 5).map((c) => `
+            <div class="proj-list-row cursor-default">
               ${icon('clock', 14)} <b class="tiny">${esc(c.name)}</b>
               <span class="tiny faint right">${(c.steps || []).length} steps</span>
-            </div>`).join('') : '<div class="tiny faint">no plans yet</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">no plans yet</div>' })}
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
-        <div class="card">
-          <b>In this project</b>
-          <div class="row wrap card-tags" style="margin-top:10px">
-            <span class="chip">${counts.sessions ?? 0} sessions</span>
+      <div class="flex flex-col gap-16 minw-0">
+        ${card({ title: 'In this project', headCls: null,
+          body: `<div class="row wrap card-tags mt-12">
+            <span class="chip">${counts.sessions ?? 0} chats</span>
             <span class="chip">${counts.flows ?? 0} flows</span>
             <span class="chip">${counts.plans ?? 0} plans</span>
             <span class="chip">${counts.runs ?? 0} runs</span>
             <span class="chip">${counts.agents ?? 0} agents</span>
           </div>
-          <div class="tiny faint" style="margin-top:10px">
-            This project uses its own agents and commands plus every global one.
-          </div>
-        </div>
+          <div class="tiny faint mt-12">
+            It uses its own agents and commands plus every global one.
+          </div>` })}
 
-        <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Agents of this project</b>
-            <button class="btn small ghost right" id="p-all-agents">all →</button></div>
-          ${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
+        ${card({ title: 'Agents of this project',
+          actions: '<button class="btn small ghost right" id="p-all-agents">All</button>',
+          body: `${ownAgents.length ? ownAgents.slice(0, 5).map((a) => `
             <div class="proj-list-row" data-agent="${esc(a.id)}">
               <span class="tiny">${a.emoji ? esc(a.emoji) : icon('agent', 13)}</span>
-              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(a.name)}</b></span>
+              <span class="tiny flex1 truncate"><b>${esc(a.name)}</b></span>
               <span class="tiny faint">${esc(a.engine)}</span>
             </div>`).join('') : '<div class="tiny faint">no agents bound to this project</div>'}
-          <div class="tiny faint" style="margin-top:8px">
+          <div class="tiny faint mt-8">
             ${scopedAgents.length - ownAgents.length} global agent(s) available here as well.
-          </div>
-        </div>
+          </div>` })}
 
-        <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Recent sessions</b>
-            <button class="btn small ghost right" id="p-all-sessions">all →</button></div>
-          ${sessions.length ? sessions.map((s) => `
+        ${card({ title: 'Recent chats',
+          actions: '<button class="btn small ghost right" id="p-all-sessions">All</button>',
+          body: sessions.length ? sessions.map((s) => `
             <div class="proj-list-row" data-session="${esc(s.id)}">
-              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.title)}</span>
+              <span class="tiny flex1 truncate">${esc(s.title)}</span>
               <span class="tiny faint">${fmtTime(s.last_activity_at || s.created_at)}</span>
-            </div>`).join('') : '<div class="tiny faint">no sessions</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">No chats yet</div>' })}
 
-        <div class="card">
-          <div class="row" style="margin-bottom:6px"><b>Recent runs</b>
-            <button class="btn small ghost right" id="p-all-runs">all →</button></div>
-          ${runs.length ? runs.map((r) => `
+        ${card({ title: 'Recent runs',
+          actions: '<button class="btn small ghost right" id="p-all-runs">All</button>',
+          body: runs.length ? runs.map((r) => `
             <div class="proj-list-row" data-run="${esc(r.id)}">
               ${statusBadge(r.status)}
-              <span class="tiny" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(flowsById[r.flow_id]?.name || 'flow')}</span>
+              <span class="tiny flex1 truncate">${esc(flowsById[r.flow_id]?.name || 'flow')}</span>
               <span class="tiny faint">${fmtTime(r.started_at || r.created_at)}</span>
-            </div>`).join('') : '<div class="tiny faint">no runs</div>'}
-        </div>
+            </div>`).join('') : '<div class="tiny faint">no runs</div>' })}
       </div>
     </div>`;
 
   document.getElementById('p-ctx').onclick = () => {
     setProjectId(projectId);
-    toast('Context switched', 'ok');
+    toast('Now working in this project', 'ok');
     projectDetail(projectId, ctx);
   };
   document.getElementById('p-edit').onclick = () => projectFormModal(project, ctx, () => projectDetail(projectId, ctx));
@@ -426,7 +345,7 @@ async function projectDetail(projectId, ctx) {
       ctx.navigate('#/sessions');
     },
     sessions: () => {
-      localStorage.setItem('orch_chat_origin', 'chat');
+      localStorage.setItem('orch_chat_origin', 'all');
       ctx.navigate('#/sessions');
     },
     agents: () => ctx.navigate('#/agents'),
@@ -454,51 +373,6 @@ async function projectDetail(projectId, ctx) {
     el.onclick = () => ctx.navigate(`#/runs/${el.dataset.run}`);
   });
 
-  // ---- the "Awaiting approval" section: decide here, every chip follows ----
-  const bindApprovalRows = () => {
-    const box = document.getElementById('p-approvals');
-    if (!box) return;
-    box.querySelectorAll('[data-open-run]').forEach((b) => {
-      b.onclick = () => ctx.navigate(`#/runs/${b.dataset.openRun}`);
-    });
-    box.querySelectorAll('[data-open-chat]').forEach((b) => {
-      b.onclick = () => {
-        localStorage.setItem('orch_chat_origin', 'chat');
-        ctx.navigate(`#/chat/${b.dataset.openChat}`);
-      };
-    });
-    box.querySelectorAll('[data-gate-ok]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/node-runs/${b.dataset.gateOk}/approve`, { decision: 'approved' });
-        toast('Approved', 'ok');
-        refreshApprovals();
-      };
-    });
-    box.querySelectorAll('[data-gate-no]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/node-runs/${b.dataset.gateNo}/approve`, {
-          decision: 'rejected', note: 'rejected from the project page',
-        });
-        toast('Rejected');
-        refreshApprovals();
-      };
-    });
-    box.querySelectorAll('[data-tool-ok]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/approvals/${b.dataset.toolOk}/decide`, { decision: 'allow' });
-        toast('Allowed', 'ok');
-        refreshApprovals();
-      };
-    });
-    box.querySelectorAll('[data-tool-no]').forEach((b) => {
-      b.onclick = async () => {
-        await api.post(`/api/approvals/${b.dataset.toolNo}/decide`, { decision: 'deny' });
-        toast('Denied');
-        refreshApprovals();
-      };
-    });
-  };
-
   const refreshApprovals = async () => {
     const [items, fresh] = await Promise.all([
       api.get(`/api/approvals/pending?project_id=${encodeURIComponent(projectId)}`),
@@ -511,11 +385,11 @@ async function projectDetail(projectId, ctx) {
     const rows = document.getElementById('p-approval-rows');
     if (box && rows) {
       box.hidden = !items.length;
-      rows.innerHTML = items.map(approvalRow).join('');
-      bindApprovalRows();
+      rows.innerHTML = items.map(approvalRowHtml).join('');
+      wireApprovals(rows, refreshApprovals);
     }
   };
-  bindApprovalRows();
+  wireApprovals(document.getElementById('p-approvals'), refreshApprovals);
 
   // While something waits or runs, keep the section honest — the same rhythm
   // as the list page's poll, and it dies with the view.
@@ -575,50 +449,55 @@ function projectFormModal(project, ctx, onDone = null) {
   modal({
     title: editing ? 'Edit project' : 'New project',
     body: `
-      <label class="field"><span class="lbl">Name *</span>
+      <label class="field"><span class="lbl">Name</span>
         <input type="text" id="p-name" value="${esc(project?.name || '')}" placeholder="My project"></label>
-      <label class="field"><span class="lbl">Description</span>
+      <div class="field"><span class="lbl">Folder</span>
+        <div class="row gap-6">
+          <input type="text" id="p-path" class="mono flex1" value="${esc(project?.root_path || '')}"
+                 placeholder="/home/you/repos/my-project" aria-label="Folder">
+          ${dirPickerButton()}
+        </div>
+        ${dirPickerPanel()}
+        <span class="hint">Where your code is. With a git repository agents can work on a separate copy.</span></div>
+      ${moreOptions('Description and tags', `<label class="field"><span class="lbl">Description</span>
         <input type="text" id="p-desc" value="${esc(project?.description || '')}" placeholder="What is this project about"></label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="p-tags"></div>
-        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
+        <div id="p-tags"></div></div>
       <label class="field"><span class="lbl">Website</span>
-        <input type="text" id="p-website" class="mono" value="${esc(project?.website || '')}" placeholder="https://example.com">
-        <span class="hint">The project's public site — not the repository URL below.</span></label>
-      <label class="field"><span class="lbl">Local path *</span>
-        <input type="text" id="p-path" class="mono" value="${esc(project?.root_path || '')}"
-               placeholder="/home/you/repos/my-project">
-        <span class="hint">A git repository works best — then runs work in isolated worktrees.</span></label>
-      <div class="row" style="gap:8px;align-items:flex-start">
-        <label class="field" style="flex:2"><span class="lbl">Repository URL</span>
+        <input type="text" id="p-website" class="mono" value="${esc(project?.website || '')}" placeholder="https://example.com"></label>`,
+    [project?.description, ...(project?.tags || []).map((t) => t.name), project?.website])}
+      ${moreOptions('Repository and folders', `<div class="row gap-8 items-start">
+        <label class="field flex2"><span class="lbl">Repository URL</span>
           <input type="text" id="p-url" class="mono" value="${esc(repos.url || '')}"
                  placeholder="https://github.com/you/repo.git"></label>
-        <label class="field" style="flex:1"><span class="lbl">Branch</span>
+        <label class="field flex1"><span class="lbl">Branch</span>
           <input type="text" id="p-branch" class="mono" value="${esc(repos.branch || '')}" placeholder="main"></label>
       </div>
-      <label class="field"><span class="lbl">Default working directory</span>
+      <label class="field"><span class="lbl">Chats start in</span>
         <input type="text" id="p-cwd" class="mono" value="${esc(project?.default_cwd || '')}"
-               placeholder="empty = the local path above">
-        <span class="hint">Sessions created in this project start here.</span></label>
-      <label class="field"><span class="lbl">Extra paths (one per line)</span>
+               placeholder="the folder above"></label>
+      <label class="field"><span class="lbl">Other folders (one per line)</span>
         <textarea id="p-extra" rows="2" class="mono"
                   placeholder="/var/data/fixtures">${esc((project?.extra_paths || []).join('\n'))}</textarea></label>`,
+    [repos.url, repos.branch, project?.default_cwd, (project?.extra_paths || []).length && `${project.extra_paths.length} more folders`])}`,
     onMount: (overlay) => {
       const host = overlay.querySelector('#p-tags');
       if (host) tagPicker = mountTagPicker(host, { initial: project?.tags || [] });
+      const name = overlay.querySelector('#p-name');
+      wireDirPicker(overlay, overlay.querySelector('#p-path'), (path) => {
+        if (!name.value.trim()) name.value = path.split('/').filter(Boolean).pop() || '';
+      });
     },
     onClose: () => tagPicker?.destroy(),
     actions: [
       { label: 'Cancel', kind: 'ghost' },
-      ...(editing ? [] : [{
-        label: 'Create & open', kind: '',
-        onClick: async (overlay) => { await saveProject(overlay); },
-      }]),
-      {
-        label: editing ? 'Save' : 'Create & specify flows', kind: 'primary',
+      ...(editing ? [{
+        label: 'Save', kind: 'primary',
+        onClick: async (overlay) => { await saveProject(overlay); onDone?.(); },
+      }] : [{
+        label: 'Create and plan flows', kind: '',
         onClick: async (overlay) => {
-          const saved = await saveProject(overlay, { silent: !editing });
-          if (editing) { if (onDone) onDone(); return; }
+          const saved = await saveProject(overlay, { silent: true });
           // Straight into this project's planning session, where a
           // tutorial board (EN/PL) explains how to specify its flows.
           setProjectId(saved.id);
@@ -626,7 +505,7 @@ function projectFormModal(project, ctx, onDone = null) {
           const agent = (agents || []).find((a) => !a.is_archived
             && (!a.project_id || a.project_id === saved.id));
           if (!agent) {
-            toast('Project created — add an agent first, then start a session here to plan its flows', 'ok');
+            toast('Project created — add an agent, then start a chat to plan its flows', 'ok');
             ctx.navigate(`#/projects/${saved.id}`);
             return;
           }
@@ -636,10 +515,13 @@ function projectFormModal(project, ctx, onDone = null) {
           });
           try { sessionStorage.setItem(`orch_tutorial_${session.id}`, '1'); }
           catch { /* private mode: the board simply does not appear */ }
-          toast('Project created — your planning session is ready', 'ok');
+          toast('Project created — plan its flows in this chat', 'ok');
           ctx.navigate(`#/sessions/${session.id}`);
         },
-      },
+      }, {
+        label: 'Create', kind: 'primary',
+        onClick: async (overlay) => { await saveProject(overlay); },
+      }]),
     ],
   });
 }
@@ -651,8 +533,8 @@ function reposModal(project, ctx, onDone) {
     title: `Repositories — ${project.name}`,
     body: `
       <div id="repo-rows">${repos.map((r, i) => repoRow(r, i)).join('')}</div>
-      <button class="btn small" id="repo-add" style="margin-top:8px">+ Add repository</button>
-      <p class="tiny faint" style="margin-top:8px">
+      <button class="btn small mt-8" id="repo-add">+ Add repository</button>
+      <p class="tiny faint mt-8">
         The first repository is the primary working tree (the local path above).</p>`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
@@ -690,13 +572,13 @@ function reposModal(project, ctx, onDone) {
 }
 
 function repoRow(repo, i) {
-  return `<div class="repo-row card" style="padding:10px;margin-bottom:8px;display:flex;gap:8px;align-items:flex-end">
-    <label class="field" style="flex:2;margin:0"><span class="lbl">URL</span>
+  return `<div class="repo-row card p-12 mb-8 flex gap-8 items-end">
+    <label class="field flex2 m-0"><span class="lbl">URL</span>
       <input type="text" class="r-url mono" value="${esc(repo.url || '')}" placeholder="https://…"></label>
-    <label class="field" style="flex:2;margin:0"><span class="lbl">Local path</span>
+    <label class="field flex2 m-0"><span class="lbl">Local path</span>
       <input type="text" class="r-path mono" value="${esc(repo.path || '')}" placeholder="/home/you/…"></label>
-    <label class="field" style="flex:1;margin:0"><span class="lbl">Branch</span>
+    <label class="field flex1 m-0"><span class="lbl">Branch</span>
       <input type="text" class="r-branch mono" value="${esc(repo.branch || '')}" placeholder="main"></label>
-    <button class="btn small danger" data-del-row="${i}" title="Remove" style="margin-bottom:1px">×</button>
+    <button class="btn small danger mb-2" data-del-row="${i}" title="Remove">×</button>
   </div>`;
 }

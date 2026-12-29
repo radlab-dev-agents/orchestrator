@@ -250,6 +250,14 @@ class EnvVarIn(BaseModel):
     is_secret: bool = True
 
 
+class MarksIn(BaseModel):
+    """Pin and/or archive things of one kind (POST /api/marks); None = leave as it is."""
+    entity_type: str = Field(max_length=20)
+    ids: list[str] = Field(min_length=1, max_length=1000)
+    pinned: bool | None = None
+    archived: bool | None = None
+
+
 class SessionIn(BaseModel):
     agent_id: str
     tag_ids: list[str] | None = None                  # None = no tags; a list = initial assignment

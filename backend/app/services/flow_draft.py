@@ -24,7 +24,7 @@ import sqlalchemy as sa
 
 from ..engines.base import PERMISSION_PRESETS
 from ..engines.registry import engine_names
-from ..models import Agent, CommandDef, EnvSet, EnvVar, Flow, Project, Runner, SharedMap
+from ..models import Agent, CommandDef, EntityMark, EnvSet, EnvVar, Flow, Project, Runner, SharedMap
 from ..runners.hub import hub
 
 MAX_CATALOG_ITEMS = 80        # per kind; the section rides in every draft turn
@@ -43,11 +43,17 @@ def _in_scope(column, scope: str, project_id: str | None):
     return sa.or_(column.is_(None), column == project_id)
 
 
+def _shown(model, entity_type: str):
+    """Not archived — what was put away is not offered to a draft."""
+    return ~sa.exists().where(EntityMark.entity_type == entity_type, EntityMark.entity_id == model.id,
+                              EntityMark.archived_at.is_not(None))
+
+
 async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
     """The members a draft of this target scope may use, by kind.
 
     `global` = the global library only; `project` = that project's members
-    plus the globals. Archived agents never appear.
+    plus the globals. Archived ones never appear.
     """
     scope = "project" if scope == "project" else "global"
     if scope == "project" and not project_id:
@@ -69,26 +75,26 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "agents")
     commands = _capped((await db.execute(
         sa.select(CommandDef)
-        .where(_in_scope(CommandDef.project_id, scope, project_id))
+        .where(_in_scope(CommandDef.project_id, scope, project_id), _shown(CommandDef, "command"))
         .order_by(CommandDef.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "commands")
     flows = _capped((await db.execute(
         sa.select(Flow)
-        .where(_in_scope(Flow.project_id, scope, project_id))
+        .where(_in_scope(Flow.project_id, scope, project_id), _shown(Flow, "flow"))
         .order_by(Flow.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "flows")
     # Revoked machines are not catalog material: their secret is destroyed
-    # and they can never connect again (the Machines tab shelves them apart,
+    # and they cannot connect until they get a new one (the Machines tab shelves them apart,
     # and the agent/command forms never offer them). Offline machines stay
     # listed — a draft may legitimately target a machine that comes back —
     # but with their status attached so the model prefers online ones.
     runners = _capped((await db.execute(
-        sa.select(Runner).where(Runner.revoked_at.is_(None))
+        sa.select(Runner).where(Runner.revoked_at.is_(None), _shown(Runner, "machine"))
         .order_by(Runner.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "runners")
     live_runners = hub.snapshot()
     env_sets = _capped((await db.execute(
-        sa.select(EnvSet).order_by(EnvSet.name)
+        sa.select(EnvSet).where(_shown(EnvSet, "env")).order_by(EnvSet.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "env_sets")
     env_keys: dict[str, list[str]] = {}
     if env_sets:

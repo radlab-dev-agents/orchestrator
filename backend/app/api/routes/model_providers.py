@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ...db import session_scope
 from ...models import ModelProvider, ProviderChat, ProviderMessage
 from ...services import model_providers as providers
+from ...services.marks import only_archived, with_marks
 from .common import _log, _rows
 from .schemas import BulkDeleteIn, ModelProviderIn, ModelProviderPatchIn, ProviderTestIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
@@ -27,13 +28,15 @@ def _validate_kind(kind: str) -> str:
 
 
 @router.get("/model-providers")
-async def list_model_providers(tag_ids: list[str] | None = Query(default=None)):
+async def list_model_providers(tag_ids: list[str] | None = Query(default=None),
+                               archived: bool | None = None):
     if not isinstance(tag_ids, list):
         tag_ids = None
     async with session_scope() as db:
         stmt = sa.select(ModelProvider).order_by(ModelProvider.created_at)
         if tag_ids is not None:
             stmt = await filter_by_tags(db, stmt, "provider", tag_ids)
+        stmt = only_archived(stmt, "provider", archived)
         rows = (await db.execute(stmt)).scalars().all()
         counts = dict((await db.execute(
             sa.select(ProviderChat.provider_id, sa.func.count())
@@ -45,7 +48,7 @@ async def list_model_providers(tag_ids: list[str] | None = Query(default=None)):
             item["chats"] = counts.get(provider.id, 0)
             item["tags"] = tags_by_id.get(provider.id, [])
             out.append(item)
-        return out
+        return await with_marks(db, "provider", out)
 
 
 @router.post("/model-providers")

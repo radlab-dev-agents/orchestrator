@@ -1,8 +1,11 @@
 import { api } from '../api.js';
-import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
-import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
+import {
+  esc, icon, modal, toast, confirmAction, emptyState, viewMode, wireViewToggle, wireFilter,
+  infoButton, listBar, moreOptions,
+} from '../ui.js';
+import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
+import { inSight, pinnedFirst, thingMenu } from '../marks.js';
 
 let commandTagFilter = [];
 
@@ -22,83 +25,66 @@ function machineBadge(cmd, runners) {
 }
 
 function commandCard(cmd, runners, projects) {
-  return `<div class="card" data-command="${cmd.id}" data-filter-name="${esc(cmd.name)}">
-    <div class="row">
+  return `<div class="card" data-command="${cmd.id}" data-filter-name="${esc(cmd.name)}" data-card='[data-act="edit"]' tabindex="0">
+    <div class="card-top">
       <div class="agent-avatar">${icon('script', 18)}</div>
       <div class="flex1">
         <b>${esc(cmd.name)}</b>
-        <div class="tiny faint" style="min-height:30px">${esc(cmd.description || 'no description')}</div>
+        <div class="card-meta truncate">${esc(cmd.description || 'No description')}</div>
       </div>
-      ${machineBadge(cmd, runners)}
+      ${commandMenu(cmd)}
     </div>
     <div class="mono tiny cmd-code">${esc(cmd.command)}</div>
-    <div class="row wrap card-tags" style="margin-bottom:10px">
-      ${scopeChip(cmd.project_id, { projects })}
-      <span class="chip">timeout ${cmd.timeout_s}s</span>
-      <span class="chip">${cmd.flows} flow node(s)</span>
-      ${cmd.tags?.length ? renderTags(cmd.tags) : ''}
-    </div>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger right" data-act="delete">Delete</button>
+    <div class="row wrap card-foot card-tags">
+      ${commandChips(cmd, runners, projects)}
     </div>
   </div>`;
 }
 
+const commandMenu = (cmd) => thingMenu('command', cmd, [
+  { label: 'Edit', attrs: 'data-act="edit"', icon: 'settings' },
+  '-',
+  { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
+]);
+
+const commandChips = (cmd, runners, projects) => `${machineBadge(cmd, runners)}
+  ${scopeChip(cmd.project_id, { projects })}
+  <span class="card-meta">used in ${cmd.flows} ${cmd.flows === 1 ? 'step' : 'steps'}</span>
+  ${cmd.tags?.length ? renderTags(cmd.tags) : ''}`;
+
 export async function commandsView(_args, ctx) {
   const mode = viewMode('commands', 'grid');
-  const projectId = currentProjectId();
-  const projectName = currentProject()?.name || 'project';
-  ctx.setChrome('Commands', viewToggle('commands', mode)
-    + '<button class="btn primary" id="new-command">+ New command</button>', infoButton(`A predefined command is to a script node what an agent is to an agent node:
-      name, shell text, timeout and <b>the machine it runs on</b> (this computer or a
-      remote one — exactly like an agent's "Where this agent runs"). In the flow editor
-      pick it from the inspector or drag it from the left column; the definition stays
-      the source of truth, so editing it here updates every flow that uses it.
-      The text supports templates: <span class="mono">{{ inputs.task }}</span>.
-      ${projectId
-        ? `Scope: only the commands of <b>${esc(projectName)}</b> — global commands are offered in the flow editor.`
-        : 'Scope: you are in <b>Global</b> context — only global commands are listed; project commands show up when that project is selected.'}`));
+  ctx.setChrome('Commands', '<button class="btn primary" id="new-command">+ New command</button>',
+    infoButton(`A command is a shell script you write once and use as a step in any flow — change it here
+      and every flow that uses it follows. It can read the inputs of the run:
+      <span class="mono">{{ inputs.task }}</span>.`));
   wireViewToggle(() => commandsView(_args, ctx));
-  // The list shows only the context's own commands (strict), like agents:
-  // a project lists its own, Global lists the global library only.
-  const [commands, runners, projects] = await Promise.all([
-    api.get(`/api/commands?${ctxQuery()}&strict=true${tagFilterQuery(commandTagFilter)}`), api.get('/api/runners'),
+  const [found, runners, projects] = await Promise.all([
+    api.get(`/api/commands?archived=false&${listQuery()}${tagFilterQuery(commandTagFilter)}`), api.get('/api/runners'),
     api.get('/api/projects'),
   ]);
   if (ctx.stale) return;
+  const commands = pinnedFirst(found);
 
-  // The same commands as one row each — both data-act buttons live in the row,
-  // so the bindings below work in either layout.
-  const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}">
+  const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}" data-card='[data-act="edit"]' tabindex="0">
     <td><b>${esc(c.name)}</b>
-      <div class="tiny faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">${esc(c.description || 'no description')}</div>
-      ${c.tags?.length ? `<div style="margin-top:4px">${renderTags(c.tags)}</div>` : ''}</td>
-    <td class="mono tiny" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-      title="${esc(c.command)}">${esc(c.command)}</td>
-    <td class="tiny" style="white-space:nowrap">${machineBadge(c, runners)}
-      ${scopeChip(c.project_id, { projects })}
-      <span class="chip">timeout ${c.timeout_s}s</span>
-      <span class="chip">${c.flows} flow node(s)</span></td>
-    <td class="right" style="white-space:nowrap">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger" data-act="delete">Delete</button>
-    </td>
+      <div class="card-meta truncate maxw-240">${esc(c.description || '')}</div></td>
+    <td class="mono maxw-320 truncate" title="${esc(c.command)}">${esc(c.command)}</td>
+    <td><span class="row wrap card-tags">${commandChips(c, runners, projects)}</span></td>
+    <td class="right nowrap">${commandMenu(c)}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
-    <div class="tag-filter-bar" id="command-tag-filter" hidden></div>
-    ${commands.length ? filterBox('commands') : ''}
+    ${listBar({ key: 'commands', mode, tags: 'command-tag-filter', archives: 'commands' })}
     ${commands.length
       ? (mode === 'list'
         ? `<table class="table">
-            <thead><tr><th>Command</th><th>Shell</th><th>Where &amp; scope</th><th></th></tr></thead>
+            <thead><tr><th>Command</th><th>Script</th><th></th><th></th></tr></thead>
             <tbody>${listRows}</tbody></table>`
         : `<div class="grid">${commands.map((c) => commandCard(c, runners, projects)).join('')}</div>`)
-      : emptyState(commandTagFilter.length ? 'No matching commands' : 'No commands yet',
-        commandTagFilter.length
-          ? 'No commands carry the selected tag(s).'
-          : 'Create your first command — e.g. "Run tests": python -m pytest -q — and attach it to a flow node.')}
+      : commandTagFilter.length ? emptyState('No matching commands', 'No command carries the selected tags.')
+        : emptyState('No commands yet', 'A shell script your flows can reuse — for example “Run tests”.',
+          { label: 'Create a command', click: '#new-command' })}
   `;
 
   wireTagFilterBar(ctx.view.querySelector('#command-tag-filter'), {
@@ -128,52 +114,43 @@ export async function commandsView(_args, ctx) {
 }
 
 export function openCommandForm(cmd, ctx, runners, projects = []) {
-  const machines = (runners || []).filter((r) => r.status !== 'revoked');
+  const machines = inSight(runners, cmd?.runner_id).filter((r) => r.status !== 'revoked');
   // A new command joins the current context; an existing one keeps its scope.
   const scopeDefault = cmd ? (cmd.project_id || '') : currentProjectId();
   let tagPicker = null;
   modal({
     title: cmd ? 'Edit command' : 'New command',
-    body: `<div class="two">
-        <label class="field"><span class="lbl">Name</span>
-          <input type="text" id="c-name" value="${esc(cmd?.name || '')}"
-            placeholder="e.g. Run tests">
-          <span class="hint">Visible in the flow editor — keep it tidy.</span>
-        </label>
-        <label class="field"><span class="lbl">Where this command runs</span>
-          <select id="c-runner">
-            <option value="" ${!cmd?.runner_id ? 'selected' : ''}>This machine (local)</option>
-            ${machines.map((r) => `<option value="${r.id}" ${cmd?.runner_id === r.id ? 'selected' : ''}>` +
-              `${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
-          </select>
-          <span class="hint">A remote machine needs <span class="mono">run-worker.sh</span>
-            to be running (Machines tab).</span>
-        </label>
-      </div>
-      <label class="field"><span class="lbl">Scope</span>
-        <select id="c-project">
-          <option value="" ${scopeDefault ? '' : 'selected'}>Global — usable in every project</option>
-          ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-        </select>
-        <span class="hint">A <b>global</b> command can be attached to any flow. One bound to a
-          <b>project</b> is visible only while that project is the context.</span>
+    body: `<label class="field"><span class="lbl">Name</span>
+        <input type="text" id="c-name" value="${esc(cmd?.name || '')}" placeholder="e.g. Run tests"></label>
+      <label class="field"><span class="lbl">Script</span>
+        <textarea id="c-command" class="mono minh-110"
+          placeholder="python -m pytest -q">${esc(cmd?.command || '')}</textarea>
+        <span class="hint">Runs in the folder of the flow run. It can use
+          <span class="mono">{{ inputs.task }}</span> and <span class="mono">{{ nodes.key.output }}</span>.</span>
       </label>
-      <label class="field"><span class="lbl">Description</span>
+      ${moreOptions('Description and tags', `<label class="field"><span class="lbl">Description</span>
         <input type="text" id="c-desc" value="${esc(cmd?.description || '')}"
           placeholder="What is this command for"></label>
       <div class="field"><span class="lbl">Tags</span>
-        <div id="c-tags"></div>
-        <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
-      <label class="field"><span class="lbl">Command (shell)</span>
-        <textarea id="c-command" class="mono" style="min-height:110px"
-          placeholder="python -m pytest -q">${esc(cmd?.command || '')}</textarea>
-        <span class="hint">Runs in the working tree of the flow run.
-          Templates work: <span class="mono">{{ inputs.task }}</span>,
-          <span class="mono">{{ nodes.key.output }}</span>.</span>
-      </label>
-      <label class="field"><span class="lbl">Timeout (seconds)</span>
-        <input type="number" id="c-timeout" min="1" max="86400"
-          value="${cmd?.timeout_s || 900}"></label>`,
+        <div id="c-tags"></div></div>`, [cmd?.description, ...(cmd?.tags || []).map((t) => t.name)])}
+      ${moreOptions('Where and how long it runs', `<div class="two">
+        <label class="field"><span class="lbl">Available in</span>
+          <select id="c-project">
+            <option value="" ${scopeDefault ? '' : 'selected'}>Every project</option>
+            ${projects.map((p) => `<option value="${esc(p.id)}" ${scopeDefault === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select></label>
+        <label class="field"><span class="lbl">Runs on</span>
+          <select id="c-runner">
+            <option value="" ${!cmd?.runner_id ? 'selected' : ''}>This computer</option>
+            ${machines.map((r) => `<option value="${r.id}" ${cmd?.runner_id === r.id ? 'selected' : ''}>` +
+              `${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+          </select></label></div>
+        <label class="field"><span class="lbl">Time limit (seconds)</span>
+          <input type="number" id="c-timeout" min="1" max="86400"
+            value="${cmd?.timeout_s || 900}"></label>`,
+    [scopeDefault && (projects.find((p) => p.id === scopeDefault)?.name || 'one project'),
+      cmd?.runner_id && (machines.find((r) => r.id === cmd.runner_id)?.name || 'another machine'),
+      cmd && cmd.timeout_s !== 900 && `${cmd.timeout_s} s`])}`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {

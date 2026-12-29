@@ -15,11 +15,11 @@ const hex = (bytes) => [...crypto.getRandomValues(new Uint8Array(bytes))]
 
 export const runFilesHtml = () => `<div class="field" data-run-files>
     <span class="lbl">Files for this run (optional)</span>
-    <div class="row wrap" style="gap:6px">
+    <div class="row wrap gap-6">
       <button type="button" class="btn small ghost" data-rf="file">${icon('attach', 13)} Add files</button>
       <button type="button" class="btn small ghost" data-rf="dir">${icon('folder', 13)} Add a folder</button>
     </div>
-    <div class="row wrap" data-rf-chips style="gap:6px;margin-top:6px"></div>
+    <div class="row wrap gap-6 mt-6" data-rf-chips></div>
     <input type="file" multiple hidden data-rf-input="file">
     <input type="file" webkitdirectory multiple hidden data-rf-input="dir">
     <span class="hint">For the agents with Attachments (and script steps): copied into a new
@@ -62,8 +62,7 @@ export function wireRunFiles(root) {
     chips.innerHTML = [...groups()].map(([name, files]) => `<span class="chip">
         ${icon(name.endsWith('/') ? 'folder' : 'attach', 11)}<span class="chip-lbl">${esc(name)}${
   name.endsWith('/') ? ` · ${files.length} file${files.length === 1 ? '' : 's'}` : ''}</span>
-        <button type="button" class="btn small ghost" data-rf-remove="${esc(name)}" title="Remove"
-          style="border:0;background:none;padding:0 0 0 5px;font-size:11px;line-height:1">✕</button>
+        <button type="button" class="btn small ghost b-0 bg-none p-0 pl-6 fs-1 lh-1" data-rf-remove="${esc(name)}" title="Remove">✕</button>
       </span>`).join('')
       + (pending ? `<span class="chip dim">uploading ${pending}…</span>` : '');
     chips.querySelectorAll('[data-rf-remove]').forEach((button) => {

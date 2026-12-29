@@ -14,7 +14,7 @@ export function flowFilesHtml(form, label = 'From the flow') {
     <span class="chip">${icon(entry.dir ? 'folder' : 'attach', 11)}<span class="chip-lbl">${
   esc(entry.name)}${entry.dir ? `/ · ${plural(entry.files.length)}` : ''}</span></span>`).join('');
   return `<div class="field" data-run-flow-files><span class="lbl">${esc(label)}</span>
-    <div class="row wrap" style="gap:6px">${chips}</div>
+    <div class="row wrap gap-6">${chips}</div>
     <span class="hint">${form.takes_files
     ? 'Saved with the flow — every run gets them: the agents with Attachments, and script steps.'
     : '⚠ No agent here has “Attachments”, so no agent gets them.'}</span></div>`;
