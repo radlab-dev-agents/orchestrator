@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 import sqlalchemy as sa
 
 from ..db import session_scope
-from ..models import Flow, FlowChain, FlowRun, Trigger, utcnow
+from ..models import AppSetting, Flow, FlowChain, FlowRun, Trigger, TriggerFiring, utcnow
 from ..realtime import bus
 from . import run_check, versions
 
@@ -228,6 +228,8 @@ async def fire(trigger_id: str, inputs: dict | None = None,
         await versions.stamp_run(db, run, flow)
         trigger.last_fired_at = utcnow()
         trigger.last_flow_run_id = run.id
+        await _record(db, trigger.id, "refused" if problem else "started", source=source,
+                      flow_run_id=run.id, note=problem or "")
         await db.flush()
         run_id, flow_name = run.id, flow.name
     if not problem:
@@ -386,6 +388,100 @@ async def fire_flow_run_triggers(flow_id: str, status: str,
 
 
 # --------------------------------------------------------------------------- #
+#  The history of a trigger, with the times it missed
+# --------------------------------------------------------------------------- #
+KEEP_FIRINGS = 200              # per trigger
+LOOK_BACK = timedelta(days=31)  # how far back missed times are counted
+TICK_KEY = "scheduler"          # AppSetting: until when the schedule was watched
+_MINUTE = timedelta(minutes=1)
+
+
+async def _record(db, trigger_id: str, status: str, **values) -> None:
+    db.add(TriggerFiring(trigger_id=trigger_id, status=status, **values))
+    await db.flush()
+    old = sa.select(TriggerFiring.id).where(TriggerFiring.trigger_id == trigger_id) \
+        .order_by(TriggerFiring.at.desc()).offset(KEEP_FIRINGS).limit(1000)
+    ids = (await db.execute(old)).scalars().all()
+    if ids:
+        await db.execute(sa.delete(TriggerFiring).where(TriggerFiring.id.in_(ids)))
+
+
+async def firings(db, trigger_id: str, limit: int = 50) -> list[dict]:
+    """The latest firings of a trigger, each with how its run went."""
+    rows = (await db.execute(
+        sa.select(TriggerFiring, FlowRun.status)
+        .outerjoin(FlowRun, FlowRun.id == TriggerFiring.flow_run_id)
+        .where(TriggerFiring.trigger_id == trigger_id)
+        .order_by(TriggerFiring.at.desc()).limit(limit))).all()
+    return [{"id": row.id, "at": row.at.isoformat(), "status": row.status,
+             "source": row.source, "count": row.count, "note": row.note,
+             "since": row.since.isoformat() if row.since else None,
+             # the run may have been deleted since
+             "flow_run_id": row.flow_run_id if run_status else None, "run_status": run_status}
+            for row, run_status in rows]
+
+
+async def missed_since_last(db, trigger_ids: list[str]) -> dict[str, int]:
+    """How many times each trigger missed since it last fired."""
+    rows = await db.execute(
+        sa.select(TriggerFiring.trigger_id, sa.func.sum(TriggerFiring.count))
+        .join(Trigger, Trigger.id == TriggerFiring.trigger_id)
+        .where(TriggerFiring.trigger_id.in_(trigger_ids), TriggerFiring.status == "missed",
+               sa.or_(Trigger.last_fired_at.is_(None),
+                      TriggerFiring.at > Trigger.last_fired_at))
+        .group_by(TriggerFiring.trigger_id))
+    return {trigger_id: int(count) for trigger_id, count in rows}
+
+
+def missed_times(schedules: dict[str, tuple[CronSchedule, datetime]], until: datetime,
+                 local=datetime.astimezone) -> dict[str, tuple[int, datetime, datetime]]:
+    """For each schedule, the times after its own `since` and before the minute of `until`:
+    how many, the first and the last. `local` turns a moment into the time cron reads."""
+    end = until.astimezone(UTC).replace(second=0, microsecond=0)
+    starts = {key: max(since.astimezone(UTC), end - LOOK_BACK).replace(second=0, microsecond=0)
+              for key, (_, since) in schedules.items()}
+    found: dict[str, tuple[int, datetime, datetime]] = {}
+    moment = min(starts.values(), default=end) + _MINUTE
+    while moment < end:
+        here = local(moment)
+        for key, (schedule, _) in schedules.items():
+            if moment > starts[key] and schedule.matches(here):
+                count, first, _last = found.get(key, (0, moment, moment))
+                found[key] = (count + 1, first, moment)
+        moment += _MINUTE
+    return found
+
+
+async def _note_missed(db, schedules: dict[str, tuple[CronSchedule, datetime]],
+                       now: datetime, local) -> None:
+    """Writes down the times that passed since the last tick, and that this one happened.
+
+    They are only written down, not made up for: a run hours late may do harm, so
+    whether to start it is left to the user.
+    """
+    row = await db.get(AppSetting, TICK_KEY)
+    last = datetime.fromisoformat(row.value["at"]) if row and row.value.get("at") else None
+    minute = now.replace(second=0, microsecond=0)
+    if last and minute <= last <= now:            # this minute is already seen to
+        return
+    if row is None:
+        row = AppSetting(key=TICK_KEY, value={})
+        db.add(row)
+    row.value = {"at": now.astimezone(UTC).isoformat()}
+    if last is None or last > now:                # the first tick ever, or a clock set back
+        return
+    # a thread: a month of minutes takes a moment, and nothing else may wait for it
+    missed = await asyncio.to_thread(
+        missed_times, {key: (schedule, max(last, created))
+                       for key, (schedule, created) in schedules.items()}, now, local)
+    for trigger_id, (count, first, latest) in missed.items():
+        log.warning("cron trigger %s missed %s time(s), the last at %s",
+                    trigger_id[:8], count, latest)
+        await _record(db, trigger_id, "missed", source="cron", at=latest, since=first,
+                      count=count)
+
+
+# --------------------------------------------------------------------------- #
 #  Cron scheduler — one tick per minute, deduplicated by last_fired_at
 # --------------------------------------------------------------------------- #
 async def cron_tick(now: datetime | None = None) -> list[str]:
@@ -396,6 +492,7 @@ async def cron_tick(now: datetime | None = None) -> list[str]:
     Dedup: a trigger never fires twice within the same minute (the loop runs
     more often than once a minute on purpose — it must not drift).
     """
+    zone = now.tzinfo if now else None      # None = the zone of this computer
     now = now or datetime.now().astimezone()
     fired: list[str] = []
     async with session_scope() as db:
@@ -404,6 +501,7 @@ async def cron_tick(now: datetime | None = None) -> list[str]:
                                      Trigger.kind == "cron"))).scalars().all()
         held = await held_triggers(db) if rows else {}
         due = []
+        watched: dict[str, tuple[CronSchedule, datetime]] = {}
         for trigger in (row for row in rows if row.id not in held):
             try:
                 schedule = parse_cron(trigger.schedule)
@@ -412,21 +510,20 @@ async def cron_tick(now: datetime | None = None) -> list[str]:
                             trigger.id[:8], exc)
                 trigger.enabled = False
                 continue
+            watched[trigger.id] = (schedule, trigger.created_at)
             if not schedule.matches(now):
                 continue
-            if trigger.last_fired_at is not None:
-                last = trigger.last_fired_at
-                if last.tzinfo is None:
-                    last = last.replace(tzinfo=UTC)
-                if last.astimezone(now.tzinfo).replace(second=0, microsecond=0) == \
-                        now.replace(second=0, microsecond=0):
-                    continue        # already fired this minute
+            last = trigger.last_fired_at
+            if last and last.astimezone(UTC).replace(second=0, microsecond=0) == \
+                    now.astimezone(UTC).replace(second=0, microsecond=0):
+                continue            # already fired this minute
             due.append(trigger.id)
+        await _note_missed(db, watched, now, lambda moment: moment.astimezone(zone))
     for trigger_id in due:
         try:
             await fire(trigger_id, source="cron")
             fired.append(trigger_id)
-        except ValueError as exc:
+        except Exception as exc:  # noqa: BLE001 — the others are still to be fired
             log.warning("cron trigger %s not fired: %s", trigger_id[:8], exc)
     return fired
 
