@@ -19,6 +19,10 @@ const ICONS = {
   approval: '<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   script: '<path d="M4 17l6-6-6-6M12 19h8"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  repeat: '<path d="M4 11V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M8 21l-3-3 3-3"/>',
+  flow: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 9h4v6h6"/>',
+  server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5v.01M7 16.5v.01"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
   check: '<path d="M4 12.5l5 5L20 6.5"/>',
 };
 $$('[data-ico]').forEach((el) => {
@@ -102,7 +106,8 @@ const svg = $('#wire');
 const base = $('.wire-base');
 const done = $('.wire-done');
 const signal = $('.signal');
-const probe = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+const SVG = 'http://www.w3.org/2000/svg';
+const probe = document.createElementNS(SVG, 'path');
 let total = 0;
 let heights = [];                         // the lowest point reached after every 6 px of wire
 let stops = [];                           // where the wire enters every visible step
@@ -385,6 +390,182 @@ $('#break').addEventListener('click', (event) => {
   takeRoad();
 });
 
+// --- a list, some of it at once ---------------------------------------------------------
+const bulk = $('#bulk');
+const items = $('#bulk-items').textContent.trim().split(' ').map((name) => Object.assign(document.createElement('span'), { textContent: name }));
+$('#bulk-items').replaceChildren(...items);
+let batch = 0;
+function runList() {
+  const mine = ++batch;
+  const atOnce = Number($('#bulk-range').value);
+  const from = performance.now();
+  let next = 0;
+  let ready = 0;
+  $('#bulk-n').textContent = atOnce;
+  const tell = () => {
+    const seconds = ((performance.now() - from) / 1000).toFixed(1);
+    $('#bulk-text').textContent = `${ready} / ${items.length} ${bulk.dataset.done}`
+      + (ready === items.length && !calm ? ` ${bulk.dataset.in} ${Number(seconds).toLocaleString(root.lang)} s` : '');
+  };
+  items.forEach((item) => { item.className = calm ? 'ok' : ''; });
+  if (calm) { ready = items.length; tell(); return; }
+  const take = () => {
+    if (mine !== batch || next === items.length) return;
+    const i = next;
+    next += 1;
+    const time = 650 + ((i * 367) % 700);
+    items[i].style.setProperty('--time', `${time}ms`);
+    items[i].className = 'on';
+    setTimeout(() => {
+      if (mine !== batch) return;
+      items[i].className = 'ok';
+      ready += 1;
+      tell();
+      take();
+    }, time);
+  };
+  tell();
+  for (let i = 0; i < atOnce; i += 1) take();
+}
+$('#bulk-range').addEventListener('input', runList);
+$('#bulk-text').textContent = `0 / ${items.length} ${bulk.dataset.done}`;
+
+// --- flows inside flows ---------------------------------------------------------------------
+const levels = JSON.parse($('#levels').textContent);
+const view = $('#dive-view');
+let depth = 0;
+const layers = levels.map((level, at) => {
+  const layer = Object.assign(document.createElement('div'), { className: 'level' });
+  level.steps.forEach(([kind, name, note], i) => {
+    const card = document.createElement(kind === 'flow' ? 'button' : 'div');
+    card.dataset.kind = kind;
+    card.append(Object.assign(document.createElement('b'), { textContent: name }),
+      Object.assign(document.createElement('small'), { textContent: kind === 'flow' ? view.dataset.open : note }));
+    if (kind === 'flow') {
+      card.type = 'button';
+      card.addEventListener('click', () => { dive(at + 1); $('[aria-current]', $('#crumbs')).focus({ preventScroll: true }); });
+      layer.dataset.door = i;             // the view flies through this card
+    }
+    layer.append(card);
+  });
+  view.append(layer);
+  return layer;
+});
+function dive(to) {
+  depth = to;
+  layers.forEach((layer, i) => {
+    const door = layer.children[layer.dataset.door];
+    if (door) layer.style.transformOrigin = `${door.offsetLeft + door.offsetWidth / 2}px ${door.offsetTop + door.offsetHeight / 2}px`;
+    const parent = i > depth && layers[i - 1].children[layers[i - 1].dataset.door];
+    if (parent) layer.style.transformOrigin = `${parent.offsetLeft + parent.offsetWidth / 2}px ${parent.offsetTop + parent.offsetHeight / 2}px`;
+    layer.className = `level${i < depth ? ' near' : i > depth ? ' far' : ''}`;
+    layer.inert = i !== depth;
+  });
+  $('#crumbs').replaceChildren(...levels.slice(0, depth + 1).map((level, i) => {
+    const button = Object.assign(document.createElement('button'), { type: 'button', textContent: level.name });
+    if (i === depth) button.setAttribute('aria-current', 'true');
+    else button.addEventListener('click', () => { dive(i); $('[aria-current]', $('#crumbs')).focus({ preventScroll: true }); });
+    return button;
+  }));
+}
+dive(0);
+
+// --- one flow on many computers ----------------------------------------------------------------
+const net = $('#net');
+const jobs = $$('.net-steps button', net).map((button) => ({ button, on: Number(button.dataset.on), trip: 0, busy: false }));
+const hosts = $$('.net-machines > div', net);
+
+jobs.forEach((job) => {
+  job.line = document.createElementNS(SVG, 'path');
+  job.line.dataset.kind = job.button.dataset.kind;
+  job.dot = document.createElementNS(SVG, 'rect');
+  ['width', 'height'].forEach((side) => job.dot.setAttribute(side, 12));
+  job.dot.setAttribute('rx', 2);
+  job.dot.style.opacity = 0;
+});
+$('svg', net).append(...jobs.map((job) => job.line), ...jobs.map((job) => job.dot));
+function drawNet() {
+  jobs.forEach((job) => { $('small', job.button).textContent = `→ ${hosts[job.on].dataset.name}`; });   // may change the heights
+  const from = $('svg', net).getBoundingClientRect();
+  jobs.forEach((job, i) => {
+    const a = job.button.getBoundingClientRect();
+    const b = hosts[job.on].getBoundingClientRect();
+    const x1 = a.right - from.left;
+    const y1 = a.top - from.top + a.height / 2;
+    const x2 = b.left - from.left;
+    // Every line has its own lane and its own socket, so no two of them run on top of each other.
+    const y2 = b.top - from.top + b.height * (i + 1) / (jobs.length + 1);
+    const lane = x1 + (x2 - x1) * (i + 1) / (jobs.length + 1);
+    job.line.setAttribute('d', `M${x1} ${y1}H${lane}V${y2}H${x2}`);
+  });
+}
+function paintHosts() {
+  hosts.forEach((host, at) => {
+    const count = jobs.filter((job) => job.busy && job.on === at).length;
+    host.classList.toggle('busy', count > 0);
+    $('i', host).textContent = count ? `${net.dataset.running}${count > 1 ? ` × ${count}` : ''}` : net.dataset.idle;
+  });
+}
+function ride(job, mine, back) {
+  return new Promise((resolve) => {
+    const from = performance.now();
+    const frame = (now) => {
+      if (mine !== job.trip) { resolve(false); return; }
+      const t = clamp((now - from) / 750);
+      const { x, y } = job.line.getPointAtLength(job.line.getTotalLength() * ease(back ? 1 - t : t));
+      job.dot.setAttribute('x', x - 6);
+      job.dot.setAttribute('y', y - 6);
+      if (t < 1) requestAnimationFrame(frame); else resolve(true);
+    };
+    requestAnimationFrame(frame);
+  });
+}
+async function send(job, wait = 0) {
+  const mine = ++job.trip;
+  job.busy = false;
+  paintHosts();
+  if (calm) { job.line.classList.add('on'); return; }
+  const rest = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  await rest(wait);
+  if (mine !== job.trip) return;
+  job.line.classList.add('on');
+  job.dot.style.opacity = 1;
+  if (!await ride(job, mine, false)) return;
+  job.busy = true;
+  paintHosts();
+  await rest(1500);
+  if (mine !== job.trip) return;
+  job.busy = false;
+  paintHosts();
+  if (!await ride(job, mine, true)) return;
+  job.dot.style.opacity = 0;
+  job.line.classList.remove('on');
+}
+jobs.forEach((job) => job.button.addEventListener('click', () => {
+  job.on = (job.on + 1) % hosts.length;
+  drawNet();
+  send(job);
+}));
+paintHosts();
+new ResizeObserver(drawNet).observe(net);
+
+// --- the keys an agent finds ---------------------------------------------------------------------
+const vault = $('#vault');
+function openVault() {
+  const vars = $$('[aria-pressed="true"]', vault).flatMap((button) => button.dataset.vars.split('|'));
+  const out = $('#vault-out');
+  out.replaceChildren(Object.assign(document.createElement('i'), { textContent: `$ env\n${vars.length ? '' : vault.dataset.none}` }));
+  vars.forEach((line) => {
+    const [name, value] = line.split(' ');
+    out.append(Object.assign(document.createElement('b'), { textContent: name }), `=${value}\n`);
+  });
+}
+$$('.vault-sets button', vault).forEach((button) => button.addEventListener('click', () => {
+  button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+  openVault();
+}));
+openVault();
+
 // --- the day, with the visitor's own time on it --------------------------------------------
 function paintDay() {
   const now = new Date();
@@ -413,7 +594,9 @@ function arrive(step) {
   if (met.has(step.id)) return;
   met.add(step.id);
   if (step.id === 'build') work();
+  if (step.id === 'repeat') runList();
   if (step.id === 'tests') takeRoad();
+  if (step.id === 'machines') jobs.forEach((job, i) => send(job, i * 350));
   if (step.id === 'finish') paintReceipt();
 }
 

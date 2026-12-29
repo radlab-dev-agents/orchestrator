@@ -95,7 +95,7 @@
   </div>
 </section>
 
-<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Tests</span><span>Schedule</span><span>Review</span><p>Four steps are waiting for your decision</p></div>
+<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Repeat</span><span>Tests</span><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><p>Eight steps are waiting for your decision</p></div>
 
 <div id="after">
 <section class="step" id="build" data-kind="agent" data-side="left" data-label="Build">
@@ -130,7 +130,20 @@ ok    1 file changed</pre></div>
   </div>
 </section>
 
-<section class="step" id="tests" data-kind="script" data-side="right" data-label="Tests">
+<section class="step" id="repeat" data-kind="foreach" data-side="right" data-label="Repeat">
+  <div class="node"><span class="node-ico" data-ico="repeat"></span><b>Repeat</b><small>for each</small><i class="state"></i></div>
+  <div class="body">
+    <h2>One step, a whole list of work</h2>
+    <p>Twelve packages, forty files, every open issue. <b>Repeat for each</b> runs a flow for every item of a list, and you set how many go at once. Move the slider.</p>
+    <div class="play bulk" id="bulk" data-done="done" data-in="in">
+      <label><span>At once <b id="bulk-n">3</b></span><input type="range" id="bulk-range" min="1" max="10" value="3"></label>
+      <div class="bulk-items" id="bulk-items">aiohttp alembic certifi fastapi httpx jinja2 orjson pillow pydantic pytest sqlalchemy uvicorn</div>
+      <p id="bulk-text"></p>
+    </div>
+  </div>
+</section>
+
+<section class="step" id="tests" data-kind="script" data-side="left" data-label="Tests">
   <div class="node"><span class="node-ico" data-ico="script"></span><b>Tests</b><small>script</small><i class="state"></i></div>
   <div class="body">
     <h2>The result picks the road</h2>
@@ -146,17 +159,72 @@ ok    1 file changed</pre></div>
   </div>
 </section>
 
+<section class="step" id="subflow" data-kind="flow" data-side="right" data-label="Another flow">
+  <div class="node"><span class="node-ico" data-ico="flow"></span><b>Subflow</b><small>another flow</small><i class="state"></i></div>
+  <div class="body">
+    <h2>A step can hold a whole flow</h2>
+    <p>Draw your checks once and put them into every other flow as a single step. Correct them in one place, and all of them follow. Click a violet step to look inside.</p>
+    <div class="play dive" id="dive">
+      <nav class="crumbs" id="crumbs" aria-label="Open flows"></nav>
+      <div class="dive-view" id="dive-view" data-open="look inside"></div>
+    </div>
+    <script type="application/json" id="levels">[
+      {"name":"Release","steps":[["agent","Update","Codex"],["flow","Checks",""],["approval","Approval","you"]]},
+      {"name":"Checks","steps":[["script","Tests","pytest -q"],["agent","Review","Claude Code"],["flow","Security",""]]},
+      {"name":"Security","steps":[["script","Scan","pip-audit"],["decision","Any risk?","by the result"],["agent","Repair","Codex"]]}
+    ]</script>
+  </div>
+</section>
+
+<section class="step" id="machines" data-kind="subflow" data-side="left" data-label="Machines">
+  <div class="node"><span class="node-ico" data-ico="server"></span><b>Machines</b><small>workers</small><i class="state"></i></div>
+  <div class="body wide">
+    <h2>One flow, as many computers as you have</h2>
+    <p>Tests on Linux, a local model on the machine with the GPU, the build on a Mac, all in one drawing. Click a step to send it to another computer.</p>
+    <div class="play net" id="net" data-idle="free" data-running="works">
+      <svg aria-hidden="true"></svg>
+      <div class="net-steps">
+        <button type="button" data-kind="agent" data-on="0"><b>Write code</b><small></small></button>
+        <button type="button" data-kind="script" data-on="1"><b>Tests</b><small></small></button>
+        <button type="button" data-kind="agent" data-on="1"><b>Local model</b><small></small></button>
+        <button type="button" data-kind="script" data-on="2"><b>Build the app</b><small></small></button>
+      </div>
+      <div class="net-machines">
+        <div data-name="laptop"><b>laptop</b><small>Syqenza runs here</small><i></i></div>
+        <div data-name="gpu-box"><b>gpu-box</b><small>Linux, 24 GB VRAM</small><i></i></div>
+        <div data-name="mac-mini"><b>mac-mini</b><small>macOS, Xcode</small><i></i></div>
+      </div>
+    </div>
+    <p>Start one script on the other computer. It connects to Syqenza by itself, so you open no ports there. The answer, the changes and the log come back to the same run.</p>
+  </div>
+</section>
+
+<section class="step" id="secrets" data-kind="approval" data-side="right" data-label="Secrets">
+  <div class="node"><span class="node-ico" data-ico="key"></span><b>Secrets</b><small>environments</small><i class="state"></i></div>
+  <div class="body">
+    <h2>Each agent gets only its own keys</h2>
+    <p>Keep keys in sets and attach a set to the agent that needs it. They are encrypted on your disk, and the app never shows them again. Attach one and see what the agent finds.</p>
+    <div class="play vault" id="vault" data-none="no keys attached">
+      <div class="vault-sets" role="group" aria-label="Sets">
+        <button type="button" aria-pressed="true" data-vars="GITHUB_TOKEN ••••41f">GitHub</button>
+        <button type="button" aria-pressed="false" data-vars="API_URL https://staging.example|API_TOKEN ••••c07">Staging</button>
+        <button type="button" aria-pressed="false" data-vars="DATABASE_PASSWORD ••••9be">Database</button>
+      </div>
+      <pre id="vault-out" aria-live="polite"></pre>
+    </div>
+  </div>
+</section>
+
 <section class="step" id="schedule" data-kind="foreach" data-side="left" data-label="Schedule">
   <div class="node"><span class="node-ico" data-ico="clock"></span><b>Schedule</b><small>triggers</small><i class="state"></i></div>
   <div class="body">
-    <h2>It works while you sleep, on the machines you pick</h2>
+    <h2>It works while you sleep</h2>
     <p>A flow starts at a set time, after another flow, or when something calls its address. Join several into a plan and they run one after another.</p>
     <div class="day" id="day" data-next="would start in">
       <div class="day-line"><i class="now"></i>
         <span style="--h:2" data-hour="2" data-name="Nightly checks">02:00</span><span style="--h:7" data-hour="7" data-name="Dependency update">07:00</span><span style="--h:18" data-hour="18" data-name="Release notes">18:00</span></div>
       <p id="day-text"></p>
     </div>
-    <p>Need a stronger computer or another system? Start one script there. The machine connects to Syqenza by itself, so you open no ports, and it gets only the work and the variables you gave the agent.</p>
   </div>
 </section>
 
@@ -168,7 +236,7 @@ ok    1 file changed</pre></div>
     <div class="screen"><img class="on-light" src="assets/img/run-light.webp" width="1800" height="1125" loading="lazy" alt="A run in Syqenza waiting for approval"><img class="on-dark" src="assets/img/run-dark.webp" width="1800" height="1125" loading="lazy" alt="A run in Syqenza waiting for approval"></div>
     <dl class="facts">
       <div><dt>Yours</dt><dd>One process and a SQLite file on your computer. Models see what the agents send them, nothing else leaves.</dd></div>
-      <div><dt>Secrets</dt><dd>Keys are encrypted and never come back to the browser. An agent gets only the sets you attach.</dd></div>
+      <div><dt>Second try</dt><dd>Ask the same thing another way and put both answers side by side.</dd></div>
       <div><dt>Limits</dt><dd>Read only, edit files, or more. A cap on steps, time and money for every agent.</dd></div>
       <div><dt>Versions</dt><dd>Every change of an agent or a flow is kept. Compare two, go back to one.</dd></div>
       <div><dt>Order</dt><dd>Pin what matters, archive what does not, tag the rest. Ctrl+K finds all of it.</dd></div>
