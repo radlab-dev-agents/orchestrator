@@ -182,6 +182,9 @@ async def diff_patch(worktree: str, base_ref: str = "HEAD", limit_bytes: int = 2
 
 async def commit_all(worktree: str, message: str) -> str | None:
     """Commits the agent's work in the worktree; returns the SHA, or None when nothing changed."""
+    if not worktree or not Path(worktree).is_absolute():
+        # "" would mean the current directory: the repository of this very app.
+        raise GitError(f"not a worktree path: {worktree!r}")
     _, status, _ = await _git("status", "--porcelain", cwd=worktree, check=False)
     if not status.strip():
         return None

@@ -429,7 +429,13 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <li>{%<b>Thinking display</b>: how much of an agent’s reasoning you see.||<b>Thinking display</b>: ile rozumowania agenta widzisz.%}</li>
 <li>{%<b>Event log</b>: what happened in the app, for when you look for a cause.||<b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.%}</li>
 </ul>
-<p>{%To be told about approvals and finished runs elsewhere, set <code>NOTIFY_WEBHOOK_URL</code> in <code>.env</code>.||Aby dostawać gdzie indziej wiadomości o zgodach i ukończonych runach, ustaw <code>NOTIFY_WEBHOOK_URL</code> w pliku <code>.env</code>.%}</p>
+<h3>{%Answer from your phone||Odpowiadaj z telefonu%}</h3>
+<ol>
+<li>{%Install the free <b>ntfy</b> app and subscribe to a topic with a long random name.||Zainstaluj darmową aplikację <b>ntfy</b> i zasubskrybuj temat o długiej, losowej nazwie.%}</li>
+<li>{%Paste its address, for example <code>https://ntfy.sh/your-random-name</code>, in <b>Settings → Notifications</b> and press <b>Send a test</b>.||Wklej jego adres, na przykład <code>https://ntfy.sh/twoja-losowa-nazwa</code>, w <b>Settings → Notifications</b> i naciśnij <b>Send a test</b>.%}</li>
+<li>{%Set <code>SYQENZA_PUBLIC_URL</code> in <code>.env</code> to an address your phone can open, for example in your VPN.||Ustaw w <code>.env</code> <code>SYQENZA_PUBLIC_URL</code> na adres, który telefon otworzy, na przykład w Twoim VPN-ie.%}</li>
+</ol>
+<p>{%When something waits for you, the message opens a page with that one decision and two buttons. The link itself is the permission, so do not pass it on.||Gdy coś na Ciebie czeka, wiadomość otwiera stronę z tą jedną decyzją i dwoma przyciskami. Sam link jest uprawnieniem, więc go nie przekazuj.%}</p>
 </section>
 
 <section id="safety">

@@ -1454,6 +1454,9 @@ async def approve_node(node_run_id: str, body: DecisionIn):
         if flow_run is None or flow_run.status not in ("pending", "running"):
             raise HTTPException(409, "run is not active")
         approved = body.decision == "approved"
+        if approved and (node_run.outputs or {}).get("merge_conflict"):
+            raise HTTPException(409, "the changes of this step clash with the run — "
+                                     "resolve the conflict instead")
         node_run.status = "succeeded" if approved else "failed"
         node_run.finished_at = utcnow()
         node_run.outputs = {**(node_run.outputs or {}), "structured": {

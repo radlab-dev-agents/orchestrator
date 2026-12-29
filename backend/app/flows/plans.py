@@ -48,6 +48,7 @@ import logging
 
 import sqlalchemy as sa
 
+from ..config import settings
 from ..db import session_scope
 from ..models import (
     Flow,
@@ -441,7 +442,8 @@ class PlanSupervisor:
         from ..services.notifications import notify
         await notify("plan.finished", f"Plan «{name}» {status}",
                      {"plan_run_id": plan_run_id, "status": status,
-                      "error": (error or "")[:300]})
+                      "error": (error or "")[:300]},
+                     f"{settings.base_url}/#/planned/runs/{plan_run_id}")
 
 
 # --------------------------------------------------------------------------- #

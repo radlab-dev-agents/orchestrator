@@ -41,6 +41,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- A step waiting because its changes clash with the run could be approved from Home, which left the
+  changes out. It now offers *Resolve*, and the API refuses to approve it.
 - A flow last run long ago was shown as *never run* once other flows had fifty newer runs.
 - `GET /api/search?project_id=…` always answered with an empty list.
 - The list of tags was cut off by the window it was in; a submenu near the edge covered its menu;
@@ -50,6 +52,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Decide from your phone.** Everything that waits for you — an approval step of a flow (it sent
+  no notification before), a tool call, a clash of changes — is announced with a signed link to a
+  page with that one decision: what is asked, the results so far, *Approve* and *Reject*. The
+  address is set in **Settings → Notifications**, with a test button; ntfy, Slack and Discord get
+  messages in their own format. The same card turns on notifications in the browser.
 - **Pin anything.** Chats, single messages, flows, runs, plans, agents, projects, prompts, commands,
   groups, machines, environments and providers have *Pin* in their ⋯ menu. Pinned things come first
   in their lists and are collected in **Home → Pinned**. Pinned chats and messages also stay on top
