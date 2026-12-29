@@ -7,8 +7,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from app import db as db_mod
 from app.api.routes import flows as flows_routes
 from app.api.routes.schemas import FlowRunIn, PullRequestIn
+from app.models import FlowRun
 from app.services import pull_requests
 from app_harness import app_env_fixture, make_agent, make_flow, run_app, wait_for_runs  # noqa: F401
 from fastapi import HTTPException
@@ -107,6 +109,32 @@ def test_gh_opens_the_request(app_env, repo, monkeypatch):
         # pushing again does not open a second one
         await flows_routes.create_pull_request(run_id, PullRequestIn())
         assert (app_env / "gh.args").read_text() == args
+
+    run_app(monkeypatch, scenario)
+
+
+def test_a_run_merged_here_goes_on_to_the_main_branch(app_env, repo, monkeypatch):
+    async def scenario(_queue, _supervisor):
+        await make_agent(app_env, "A")
+        git(repo, "checkout", "-qb", "feature")
+        run_id = await finished(GRAPH)
+        async with db_mod.session_scope() as s:       # as an older version left it
+            run = await s.get(FlowRun, run_id)
+            ctx = {k: v for k, v in run.context.items() if k not in ("fork_commit", "base_commit")}
+            run.context = {**ctx, "target_branch": "feature", "diff_stat": ""}
+        tree, branch = ctx["worktree_path"], ctx["worktree_branch"]
+        git(Path(tree), "add", "-A")
+        git(Path(tree), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work")
+        assert (await flows_routes.propose_pull_request(run_id))["base"] == "feature"
+        git(repo, "merge", "-q", branch)
+        git(repo, "remote", "set-head", "origin", "main")
+        plan = await flows_routes.propose_pull_request(run_id)
+        assert plan["base"] == "main" and "new.txt" in plan["body"]
+        git(repo, "checkout", "-q", "main")
+        git(repo, "merge", "-q", branch)
+        with pytest.raises(HTTPException) as caught:
+            await flows_routes.propose_pull_request(run_id)
+        assert "already in “main”" in caught.value.detail
 
     run_app(monkeypatch, scenario)
 

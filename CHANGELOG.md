@@ -41,6 +41,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Create pull request** was missing on runs made by an older version, when the agents had
+  committed their work. A run already merged into its branch is proposed to the main branch.
 - *New chat* with the list set to **With models** asks for a provider and a model, not for an
   agent. Without any agent it no longer refuses when there is a provider.
 - With SQLite, times were shown shifted by your offset from UTC, and a step that had just

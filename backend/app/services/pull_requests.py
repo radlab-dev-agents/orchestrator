@@ -133,6 +133,13 @@ async def _describe(db, run: FlowRun, flow: Flow | None, changes: str) -> tuple[
     return title, "\n\n".join(parts)[:MAX_BODY]
 
 
+async def _merged(repo: str, branch: str, into: str, tree: str) -> bool:
+    """Is everything the run did already in the branch `into`?"""
+    if (await _git("merge-base", "--is-ancestor", branch, into, cwd=repo, check=False))[0]:
+        return False
+    return not tree or not (await _git("status", "--porcelain", cwd=tree, check=False))[1].strip()
+
+
 async def propose(db, run: FlowRun) -> dict:
     """Everything the window shows before anything leaves this computer."""
     ctx = run.context or {}
@@ -141,21 +148,31 @@ async def propose(db, run: FlowRun) -> dict:
         raise GitError("this run did not work on a separate copy, so it has no branch to push — "
                        "run the flow with “separate copy” on")
     tree = ctx.get("worktree_path") or ""
-    where = tree if tree and Path(tree).is_dir() else base_root
+    tree = tree if tree and Path(tree).is_dir() else ""
+    remote, url = await remote_of(base_root)
+    flow = await db.get(Flow, run.flow_id) if run.flow_id else None
+    done = ctx.get("pull_request") or {}
+    default = await _default_base(base_root, remote)
+    base = done.get("base") or (ctx.get("target_branch") or "").strip() \
+        or ((flow.target_branch or "").strip() if flow else "") or default
     fork = ctx.get("fork_commit") or ctx.get("base_commit")
+    tip = await worktrees.resolve_ref(base_root, branch)
+    if not done and tip != fork and await _merged(base_root, branch, base, tree):
+        # Merged here into the branch it was made for: what is left is the way from there on.
+        if base == default or await _merged(base_root, branch, default, tree):
+            raise GitError(f"the changes of this run are already in “{default}”, or it made none — "
+                           "there is nothing to propose")
+        base = default
     if not fork:
-        fork = (await _git("merge-base", "HEAD", branch, cwd=base_root, check=False))[1].strip()
-    changes = await worktrees.diff_stat(where, fork) if where == tree else \
+        for start in (base, f"{remote}/{base}", "HEAD"):
+            fork = (await _git("merge-base", start, branch, cwd=base_root, check=False))[1].strip()
+            if fork:
+                break
+    changes = await worktrees.diff_stat(tree, fork) if tree else \
         (await _git("diff", "--stat", fork, branch, cwd=base_root, check=False))[1].strip()
     if not changes:
         raise GitError("this run changed no files — there is nothing to propose")
-    remote, url = await remote_of(base_root)
-    flow = await db.get(Flow, run.flow_id) if run.flow_id else None
     title, body = await _describe(db, run, flow, changes)
-    done = ctx.get("pull_request") or {}
-    base = done.get("base") or (ctx.get("target_branch") or "").strip() \
-        or ((flow.target_branch or "").strip() if flow else "") \
-        or await _default_base(base_root, remote)
     slug = _SLUG.sub("-", title.lower().encode("ascii", "ignore").decode())[:40].strip("-")
     return {"title": title, "body": body, "base": base, "remote": remote,
             "address": web_address(url) or _redact(url),

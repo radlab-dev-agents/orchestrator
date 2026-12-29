@@ -12,7 +12,9 @@ export function pullRequestHtml(run) {
       title="${done.created ? 'Open the pull request' : 'The branch is pushed — finish the pull request on the web'}">${icon('pull', 13)} ${
     done.created ? 'Pull request' : 'Finish the pull request'}</a>`
     : done ? `<span class="badge" title="${esc(done.note)}">pushed as ${esc(done.branch)}</span>` : '';
-  const button = ended && ctx.worktree_branch && ctx.diff_stat && (!done || newer)
+  // Shown without recorded changes too: older runs did not record what agents committed.
+  // With nothing to propose the click says why.
+  const button = ended && ctx.worktree_branch && (!done || newer)
     ? `<button type="button" class="btn small" id="pull-request">${icon('pull', 13)} ${done ? 'Update the pull request' : 'Create pull request'}</button>` : '';
   return link + button;
 }
