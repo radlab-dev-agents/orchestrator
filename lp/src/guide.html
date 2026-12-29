@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<title>{%Syqenza guide: install it, run your first flow, find every feature||Przewodnik po Syqenzie: instalacja, pierwsze flow, wszystkie funkcje%}</title>
+<meta name="description" content="{%Install Syqenza, connect Claude Code, Codex or another agent, draw a flow and run it. With screenshots that show where to click.||Zainstaluj Syqenzę, podłącz Claude Code, Codex lub innego agenta, narysuj flow i uruchom je. Ze zrzutami, które pokazują, gdzie kliknąć.%}">
+<meta property="og:title" content="{%Syqenza guide||Przewodnik po Syqenzie%}">
+<meta property="og:description" content="{%From installation to flows that run on their own, with every click shown.||Od instalacji do flow, które działają same. Każde kliknięcie pokazane.%}">
+<meta property="og:type" content="article">
+<!--include head-->
+</head>
+<body class="guide">
+<!--include header-->
+<div class="guide-in">
+<nav class="toc" id="toc" aria-label="{%On this page||Na tej stronie%}">
+  <a href="#find">{%Where do I click?||Gdzie kliknąć?%}</a>
+  <a href="#install">{%Install||Instalacja%}</a>
+  <a href="#first">{%First five minutes||Pierwsze pięć minut%}</a>
+  <a href="#engines">{%Connect an engine||Podłącz silnik%}</a>
+  <a href="#map">{%Map of the app||Mapa aplikacji%}</a>
+  <a href="#agents">{%Agents||Agenci%}</a>
+  <a href="#chats">{%Chats||Czaty%}</a>
+  <a href="#draft">Draft flow</a>
+  <a href="#editor">{%Flow editor||Edytor flow%}</a>
+  <a href="#runs">{%Runs||Runy%}</a>
+  <a href="#automatic">{%Start on its own||Automatyczny start%}</a>
+  <a href="#library">{%Prompts, commands, groups||Prompty, komendy, grupy%}</a>
+  <a href="#machines">{%Other machines||Inne maszyny%}</a>
+  <a href="#secrets">{%Variables and secrets||Zmienne i sekrety%}</a>
+  <a href="#order">{%Keep it tidy||Porządek%}</a>
+  <a href="#settings">{%Settings||Ustawienia%}</a>
+  <a href="#safety">{%Safety||Bezpieczeństwo%}</a>
+  <a href="#trouble">{%When something fails||Gdy coś nie działa%}</a>
+</nav>
+
+<main id="main">
+<article>
+<h1>{%From zero to a running flow||Od zera do działającego flow%}</h1>
+<p>{%The first three chapters get you to a finished run in about five minutes, with no model account. The rest explains every part of the app and can be read in any order.||Pierwsze trzy rozdziały prowadzą do ukończonego runu w około pięć minut, bez konta u dostawcy modeli. Reszta opisuje każdą część aplikacji i możesz ją czytać w dowolnej kolejności.%}</p>
+{%||<p>Aplikacja jest po angielsku, dlatego nazwy przycisków zostawiamy w oryginale.</p>%}
+
+<section id="find">
+<h2>{%Where do I click?||Gdzie kliknąć?%}</h2>
+<div class="finder">
+<label for="finder-input">{%I want to…||Chcę…%}</label>
+<input id="finder-input" type="search" autocomplete="off" placeholder="{%approve, schedule, merge, secret||zatwierdzić, harmonogram, scalić, sekret%}">
+<!--find-->
+{%Add a project||Dodać projekt%} => Settings > Projects > + New project
+{%Create an agent||Utworzyć agenta%} => Library > Agents > + New agent
+{%Try the app without a model account||Wypróbować aplikację bez konta u dostawcy%} => + New agent > Engine > Demo
+{%Talk to an agent||Porozmawiać z agentem%} => Library > Agents > New chat
+{%Start a task quickly||Szybko zlecić zadanie%} => Home > {%type the task||wpisz zadanie%} > Start
+{%Get a flow drawn from my description||Dostać flow narysowane z opisu%} => Chats > Draft flow > Send
+{%Draw a flow by hand||Narysować flow ręcznie%} => Flows > + New flow
+{%Begin with a ready example||Zacząć od gotowego przykładu%} => Flows > {%open a flow||otwórz flow%} > ⋯ > Insert an example
+{%Stop the run and ask me||Zatrzymać run i zapytać mnie%} => {%Flow editor||Edytor flow%} > Approval
+{%Run a flow||Uruchomić flow%} => Flows > Run
+{%Approve a waiting run||Zatwierdzić czekający run%} => Flows > Runs > {%open the run||otwórz run%} > Approve
+{%Repeat a run from one step||Powtórzyć run od jednego kroku%} => {%Run||Run%} > {%click the step||kliknij krok%} > Run again from here
+{%Run it later, once||Uruchomić raz, później%} => Run > Start later > When
+{%Run it every night||Uruchamiać co noc%} => {%Flow editor||Edytor flow%} > ⋯ > Start automatically… > cron
+{%Start it from GitHub or another tool||Uruchamiać z GitHuba lub innego narzędzia%} => {%Flow editor||Edytor flow%} > ⋯ > Start automatically… > webhook
+{%Run several flows in a row||Uruchomić kilka flow po kolei%} => Flows > Schedule > + New plan
+{%Keep my files untouched while an agent works||Nie ruszać moich plików, gdy agent pracuje%} => Chat > on a separate copy
+{%See what an agent changed||Zobaczyć, co agent zmienił%} => Chat > {%under the answer||pod odpowiedzią%} > Changes
+{%Merge an agent’s work into my files||Scalić pracę agenta z moimi plikami%} => Chat > {%answer menu||menu odpowiedzi%} > Merge the changes into my files
+{%Compare two answers||Porównać dwie odpowiedzi%} => Chat > {%answer menu||menu odpowiedzi%} > Compare answers
+{%Try the same question another way||Zadać to samo inaczej%} => Chat > {%answer menu||menu odpowiedzi%} > Try another way from here
+{%See what I always allow||Sprawdzić, na co zawsze pozwalam%} => Chat > ⋯ > What I always allow
+{%Save a chat as a file||Zapisać czat do pliku%} => Chat > ⋯ > Export to Markdown
+{%Give an agent an API key or a variable||Dać agentowi klucz API lub zmienną%} => Settings > Environments > + New set
+{%Use another computer||Użyć innego komputera%} => Settings > Machines > + New machine
+{%Reconnect a machine||Połączyć maszynę ponownie%} => Settings > Machines > Connect again
+{%Limit money, time or steps||Ograniczyć pieniądze, czas lub kroki%} => Agent > Effort and limits
+{%Change what an agent may do||Zmienić uprawnienia agenta%} => Agent > Permissions
+{%Go back to an older flow||Wrócić do starszej wersji flow%} => {%Flow editor||Edytor flow%} > ⋯ > Versions
+{%Save a shell command for many flows||Zapisać komendę dla wielu flow%} => Library > Commands
+{%Save a prompt for later||Zapisać prompt na później%} => Library > Prompts
+{%Pin something||Przypiąć coś%} => {%its menu||menu elementu%} ⋯ > Pin
+{%Find something in the archive||Znaleźć coś w archiwum%} => Home > Archive
+{%Search everything||Przeszukać wszystko%} => Ctrl+K
+{%See tokens and cost||Zobaczyć tokeny i koszt%} => Settings > Analytics
+{%Move the setup to another computer||Przenieść konfigurację na inny komputer%} => Settings > Backup
+{%Let more agents work at once||Pozwolić większej liczbie agentów działać naraz%} => Settings > General > Parallel work
+{%Turn on the built-in Helper||Włączyć wbudowanego Helpera%} => Settings > General > Helper model
+{%Change light and dark||Zmienić jasny i ciemny wygląd%} => Settings > General > Appearance
+{%See the tour again||Obejrzeć wprowadzenie jeszcze raz%} => Settings > General > Onboarding tour
+<!--/find-->
+<p class="nothing" id="finder-none" hidden>{%Nothing here matches. Try one shorter word, or press Ctrl+K in the app.||Nic nie pasuje. Spróbuj jednego, krótszego słowa albo naciśnij Ctrl+K w aplikacji.%}</p>
+</div>
+</section>
+
+<section id="install">
+<h2>{%Install||Instalacja%}</h2>
+<p>{%You need <b>Python 3.11 or newer</b> and <b>git</b>, on Linux or macOS. On Windows use WSL2 and run everything inside it. There is no Docker, Redis or build step.||Potrzebujesz <b>Pythona 3.11 lub nowszego</b> i <b>gita</b>, na Linuksie lub macOS. Na Windowsie użyj WSL2 i uruchamiaj wszystko w środku. Nie ma Dockera, Redisa ani kroku budowania.%}</p>
+<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>git clone https://github.com/radlab-dev-group/syqenza.git
+cd syqenza
+./init.sh --insert-demo
+./run.sh</pre></div>
+<p>{%Then open||Potem otwórz%} <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a>. {%Ctrl+C in the terminal stops the app.||Ctrl+C w terminalu zatrzymuje aplikację.%}</p>
+<div class="table-wrap"><table>
+<thead><tr><th>{%Command||Komenda%}</th><th>{%What it does||Co robi%}</th></tr></thead>
+<tbody>
+<tr><td><code>./init.sh</code></td><td>{%Prepares Python packages, settings and an empty database. Safe to run again.||Przygotowuje pakiety Pythona, ustawienia i pustą bazę. Można uruchamiać wielokrotnie.%}</td></tr>
+<tr><td><code>./init.sh --insert-demo</code></td><td>{%The same, plus a demo project with three agents and a flow.||To samo oraz projekt demo z trzema agentami i flow.%}</td></tr>
+<tr><td><code>./run.sh --port 8090</code></td><td>{%Starts on another port.||Uruchamia na innym porcie.%}</td></tr>
+</tbody></table></div>
+<p>{%To update, run <code>git pull</code> and start the app again. The database updates itself and nothing is removed from it.||Aby zaktualizować, wykonaj <code>git pull</code> i uruchom aplikację ponownie. Baza zaktualizuje się sama i nic z niej nie zniknie.%}</p>
+</section>
+
+<section id="first">
+<h2>{%First five minutes||Pierwsze pięć minut%}</h2>
+<p>{%The <b>demo</b> engine pretends to be an agent. It streams an answer, changes a file and costs nothing, so you can learn the app before you connect a real one.||Silnik <b>demo</b> udaje agenta. Odpowiada na żywo, zmienia plik i nic nie kosztuje, więc poznasz aplikację, zanim podłączysz prawdziwy.%}</p>
+<h3>{%1. Point to your code||1. Wskaż swój kod%}</h3>
+<p>{%A project is a folder on your disk, best with a git repository. Open <b>Settings → Projects → + New project</b>.||Projekt to folder na dysku, najlepiej z repozytorium git. Otwórz <b>Settings → Projects → + New project</b>.%}</p>
+<!--shot project-->
+{%The new project window||Okno nowego projektu%}
+{%Give it a name you will recognise.||Nadaj nazwę, którą rozpoznasz.%}
+{%Pick the folder with the repository.||Wskaż folder z repozytorium.%}
+{%Create. The button next to it also opens a chat that plans flows for this project.||Utwórz. Przycisk obok otworzy też czat, który zaplanuje flow dla tego projektu.%}
+<!--/shot-->
+<h3>{%2. Create an agent||2. Utwórz agenta%}</h3>
+<p>{%An agent is an engine with instructions and permissions. Open <b>Library → Agents → + New agent</b> and pick <b>Demo</b> as the engine for now.||Agent to silnik z instrukcją i uprawnieniami. Otwórz <b>Library → Agents → + New agent</b> i na razie wybierz silnik <b>Demo</b>.%}</p>
+<!--shot agent-form-->
+{%The new agent window||Okno nowego agenta%}
+{%A name, for example Implementer.||Nazwa, na przykład Implementer.%}
+{%How it should work, in plain sentences. It is added to every task.||Jak ma pracować, zwykłymi zdaniami. Dołączamy to do każdego zadania.%}
+{%Which program does the work.||Który program wykonuje pracę.%}
+{%Which model that program uses. Empty means its own default.||Z jakiego modelu ten program korzysta. Puste pole to jego domyślny model.%}
+{%Create the agent. The folded parts can wait.||Utwórz agenta. Zwinięte części mogą poczekać.%}
+<!--/shot-->
+<h3>{%3. Give it a task||3. Zleć mu zadanie%}</h3>
+<!--shot home-->
+{%The Home page with the task box||Strona Home z polem zadania%}
+{%Pick the project you work on.||Wybierz projekt, nad którym pracujesz.%}
+{%Say what should happen.||Napisz, co ma się wydarzyć.%}
+{%Choose the agent.||Wybierz agenta.%}
+{%Start. A chat opens and the answer comes in live.||Uruchom. Otworzy się czat, a odpowiedź pojawi się na żywo.%}
+{%Ctrl+K jumps to anything from anywhere.||Ctrl+K przeniesie Cię wszędzie z każdego miejsca.%}
+<!--/shot-->
+<h3>{%4. Run a flow and approve it||4. Uruchom flow i zatwierdź je%}</h3>
+<ol>
+<li>{%Open <b>Flows → + New flow</b>, then <b>⋯ → Insert an example</b>.||Otwórz <b>Flows → + New flow</b>, potem <b>⋯ → Insert an example</b>.%}</li>
+<li>{%Press <b>Save</b>, then <b>Run</b>, and write what it should work on.||Naciśnij <b>Save</b>, potem <b>Run</b> i napisz, nad czym ma pracować.%}</li>
+<li>{%The first step runs, then the run stops at <b>Approval</b>. Read the plan and press <b>Approve</b>.||Pierwszy krok się wykona, a run zatrzyma się na <b>Approval</b>. Przeczytaj plan i naciśnij <b>Approve</b>.%}</li>
+<li>{%Watch the remaining steps finish. Click any of them to read its result.||Obserwuj, jak kończą się pozostałe kroki. Kliknij dowolny, aby przeczytać wynik.%}</li>
+</ol>
+</section>
+
+<section id="engines">
+<h2>{%Connect an engine||Podłącz silnik%}</h2>
+<p>{%An engine is a command line agent installed on your computer. Syqenza starts it for you, so your subscription or key stays where it is. Install one, sign in once in the terminal, then pick it in the agent form.||Silnik to agent z terminala zainstalowany na Twoim komputerze. Syqenza uruchamia go za Ciebie, więc abonament lub klucz zostaje tam, gdzie jest. Zainstaluj go, zaloguj się raz w terminalu i wybierz go w formularzu agenta.%}</p>
+<div class="table-wrap"><table>
+<thead><tr><th>{%Engine||Silnik%}</th><th>{%Install||Instalacja%}</th></tr></thead>
+<tbody>
+<tr><td>Claude Code</td><td><code>curl -fsSL https://claude.ai/install.sh | bash</code></td></tr>
+<tr><td>Codex</td><td><code>curl -fsSL https://chatgpt.com/codex/install.sh | sh</code></td></tr>
+<tr><td>Copilot CLI</td><td><code>curl -fsSL https://gh.io/copilot-install | bash</code></td></tr>
+<tr><td>Gemini CLI</td><td><code>npm install -g @google/gemini-cli</code></td></tr>
+<tr><td>OpenCode</td><td><code>curl -fsSL https://opencode.ai/v2/install | bash</code></td></tr>
+<tr><td>Qwen Code</td><td>{%See||Zobacz%} <a href="https://github.com/QwenLM/qwen-code">github.com/QwenLM/qwen-code</a></td></tr>
+</tbody></table></div>
+<p>{%<b>Settings → General → Engines</b> shows which ones were found.||<b>Settings → General → Engines</b> pokazuje, które zostały znalezione.%}</p>
+<h3>{%Your own command||Własna komenda%}</h3>
+<p>{%Choose <b>Custom CLI</b> as the engine and type any shell command. Syqenza fills in <code>{prompt}</code>, <code>{model}</code>, <code>{session_ref}</code> and <code>{cwd}</code>.||Wybierz silnik <b>Custom CLI</b> i wpisz dowolną komendę powłoki. Syqenza podstawi <code>{prompt}</code>, <code>{model}</code>, <code>{session_ref}</code> i <code>{cwd}</code>.%}</p>
+<div class="code"><pre>my-agent --model {model} {prompt}</pre></div>
+<p>{%Models on your own hardware are described, engine by engine, in <a href="https://github.com/radlab-dev-group/syqenza/tree/main/docs/howto">docs/howto</a>.||Modele na własnym sprzęcie opisuje, silnik po silniku, katalog <a href="https://github.com/radlab-dev-group/syqenza/tree/main/docs/howto">docs/howto</a>.%}</p>
+</section>
+
+<section id="map">
+<h2>{%Map of the app||Mapa aplikacji%}</h2>
+<p>{%Everything is in five places on the left. The project switch above them narrows every list to one project.||Wszystko jest w pięciu miejscach po lewej. Przełącznik projektu nad nimi zawęża każdą listę do jednego projektu.%}</p>
+<div class="table-wrap"><table>
+<thead><tr><th>{%Place||Miejsce%}</th><th>{%What is there||Co tam jest%}</th></tr></thead>
+<tbody>
+<tr><td><b>Home</b></td><td>{%The task box, what waits for you, what runs now. Also <b>Pinned</b> and <b>Archive</b>.||Pole zadania, co czeka na Ciebie i co teraz działa. Także <b>Pinned</b> i <b>Archive</b>.%}</td></tr>
+<tr><td><b>Chats</b></td><td>{%Conversations with agents, and Draft flow.||Rozmowy z agentami oraz Draft flow.%}</td></tr>
+<tr><td><b>Flows</b></td><td>{%<b>Flows</b> you drew, their <b>Runs</b>, and the <b>Schedule</b>.||Narysowane <b>Flows</b>, ich <b>Runs</b> i <b>Schedule</b>.%}</td></tr>
+<tr><td><b>Library</b></td><td>{%Things you use again: <b>Agents</b>, <b>Prompts</b>, <b>Commands</b>, <b>Groups</b>.||Rzeczy do wielokrotnego użycia: <b>Agents</b>, <b>Prompts</b>, <b>Commands</b>, <b>Groups</b>.%}</td></tr>
+<tr><td><b>Settings</b></td><td>{%Projects, machines, variables, providers, tags, backup, analytics.||Projekty, maszyny, zmienne, dostawcy, tagi, kopia, statystyki.%}</td></tr>
+</tbody></table></div>
+<!--shot palette-->
+{%Search opened with Ctrl+K||Wyszukiwarka otwarta przez Ctrl+K%}
+{%Press Ctrl+K and type a name of a chat, flow, agent or page.||Naciśnij Ctrl+K i wpisz nazwę czatu, flow, agenta albo strony.%}
+<!--/shot-->
+<h3>{%Five words worth knowing||Pięć słów, które warto znać%}</h3>
+<ul>
+<li>{%<b>Agent</b>: an engine with instructions, permissions and limits.||<b>Agent</b>: silnik z instrukcją, uprawnieniami i limitami.%}</li>
+<li>{%<b>Flow</b>: steps joined by arrows. A plan you can run many times.||<b>Flow</b>: kroki połączone strzałkami. Plan, który uruchomisz wiele razy.%}</li>
+<li>{%<b>Run</b>: one execution of a flow, with all its results.||<b>Run</b>: jedno wykonanie flow ze wszystkimi wynikami.%}</li>
+<li>{%<b>Separate copy</b>: a git worktree, where an agent works without touching your files.||<b>Osobna kopia</b>: git worktree, w którym agent pracuje bez ruszania Twoich plików.%}</li>
+<li>{%<b>Plan</b>: several flows started one after another.||<b>Plan</b>: kilka flow uruchamianych jedno po drugim.%}</li>
+</ul>
+</section>
+
+<section id="agents">
+<h2>{%Agents||Agenci%}</h2>
+<p>{%Make several narrow agents instead of one that does everything: one that plans and only reads, one that writes, one that reviews. A flow then joins them.||Zamiast jednego agenta od wszystkiego zrób kilku wąskich: jeden planuje i tylko czyta, drugi pisze, trzeci sprawdza. Flow połączy ich pracę.%}</p>
+<!--shot agents-->
+{%The list of agents||Lista agentów%}
+{%Create an agent.||Utwórz agenta.%}
+{%Open a chat with this one.||Otwórz czat z tym agentem.%}
+{%Edit, copy, pin, archive, see older versions.||Edytuj, kopiuj, przypnij, archiwizuj, zobacz starsze wersje.%}
+{%Mark several and change them together.||Zaznacz kilku i zmień ich razem.%}
+{%Agents you put away.||Agenci odłożeni do archiwum.%}
+<!--/shot-->
+<h3>{%Permissions||Uprawnienia%}</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Read only</b></td><td>{%Reads files and answers. For planners and reviewers.||Czyta pliki i odpowiada. Dla planujących i sprawdzających.%}</td></tr>
+<tr><td><b>Edit files</b></td><td>{%Changes files in its working directory.||Zmienia pliki w swoim katalogu roboczym.%}</td></tr>
+<tr><td><b>Edit files + internet</b></td><td>{%The same, with network access, for example to install packages.||To samo z dostępem do sieci, na przykład do instalacji pakietów.%}</td></tr>
+<tr><td><b>No limits</b></td><td>{%Asks about nothing. Works only with <code>ALLOW_YOLO=1</code> in <code>.env</code>.||O nic nie pyta. Działa tylko z <code>ALLOW_YOLO=1</code> w pliku <code>.env</code>.%}</td></tr>
+</tbody></table></div>
+<h3>{%The folded parts of the form||Zwinięte części formularza%}</h3>
+<ul>
+<li>{%<b>Where it works</b>: the projects that see it, the working directory, the machine it runs on, the sets of variables it gets.||<b>Where it works</b>: projekty, które go widzą, katalog roboczy, maszyna i zestawy zmiennych.%}</li>
+<li>{%<b>Effort and limits</b>: reasoning effort, steps per answer, budget, time limit, chats at the same time.||<b>Effort and limits</b>: wysiłek rozumowania, kroki na odpowiedź, budżet, limit czasu, liczba czatów naraz.%}</li>
+<li>{%<b>Abilities</b>: files always attached, pull request review, an answer with a fixed structure, and <code>[[KEY]]</code> fields filled in for each task.||<b>Abilities</b>: pliki zawsze w załączniku, przegląd pull requestów, odpowiedź o ustalonej strukturze i pola <code>[[KEY]]</code> uzupełniane przy każdym zadaniu.%}</li>
+</ul>
+</section>
+
+<section id="chats">
+<h2>{%Chats||Czaty%}</h2>
+<!--shot chat-->
+{%A chat with an agent||Czat z agentem%}
+{%Start a new chat.||Zacznij nowy czat.%}
+{%Pinned chats stay on top.||Przypięte czaty zostają na górze.%}
+{%Ask for a drawn flow instead of an ordinary answer.||Poproś o narysowane flow zamiast zwykłej odpowiedzi.%}
+{%Write the task. You can attach files.||Napisz zadanie. Możesz dołączyć pliki.%}
+{%Send.||Wyślij.%}
+{%Rename, tag, summarize, export, pin, archive.||Zmień nazwę, otaguj, streść, wyeksportuj, przypnij, archiwizuj.%}
+<!--/shot-->
+<h3>{%Your files, or a separate copy||Twoje pliki albo osobna kopia%}</h3>
+<p>{%The switch in the header of the chat says where the agent works. <b>Directly on your files</b> changes them at once. <b>On a separate copy</b> keeps the work aside until you choose <b>Merge the changes into my files</b>.||Przełącznik w nagłówku czatu mówi, gdzie agent pracuje. <b>Directly on your files</b> zmienia je od razu. <b>On a separate copy</b> trzyma pracę z boku, aż wybierzesz <b>Merge the changes into my files</b>.%}</p>
+<h3>{%What you can do with an answer||Co zrobisz z odpowiedzią%}</h3>
+<ul>
+<li>{%<b>Changes</b> shows the difference in every file.||<b>Changes</b> pokazuje różnice w każdym pliku.%}</li>
+<li>{%<b>Try another way from here</b> starts a second version of the conversation, <b>Compare answers</b> puts them side by side.||<b>Try another way from here</b> zaczyna drugą wersję rozmowy, a <b>Compare answers</b> zestawia obie.%}</li>
+<li>{%<b>Continue in a new chat</b> takes the result along and leaves the long history behind.||<b>Continue in a new chat</b> zabiera wynik i zostawia długą historię.%}</li>
+<li>{%<b>Explain simply</b> and <b>Suggest next steps</b> use the Helper model from the settings.||<b>Explain simply</b> i <b>Suggest next steps</b> korzystają z modelu Helpera z ustawień.%}</li>
+<li>{%<b>Technical log</b> shows every event the engine sent.||<b>Technical log</b> pokazuje każde zdarzenie wysłane przez silnik.%}</li>
+</ul>
+</section>
+
+<section id="draft">
+<h2>Draft flow</h2>
+<p>{%The quickest way to a flow. Describe the work, and the agent answers with a drawing made of the agents, commands and machines you have.||Najszybsza droga do flow. Opisz pracę, a agent odpowie rysunkiem złożonym z agentów, komend i maszyn, które masz.%}</p>
+<!--shot draft-->
+{%Draft flow switched on in a chat||Draft flow włączony na czacie%}
+{%Switch on Draft flow.||Włącz Draft flow.%}
+{%Decide whether to use only this project’s things or everything.||Zdecyduj, czy użyć tylko rzeczy tego projektu, czy wszystkich.%}
+{%Take one of your saved prompts.||Weź jeden z zapisanych promptów.%}
+{%Send the description.||Wyślij opis.%}
+<!--/shot-->
+<p>{%A good description says what starts the work, what should happen, how to check it and where you want to be asked:||Dobry opis mówi, od czego zacząć, co ma się wydarzyć, jak to sprawdzić i gdzie zapytać Ciebie:%}</p>
+<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>{%Update the outdated packages, one commit for each.
+Run pytest. If it fails, let the agent repair it and test again.
+Show me the changes before anything is merged.||Zaktualizuj przestarzałe pakiety, każdy w osobnym commicie.
+Uruchom pytest. Jeśli zawiedzie, niech agent to naprawi i sprawdzi jeszcze raz.
+Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
+<p>{%The flow appears in the chat. Ask for corrections in the next message, or save it and open the editor.||Flow pojawi się na czacie. Poproś o poprawki w kolejnej wiadomości albo zapisz je i otwórz edytor.%}</p>
+</section>
+
+<section id="editor">
+<h2>{%Flow editor||Edytor flow%}</h2>
+<!--shot editor-->
+{%The flow editor||Edytor flow%}
+{%Steps you can add. Click one or drag it onto the canvas.||Kroki do dodania. Kliknij albo przeciągnij na płótno.%}
+{%Save. Every save becomes a version.||Zapisz. Każdy zapis tworzy wersję.%}
+{%Run it.||Uruchom.%}
+{%Automatic start, checks, versions, arranging, examples.||Automatyczny start, sprawdzanie, wersje, układanie, przykłady.%}
+{%Settings of the selected step.||Ustawienia zaznaczonego kroku.%}
+<!--/shot-->
+<h3>{%Kinds of steps||Rodzaje kroków%}</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Agent</b></td><td>{%Gives a task to one of your agents.||Zleca zadanie jednemu z Twoich agentów.%}</td></tr>
+<tr><td><b>Approval</b></td><td>{%Stops and waits for your decision.||Zatrzymuje się i czeka na Twoją decyzję.%}</td></tr>
+<tr><td><b>Script</b></td><td>{%Runs a shell command. Exit code 0 means success.||Uruchamia komendę powłoki. Kod wyjścia 0 to sukces.%}</td></tr>
+<tr><td><b>Decision</b></td><td>{%Picks a road by a condition.||Wybiera drogę według warunku.%}</td></tr>
+<tr><td><b>Repeat for each</b></td><td>{%Does the same for every item of a list.||Robi to samo dla każdego elementu listy.%}</td></tr>
+<tr><td><b>Another flow</b></td><td>{%Runs a whole flow as one step.||Uruchamia całe flow jako jeden krok.%}</td></tr>
+<tr><td><b>Note</b></td><td>{%A remark on the drawing. It does nothing in a run.||Notatka na rysunku. W runie nic nie robi.%}</td></tr>
+</tbody></table></div>
+<h3>{%Arrows||Strzałki%}</h3>
+<p>{%Drag from the edge of one step to another. Click the arrow to say when it is used: always, when the previous step succeeded, when it failed, or by your own expression. When several arrows meet, <b>Σ all</b> waits for every one and <b>Σ any</b> for the first. Arrows cannot make a circle.||Przeciągnij od krawędzi jednego kroku do drugiego. Kliknij strzałkę, aby wskazać, kiedy działa: zawsze, gdy poprzedni krok się udał, gdy zawiódł albo według własnego wyrażenia. Gdy schodzi się kilka strzałek, <b>Σ all</b> czeka na wszystkie, a <b>Σ any</b> na pierwszą. Strzałki nie mogą tworzyć pętli.%}</p>
+<h3>{%Pass results on||Przekazywanie wyników%}</h3>
+<p>{%Write these in a prompt or a command. They are filled in when the step starts.||Wpisz je w prompcie lub komendzie. Zostaną podstawione, gdy krok ruszy.%}</p>
+<div class="table-wrap"><table><tbody>
+<tr><td><code>{{ inputs.task }}</code></td><td>{%What was typed in the Run window.||To, co wpisano w oknie Run.%}</td></tr>
+<tr><td><code>{{ nodes.plan.text }}</code></td><td>{%The answer of the step with the key <code>plan</code>.||Odpowiedź kroku o kluczu <code>plan</code>.%}</td></tr>
+</tbody></table></div>
+<h3>{%Keys||Skróty%}</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><kbd>Ctrl+S</kbd></td><td>{%Save||Zapisz%}</td></tr>
+<tr><td><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Shift+Z</kbd></td><td>{%Undo, redo||Cofnij, ponów%}</td></tr>
+<tr><td><kbd>Ctrl+C</kbd> <kbd>Ctrl+V</kbd> <kbd>Ctrl+D</kbd></td><td>{%Copy, paste, duplicate||Kopiuj, wklej, powiel%}</td></tr>
+<tr><td><kbd>Ctrl+{%click||klik%}</kbd> <kbd>Shift+{%drag||przeciągnięcie%}</kbd> <kbd>Ctrl+A</kbd></td><td>{%Select more, select an area, select all||Zaznacz więcej, zaznacz obszar, zaznacz wszystko%}</td></tr>
+<tr><td><kbd>Ctrl+G</kbd></td><td>{%Join the selected steps into a group||Połącz zaznaczone kroki w grupę%}</td></tr>
+<tr><td><kbd>Delete</kbd></td><td>{%Remove what is selected||Usuń zaznaczone%}</td></tr>
+</tbody></table></div>
+<p>{%A right click on a step or on the canvas opens a menu with the same things.||Prawy przycisk na kroku lub płótnie otwiera menu z tymi samymi czynnościami.%}</p>
+</section>
+
+<section id="runs">
+<h2>{%Runs||Runy%}</h2>
+<!--shot flows-->
+{%The list of flows||Lista flow%}
+{%Draw a new flow.||Narysuj nowe flow.%}
+{%Run it from the list.||Uruchom prosto z listy.%}
+{%Edit, copy, pin, archive.||Edytuj, kopiuj, przypnij, archiwizuj.%}
+{%Show only flows with a chosen status of the last run.||Pokaż tylko flow z wybranym stanem ostatniego runu.%}
+<!--/shot-->
+<!--shot run-dialog-->
+{%The Run window||Okno Run%}
+{%What this run should work on.||Nad czym ten run ma pracować.%}
+{%Work on a separate copy, so your files stay as they are.||Pracuj na osobnej kopii, a Twoje pliki zostaną bez zmian.%}
+{%Leave empty to start now, or set a time.||Zostaw puste, aby ruszyć teraz, albo podaj czas.%}
+{%Start.||Uruchom.%}
+<!--/shot-->
+<p>{%Under <b>Safe copy and merging</b> you can also give every agent its own copy and merge the result by itself when the run succeeds.||W części <b>Safe copy and merging</b> możesz też dać każdemu agentowi własną kopię i scalić wynik automatycznie, gdy run się powiedzie.%}</p>
+<!--shot run-->
+{%A run waiting for approval||Run czekający na zgodę%}
+{%The flow with the state of every step. Click a step to open it.||Flow ze stanem każdego kroku. Kliknij krok, aby go otworzyć.%}
+{%The same steps as a list.||Te same kroki w postaci listy.%}
+{%Approve or reject. The run waits as long as you need.||Zatwierdź lub odrzuć. Run poczeka tyle, ile trzeba.%}
+{%Other actions of the run.||Inne czynności dla runu.%}
+<!--/shot-->
+<p>{%A step failed? Open it, read the output, correct the flow or the agent, and choose <b>Run again from here</b>. Finished steps before it are not repeated.||Krok zawiódł? Otwórz go, przeczytaj wynik, popraw flow albo agenta i wybierz <b>Run again from here</b>. Ukończone wcześniej kroki nie będą powtarzane.%}</p>
+</section>
+
+<section id="automatic">
+<h2>{%Start on its own||Automatyczny start%}</h2>
+<p>{%In the flow editor open <b>⋯ → Start automatically…</b>||W edytorze flow otwórz <b>⋯ → Start automatically…</b>%}</p>
+<!--shot triggers-->
+{%The window with triggers of a flow||Okno z wyzwalaczami flow%}
+{%Choose what starts it: a time, an address, or another flow.||Wybierz, co je uruchamia: czas, adres albo inne flow.%}
+{%For a time, five cron fields.||Dla czasu: pięć pól crona.%}
+{%Add it.||Dodaj.%}
+<!--/shot-->
+<div class="table-wrap"><table>
+<thead><tr><th>Cron</th><th>{%Starts||Start%}</th></tr></thead><tbody>
+<tr><td><code>0 2 * * *</code></td><td>{%every day at 2:00||codziennie o 2:00%}</td></tr>
+<tr><td><code>0 7 * * 1</code></td><td>{%every Monday at 7:00||w każdy poniedziałek o 7:00%}</td></tr>
+<tr><td><code>*/30 * * * *</code></td><td>{%every half an hour||co pół godziny%}</td></tr>
+</tbody></table></div>
+<h3>{%From another program||Z innego programu%}</h3>
+<p>{%A webhook gets its own address and a secret, shown once. The JSON you send is available in the flow as <code>{{ inputs.payload }}</code>.||Webhook dostaje własny adres i sekret pokazywany raz. Wysłany JSON jest dostępny we flow jako <code>{{ inputs.payload }}</code>.%}</p>
+<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>curl -X POST http://127.0.0.1:8080/hooks/TRIGGER_ID \
+  -H "X-Trigger-Secret: SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"ref": "main"}'</pre></div>
+<h3>{%Plans||Plany%}</h3>
+<p>{%A plan runs several flows in a row and hands the result of each to the next. Choose a project on the left first.||Plan uruchamia kilka flow po kolei i przekazuje wynik każdego następnemu. Najpierw wybierz projekt po lewej.%}</p>
+<!--shot schedule-->
+{%The Schedule page with plans||Strona Schedule z planami%}
+{%Create a plan and put flows in order.||Utwórz plan i ustaw flow w kolejności.%}
+{%Start the whole plan now.||Uruchom teraz cały plan.%}
+<!--/shot-->
+<div class="note"><p>{%Automatic starts work only while Syqenza is running. On a server, start it as a service.||Automatyczny start działa tylko wtedy, gdy Syqenza jest uruchomiona. Na serwerze uruchom ją jako usługę.%}</p></div>
+</section>
+
+<section id="library">
+<h2>{%Prompts, commands, groups||Prompty, komendy, grupy%}</h2>
+<ul>
+<li>{%<b>Prompts</b>: texts you use often. Put them into a message with the <b>Prompts</b> button.||<b>Prompts</b>: teksty, których często używasz. Wstawisz je do wiadomości przyciskiem <b>Prompts</b>.%}</li>
+<li>{%<b>Commands</b>: shell commands for Script steps. Correct one here and every flow that uses it gets the new version.||<b>Commands</b>: komendy powłoki dla kroków Script. Popraw komendę tutaj, a dostanie ją każde flow, które z niej korzysta.%}</li>
+<li>{%<b>Groups</b>: several steps saved together, ready to be placed in another flow.||<b>Groups</b>: kilka kroków zapisanych razem, gotowych do wstawienia w innym flow.%}</li>
+</ul>
+<!--shot commands-->
+{%A command in the library||Komenda w bibliotece%}
+<!--/shot-->
+</section>
+
+<section id="machines">
+<h2>{%Other machines||Inne maszyny%}</h2>
+<p>{%An agent can work on another computer: a stronger one, one with a GPU, or one with another system.||Agent może pracować na innym komputerze: mocniejszym, z GPU albo z innym systemem.%}</p>
+<ol>
+<li>{%Open <b>Settings → Machines → + New machine</b>, name it and choose <b>Create and show secret</b>.||Otwórz <b>Settings → Machines → + New machine</b>, nazwij ją i wybierz <b>Create and show secret</b>.%}</li>
+<li>{%Copy the command. The secret is shown only now.||Skopiuj komendę. Sekret zobaczysz tylko teraz.%}</li>
+<li>{%On the other computer, clone Syqenza and run the command in its folder.||Na drugim komputerze sklonuj Syqenzę i uruchom komendę w jej folderze.%}</li>
+<li>{%In the agent form open <b>Where it works → Runs on</b> and pick the machine.||W formularzu agenta otwórz <b>Where it works → Runs on</b> i wybierz maszynę.%}</li>
+</ol>
+<!--shot machines-->
+{%The secret and the command of a new machine||Sekret i komenda nowej maszyny%}
+{%The command, with address, id and secret already in it.||Komenda z gotowym adresem, identyfikatorem i sekretem.%}
+{%Copy it.||Skopiuj ją.%}
+<!--/shot-->
+<div class="note"><p>{%The other computer connects to yours, so it must be able to reach it. In <code>.env</code> set <code>APP_HOST=0.0.0.0</code>, and <code>SYQENZA_PUBLIC_URL</code> to an address it can open. An access token is then created for you. Outside a trusted network, use a VPN or HTTPS.||Drugi komputer łączy się z Twoim, więc musi go widzieć. W pliku <code>.env</code> ustaw <code>APP_HOST=0.0.0.0</code> oraz <code>SYQENZA_PUBLIC_URL</code> na adres, który tamten otworzy. Token dostępu utworzy się wtedy sam. Poza zaufaną siecią użyj VPN lub HTTPS.%}</p></div>
+<p>{%A machine you disconnected comes back with <b>Connect again</b>, which gives it a new secret.||Odłączona maszyna wróci po <b>Connect again</b>, z nowym sekretem.%}</p>
+</section>
+
+<section id="secrets">
+<h2>{%Variables and secrets||Zmienne i sekrety%}</h2>
+<p>{%Keep keys and settings in named sets, then attach a set to the agents that need it.||Trzymaj klucze i ustawienia w nazwanych zestawach i przypisuj je agentom, którzy ich potrzebują.%}</p>
+<!--shot envs-->
+{%Sets of variables||Zestawy zmiennych%}
+{%Create a set.||Utwórz zestaw.%}
+{%Add a variable. Mark it as secret to hide its value.||Dodaj zmienną. Oznacz ją jako sekret, aby ukryć wartość.%}
+<!--/shot-->
+<p>{%Secrets are encrypted in the database and are not shown again. The key to them is <code>data/secret.key</code> or <code>SYQENZA_SECRET_KEY</code>. Keep a copy: without it they must be typed in again.||Sekrety są zaszyfrowane w bazie i nie da się ich ponownie wyświetlić. Klucz do nich to <code>data/secret.key</code> albo <code>SYQENZA_SECRET_KEY</code>. Zachowaj kopię, bo bez niego trzeba je wpisać od nowa.%}</p>
+</section>
+
+<section id="order">
+<h2>{%Keep it tidy||Porządek%}</h2>
+<!--shot pinned-->
+{%The Pinned page||Strona Pinned%}
+{%Home, Pinned and Archive.||Home, Pinned i Archive.%}
+{%Show one kind only, for example chats.||Pokaż jeden rodzaj, na przykład czaty.%}
+{%Unpin.||Odepnij.%}
+<!--/shot-->
+<ul>
+<li>{%<b>Pin</b> puts a thing on top of its list and on the Pinned page.||<b>Pin</b> umieszcza rzecz na górze listy i na stronie Pinned.%}</li>
+<li>{%<b>Archive</b> takes it out of sight and deletes nothing. You can bring it back at any time.||<b>Archive</b> usuwa ją z widoku, ale nic nie kasuje. W każdej chwili ją przywrócisz.%}</li>
+<li>{%<b>Tags</b> join chats, agents and flows on one subject. Manage them in <b>Settings → Tags</b>.||<b>Tags</b> łączą czaty, agentów i flow na jeden temat. Zarządzasz nimi w <b>Settings → Tags</b>.%}</li>
+<li>{%<b>Backup</b> saves the configuration to a JSON file. Load it on another computer to continue there.||<b>Backup</b> zapisuje konfigurację do pliku JSON. Wczytaj go na innym komputerze i pracuj dalej.%}</li>
+<li>{%<b>Analytics</b> shows tokens, cost and time by day, agent and tag.||<b>Analytics</b> pokazuje tokeny, koszt i czas według dni, agentów i tagów.%}</li>
+</ul>
+</section>
+
+<section id="settings">
+<h2>{%Settings||Ustawienia%}</h2>
+<!--shot settings-->
+{%General settings||Ustawienia ogólne%}
+{%Open every card at once.||Otwórz wszystkie karty naraz.%}
+<!--/shot-->
+<ul>
+<li>{%<b>Parallel work</b>: how many agents work at the same time. Three to begin with, others wait in a queue.||<b>Parallel work</b>: ilu agentów pracuje jednocześnie. Na początku trzech, reszta czeka w kolejce.%}</li>
+<li>{%<b>Providers</b>: addresses and keys of models used directly, also those on your own computer.||<b>Providers</b>: adresy i klucze modeli używanych bezpośrednio, także tych na Twoim komputerze.%}</li>
+<li>{%<b>Helper model</b>: a small model for drafting steps, explaining errors and summaries. Pick a provider and a model.||<b>Helper model</b>: mały model do szkicowania kroków, wyjaśniania błędów i streszczeń. Wybierz dostawcę i model.%}</li>
+<li>{%<b>Thinking display</b>: how much of an agent’s reasoning you see.||<b>Thinking display</b>: ile rozumowania agenta widzisz.%}</li>
+<li>{%<b>Event log</b>: what happened in the app, for when you look for a cause.||<b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.%}</li>
+</ul>
+<p>{%To be told about approvals and finished runs elsewhere, set <code>NOTIFY_WEBHOOK_URL</code> in <code>.env</code>.||Aby dostawać gdzie indziej wiadomości o zgodach i ukończonych runach, ustaw <code>NOTIFY_WEBHOOK_URL</code> w pliku <code>.env</code>.%}</p>
+</section>
+
+<section id="safety">
+<h2>{%Safety||Bezpieczeństwo%}</h2>
+<p>{%Agents run programs on your computer with your account. Four habits keep that calm:||Agenci uruchamiają programy na Twoim komputerze i na Twoim koncie. Spokój dają cztery nawyki:%}</p>
+<ol>
+<li>{%Begin with <b>Read only</b> and add permissions when they are needed.||Zaczynaj od <b>Read only</b> i dodawaj uprawnienia, gdy są potrzebne.%}</li>
+<li>{%Let agents that write work on a separate copy.||Agentom, którzy piszą, daj osobną kopię.%}</li>
+<li>{%Put an <b>Approval</b> step before anything you cannot undo: a merge, a release, a message to people.||Wstaw krok <b>Approval</b> przed wszystkim, czego nie cofniesz: scaleniem, wydaniem, wiadomością do ludzi.%}</li>
+<li>{%Set a budget and a time limit, above all for flows that start on their own.||Ustaw budżet i limit czasu, zwłaszcza dla flow, które startują same.%}</li>
+</ol>
+<p>{%The app listens only on your own computer by default. When you open it to a network, it requires <code>APP_TOKEN</code>.||Domyślnie aplikacja jest dostępna tylko z Twojego komputera. Gdy otworzysz ją na sieć, wymaga <code>APP_TOKEN</code>.%}</p>
+</section>
+
+<section id="trouble">
+<h2>{%When something fails||Gdy coś nie działa%}</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>{%What you see||Co widzisz%}</th><th>{%What to do||Co zrobić%}</th></tr></thead><tbody>
+<tr><td>{%The page does not open||Strona się nie otwiera%}</td><td>{%Look at the terminal with <code>./run.sh</code>. If the port is taken, add <code>--port 8090</code>.||Zajrzyj do terminala z <code>./run.sh</code>. Jeśli port jest zajęty, dodaj <code>--port 8090</code>.%}</td></tr>
+<tr><td>{%Python is too old||Python jest za stary%}</td><td><code>PYTHON=/usr/local/bin/python3.12 ./init.sh</code></td></tr>
+<tr><td>{%An engine is not found||Nie znaleziono silnika%}</td><td>{%Run its command in the terminal. If it works there, restart Syqenza from that same terminal.||Uruchom jego komendę w terminalu. Jeśli tam działa, zrestartuj Syqenzę z tego samego terminala.%}</td></tr>
+<tr><td>{%The engine asks to sign in||Silnik prosi o zalogowanie%}</td><td>{%Start it once in the terminal, sign in, then send the task again.||Uruchom go raz w terminalu, zaloguj się i wyślij zadanie jeszcze raz.%}</td></tr>
+<tr><td>{%A task stays queued||Zadanie stoi w kolejce%}</td><td>{%Other agents use all the places. Wait, or raise <b>Parallel work</b>.||Inni agenci zajęli wszystkie miejsca. Poczekaj albo zwiększ <b>Parallel work</b>.%}</td></tr>
+<tr><td>{%A flow does not want to run||Flow nie chce ruszyć%}</td><td>{%In the editor choose <b>⋯ → Check for problems</b>.||W edytorze wybierz <b>⋯ → Check for problems</b>.%}</td></tr>
+<tr><td>{%A machine is disconnected||Maszyna jest odłączona%}</td><td>{%See whether its script is still running and whether it can open the address of Syqenza.||Sprawdź, czy jej skrypt nadal działa i czy otwiera ona adres Syqenzy.%}</td></tr>
+</tbody></table></div>
+<p>{%Something else? <a href="https://github.com/radlab-dev-group/syqenza/issues">Open an issue on GitHub</a>. The full reference is in the <a href="https://github.com/radlab-dev-group/syqenza#readme">README</a>.||Coś innego? <a href="https://github.com/radlab-dev-group/syqenza/issues">Zgłoś to na GitHubie</a>. Pełny opis jest w <a href="https://github.com/radlab-dev-group/syqenza#readme">README</a>.%}</p>
+</section>
+</article>
+</main>
+</div>
+<!--include footer-->
+<script type="module" src="{{base}}assets/site.js"></script>
+<script type="module" src="{{base}}assets/guide.js"></script>
+</body>
+</html>

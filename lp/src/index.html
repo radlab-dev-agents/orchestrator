@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<title>{%Syqenza: describe the work, agents run it, you decide||Syqenza: opisz pracę, agenci ją wykonają, Ty decydujesz%}</title>
+<meta name="description" content="{%Turn a sentence into a flow of steps for Claude Code, Codex, Gemini and other command line agents. Runs on your computer, stops where you want to approve. Open source.||Zamień zdanie w flow, czyli ciąg kroków dla Claude Code, Codex, Gemini i innych agentów z terminala. Działa na Twoim komputerze i czeka na zgodę tam, gdzie chcesz. Otwarte źródła.%}">
+<meta property="og:title" content="Syqenza">
+<meta property="og:description" content="{%Describe the work. Agents run it. You decide.||Opisz pracę. Agenci ją wykonają. Ty decydujesz.%}">
+<meta property="og:type" content="website">
+<!--include head-->
+</head>
+<body class="landing">
+<!--include header-->
+<canvas id="field" aria-hidden="true"></canvas>
+<nav class="rail" id="rail" aria-label="{%Steps of this page||Kroki tej strony%}"></nav>
+
+<main id="main">
+<svg id="wire" aria-hidden="true"><path class="wire-base"/><path class="wire-done"/><rect class="signal" width="14" height="14" rx="2"/></svg>
+
+<section class="hero" id="start">
+  <div class="hero-pin">
+    <div class="hero-text">
+      <h1>{%<span>Describe the work.</span> <span>Agents run it.</span> <em>You decide.</em>||<span>Opisz pracę.</span> <span>Agenci ją wykonają.</span> <em>Ty decydujesz.</em>%}</h1>
+      <p class="lead">{%Syqenza turns a sentence into a flow: a drawn sequence of steps for Claude Code, Codex, Gemini and other command line agents. It runs on your computer and stops wherever you want a say.||Syqenza zamienia zdanie we flow, czyli narysowany ciąg kroków dla Claude Code, Codex, Gemini i innych agentów z terminala. Działa na Twoim komputerze i zatrzymuje się tam, gdzie chcesz mieć głos.%}</p>
+      <div class="actions">
+        <a class="btn primary" href="guide.html#install">{%Get started||Zacznij%}</a>
+        <a class="btn" href="https://github.com/radlab-dev-group/syqenza">{%Code on GitHub||Kod na GitHubie%}</a>
+      </div>
+      <p class="hint">{%Scroll. This page is a flow too, and you have just started it.||Przewiń. Ta strona też jest flow i właśnie ją uruchomiono.%}</p>
+    </div>
+    <div class="stage" id="stage" aria-hidden="true">
+      <svg class="stage-wires"><path/><path/><path/></svg>
+      <div class="tile" data-kind="agent" data-tile="white"><span><b>Plan</b><small>Claude Code</small></span></div>
+      <div class="tile" data-kind="approval" data-tile="blue"><span><b>Approval</b><small>{%waits for you||czeka%}</small></span></div>
+      <div class="tile" data-kind="script" data-tile="gray"><span><b>Tests</b><small>pytest -q</small></span></div>
+      <div class="tile" data-kind="agent" data-tile="white"><span><b>Build</b><small>Codex</small></span></div>
+    </div>
+  </div>
+</section>
+
+<section class="step" id="project" data-kind="project" data-side="right" data-label="{%Project||Projekt%}">
+  <div class="node"><span class="node-ico" data-ico="folder"></span><b>Project</b><small>folder</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%First, show it your project||Najpierw wskaż swój projekt%}</h2>
+    <p>{%A project is a folder on your disk, best with a git repository. Agents work there, and its chats, flows and runs stay together. Name yours, and this page will use it from here on.||Projekt to folder na dysku, najlepiej z repozytorium git. Tam pracują agenci, a czaty, flow i runy projektu trzymają się razem. Nazwij swój, a ta strona będzie go odtąd używać.%}</p>
+    <div class="play newproject">
+      <label for="project-name">{%Project name||Nazwa projektu%}</label>
+      <input id="project-name" type="text" maxlength="24" value="shop-api" autocomplete="off" spellcheck="false">
+      <dl>
+        <div><dt>{%Folder||Folder%}</dt><dd>~/repos/<span data-project-folder>shop-api</span></dd></div>
+        <div><dt>{%Your files||Twoje pliki%}</dt><dd>main</dd></div>
+        <div><dt>{%Agent’s copy||Kopia agenta%}</dt><dd>main → <span data-project-folder>shop-api</span>-agent</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="step" id="plan" data-kind="agent" data-side="left" data-label="{%Plan||Plan%}">
+  <div class="node"><span class="node-ico" data-ico="agent"></span><b>Plan</b><small>agent</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%A sentence is enough to start||Na początek wystarczy zdanie%}</h2>
+    <p>{%Switch on <b>Draft flow</b> under a chat message and say what you want. The agent knows your agents, commands and machines, so it answers with a flow made of things you really have. Look at the drawing, change what you like, save.||Włącz <b>Draft flow</b> pod wiadomością na czacie i napisz, czego chcesz. Agent zna Twoich agentów, komendy i maszyny, więc odpowiada flow złożonym z tego, co naprawdę masz. Obejrzyj rysunek, zmień, co chcesz, i zapisz.%}</p>
+    <div class="sentence" id="sentence">
+      <p class="where">{%Project||Projekt%} <b data-project>shop-api</b></p>
+      <div class="examples" role="group" aria-label="{%Examples||Przykłady%}">
+        <button type="button" data-example="0">{%Update packages||Aktualizacja pakietów%}</button>
+        <button type="button" data-example="1">{%Fix a bug||Naprawa błędu%}</button>
+        <button type="button" data-example="2">{%Release notes||Opis wydania%}</button>
+      </div>
+      <p class="say" id="say" aria-live="polite"></p>
+      <div class="drawn" id="drawn"></div>
+    </div>
+    <script type="application/json" id="examples">[
+      [["agent","{%Update the packages||Zaktualizuj pakiety%}","{%Update||Aktualizacja%}"],["script","{%, run the tests||, uruchom testy%}","{%Tests||Testy%}"],["decision","{% and, if they pass,|| i, jeśli przejdą,%}","{%Passed?||Przeszły?%}"],["approval","{% ask me|| zapytaj mnie%}","{%Approval||Zgoda%}"],["script","{% before the release.|| przed wydaniem.%}","{%Release||Wydanie%}"]],
+      [["agent","{%Find out why login fails||Znajdź, czemu nie działa logowanie%}","{%Find the cause||Przyczyna%}"],["agent","{%, fix it||, napraw to%}","{%Fix||Naprawa%}"],["script","{%, prove it with a test||, potwierdź testem%}","{%Test||Test%}"],["agent","{% and let a second agent review it.|| i daj drugiemu agentowi do sprawdzenia.%}","{%Review||Przegląd%}"]],
+      [["script","{%Every Friday, collect what was merged||W każdy piątek zbierz scalone zmiany%}","{%Merged work||Scalone%}"],["foreach","{%, describe each change||, opisz każdą z nich%}","{%For each change||Dla każdej%}"],["agent","{%, write the release notes||, napisz opis wydania%}","{%Notes||Opis%}"],["approval","{% and show me before sending.|| i pokaż mi przed wysłaniem.%}","{%Approval||Zgoda%}"]]
+    ]</script>
+  </div>
+</section>
+
+<section class="step gate" id="approval" data-kind="approval" data-side="right" data-label="{%Approval||Zgoda%}">
+  <div class="gate-fill" aria-hidden="true"></div>
+  <div class="node"><span class="node-ico" data-ico="approval"></span><b>Approval</b><small>gate</small><i class="state"></i></div>
+  <div class="body">
+    <h2 class="gate-wait">{%Nothing goes on until you say so||Bez Twojej zgody nic nie ruszy%}</h2>
+    <p>{%Put an <b>Approval</b> step anywhere in a flow. The run stops there, keeps its state even through a restart, and waits. Reject it and the steps behind it do not run.||Wstaw krok <b>Approval</b> w dowolne miejsce flow. Run zatrzyma się tam, zachowa stan nawet po restarcie i poczeka. Gdy odmówisz, kolejne kroki się nie wykonają.%}</p>
+    <div class="ask" id="ask">
+      <p id="ask-text">{%This page has stopped too. Let it go on?||Ta strona też się zatrzymała. Może iść dalej?%}</p>
+      <div class="actions">
+        <button type="button" class="btn ink" id="approve">Approve</button>
+        <button type="button" class="btn line" id="reject">Reject</button>
+      </div>
+      <p class="answer" id="gate-answer" tabindex="-1" role="status" data-yes="{%Approved by you at||Zatwierdzone przez Ciebie o%}" data-no="{%Rejected. In Syqenza the run would end here, and only a path drawn for “on failure” would go on. Changed your mind?||Odrzucone. W Syqenzie run skończyłby się w tym miejscu, a dalej poszłaby tylko ścieżka „po niepowodzeniu”. Zmiana zdania?%}"></p>
+      <button type="button" class="btn small again" id="again">{%Run again from here||Uruchom ponownie od tego miejsca%}</button>
+    </div>
+  </div>
+</section>
+
+<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Repeat</span><span>Tests</span><span>Decision</span><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><p>{%Nine steps are waiting for you||Dziewięć kroków czeka na Ciebie%}</p></div>
+
+<div id="after">
+<section class="step" id="build" data-kind="agent" data-side="left" data-label="{%Build||Praca%}">
+  <div class="node"><span class="node-ico" data-ico="agent"></span><b>Build</b><small>agents</small><i class="state"></i></div>
+  <div class="body wide">
+    <h2>{%Several agents at once, none in the other’s way||Kilku agentów naraz i nikt nikomu nie przeszkadza%}</h2>
+    <p>{%Steps that do not depend on each other start together. Each agent can work on its own copy of the repository, a git worktree. You read the changes, then merge them with one button.||Kroki, które od siebie nie zależą, ruszają razem. Każdy agent może pracować na własnej kopii repozytorium (git worktree). Czytasz zmiany, a potem scalasz je jednym przyciskiem.%}</p>
+    <div class="lanes" id="lanes">
+      <div class="lane"><header><b>Claude Code</b><small>orders-api</small></header><pre data-type>read  api/orders.py
+think {%one query per page||jedno zapytanie na stronę%}
+edit  api/orders.py
++ def list_orders(page, size=50):
++     return query.offset(page * size)
+run   pytest tests/orders
+ok    14 passed</pre></div>
+      <div class="lane"><header><b>Codex</b><small>orders-ui</small></header><pre data-type>read  ui/orders.js
+think {%keep the page in the URL||strona zapisana w adresie%}
+edit  ui/orders.js
++ const page = params.get('page') ?? 0
++ renderPager(page, total)
+run   npm test
+ok    31 passed</pre></div>
+      <div class="lane"><header><b>Gemini CLI</b><small>orders-docs</small></header><pre data-type>read  docs/orders.md
+think {%show one full example||jeden pełny przykład%}
+edit  docs/orders.md
++ GET /orders?page=2&size=50
++ `total` counts every order
+ok    1 file changed</pre></div>
+    </div>
+    <div class="merge" id="merge"><svg aria-hidden="true" viewBox="0 0 600 60" preserveAspectRatio="none"><path d="M100 0v22q0 8 8 8h184q8 0 8 8v22"/><path d="M300 0v60"/><path d="M500 0v22q0 8-8 8h-184q-8 0-8 8v22"/></svg><span><span data-project-folder>shop-api</span> / main <b class="plus">+86</b> <b class="minus">−12</b></span></div>
+    <p class="engines">{%Works with||Współpracuje z%} <b>Claude Code</b>, <b>Codex</b>, <b>Copilot CLI</b>, <b>Gemini CLI</b>, <b>Qwen Code</b>, <b>OpenCode</b>{% and any command of your own. The built-in <b>demo</b> engine costs nothing and needs no account.|| i dowolną własną komendą. Wbudowany silnik <b>demo</b> nic nie kosztuje i nie wymaga konta.%}</p>
+  </div>
+</section>
+
+<section class="step" id="repeat" data-kind="foreach" data-side="right" data-label="{%Repeat||Powtórz%}">
+  <div class="node"><span class="node-ico" data-ico="repeat"></span><b>Repeat</b><small>for each</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%One step, a whole list of work||Jeden krok, cała lista pracy%}</h2>
+    <p>{%Twelve packages, forty files, every open issue. <b>Repeat for each</b> runs a flow for every item of a list, and you set how many go at once. Move the slider.||Dwanaście pakietów, czterdzieści plików, wszystkie otwarte zgłoszenia. <b>Repeat for each</b> uruchamia flow dla każdego elementu listy, a Ty ustalasz, ile idzie naraz. Przesuń suwak.%}</p>
+    <div class="play bulk" id="bulk" data-done="{%done||gotowe%}" data-in="{%in||w%}">
+      <label><span>{%At once||Naraz%} <b id="bulk-n">3</b></span><input type="range" id="bulk-range" min="1" max="10" value="3"></label>
+      <div class="bulk-items" id="bulk-items">aiohttp alembic certifi fastapi httpx jinja2 orjson pillow pydantic pytest sqlalchemy uvicorn</div>
+      <p id="bulk-text"></p>
+    </div>
+  </div>
+</section>
+
+<section class="step" id="tests" data-kind="script" data-side="left" data-label="{%Tests||Testy%}">
+  <div class="node"><span class="node-ico" data-ico="script"></span><b>Tests</b><small>script</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%The result picks the road||Wynik wybiera drogę%}</h2>
+    <p>{%Every arrow has a condition: after success, after failure, always, or an expression you write. Break the test and see where the run goes.||Każda strzałka ma warunek: po sukcesie, po błędzie, zawsze albo własne wyrażenie. Zepsuj test i zobacz, dokąd pójdzie run.%}</p>
+    <div class="fork" id="fork" data-result="pass">
+      <svg aria-hidden="true" viewBox="0 0 640 260" preserveAspectRatio="none"><path class="f-pass" d="M190 130h70q10 0 10-10V66q0-10 10-10h110"/><path class="f-fail" d="M190 130h70q10 0 10 10v54q0 10 10 10h110"/><rect class="f-dot" x="-7" y="-7" width="14" height="14" rx="2"/></svg>
+      <div class="mini m-test" data-kind="script"><b>Tests</b><small data-pass="42 passed" data-fail="1 failed, 41 passed">42 passed</small></div>
+      <div class="mini m-pass" data-kind="agent"><b>Review</b><small>{%after success||po sukcesie%}</small></div>
+      <div class="mini m-fail" data-kind="agent"><b>Repair</b><small>{%after failure||po błędzie%}</small></div>
+      <button type="button" class="btn" id="break" aria-pressed="false" data-break="{%Break the test||Zepsuj test%}" data-fix="{%Mend the test||Napraw test%}">{%Break the test||Zepsuj test%}</button>
+    </div>
+    <p>{%Something still went wrong? <b>Run again from here</b> repeats one step and what follows. The steps before it keep their results.||Mimo to coś poszło źle? <b>Run again from here</b> powtarza jeden krok i to, co po nim. Wcześniejsze kroki zachowują wyniki.%}</p>
+  </div>
+</section>
+
+<section class="step gate choice" id="choice" data-kind="decision" data-side="right" data-label="{%Decision||Decyzja%}">
+  <div class="gate-fill" aria-hidden="true"></div>
+  <div class="node"><span class="node-ico" data-ico="fork"></span><b>Decision</b><small>branch</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%Two roads, one gets taken||Dwie drogi, jedna wybrana%}</h2>
+    <p>{%A <b>Decision</b> step reads a result and picks the way. The steps on the other road are skipped, and the run says so.||Krok <b>Decision</b> odczytuje wynik i wybiera drogę. Kroki na tej drugiej są pomijane, a run wyraźnie to pokazuje.%}</p>
+    <div class="ask">
+      <p>{%On this page the result is your answer. Which way?||Na tej stronie wynikiem jest Twoja odpowiedź. Którędy?%}</p>
+      <div class="roads">
+        <button type="button" data-way="all"><b>{%Show me more||Pokaż więcej%}</b><span>{%Five more steps: subflows, machines, secrets, schedule, review||Jeszcze pięć kroków: subflow, maszyny, sekrety, harmonogram, przegląd%}</span></button>
+        <button type="button" data-way="short"><b>{%Straight to the end||Prosto do końca%}</b><span>{%Skip five steps and start your own run||Pomiń pięć kroków i uruchom własny run%}</span></button>
+      </div>
+      <p class="answer" id="choice-answer" tabindex="-1" role="status" data-all="{%You chose the longer road||Wybrana dłuższa droga%}" data-short="{%You chose the shortcut||Wybrany skrót%}"></p>
+    </div>
+  </div>
+</section>
+
+<div class="queue skipped" id="skipped"><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><button type="button" class="btn small" id="unskip">{%Run them after all||Uruchom je jednak%}</button></div>
+
+<div id="rest">
+<section class="step" id="subflow" data-kind="flow" data-side="right" data-label="{%Another flow||Inne flow%}">
+  <div class="node"><span class="node-ico" data-ico="flow"></span><b>Subflow</b><small>another flow</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%A step can hold a whole flow||W jednym kroku zmieści się całe flow%}</h2>
+    <p>{%Draw your checks once and put them into every other flow as a single step. Correct them in one place, and all of them follow. Click a violet step to look inside.||Narysuj swoje testy raz i wstawiaj je do innych flow jako jeden krok. Poprawisz je w jednym miejscu, a zmiana trafi wszędzie. Kliknij fioletowy krok, aby zajrzeć do środka.%}</p>
+    <div class="play dive" id="dive">
+      <nav class="crumbs" id="crumbs" aria-label="{%Open flows||Otwarte flow%}"></nav>
+      <div class="dive-view" id="dive-view" data-open="{%look inside||zajrzyj%}"></div>
+    </div>
+    <script type="application/json" id="levels">[
+      {"name":"{%Release||Wydanie%}","steps":[["agent","{%Update||Aktualizacja%}","Codex"],["flow","{%Checks||Kontrola%}",""],["approval","{%Approval||Zgoda%}","{%you||Ty%}"]]},
+      {"name":"{%Checks||Kontrola%}","steps":[["script","{%Tests||Testy%}","pytest -q"],["agent","{%Review||Przegląd%}","Claude Code"],["flow","{%Security||Bezpieczeństwo%}",""]]},
+      {"name":"{%Security||Bezpieczeństwo%}","steps":[["script","{%Scan||Skan%}","pip-audit"],["decision","{%Any risk?||Ryzyko?%}","{%by the result||według wyniku%}"],["agent","{%Repair||Naprawa%}","Codex"]]}
+    ]</script>
+  </div>
+</section>
+
+<section class="step" id="machines" data-kind="subflow" data-side="left" data-label="{%Machines||Maszyny%}">
+  <div class="node"><span class="node-ico" data-ico="server"></span><b>Machines</b><small>workers</small><i class="state"></i></div>
+  <div class="body wide">
+    <h2>{%One flow, as many computers as you have||Jedno flow, tyle komputerów, ile masz%}</h2>
+    <p>{%Tests on Linux, a local model on the machine with the GPU, the build on a Mac, all in one drawing. Click a step to send it to another computer.||Testy na Linuksie, lokalny model na maszynie z GPU, budowanie na Macu, a wszystko na jednym rysunku. Kliknij krok, aby wysłać go na inny komputer.%}</p>
+    <div class="play net" id="net" data-idle="{%free||wolna%}" data-running="{%works||pracuje%}">
+      <svg aria-hidden="true"></svg>
+      <div class="net-steps">
+        <button type="button" data-kind="agent" data-on="0"><b>{%Write code||Pisanie kodu%}</b><small></small></button>
+        <button type="button" data-kind="script" data-on="1"><b>{%Tests||Testy%}</b><small></small></button>
+        <button type="button" data-kind="agent" data-on="1"><b>{%Local model||Model lokalny%}</b><small></small></button>
+        <button type="button" data-kind="script" data-on="2"><b>{%Build the app||Budowanie%}</b><small></small></button>
+      </div>
+      <div class="net-machines">
+        <div data-name="{%laptop||laptop%}"><b>{%laptop||laptop%}</b><small>{%Syqenza runs here||tu działa Syqenza%}</small><i></i></div>
+        <div data-name="gpu-box"><b>gpu-box</b><small>Linux, 24 GB VRAM</small><i></i></div>
+        <div data-name="mac-mini"><b>mac-mini</b><small>macOS, Xcode</small><i></i></div>
+      </div>
+    </div>
+    <p>{%Start one script on the other computer. It connects to Syqenza by itself, so you open no ports there. The answer, the changes and the log come back to the same run.||Na drugim komputerze uruchom jeden skrypt. Sam połączy się z Syqenzą, więc nie otwierasz tam portów. Odpowiedź, zmiany i log wracają do tego samego runu.%}</p>
+  </div>
+</section>
+
+<section class="step" id="secrets" data-kind="approval" data-side="right" data-label="{%Secrets||Sekrety%}">
+  <div class="node"><span class="node-ico" data-ico="key"></span><b>Secrets</b><small>environments</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%Each agent gets only its own keys||Każdy agent dostaje tylko swoje klucze%}</h2>
+    <p>{%Keep keys in sets and attach a set to the agent that needs it. They are encrypted on your disk, and the app never shows them again. Attach one and see what the agent finds.||Trzymaj klucze w zestawach i przypisuj je agentom, którzy ich potrzebują. Na dysku są zaszyfrowane, a aplikacja nigdy ich już nie pokaże. Przypisz zestaw i zobacz, co znajdzie agent.%}</p>
+    <div class="play vault" id="vault" data-none="{%no keys attached||brak przypisanych kluczy%}">
+      <div class="vault-sets" role="group" aria-label="{%Sets||Zestawy%}">
+        <button type="button" aria-pressed="true" data-vars="GITHUB_TOKEN ••••41f">GitHub</button>
+        <button type="button" aria-pressed="false" data-vars="API_URL https://staging.example|API_TOKEN ••••c07">Staging</button>
+        <button type="button" aria-pressed="false" data-vars="DATABASE_PASSWORD ••••9be">{%Database||Baza danych%}</button>
+      </div>
+      <pre id="vault-out" aria-live="polite"></pre>
+    </div>
+  </div>
+</section>
+
+<section class="step" id="schedule" data-kind="foreach" data-side="left" data-label="{%Schedule||Harmonogram%}">
+  <div class="node"><span class="node-ico" data-ico="clock"></span><b>Schedule</b><small>triggers</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%It works while you sleep||Pracuje, gdy śpisz%}</h2>
+    <p>{%A flow starts at a set time, after another flow, or when something calls its address. Join several into a plan and they run one after another.||Flow rusza o ustalonej godzinie, po innym flow albo gdy coś wywoła jego adres. Kilka połączysz w plan i wykonają się jeden po drugim.%}</p>
+    <div class="day" id="day" data-next="{%would start in||ruszy za%}">
+      <div class="day-line"><i class="now"></i>
+        <span style="--h:2" data-hour="2" data-name="Nightly checks">02:00</span><span style="--h:7" data-hour="7" data-name="Dependency update">07:00</span><span style="--h:18" data-hour="18" data-name="Release notes">18:00</span></div>
+      <p id="day-text"></p>
+    </div>
+  </div>
+</section>
+
+<section class="step" id="review" data-kind="decision" data-side="right" data-label="{%Review||Przegląd%}">
+  <div class="node"><span class="node-ico" data-ico="check"></span><b>Review</b><small>run</small><i class="state"></i></div>
+  <div class="body wide">
+    <h2>{%You can see everything it did||Widzisz wszystko, co się wydarzyło%}</h2>
+    <p>{%A run looks just like the flow you drew. Click a step to read what it was told, what it answered, what it changed and what it cost.||Run wygląda dokładnie jak narysowane flow. Kliknij krok, a przeczytasz, co dostał, co odpowiedział, co zmienił i ile kosztował.%}</p>
+    <div class="screen"><img class="on-light" src="{{base}}assets/img/run-light.webp" width="1800" height="1125" loading="lazy" alt="{%A run in Syqenza waiting for approval||Run w Syqenzie czekający na zgodę%}"><img class="on-dark" src="{{base}}assets/img/run-dark.webp" width="1800" height="1125" loading="lazy" alt="{%A run in Syqenza waiting for approval||Run w Syqenzie czekający na zgodę%}"></div>
+    <dl class="facts">
+      <div><dt>{%Yours||U Ciebie%}</dt><dd>{%One process and a SQLite file on your computer. Models see what the agents send them, nothing else leaves.||Jeden proces i plik SQLite na Twoim komputerze. Modele widzą to, co wyślą im agenci, nic więcej nie wychodzi.%}</dd></div>
+      <div><dt>{%Second try||Druga próba%}</dt><dd>{%Ask the same thing another way and put both answers side by side.||Zadaj to samo inaczej i zestaw obie odpowiedzi obok siebie.%}</dd></div>
+      <div><dt>{%Limits||Limity%}</dt><dd>{%Read only, edit files, or more. A cap on steps, time and money for every agent.||Tylko odczyt, edycja plików albo więcej. Limit kroków, czasu i pieniędzy dla każdego agenta.%}</dd></div>
+      <div><dt>{%Versions||Wersje%}</dt><dd>{%Every change of an agent or a flow is kept. Compare two, go back to one.||Każda zmiana agenta i flow jest zapisana. Porównaj dwie, wróć do jednej.%}</dd></div>
+      <div><dt>{%Order||Porządek%}</dt><dd>{%Pin what matters, archive what does not, tag the rest. Ctrl+K finds all of it.||Przypnij ważne, zarchiwizuj zbędne, resztę otaguj. Ctrl+K znajdzie wszystko.%}</dd></div>
+      <div><dt>{%Backup||Kopia%}</dt><dd>{%The whole setup in one JSON file, ready for another computer.||Cała konfiguracja w jednym pliku JSON, gotowa na inny komputer.%}</dd></div>
+    </dl>
+  </div>
+</section>
+</div>
+
+<section class="name" id="name" aria-labelledby="name-title">
+  <h2 id="name-title">{%What the name says||Co mówi nazwa%}</h2>
+  <p>{%Specify together, coordinate the flow, let agents work wherever they are.||Wspólna specyfikacja, skoordynowany przebieg i agenci, którzy pracują tam, gdzie są.%}</p>
+  <ol>
+    <li><a href="#plan"><span class="letter" aria-hidden="true">SY</span><span><b lang="en">Synergistic specification</b><small>{%You and the agent describe the work together, then look at the same drawing.||Ty i agent razem opisujecie pracę, a potem patrzycie na ten sam rysunek.%}</small></span></a></li>
+    <li><a href="#repeat"><span class="letter" aria-hidden="true">Q</span><span><b lang="en">Queued orchestration</b><small>{%Every task waits its turn, and a full queue never fails a step.||Każde zadanie czeka na swoją kolej, a pełna kolejka nie psuje żadnego kroku.%}</small></span></a></li>
+    <li><a href="#build"><span class="letter" aria-hidden="true">E</span><span><b lang="en">Execution</b><small>{%Agents do the work in your repository and show what they changed.||Agenci wykonują pracę w Twoim repozytorium i pokazują, co zmienili.%}</small></span></a></li>
+    <li><a href="#machines"><span class="letter" aria-hidden="true">N</span><span><b lang="en">Networked agents</b><small>{%One flow can use every computer you connect.||Jedno flow może korzystać z każdego podłączonego komputera.%}</small></span></a></li>
+    <li><a href="#finish"><span class="letter" aria-hidden="true">Z</span><span><b lang="en">Zero-friction runtime</b><small>{%Two scripts to start. No Docker, no build step.||Dwa skrypty i działa. Bez Dockera i bez budowania.%}</small></span></a></li>
+    <li><a href="#schedule"><span class="letter" aria-hidden="true">A</span><span><b lang="en">Automation</b><small>{%What worked once can start on its own.||Co raz się udało, może ruszać samo.%}</small></span></a></li>
+  </ol>
+</section>
+</div>
+
+<section class="finish" id="finish" data-label="{%Done||Gotowe%}">
+  <div class="node done-node"><span class="node-ico" data-ico="check"></span><b>Done</b><small>output</small><i class="state"></i></div>
+  <div class="finish-in">
+    <div>
+      <h2>{%Your run is done. Start a real one.||Twój run się skończył. Uruchom prawdziwy.%}</h2>
+      <p>{%You need Python 3.11 or newer and git. The demo project comes with three agents and a flow that uses no model, so the first run is free.||Potrzebujesz Pythona 3.11 lub nowszego i gita. Projekt demo zawiera trzech agentów i flow bez żadnego modelu, więc pierwszy run jest za darmo.%}</p>
+      <div class="actions"><a class="btn ink" href="guide.html#install">{%Open the guide||Otwórz przewodnik%}</a><a class="btn line" href="https://github.com/radlab-dev-group/syqenza">{%Code on GitHub||Kod na GitHubie%}</a></div>
+      <div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>git clone https://github.com/radlab-dev-group/syqenza.git
+cd syqenza
+./init.sh --insert-demo
+./run.sh</pre></div>
+    </div>
+    <div>
+    <dl class="receipt" id="receipt">
+      <div><dt>{%Project||Projekt%}</dt><dd data-project>shop-api</dd></div>
+      <div><dt>{%Started by||Uruchomione przez%}</dt><dd>{%your visit||Twoją wizytę%}</dd></div>
+      <div><dt>{%Started||Start%}</dt><dd id="r-start">–</dd></div>
+      <div><dt>{%Approved||Zatwierdzone%}</dt><dd id="r-ok" data-none="{%not yet||jeszcze nie%}">–</dd></div>
+      <div><dt>{%Took||Trwało%}</dt><dd id="r-took">–</dd></div>
+      <div><dt>{%Steps||Kroki%}</dt><dd id="r-steps">–</dd></div>
+      <div><dt>{%Skipped||Pominięte%}</dt><dd id="r-skip">–</dd></div>
+      <div><dt>{%Cost||Koszt%}</dt><dd>$0.00</dd></div>
+    </dl>
+    <button type="button" class="btn line rerun" id="rerun">{%Run this page again||Uruchom tę stronę jeszcze raz%}</button>
+    </div>
+  </div>
+</section>
+</main>
+<!--include footer-->
+<script type="module" src="{{base}}assets/site.js"></script>
+<script type="module" src="{{base}}assets/flow.js"></script>
+</body>
+</html>

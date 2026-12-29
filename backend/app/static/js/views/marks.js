@@ -1,12 +1,12 @@
 import { api } from '../api.js';
-import { currentProjectId, listQuery, scopeChip } from '../context.js';
+import { currentProjectId, getProjects, listQuery, scopeChip } from '../context.js';
 import { MARK_GROUPS, markButton, markGroupOf, markHref, openMarked } from '../marks.js';
 import { card, emptyState, esc, fmtTime, icon, infoButton, listBar, statusBadge, wireFilter } from '../ui.js';
 
 // Two pages over one list: everything pinned (Home → Pinned) and everything archived
 // (Home → Archive), grouped by kind. They own nothing — a row leads to the thing itself.
 
-function rowHtml(row, which) {
+function rowHtml(row, which, projects) {
   const href = markHref(row);
   const title = esc(row.title || '—');
   const open = href
@@ -22,13 +22,18 @@ function rowHtml(row, which) {
     <span class="line-main"><b>${open}</b>${row.note ? `<span class="tiny muted">${esc(row.note)}</span>` : ''}
       <span class="faint tiny">${sub}</span></span>
     ${row.status ? statusBadge(row.status) : ''}
-    ${!currentProjectId() && row.project_id && row.entity_type !== 'project' ? scopeChip(row.project_id) : ''}
+    ${!currentProjectId() && row.project_id && row.entity_type !== 'project' ? scopeChip(row.project_id, { projects }) : ''}
     ${markButton(which, row.entity_type, { ...row, [which]: true })}</div>`;
 }
 
 async function marksView(which, picked, ctx) {
   const query = listQuery();
-  const rows = await api.get(`/api/${which === 'pinned' ? 'pins' : 'archive'}${query ? `?${query}` : ''}`);
+  // Opened straight from its address the page can be faster than the project switch, whose
+  // list the chips would otherwise read their names from.
+  const [rows, projects] = await Promise.all([
+    api.get(`/api/${which === 'pinned' ? 'pins' : 'archive'}${query ? `?${query}` : ''}`),
+    api.get('/api/projects').catch(() => getProjects()),
+  ]);
   if (ctx.stale) return;
   const groups = MARK_GROUPS.map((group) => ({ ...group, rows: rows.filter((row) => group.types.includes(row.entity_type)) }))
     .filter((group) => group.rows.length || group.key === picked);
@@ -43,7 +48,7 @@ async function marksView(which, picked, ctx) {
   ctx.view.innerHTML = `${listBar({ key: which, placeholder: 'Search…', filters: filter })}
     ${shown.some((group) => group.rows.length) ? shown.map((group) => card({ cls: 'mb-16 mark-group', title: group.label, icon: group.icon,
       actions: `<span class="badge right">${group.rows.length}</span>`,
-      body: group.rows.map((row) => rowHtml(row, which)).join('') })).join('') : empty}`;
+      body: group.rows.map((row) => rowHtml(row, which, projects)).join('') })).join('') : empty}`;
   wireFilter(ctx.view, which, () => ctx.view.querySelectorAll('.mark-group').forEach((group) => {
     group.hidden = [...group.querySelectorAll('.mark-row')].every((row) => row.hidden);
   }));
