@@ -220,7 +220,7 @@ async def _export_commands(db: AsyncSession) -> list[dict]:
 async def _export_flows(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Flow).order_by(Flow.created_at))).scalars().all()
     return [_rows(item, "id", "name", "description", "project_id", "graph", "files",
-                  "target_branch")
+                  "target_branch", "max_cost_usd")
             for item in rows]
 
 
@@ -661,6 +661,10 @@ async def _import_flows(db, item, on_match, id_map):
         data["files"] = files
     if "target_branch" in item:      # absent in older backups → keep the flow's own
         data["target_branch"] = _text(item, "target_branch")[:200]
+    if "max_cost_usd" in item:
+        limit = item["max_cost_usd"]
+        data["max_cost_usd"] = float(limit) if isinstance(limit, (int, float)) \
+            and not isinstance(limit, bool) and limit >= 0 else None
     data["graph"]["nodes"] = nodes
     row = await _find(db, Flow, item)
     if row is not None:

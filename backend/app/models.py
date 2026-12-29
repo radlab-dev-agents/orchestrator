@@ -304,6 +304,9 @@ class Flow(Base, TimestampMixin):
     # Default branch an isolated run forks from and merges back into; empty =
     # the repository's current HEAD. A run may override it at launch.
     target_branch: Mapped[str] = mapped_column(sa.String(200), default="")
+    # The most one run may cost before it asks: NULL = the limit from Settings, 0 = none.
+    # Not part of the versions: it is a brake, not what the flow does.
+    max_cost_usd: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
 
 
 # The manual mark a run carries, separate from its execution `status`
@@ -357,6 +360,8 @@ class FlowRun(Base, TimestampMixin):
     inputs: Mapped[dict] = mapped_column(JSONType, default=dict)
     context: Mapped[dict] = mapped_column(JSONType, default=dict)
     error: Mapped[str] = mapped_column(sa.Text, default="")
+    # What a human added to the cost limit after the run had used it up.
+    extra_budget_usd: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
     # Sub-flow (D3): who spawned this run. Nullable on purpose — a top-level run
     # has no parent, and the pair is a plain pointer, not a foreign key: deleting
     # the parent's drawing must not delete the history of what it executed.
@@ -403,6 +408,23 @@ class DefinitionVersion(Base, TimestampMixin):
     source: Mapped[str] = mapped_column(sa.String(24), default="save")
     # "rollback to v3", "run <flow_run_id[:8]>"… empty = plain save.
     label: Mapped[str] = mapped_column(sa.String(200), default="")
+
+
+class Spend(Base):
+    """What one attempt of an agent cost. No foreign keys on purpose: deleting a chat or
+    a run must not give the money back to this month's limit (services/budgets.py)."""
+    __tablename__ = "spend"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow, index=True)
+    turn_id: Mapped[str] = mapped_column(sa.String(36), index=True)
+    agent_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    engine: Mapped[str] = mapped_column(sa.String(40), default="")
+    flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    root_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True, index=True)
+    cost_usd: Mapped[float] = mapped_column(sa.Float, default=0.0)
+    estimated: Mapped[bool] = mapped_column(sa.Boolean, default=False)   # tokens at a set price
+    tokens_in: Mapped[int] = mapped_column(sa.Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(sa.Integer, default=0)
 
 
 class NodeRun(Base, TimestampMixin):

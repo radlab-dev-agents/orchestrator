@@ -4,6 +4,7 @@ import { themeMode, setThemeMode } from '../theme.js';
 import { copilotInvalidate } from '../copilot.js';
 import { launchOnboarding } from './onboarding.js';
 import { inSight } from '../marks.js';
+import { budgetCard, wireBudgetCard } from './settings-budgets.js';
 import { notifyCard, wireNotifyCard } from './settings-notify.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
@@ -476,6 +477,7 @@ export async function settingsView(_args, ctx) {
       api.get('/api/model-providers').catch(() => []),
       api.get('/api/system/onboarding').catch(() => null),
       api.get('/api/system/notifications').catch(() => null),
+      api.get('/api/system/budgets').catch(() => null),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -485,7 +487,7 @@ export async function settingsView(_args, ctx) {
     if (err && err.status === 401) { tokenGate(ctx); return; }
     throw err;
   }
-  const [info, engines, audit, copilotInfo, providers, onboardingInfo, notifyInfo] = fetched;
+  const [info, engines, audit, copilotInfo, providers, onboardingInfo, notifyInfo, budgetInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];
   const installedCount = engineList.filter((e) => e.installed).length;
@@ -593,6 +595,7 @@ export async function settingsView(_args, ctx) {
         <div class="settings-col">
           <div class="settings-group-title">Model &amp; execution</div>
           ${copilotCard(copilotInfo || {}, providers)}
+          ${budgetInfo ? budgetCard(budgetInfo) : ''}
           ${limitsCard(info.limits)}
           ${providerCard(info.provider_timeout_s ?? 30)}
           ${thinkingCard(info.thinking_max_chars)}
@@ -603,6 +606,7 @@ export async function settingsView(_args, ctx) {
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
   wireSettingsCards(ctx.view);
   wireNotifyCard(ctx.view, setCardSummary);
+  wireBudgetCard(ctx.view, setCardSummary);
   const toggleAllBtn = document.getElementById('settings-toggle-all');
   if (toggleAllBtn) toggleAllBtn.onclick = () => {
     const cards = [...ctx.view.querySelectorAll('[data-settings-card]')];

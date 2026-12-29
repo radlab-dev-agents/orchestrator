@@ -56,12 +56,14 @@ from .models import (
 )
 from .realtime import bus
 from .sanitize import clean, clean_text
-from .services import agent_files, run_files, versions, worktrees
+from .services import agent_files, budgets, run_files, versions, worktrees
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
 from .services.capabilities import attachment_hints, deliver_attachments
+from .services.decide_links import link_for
 from .services.envs import resolve_agent_env
 from .services.limits import Limits, get_limits
+from .services.notifications import notify_soon
 
 log = logging.getLogger("syqenza.runner")
 
@@ -210,6 +212,8 @@ class Runner:
         self._remotes: dict[str, str] = {}               # turn_id -> runner_id (remote machine)
         self._agent_copies: dict[str, list[Path]] = {}   # turn_id -> agent files copied for it
         self._cancel: set[str] = set()
+        self._over_budget: dict[str, float] = {}         # turn_id -> what it had cost when stopped
+        self._asked: set[str] = set()                    # cost limits a human was told about
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
         self._stopping = False
@@ -385,6 +389,8 @@ class Runner:
         """
         now = datetime.now(UTC)
         claim = None
+        spent: dict[str | None, dict | None] = {}
+        held: list[dict] = []
         async with session_scope() as s:
             limits = await get_limits(s)
             if len(self._active_sessions) >= limits.max_agents:
@@ -413,6 +419,12 @@ class Runner:
                 flow = await self._flow_of(s, turn)
                 if self._blocker(limits, session.id, agent, flow):
                     continue
+                root = flow[0] if flow else None
+                if root not in spent:             # one look per run and pass, not per job
+                    spent[root] = await budgets.blocker(s, root)
+                if spent[root]:
+                    held.append(spent[root])
+                    continue
                 # atomic job claim (works on SQLite and PostgreSQL)
                 result = await s.execute(
                     sa.update(Job)
@@ -425,6 +437,8 @@ class Runner:
                 claim = (job.id, turn.id, session.id, session.agent_id, flow,
                          agent.runner_id if agent else None)
                 break
+        for state in held:
+            await self._ask_for_more(state)
         if claim is None:
             return None
         job_id, turn_id, session_id, agent_id, flow, runner_id = claim
@@ -436,6 +450,21 @@ class Runner:
         if runner_id:
             self._machine_turns[turn_id] = runner_id
         return job_id, turn_id, session_id, agent_id
+
+    async def _ask_for_more(self, state: dict) -> None:
+        """Tell a human once that a cost limit holds work back."""
+        ident = budgets.question_id(state)
+        if ident in self._asked:
+            return
+        self._asked.add(ident)
+        name = "This month" if state["scope"] == "month" else state["flow_name"]
+        await bus.publish("global", {"kind": "budget.reached", "id": ident})
+        if state["scope"] == "run":
+            await bus.publish(f"flow:{state['id']}", {"kind": "budget.reached", "id": ident})
+        notify_soon("approval.pending", f"{name}: the cost limit is used up",
+                    {"message": f"${state['spent']:.2f} of ${state['limit']:.2f} spent. "
+                                f"Allow ${state['step']:.2f} more?",
+                     "scope": state["scope"], "subject": state["id"]}, link_for("budget", ident))
 
     async def _flow_of(self, db, turn: Turn) -> tuple[str, str] | None:
         """(root flow run, the node's flow run) of a flow node's turn; None for a chat."""
@@ -502,8 +531,10 @@ class Runner:
         if session is None:
             return ""
         agent = await db.get(Agent, session.agent_id)
-        reason = self._blocker(await get_limits(db), session.id, agent,
-                               await self._flow_of(db, turn))
+        flow = await self._flow_of(db, turn)
+        reason = self._blocker(await get_limits(db), session.id, agent, flow)
+        if not reason and (state := await budgets.blocker(db, flow[0] if flow else None)):
+            reason = budgets.reason(state)
         # The awaits above hand the dispatch loop a chance to claim this very
         # turn. A claimed turn is running, not waiting — yet its own session
         # now sits in `_active_sessions`, which would read as "the previous
@@ -550,6 +581,7 @@ class Runner:
                 self._active_agents[agent_id] = max(0, self._active_agents[agent_id] - 1)
             self._machine_turns.pop(turn_id, None)
             self._cancel.discard(turn_id)
+            self._over_budget.pop(turn_id, None)
             self._procs.pop(turn_id, None)
             self._remotes.pop(turn_id, None)
             if copies := self._agent_copies.pop(turn_id, None):
@@ -612,6 +644,7 @@ class Runner:
             user_prompt = turn.prompt
             seq = turn.seq
             turn_schema = turn.output_schema
+            prices = (await budgets.get_budgets(s)).prices
             # The agent's own prompts as this turn was queued: [[KEY]] bound.
             agent_snapshot.update(turn.role_prompts or {})
 
@@ -754,7 +787,7 @@ class Runner:
                     exit_code, timed_out = await self._run_cli(
                         turn_id, session_snapshot["id"], engine, request, argv, env,
                         timeout, sink, state, stderr_tail, log_file,
-                        branch=turn_branch_id)
+                        branch=turn_branch_id, prices=prices)
                 except _SpawnError as exc:
                     message, reason = exc.args
                     await self._finalize(turn_id, "failed", message)
@@ -798,6 +831,10 @@ class Runner:
         elif timed_out:
             status = "timeout"
             error = f"timeout exceeded ({int(timeout)} s)"
+        elif turn_id in self._over_budget:
+            status = "failed"
+            error = (f"stopped at the cost limit of this agent: ${self._over_budget[turn_id]:.2f} "
+                     f"spent, ${request.max_budget_usd:.2f} allowed for one answer")
 
         # --- diff and wrap-up ---
         diff_path = None
@@ -829,7 +866,8 @@ class Runner:
     async def _run_cli(self, turn_id: str, session_id: str, engine, request: TurnRequest,
                        argv: list[str], env: dict[str, str], timeout: float,
                        sink: EventSink, state: ParserState, stderr_tail: list[str],
-                       log_file, branch: str | None = None) -> tuple[int | None, bool]:
+                       log_file, branch: str | None = None,
+                       prices: dict | None = None) -> tuple[int | None, bool]:
         """One run of the engine CLI: (exit code, timed out). Output goes to `sink`."""
         rollout_task: asyncio.Task | None = None
         rollout_stop = asyncio.Event()
@@ -886,6 +924,15 @@ class Runner:
                     continue
                 log_file.write(text[:20000] + "\n")
                 events = engine.parse_line(text, state)
+                # Claude Code watches its budget itself; for the others we do, as soon as
+                # they say what they used. One that says it only at the end is done anyway.
+                if request.max_budget_usd and not state.saw_result \
+                        and turn_id not in self._over_budget:
+                    cost, _ = budgets.cost_of(engine.name, prices or {}, state.cost_usd,
+                                              state.tokens_in, state.tokens_out)
+                    if cost > request.max_budget_usd:
+                        self._over_budget[turn_id] = cost
+                        self._interrupt_process(proc)
                 if state.session_id and not remembered:
                     remembered = True
                     await self._remember_engine_session(session_id,
@@ -1113,7 +1160,7 @@ class Runner:
             turn_id, status, error,
             result_text=result.get("text") or "",
             engine_session_id=result.get("engine_session_id"),
-            cost_usd=float(result.get("cost_usd") or 0.0),
+            cost=float(result.get("cost_usd") or 0.0),
             tokens_in=int(result.get("tokens_in") or 0),
             tokens_out=int(result.get("tokens_out") or 0),
             exit_code=result.get("exit_code"),
@@ -1257,13 +1304,21 @@ class Runner:
                         # without a project has nothing else to go by.
                         value = {**value, "base_root": turn.output["base_root"]}
                     setattr(turn, attr, clean(value))
-            if fields.get("cost") is None:
-                turn.cost_usd = turn.cost_usd or 0.0
             session = await s.get(ChatSession, turn.session_id)
+            agent = await s.get(Agent, session.agent_id) if session else None
+            engine_name = agent.engine if agent else ""
+            cost, estimated = budgets.cost_of(
+                engine_name, (await budgets.get_budgets(s)).prices, float(fields.get("cost") or 0),
+                turn.tokens_in, turn.tokens_out)
+            turn.cost_usd = cost
+            if estimated:
+                turn.output = {**(turn.output or {}), "cost_estimated": True}
+            if cost or turn.tokens_in or turn.tokens_out:
+                await budgets.record(s, turn, engine_name, agent.id if agent else None,
+                                     cost, estimated)
             if session:
                 session.last_activity_at = utcnow()
-                session.total_cost_usd = float(session.total_cost_usd or 0) + \
-                    float(fields.get("cost") or 0)
+                session.total_cost_usd = float(session.total_cost_usd or 0) + cost
                 if fields.get("engine_session_id") and not session.engine_session_id:
                     session.engine_session_id = fields["engine_session_id"]
                 if session.title in ("New chat", "") and turn.seq == 1:
@@ -1293,7 +1348,6 @@ class Runner:
             # Agent capabilities ride the same transaction: the review verdict
             # and the extractor's fields land with the turn (a retry redoes both).
             from .services.capabilities import finalize_capabilities
-            agent = await s.get(Agent, session.agent_id) if session else None
             notes = await finalize_capabilities(s, turn, session, agent)
 
         # …and only now, past the commit, the webhooks fire: a dead receiver

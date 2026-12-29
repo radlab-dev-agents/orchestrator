@@ -10,13 +10,14 @@ from fastapi import APIRouter, HTTPException
 
 from ...config import app_version, settings
 from ...db import session_scope
-from ...engines.registry import discover, engine_names, presets
+from ...engines.registry import discover, engine_names, get_engine, presets
 from ...models import AppSetting, AuditLog
-from ...services import notifications
+from ...services import budgets, notifications
 from ...services.limits import get_limits, set_limits
 from ...services.model_providers import get_default_timeout, set_default_timeout
 from .common import _log, _rows
 from .schemas import (
+    BudgetsIn,
     LimitsIn,
     NotificationsIn,
     OnboardingIn,
@@ -127,6 +128,40 @@ async def test_notifications():
         "test", "Syqenza can reach you",
         {"message": "This is a test. Decisions that wait for you will look like this."})
     return {"ok": not error, "error": error}
+
+
+async def _budgets_out(db) -> dict:
+    limits = await budgets.get_budgets(db)
+    month = await budgets.month_state(db, limits)
+    return {"month_usd": limits.month_usd, "run_usd": limits.run_usd,
+            "prices": {name: {"in": pair[0], "out": pair[1]}
+                       for name, pair in limits.prices.items()},
+            "month": month["id"], "month_spent": month["spent"], "month_limit": month["limit"],
+            # Engines that report tokens but no cost: a limit needs a price to see them.
+            "unpriced_engines": [name for name in engine_names()
+                                 if name not in ("demo", "custom", "copilot")
+                                 and not get_engine(name).caps.get("cost")]}
+
+
+@router.get("/system/budgets")
+async def get_budgets():
+    async with session_scope() as db:
+        return await _budgets_out(db)
+
+
+@router.patch("/system/budgets")
+async def save_budgets(body: BudgetsIn):
+    """Cost limits and prices. What already runs is not stopped; what waits in the
+    queue because of a limit starts as soon as the new one leaves room."""
+    values = body.model_dump(exclude_none=True, by_alias=True)
+    async with session_scope() as db:
+        # A new monthly limit is meant as it stands, without what was added to the old one.
+        if values.get("month_usd", 0) != (await budgets.get_budgets(db)).month_usd \
+                and "month_usd" in values:
+            values["extra"] = {}
+        await budgets.set_budgets(db, **values)
+        _log(db, "budgets.changed", "settings", budgets.KEY, values)
+        return await _budgets_out(db)
 
 
 THINKING_KEY = "thinking_display"

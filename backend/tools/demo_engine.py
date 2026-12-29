@@ -105,7 +105,7 @@ def main() -> int:
 
     emit({
         "type": "turn.completed",
-        "cost_usd": 0.0,
+        "cost_usd": float(os.environ.get("DEMO_COST") or 0),
         "tokens_in": len(prompt) // 4,
         "tokens_out": len(answer) // 4,
         "structured_output": structured,

@@ -1,9 +1,9 @@
-"""What a run cost: every agent turn it caused, sub-flows and repeated attempts included."""
+"""What a run cost: every attempt of an agent it caused, sub-flows included."""
 from __future__ import annotations
 
 import sqlalchemy as sa
 
-from ..models import FlowRun, NodeRun, Turn
+from ..models import FlowRun, Spend
 
 
 async def run_tree(db, flow_run_id: str) -> list[str]:
@@ -17,12 +17,11 @@ async def run_tree(db, flow_run_id: str) -> list[str]:
 
 
 async def run_cost(db, flow_run_id: str) -> dict:
-    """{cost_usd, turns, unpriced} — `unpriced` turns used tokens but their engine
-    reported no price, so the sum is a lower bound."""
+    """{cost_usd, turns, unpriced, estimated} — `unpriced` attempts used tokens at a price
+    nobody named, so the sum is a lower bound; `estimated` = some of it is tokens at a set price."""
     rows = (await db.execute(
-        sa.select(Turn.cost_usd, Turn.tokens_in, Turn.tokens_out)
-        .join(NodeRun, NodeRun.id == Turn.node_run_id)
-        .where(NodeRun.flow_run_id.in_(await run_tree(db, flow_run_id))))).all()
+        sa.select(Spend.cost_usd, Spend.tokens_in + Spend.tokens_out, Spend.estimated)
+        .where(Spend.flow_run_id.in_(await run_tree(db, flow_run_id))))).all()
     return {"cost_usd": float(sum(cost or 0 for cost, _, _ in rows)), "turns": len(rows),
-            "unpriced": sum(1 for cost, used, made in rows
-                            if not cost and ((used or 0) + (made or 0)) > 0)}
+            "unpriced": sum(1 for cost, tokens, _ in rows if not cost and (tokens or 0) > 0),
+            "estimated": any(guess for _, _, guess in rows)}

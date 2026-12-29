@@ -215,8 +215,9 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
           <span>unlimited</span>
         </label>
       </label>
-      <label class="field"><span class="lbl">Budget in USD (0 = no limit)</span>
-        <input type="number" id="f-budget" value="${a.max_budget_usd ?? ''}" step="0.5" min="0">
+      <label class="field"><span class="lbl">Budget of one answer in USD (0 = no limit)</span>
+        <input type="number" id="f-budget" value="${a.max_budget_usd ?? ''}" step="0.5" min="0"
+          title="Engines that name no price need one in Settings → Spending. Codex reports its tokens only at the end, so it is not stopped midway.">
       </label>
       <label class="field"><span class="lbl">Time limit (seconds)</span>
         <input type="number" id="f-timeout" value="${a.turn_timeout_s}" min="30">

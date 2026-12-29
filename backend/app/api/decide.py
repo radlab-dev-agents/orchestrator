@@ -19,11 +19,11 @@ from ..config import settings
 from ..db import session_scope
 from ..flows.order import incoming_edges
 from ..models import Agent, Approval, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
-from ..services import versions, worktrees
+from ..services import budgets, versions, worktrees
 from ..services.decide_links import open_link
-from .routes.approvals import decide_approval
+from .routes.approvals import decide_approval, decide_budget
 from .routes.flows import approve_node
-from .routes.schemas import DecisionIn, ToolDecisionIn
+from .routes.schemas import BudgetDecisionIn, DecisionIn, ToolDecisionIn
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parents[1] / "templates"))
@@ -115,13 +115,34 @@ async def _gate_page(db, ident: str) -> dict | None:
     }
 
 
+async def _budget_page(db, ident: str) -> dict | None:
+    state = await budgets.question(db, ident)
+    if state is None:
+        return {"state": await budgets.answer(db, ident), "title": "Cost limit",
+                "where": "", "message": ""}
+    month = state["scope"] == "month"
+    spent = f"${state['spent']:.2f} of ${state['limit']:.2f} is spent."
+    return {
+        "state": "open", "title": "This month's cost limit is used up" if month
+        else "The run used up its cost limit",
+        "where": "" if month else state["flow_name"],
+        "message": f"{spent} Nothing new starts until you decide." if month
+        else f"{spent} The next step waits for you.",
+        "blocks": [], "changes": "", "no_note": True,
+        "yes": f"Allow ${state['step']:.2f} more", "no": "" if month else "Stop the run",
+    }
+
+
+PAGES = {"gate": _gate_page, "tool": _tool_page, "budget": _budget_page}
+
+
 async def _page(token: str) -> tuple[str, str, dict]:
     opened = open_link(token)
     if opened is None:
         raise HTTPException(404, "this link is not valid")
     kind, ident = opened
     async with session_scope() as db:
-        page = await (_gate_page if kind == "gate" else _tool_page)(db, ident)
+        page = await PAGES[kind](db, ident)
     if page is None:
         raise HTTPException(404, "this decision no longer exists")
     worktree = page.pop("worktree", None)
@@ -159,6 +180,9 @@ async def make_decision(request: Request, token: str,
             if kind == "gate":
                 await approve_node(ident, DecisionIn(
                     decision="approved" if decision == "yes" else "rejected", note=note.strip()))
+            elif kind == "budget":
+                await decide_budget(ident, BudgetDecisionIn(
+                    decision="allow" if decision == "yes" else "stop"))
             else:
                 await decide_approval(ident, ToolDecisionIn(
                     decision="allow" if decision == "yes" else "deny", note=note.strip()))

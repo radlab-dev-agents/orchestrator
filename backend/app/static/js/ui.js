@@ -6,6 +6,7 @@ export function esc(value) {
 }
 
 const ICONS = {
+  coin: '<circle cx="12" cy="12" r="9"/><path d="M15 9a3 2.2 0 0 0-3-1.6c-1.7 0-3 .9-3 2.3s1.3 2 3 2.3 3 1 3 2.3-1.3 2.3-3 2.3A3 2.2 0 0 1 9 15M12 5.8v12.4"/>',
   agent: '<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="12" r="1" fill="currentColor" stroke="none"/><path d="M9.5 15h5"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',

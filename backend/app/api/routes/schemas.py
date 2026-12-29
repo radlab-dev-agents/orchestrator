@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ...engines.base import clean_effort
 from ...services.agent_files import clean_refs
@@ -512,6 +512,8 @@ class FlowIn(BaseModel):
     files: list[dict] | None = None
     # Default branch an isolated run forks from and merges back into; "" = current HEAD.
     target_branch: str = Field(default="", max_length=200)
+    # The most one run may cost before it asks: null = the limit from Settings, 0 = none.
+    max_cost_usd: float | None = Field(default=None, ge=0, le=1e6)
     # Tags by id: null/omitted = no tags on create, unchanged on PATCH; a list
     # assigns (create) or replaces exactly (PATCH). Not a model column.
     tag_ids: list[str] | None = None
@@ -687,6 +689,24 @@ class LimitsIn(BaseModel):
     max_agents: int | None = Field(default=None, ge=1, le=MAX_LIMIT)
     max_agents_per_flow: int | None = Field(default=None, ge=0, le=MAX_LIMIT)  # 0 = none
     max_flows: int | None = Field(default=None, ge=0, le=MAX_LIMIT)            # 0 = none
+
+
+class EnginePriceIn(BaseModel):
+    """Dollars per million tokens, for an engine that reports no cost."""
+    model_config = ConfigDict(populate_by_name=True)
+    in_: float = Field(default=0, ge=0, le=1e5, alias="in")
+    out: float = Field(default=0, ge=0, le=1e5)
+
+
+class BudgetsIn(BaseModel):
+    """Cost limits (Settings page); a field left out keeps its value, 0 = no limit."""
+    month_usd: float | None = Field(default=None, ge=0, le=1e6)
+    run_usd: float | None = Field(default=None, ge=0, le=1e6)
+    prices: dict[str, EnginePriceIn] | None = None
+
+
+class BudgetDecisionIn(BaseModel):
+    decision: str = Field(pattern="^(allow|stop)$")
 
 
 class NotificationsIn(BaseModel):

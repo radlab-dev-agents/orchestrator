@@ -14,7 +14,7 @@ import hmac
 from ..config import settings
 from .secretbox import signing_key
 
-KINDS = {"g": "gate", "t": "tool"}
+KINDS = {"g": "gate", "t": "tool", "b": "budget"}
 _SHORT = {name: short for short, name in KINDS.items()}
 
 

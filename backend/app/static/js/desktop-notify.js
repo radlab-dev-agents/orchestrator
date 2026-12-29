@@ -30,10 +30,10 @@ export function tellAbout(items) {
   if (!known || document.hasFocus()) return;
   for (const item of items.filter((i) => !known.has(i.id)).slice(0, 3)) {
     const gate = item.kind === 'gate';
-    const title = gate ? `${item.flow_name || 'Flow'}: ${item.label}` : `Allow ${item.tool_name || 'a tool'}?`;
+    const title = item.kind === 'budget' ? 'A cost limit is used up' : gate ? `${item.flow_name || 'Flow'}: ${item.label}` : `Allow ${item.tool_name || 'a tool'}?`;
     // The tag makes several open tabs show one notification, not one each.
     const note = new Notification(title, {
-      body: (gate ? item.message : item.note) || item.session_title || 'Waiting for your decision', tag: item.id });
+      body: item.kind === 'budget' ? 'Allow more, or leave it waiting?' : (gate ? item.message : item.note) || item.session_title || 'Waiting for your decision', tag: item.id });
     note.onclick = () => {
       window.focus();
       location.hash = item.run_id ? `#/runs/${item.run_id}` : item.session_id ? `#/sessions/${item.session_id}` : '#/home';

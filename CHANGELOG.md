@@ -41,6 +41,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- The cost of an answer from another machine was missing from the total of its chat.
 - A run in which every step worked on its own copy showed no changes at the end, because the steps
   had already committed them. Changes are now counted from where the copy of the run began.
 - A step waiting because its changes clash with the run could be approved from Home, which left the
@@ -54,6 +55,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Limits on money.** A limit for the month and for one run (or its own for a flow). At a
+  limit new work waits and you are asked whether to go on — in the app or from the phone.
+  Engines that report only tokens get a price in *Settings → Spending*. The run page shows
+  what the run cost. The budget of an agent now also stops OpenCode, not only Claude Code.
 - **From a run to a pull request.** *Create pull request* on the page of a run pushes its branch and
   opens the request with the task, the last answer, the checks, the files and the cost; you see
   and edit all of it first. A new step, *Pull request*, does the same inside a flow. It uses `gh`;
