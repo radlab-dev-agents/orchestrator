@@ -25,6 +25,9 @@ from ...flows.order import (
     decision_problems,
     execution_order,
     max_iterations_problems,
+    rivals_problems,
+    step_agents,
+    undecided,
     until_problems,
 )
 from ...flows.order import steps as node_steps
@@ -86,6 +89,7 @@ from .schemas import (
     MergeProposeIn,
     MergeResolveFileIn,
     MergeSideIn,
+    PickIn,
     ProjectMoveIn,
     PullRequestIn,
     RunFormIn,
@@ -195,7 +199,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
         for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
-                      "cases", "max_iterations", "isolate", "draft", "until", "until_tries"):
+                      "cases", "max_iterations", "isolate", "draft", "until", "until_tries", "rivals"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -904,13 +908,14 @@ async def validate_flow(flow_id: str):
         problems.extend(decision_problems(graph))
         problems.extend(max_iterations_problems(graph))
         problems.extend(until_problems(graph))
+        problems.extend(rivals_problems(graph))
 
         agents = {a.id: a for a in (await db.execute(sa.select(Agent))).scalars().all()}
         commands = {c.id: c for c in (await db.execute(
             sa.select(CommandDef))).scalars().all()}
         if not flow.project_id:
-            owners = {agents[n["agent_id"]].project_id for n in nodes.values()
-                      if n.get("agent_id") in agents and agents[n["agent_id"]].project_id}
+            owners = {agents[a].project_id for n in nodes.values() for a in step_agents(n)
+                      if a in agents and agents[a].project_id}
             if len(owners) > 1:
                 problems.append("this global flow uses agents of different projects — "
                                 "one run works in one project; use global agents")
@@ -918,10 +923,11 @@ async def validate_flow(flow_id: str):
             if node["kind"] == "agent":
                 if not node.get("agent_id"):
                     problems.append(f"node '{key}': no agent assigned")
-                elif node["agent_id"] not in agents:
+                elif any(a not in agents for a in step_agents(node)):
                     problems.append(f"node '{key}': the referenced agent does not exist")
-                elif (flow.project_id and agents[node["agent_id"]].project_id
-                      and agents[node["agent_id"]].project_id != flow.project_id):
+                elif flow.project_id and any(
+                        agents[a].project_id not in (None, "", flow.project_id)
+                        for a in step_agents(node)):
                     # an agent bound to a project is usable only inside it
                     problems.append(f"node '{key}': the agent belongs to another project")
                 if not (node.get("prompt") or "").strip():
@@ -1408,9 +1414,12 @@ async def delete_flow_run(flow_run_id: str):
         node_runs = (await db.execute(sa.select(NodeRun)
                                       .where(NodeRun.flow_run_id == flow_run_id))).scalars().all()
         node_ids = [n.id for n in node_runs]
-        session_ids = sorted({n.session_id for n in node_runs if n.session_id})
+        # The chats of agents that lost a duel belong to the run too.
+        session_ids = sorted({n.session_id for n in node_runs if n.session_id} | set(
+            (await db.execute(sa.select(Turn.session_id).where(
+                Turn.node_run_id.in_(node_ids)))).scalars()))
         running = (await db.execute(sa.select(Turn).join(
-            NodeRun, NodeRun.turn_id == Turn.id).where(
+            NodeRun, NodeRun.id == Turn.node_run_id).where(
             NodeRun.flow_run_id == flow_run_id,
             Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
         active_ids = [t.id for t in running]
@@ -1477,6 +1486,8 @@ async def approve_node(node_run_id: str, body: DecisionIn):
         if flow_run is None or flow_run.status not in ("pending", "running"):
             raise HTTPException(409, "run is not active")
         approved = body.decision == "approved"
+        if approved and undecided(node_run.outputs):
+            raise HTTPException(409, "choose one of the answers instead")
         if approved and (node_run.outputs or {}).get("merge_conflict"):
             raise HTTPException(409, "the changes of this step clash with the run — "
                                      "resolve the conflict instead")
@@ -1491,6 +1502,50 @@ async def approve_node(node_run_id: str, body: DecisionIn):
     await bus.publish(f"flow:{node_run.flow_run_id}",
                       {"kind": "node.approved", "node": node_run.node_key})
     return row
+
+
+@router.post("/node-runs/{node_run_id}/pick")
+async def pick_answer(node_run_id: str, body: PickIn):
+    """Several agents did the same step: go on with this answer, the others are dropped."""
+    async with session_scope() as db:
+        node_run = await db.get(NodeRun, node_run_id)
+        if node_run is None:
+            raise HTTPException(404, "node does not exist")
+        duel = (node_run.outputs or {}).get("duel") or {}
+        entries = duel.get("entries") or []
+        flow_run = await db.get(FlowRun, node_run.flow_run_id)
+        if node_run.status != "waiting" or not entries or flow_run is None \
+                or flow_run.status not in ("pending", "running"):
+            raise HTTPException(409, "this step no longer waits for a choice")
+        if body.entry >= len(entries) or entries[body.entry]["status"] != "ok":
+            raise HTTPException(400, "this answer cannot be chosen")
+        # `running` again while its changes are merged; a second click finds no `waiting`.
+        taken = await db.execute(sa.update(NodeRun).where(
+            NodeRun.id == node_run_id, NodeRun.status == "waiting").values(
+            status="running", outputs={**node_run.outputs, "duel": {**duel, "winner": body.entry}}))
+        if taken.rowcount != 1:
+            raise HTTPException(409, "this step no longer waits for a choice")
+        _log(db, "node.picked", "node_run", node_run_id, {"agent": entries[body.entry]["name"]})
+        flow_run_id, key = node_run.flow_run_id, node_run.node_key
+    supervisor.settle_duel(flow_run_id, key, node_run_id)
+    return {"ok": True}
+
+
+@router.get("/node-runs/{node_run_id}/answers/{entry}/diff")
+async def answer_diff(node_run_id: str, entry: int):
+    """What one of the agents changed, counted from where all of them started."""
+    async with session_scope() as db:
+        node_run = await db.get(NodeRun, node_run_id)
+        duel = (node_run.outputs or {}).get("duel") or {} if node_run else {}
+        entries = duel.get("entries") or []
+        flow_run = await db.get(FlowRun, node_run.flow_run_id) if node_run else None
+        if not 0 <= entry < len(entries) or flow_run is None:
+            raise HTTPException(404, "there is no such answer")
+        repo = (flow_run.context or {}).get("base_root") or ""
+    if not repo:
+        raise HTTPException(409, "the repository of this run is not known")
+    return {"stat": entries[entry].get("diff_stat") or "",
+            "patch": await worktrees.branch_patch(repo, duel["base"], entries[entry]["branch"])}
 
 
 @router.post("/node-runs/{node_run_id}/retry")
@@ -1974,7 +2029,7 @@ async def cancel_flow_run(flow_run_id: str):
         flow_run.status = "cancelled"
         flow_run.finished_at = utcnow()
         running = (await db.execute(sa.select(Turn).join(
-            NodeRun, NodeRun.turn_id == Turn.id).where(
+            NodeRun, NodeRun.id == Turn.node_run_id).where(
             NodeRun.flow_run_id == flow_run_id,
             Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
         turn_ids = [t.id for t in running]

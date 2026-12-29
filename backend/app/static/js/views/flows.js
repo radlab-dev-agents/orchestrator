@@ -569,7 +569,7 @@ async function editor(flowId, ctx) {
   // A global flow offers the global library (and keeps what its nodes already use).
   const flowProject = flow.project_id || '';
   const scope = flowProject ? `?project_id=${encodeURIComponent(flowProject)}` : '';
-  const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id]));
+  const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id, ...(n.rivals || [])]));
   const usable = (item) => used.has(item.id)
     || (!item.archived && (Boolean(flowProject) || !item.project_id));
   const [agents, projects, runs, commands, allFlows, allPlans, allRunners] = await Promise.all([

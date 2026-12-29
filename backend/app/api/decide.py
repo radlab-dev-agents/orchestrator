@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 
 from ..config import settings
 from ..db import session_scope
-from ..flows.order import incoming_edges
+from ..flows.order import incoming_edges, undecided
 from ..models import Agent, Approval, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
 from ..services import budgets, versions, worktrees
 from ..services.decide_links import open_link
@@ -87,7 +87,7 @@ async def _gate_page(db, ident: str) -> dict | None:
     outputs = node_run.outputs or {}
     if node_run.status == "waiting":
         state = "open" if run.status in ("pending", "running", "waiting") \
-            and not outputs.get("merge_conflict") else "expired"
+            and not outputs.get("merge_conflict") and not undecided(outputs) else "expired"
     else:
         decision = (outputs.get("structured") or {}).get("decision") \
             if isinstance(outputs.get("structured"), dict) else ""

@@ -692,6 +692,9 @@ def _remap_nodes(nodes, id_map: dict) -> list:
         if isinstance(node, dict):
             if node.get("agent_id"):
                 node["agent_id"] = agents.get(node["agent_id"], node["agent_id"])
+            if isinstance(node.get("rivals"), list):
+                node["rivals"] = [agents.get(r, r) if isinstance(r, str) else r
+                                  for r in node["rivals"]]
             if node.get("command_id"):
                 node["command_id"] = commands.get(node["command_id"], node["command_id"])
     return out

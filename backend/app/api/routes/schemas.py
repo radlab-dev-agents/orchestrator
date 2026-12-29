@@ -709,6 +709,11 @@ class BudgetDecisionIn(BaseModel):
     decision: str = Field(pattern="^(allow|stop)$")
 
 
+class PickIn(BaseModel):
+    """Which answer of a step done by several agents goes on."""
+    entry: int = Field(ge=0, le=20)
+
+
 class ChatFlowStepIn(BaseModel):
     label: str = Field(min_length=1, max_length=120)
     prompt: str = Field(min_length=1, max_length=100_000)

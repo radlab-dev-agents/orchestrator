@@ -28,6 +28,7 @@ from .order import (
     conditional_cycle_problems,
     decision_problems,
     max_iterations_problems,
+    rivals_problems,
     sccs,
     until_problems,
 )
@@ -116,6 +117,7 @@ def validate_graph_structure(graph: dict | None) -> list[str]:
     problems.extend(decision_problems(graph))
     problems.extend(max_iterations_problems(graph))
     problems.extend(until_problems(graph))
+    problems.extend(rivals_problems(graph))
     return problems
 
 
@@ -194,6 +196,7 @@ def validate_draft(draft: dict | None) -> dict[str, list[str]]:
     errors.extend(decision_problems(normalised))
     errors.extend(max_iterations_problems(normalised))
     errors.extend(until_problems(normalised))
+    errors.extend(rivals_problems(normalised))
     warnings.extend(lint_graph(draft))
     return {"errors": errors, "warnings": warnings}
 
