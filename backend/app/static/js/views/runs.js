@@ -2,9 +2,10 @@ import { api, openSocket } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, emptyState,
   confirmAction, viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport,
-  listBar, moreMenu,
+  listBar, makeResizable, moreMenu,
 } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
+import { md } from '../md.js';
 import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
@@ -545,9 +546,19 @@ function childRuns({ outputs }) {
 async function detail(runId, ctx) {
   let socket = null;
   let diagram = null;
+  // The step open in the list. Until the user picks one it follows the run: what waits,
+  // failed or runs right now, else the last answer.
+  let openStep = null;
+  let picked = false;
+  ctx.flush(true);
 
-  async function load() {
-    const data = await api.get(`/api/flow-runs/${runId}`);
+  // What the last fetch brought: opening another step redraws from it, without the server.
+  let last = null;
+
+  async function load({ reuse = false } = {}) {
+    if (!reuse || !last) last = { data: await api.get(`/api/flow-runs/${runId}`), more: null };
+    const mine = last;
+    const { data } = mine;
     if (ctx.stale) return;            // the view changed in the meantime — leave the DOM alone
     const { flow_run: run, flow } = data;
     // A node whose turn still waits for a free slot is "queued", not "running".
@@ -563,12 +574,13 @@ async function detail(runId, ctx) {
       - (orderIndex[b.node_key] ?? Number.MAX_SAFE_INTEGER));
     const graphNodes = (graph.nodes || []);
     const byKey = Object.fromEntries(graphNodes.map((n) => [n.key, n]));
-    const [agentCache, cmdCache, pending, runDefinition] = await Promise.all([
+    mine.more = mine.more || await Promise.all([
       api.get('/api/agents'), api.get('/api/commands'),
       api.get(`/api/approvals/pending?run_id=${runId}`),
       // the definition versions this run was launched with (null for old runs)
       api.get(`/api/flow-runs/${runId}/definition`).catch(() => null),
     ]);
+    const [agentCache, cmdCache, pending, runDefinition] = mine.more;
     const agentDefs = Object.fromEntries(
       (runDefinition?.agents || []).map((entry) => [entry.entity_id, entry]));
     // A finished run may re-stamp its agents at the current definitions; a
@@ -598,84 +610,70 @@ async function detail(runId, ctx) {
     '-',
     { label: 'Delete', attrs: 'id="delete-run"', icon: 'x', danger: true },
   ])}`,
-      infoButton(`The diagram shows the flow as it was started, coloured by how each step went. Click a step to jump to its
-        answer below. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.`));
+      infoButton(`The diagram shows the flow as it was started, coloured by how each step went. Click a step — there or on
+        the list — to read its answer. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.`));
 
-    const diagramView = diagram?.view();    // read before the redraw drops the old one
-    ctx.view.innerHTML = `
-      <div class="card mb-16">
-        <div class="row wrap">
-          ${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}
-          <span class="tiny faint">${fmtTime(run.started_at || run.created_at)}${run.finished_at ? ` · ${fmtDuration(run.started_at, run.finished_at)}`
-            : run.status === 'pending' ? ' · waiting to start' : ''}</span>
-          ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
-          ${run.tags?.length ? renderTags(run.tags) : ''}
-          ${markMenu(run)}${ctxInfo.worktree_path ? `<span title="On a separate copy: ${esc(ctxInfo.worktree_path)}">${gitMenu(run)}</span>` : ''}
-          <div class="right row wrap">
-            ${terminal && staleEntries.length
-              ? `<button class="btn small" id="update-all-agents" title="Some agents changed after this run started. The steps already done stay as they are.">${icon('refresh', 11)} Use the current agents (${staleEntries.length})</button>` : ''}
-            ${ctxInfo.diff_stat ? '<button class="btn small" id="diff-btn">Changes</button>' : ''}
-            ${ctxInfo.worktree_path && run.status === 'succeeded'
-              ? `<button class="btn small" id="merge-run" title="Merge the changes of this run into this branch">Merge into</button>
-                 <input type="text" id="merge-target" class="mono w-150"
-                   value="${esc(ctxInfo.target_branch || '')}" placeholder="main" aria-label="Branch to merge into">` : ''}
-          </div>
+    const follow = () => {
+      const latest = (test) => orderedNodes.filter(test).at(-1)?.node_key;
+      return orderedNodes.find((n) => n.status === 'waiting')?.node_key
+        || orderedNodes.find((n) => n.status === 'failed')?.node_key
+        || latest((n) => n.status === 'running') || latest((n) => (n.outputs || {}).text)
+        || orderedNodes[0]?.node_key || null;
+    };
+    if (!picked || (openStep && !orderedNodes.some((n) => n.node_key === openStep))) openStep = follow();
+
+    // A redraw keeps the place: the scroll of the list and the folds opened in the step.
+    const oldList = ctx.view.querySelector('.run-steps');
+    const kept = oldList && {
+      top: oldList.scrollTop,
+      folds: [...oldList.querySelectorAll('.tl-item.sel details')].map((d) => d.open),
+    };
+    const doneCount = nodes.filter((n) => n.status === 'succeeded').length;
+    const stepCount = nodes.filter((n) => (byKey[n.node_key]?.kind || n.kind) !== 'note').length;
+
+    /** One step: a single line that says how it went; its details only when it is open. */
+    const stepHtml = (node) => {
+      const definition = byKey[node.node_key] || {};
+      const agent = definition.agent_id ? agentsById[definition.agent_id] : null;
+      const agentDef = definition.agent_id ? agentDefs[definition.agent_id] : null;
+      const outputs = node.outputs || {};
+      const text = outputs.text || '';
+      const structured = outputs.structured;
+      const step = stepOf[node.node_key];
+      const children = childRuns(node);
+      const open = node.node_key === openStep;
+      const actions = [
+        node.status === 'waiting' && outputs.merge_conflict && !outputs.merge_conflict.pending_merge
+          && `<button class="btn small primary" data-resolve-merge="${node.id}"
+              title="The changes of this step clash with the run — choose what stays">Resolve the conflict</button>`,
+        node.status === 'waiting' && !outputs.merge_conflict
+          && `<button class="btn small primary" data-approve="${node.id}">Approve</button>
+              <button class="btn small" data-reject="${node.id}">Reject</button>`,
+        ['failed', 'cancelled', 'skipped'].includes(node.status)
+          && `<button class="btn small" data-retry="${node.id}">Try again</button>`,
+        agentDef?.stale && terminal
+          && `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" data-refresh-node="${esc(node.node_key)}" title="This agent changed after the run started — use it as it is now and run again from here">${icon('refresh', 12)} Use the current agent</button>`,
+      ].filter(Boolean).join('');
+      const preview = open ? previewHtml(previewBlocks(node, definition, agent, cmdsById)) : '';
+      return `<div class="tl-item${open ? ' sel' : ''}" data-tl="${esc(node.node_key)}">
+        <div class="tl-head" role="button" tabindex="0" aria-expanded="${open}">
+          <span class="tl-n">${step || ''}</span>
+          <span class="tl-ico">${
+            node.kind === 'approval' ? icon('approval', 14) : node.kind === 'script' ? icon('script', 14)
+              : node.kind === 'subflow' ? icon('subflow', 14) : node.kind === 'foreach' ? icon('repeat', 14)
+                : node.kind === 'decision' ? icon('decision', 14) : node.kind === 'note' ? icon('note', 14)
+                  : (agent?.emoji ? esc(agent.emoji) : icon('agent', 14))}</span>
+          <span class="key" title="${esc(definition.label || node.node_key)}">${esc(definition.label || node.node_key)}</span>
+          <span class="tl-time">${node.attempt > 1 ? `${node.attempt}× · ` : ''}${node.started_at && node.status !== 'queued'
+            ? fmtDuration(node.started_at, node.finished_at) : ''}</span>
+          ${node.status === 'succeeded' ? `<span class="tl-ok" title="done">${icon('check', 14)}</span>` : statusBadge(node.status)}
         </div>
-        ${run.error ? `<div class="notice err mt-12">${esc(run.error)}</div>` : ''}
-        ${data.waiting_for ? `<div class="notice warn mt-12">${esc(data.waiting_for)}</div>` : ''}
-        ${Object.keys(run.inputs || {}).length ? `<details class="tool mt-12">
-            <summary>What it was given</summary><div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
-        ${ctxInfo.worktree_error ? `<div class="notice warn mt-12">Could not make a separate copy: ${esc(ctxInfo.worktree_error)}</div>` : ''}
-      </div>
-
-      <div class="card mb-16">
-        <div class="row wrap mb-8">
-          <b class="fs-2">Steps</b>
-          <div class="right row wrap gap-12">
-            ${[['succeeded', 'check', 'done'], ['running', 'runs', 'running'], ['waiting', 'approval', 'needs approval'],
-    ['failed', 'x', 'failed'], ['pending', 'clock', 'queued'], ['skipped', 'skip', 'skipped']]
-    .filter(([key]) => nodes.some((node) => node.status === key || (key === 'pending' && node.status === 'queued')))
-    .map(([, ico, label]) => `<span class="tiny faint row gap-4">${icon(ico, 12)} ${label}</span>`).join('')}
-          </div>
-        </div>
-        <div id="fd-host"></div>
-      </div>
-
-      <div class="timeline">
-        ${orderedNodes.map((node) => {
-          const definition = byKey[node.node_key] || {};
-          const agent = definition.agent_id ? agentsById[definition.agent_id] : null;
-          const agentDef = definition.agent_id ? agentDefs[definition.agent_id] : null;
-          const outputs = node.outputs || {};
-          const text = outputs.text || '';
-          const structured = outputs.structured;
-          const step = stepOf[node.node_key];
-          const preview = previewHtml(previewBlocks(node, definition, agent, cmdsById));
-          const children = childRuns(node);
-          return `<div class="tl-item" data-tl="${esc(node.node_key)}">
-            <div class="tl-ico">${
-              node.kind === 'approval' ? icon('approval', 16) : node.kind === 'script' ? icon('script', 16)
-                : node.kind === 'subflow' ? icon('subflow', 16) : node.kind === 'foreach' ? icon('repeat', 16)
-                  : (agent?.emoji ? esc(agent.emoji) : icon('agent', 16))
-            }${step ? `<span class="tl-step" title="step ${step}">${step}</span>` : ''}</div>
-            <div class="flex1">
-              <div class="row wrap">
-                <span class="key">${esc(definition.label || node.node_key)}</span>
-                <span class="tiny faint mono">${esc(node.node_key)}</span>
-                ${statusBadge(node.status)}
-                <span class="tiny faint">${node.attempt > 1 ? `attempt ${node.attempt}` : ''}</span>
-                <div class="right row">
-                  ${node.status === 'waiting' && outputs.merge_conflict && !outputs.merge_conflict.pending_merge ? `
-                    <button class="btn small primary" data-resolve-merge="${node.id}"
-                        title="The changes of this step clash with the run — choose what stays">Resolve the conflict</button>` : ''}
-                  ${node.status === 'waiting' && !outputs.merge_conflict ? `
-                    <button class="btn small" data-reject="${node.id}">Reject</button>
-                    <button class="btn small primary" data-approve="${node.id}">Approve</button>` : ''}
-                  ${['failed', 'cancelled', 'skipped'].includes(node.status)
-                    ? `<button class="btn small" data-retry="${node.id}">Try again</button>` : ''}
-                  ${agentDef?.stale && terminal
-                    ? `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" data-refresh-node="${esc(node.node_key)}" title="This agent changed after the run started — use it as it is now and run again from here">${icon('refresh', 12)} Use the current agent</button>` : ''}
-                  ${moreMenu([
+        ${open || (node.status === 'waiting' && actions) ? `<div class="tl-body">
+          ${actions ? `<div class="row wrap gap-6">${actions}</div>` : ''}
+          ${open ? `
+          <div class="row"><span class="meta flex1">${agent ? `${esc(agent.name)} · ${esc(agent.engine)}` : esc(node.kind)}
+            · <span class="mono">${esc(node.node_key)}</span></span>
+            ${moreMenu([
     node.session_id && { label: 'Open the chat', attrs: `data-chat="${node.session_id}"`, icon: 'chat' },
     node.kind === 'subflow' && children.length && { label: 'Open the run of the flow', href: `#/runs/${children[0].id}`, icon: 'subflow' },
     isExecutable(node.kind) && { label: 'Run again from here', attrs: `data-rerun-node="${esc(node.node_key)}"`, icon: 'rerun' },
@@ -683,29 +681,98 @@ async function detail(runId, ctx) {
     node.turn_id && { label: 'Technical log', attrs: `data-turn="${node.turn_id}"`, icon: 'script' },
     agentDef?.version && { label: `The agent as it was (v${agentDef.version.version_no}${agentDef.stale ? ', changed since' : ''})`,
       attrs: `data-agent-version="${esc(definition.agent_id)}"`, icon: 'history' },
-  ])}
-                </div>
-              </div>
-              <div class="meta">
-                ${agent ? `${esc(agent.name)} · ${esc(agent.engine)}` : esc(node.kind)}
-                ${node.started_at && node.status !== 'queued'
-                  ? ` · ${fmtDuration(node.started_at, node.finished_at)}` : ''}
-              </div>
-              ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
-              ${node.kind === 'foreach' && children.length ? `<div class="row wrap tiny faint gap-4 mt-6">
-                item runs: ${children.map((child) => `<a class="chip" href="#/runs/${esc(child.id)}"
-                  title="The run of item ${child.index + 1}">#${child.index + 1}${
-                    child.status ? ` · ${esc(child.status)}` : ''} →</a>`).join('')}
-              </div>` : ''}
-              ${preview ? `<div class="tl-preview" hidden>${preview}</div>` : ''}
-              ${definition.message && node.kind === 'approval' ? `<div class="notice warn mt-8">${esc(definition.message)}</div>` : ''}
-              ${structured ? `<details class="tool mt-8"><summary>Result as data</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
-              ${text ? `<details class="tool mt-8"><summary>Answer</summary><div class="tools-body">${esc(text.slice(0, 6000))}</div></details>` : ''}
-              ${node.error ? `<div class="notice err mt-8">${esc(node.error)}</div>` : ''}
-            </div>
-          </div>`;
-        }).join('') || '<div class="tiny faint">no nodes</div>'}
+  ])}</div>
+          ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
+          ${definition.message && node.kind === 'approval' ? `<div class="notice warn">${esc(definition.message)}</div>` : ''}
+          ${node.error ? `<div class="notice err">${esc(node.error)}</div>` : ''}
+          ${node.kind === 'foreach' && children.length ? `<div class="row wrap tiny faint gap-4">
+            ${children.map((child) => `<a class="chip" href="#/runs/${esc(child.id)}"
+              title="The run of item ${child.index + 1}">#${child.index + 1}${
+                child.status ? ` · ${esc(child.status)}` : ''}</a>`).join('')}</div>` : ''}
+          ${text ? `<div class="tl-answer body-text">${node.kind === 'script' ? `<pre>${esc(text.slice(0, 20000))}</pre>` : md(text.slice(0, 20000))}</div>` : ''}
+          ${structured ? `<details class="tool"${text ? '' : ' open'}><summary>Result as data</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
+          ${preview ? `<details class="tool"><summary>${node.kind === 'script' ? 'The script' : 'What it was told'}</summary><div class="tl-preview tools-body">${preview}</div></details>` : ''}
+          ` : ''}
+        </div>` : ''}
       </div>`;
+    };
+
+    const diagramView = diagram?.view();    // read before the redraw drops the old one
+    ctx.view.innerHTML = `<div class="run-page">
+      <div class="run-bar">
+        ${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}
+        <span class="tiny faint">${fmtTime(run.started_at || run.created_at)}${run.finished_at ? ` · ${fmtDuration(run.started_at, run.finished_at)}`
+          : run.status === 'pending' ? ' · waiting to start' : ''}</span>
+        ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
+        ${run.tags?.length ? renderTags(run.tags) : ''}
+        ${markMenu(run)}${ctxInfo.worktree_path ? `<span title="On a separate copy: ${esc(ctxInfo.worktree_path)}">${gitMenu(run)}</span>` : ''}
+        <div class="right row wrap">
+          ${terminal && staleEntries.length
+            ? `<button class="btn small" id="update-all-agents" title="Some agents changed after this run started. The steps already done stay as they are.">${icon('refresh', 11)} Use the current agents (${staleEntries.length})</button>` : ''}
+          ${ctxInfo.diff_stat ? '<button class="btn small" id="diff-btn">Changes</button>' : ''}
+          ${ctxInfo.worktree_path && run.status === 'succeeded'
+            ? `<button class="btn small" id="merge-run" title="Merge the changes of this run into this branch">Merge into</button>
+               <input type="text" id="merge-target" class="mono w-150"
+                 value="${esc(ctxInfo.target_branch || '')}" placeholder="main" aria-label="Branch to merge into">` : ''}
+        </div>
+      </div>
+      ${run.error ? `<div class="notice err">${esc(run.error)}</div>` : ''}
+      ${data.waiting_for ? `<div class="notice warn">${esc(data.waiting_for)}</div>` : ''}
+      ${ctxInfo.worktree_error ? `<div class="notice warn">Could not make a separate copy: ${esc(ctxInfo.worktree_error)}</div>` : ''}
+      <div class="run-split">
+        <div class="run-map" id="fd-host"></div>
+        <aside class="run-side">
+          <div class="run-side-head"><b>Steps</b><span class="tiny faint">${doneCount} of ${stepCount} done</span></div>
+          <div class="run-steps timeline">
+            ${Object.keys(run.inputs || {}).length ? `<details class="tool run-given"><summary>What it was given</summary>
+              <div class="tools-body">${esc(JSON.stringify(run.inputs, null, 2))}</div></details>` : ''}
+            ${orderedNodes.map(stepHtml).join('') || '<div class="tiny faint">No steps</div>'}
+          </div>
+        </aside>
+      </div></div>`;
+    const listEl = ctx.view.querySelector('.run-steps');
+    if (kept) {
+      listEl.querySelectorAll('.tl-item.sel details').forEach((d, n) => { if (kept.folds[n] !== undefined) d.open = kept.folds[n]; });
+      listEl.scrollTop = kept.top;
+    } else if (openStep) {
+      // First look: the open step at the top of the list, not somewhere below its edge.
+      const row = listEl.querySelector('.tl-item.sel');
+      if (row && row.getBoundingClientRect().bottom > listEl.getBoundingClientRect().bottom) {
+        listEl.scrollTop = row.offsetTop - listEl.offsetTop - 8;
+      }
+    }
+    makeResizable(ctx.view.querySelector('.run-side'), {
+      storageKey: 'orch_run_side_w', min: 320, max: Math.max(480, Math.round(window.innerWidth * 0.6)), edge: 'left',
+    });
+
+    /** Open one step (again: close it) and bring it into view in the list — only there. */
+    const showStep = (key, { toggle = false } = {}) => {
+      picked = true;
+      openStep = toggle && openStep === key ? null : key;
+      if (openStep) diagram?.pick(openStep);
+      const top = listEl.scrollTop;
+      load({ reuse: true }).then(() => {
+        const list = ctx.view.querySelector('.run-steps');
+        const row = openStep && list?.querySelector(`.tl-item[data-tl="${CSS.escape(openStep)}"]`);
+        if (!list) return;
+        list.scrollTop = top;
+        if (!row) return;
+        const over = row.offsetTop - list.offsetTop - 8;
+        if (over < list.scrollTop || row.getBoundingClientRect().bottom > list.getBoundingClientRect().bottom) {
+          list.scrollTo({ top: over, behavior: 'smooth' });
+        }
+        row.querySelector('.tl-head').focus({ preventScroll: true });
+        row.classList.add('hl');
+        setTimeout(() => row.classList.remove('hl'), 1200);
+      });
+    };
+    listEl.querySelectorAll('.tl-head').forEach((head) => {
+      const key = head.parentElement.dataset.tl;
+      head.onclick = () => showStep(key, { toggle: true });
+      head.onkeydown = (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); showStep(key, { toggle: true }); }
+      };
+    });
 
     // Double-clicking an agent node jumps to that agent in the flow editor:
     // the pending highlight is one-shot (sessionStorage) and the editor
@@ -743,34 +810,12 @@ async function detail(runId, ctx) {
       steps: stepOf,
       over: ['succeeded', 'failed', 'cancelled'].includes(run.status),
       onDoublePick: (key) => openAgentInFlow(key),
-      onPick: (key) => {
-        const row = ctx.view.querySelector(`.tl-item[data-tl="${key}"]`);
-        if (!row) return;
-        row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        row.classList.add('hl');
-        setTimeout(() => row.classList.remove('hl'), 1600);
-        const pv = row.querySelector('.tl-preview');
-        if (pv && pv.hidden) togglePreview(row);
-      },
+      onPick: (key) => showStep(key),
+      fill: true,
       onRerun: (key) => rerunFrom(key),
       // same handler as the timeline's update buttons — one modal, one POST
       onRefreshAgent: terminal ? (agent_id, node_key) => refreshAgent(agent_id, node_key) : null,
       staleAgents: new Set(staleEntries.map((entry) => entry.entity_id)),
-    });
-
-    // Clicking a timeline row toggles its preview (prompt / command). Clicks on the
-    // row's own controls — buttons, the transcript/chat links, output <details> — pass through.
-    function togglePreview(row) {
-      const pv = row.querySelector('.tl-preview');
-      if (!pv) return;
-      pv.hidden = !pv.hidden;
-      row.classList.toggle('sel', !pv.hidden);
-    }
-    ctx.view.querySelectorAll('.tl-item[data-tl]').forEach((row) => {
-      row.onclick = (event) => {
-        if (event.target.closest('button, a, details, summary')) return;
-        togglePreview(row);
-      };
     });
 
     // "what exactly ran then?" — the definition versions pinned to this run

@@ -383,7 +383,7 @@ def main() -> int:
 
         page.click("[data-approve]")
         page.wait_for_function(
-            "() => document.querySelectorAll('.badge.ok').length >= 4", timeout=90000)
+            "() => document.querySelectorAll('.run-steps .tl-ok').length >= 4", timeout=90000)
         page.wait_for_timeout(600)
         page.screenshot(path=str(SCREENS / "05-flow-done.png"), full_page=True)
         print("✓ the flow finished after approval")
@@ -481,6 +481,8 @@ def main() -> int:
         after = page.locator('.fc-node[data-key="code"]').bounding_box()
         assert abs(after["x"] - before[0]) > 30, "dragging a node does not work"
 
+        # the settings panel takes room from the canvas — close it before drawing
+        page.click("#fc-inspector-close")
         # connecting with ports: the last node -> "review" (the ports are named by the
         # side of the card they sit on: `.fc-port[data-port="right"]`)
         last = page.evaluate("() => [...document.querySelectorAll('.fc-node')].pop().dataset.key")

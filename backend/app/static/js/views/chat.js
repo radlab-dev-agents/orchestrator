@@ -684,6 +684,7 @@ export async function chatView(args, ctx) {
         <span class="row gap-6">
           <span class="row gap-6" ${state.branches.length > 1 ? '' : 'hidden'}><label class="tiny faint" for="branch-switch">Version</label>
             <select id="branch-switch" title="Each version is another way this chat went">${branchOptionsHtml()}</select></span>
+          <button class="btn small ghost" id="btn-pins" title="Pinned messages" hidden></button>
           <button class="btn small ghost ico-only${state.showTools ? ' on' : ''}" id="btn-find" title="Search in this chat" aria-label="Search in this chat">${icon('search', 14)}</button>
           ${moreMenu([
     { label: 'Rename and tags', attrs: 'id="sess-edit"', icon: 'settings' },
@@ -1014,6 +1015,47 @@ ${turn.result_text || ''}`.toLowerCase();
       if (cached) renderTurnBody(el, turn);
       else loadTurnEvents(turn, el);
     });
+  }
+
+  const pinnedTurns = () => state.turns.filter((t) => t.pinned);
+
+  /** The button with the number of pins; it is there only when something is pinned. */
+  function paintPins() {
+    const btn = paneEl.querySelector('#btn-pins');
+    if (!btn) return;
+    const count = pinnedTurns().length;
+    btn.hidden = !count;
+    btn.innerHTML = `${icon('pin', 13)} ${count}`;
+    btn.setAttribute('aria-label', `Pinned messages: ${count}`);
+  }
+
+  /** The pinned messages by their first words; choosing one scrolls to it. */
+  function openPins(btn) {
+    const box = btn.getBoundingClientRect();
+    openMenu(box.right, box.bottom + 4, [
+      { header: 'Pinned messages' },
+      ...pinnedTurns().map((turn) => ({
+        label: userTextOf(turn.prompt).split('\n')[0].slice(0, 80) || `Message ${turn.seq}`,
+        icon: icon('pin', 13), onClick: () => goToTurn(turn),
+      })),
+      '-',
+      { label: state.pinnedOnly ? 'Show all messages' : 'Show only pinned', icon: icon('eye', 13),
+        onClick: () => { state.pinnedOnly = !state.pinnedOnly; renderPane({ keepScroll: true }); } },
+    ], { flip: true });
+  }
+
+  function goToTurn(turn) {
+    if (state.pinnedOnly || state.searchQuery || state.collapsed.has(turn.id)) {
+      state.pinnedOnly = false;
+      state.searchQuery = '';
+      state.collapsed.delete(turn.id);
+      renderPane({ keepScroll: true });
+    }
+    const el = paneEl.querySelector(`#transcript [data-turn="${CSS.escape(turn.id)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    el.classList.add('turn-hl');
+    setTimeout(() => el.classList.remove('turn-hl'), 1600);
   }
 
   function applyTranscriptFilter() {
@@ -3039,6 +3081,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       toast('Chat deleted', 'ok');
       ctx.navigate('#/sessions');
     };
+    paintPins();
+    paneEl.querySelector('#btn-pins').onclick = (event) => openPins(event.currentTarget);
     const searchInput = paneEl.querySelector('#turn-search');
     paneEl.querySelector('#btn-find').onclick = (event) => {
       state.showTools = !state.showTools;
@@ -3300,6 +3344,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           try {
             const updated = await api.post(`/api/turns/${turnId}/pin`, { pinned: !turn.pinned });
             turn.pinned = updated.pinned;
+            paintPins();
+            if (turn.pinned) toast('Pinned — find it under the pin at the top of the chat', 'ok');
             if (state.pinnedOnly && !turn.pinned) applyTranscriptFilter();
             else {
               const el = paneEl.querySelector(`[data-turn="${turnId}"]`);

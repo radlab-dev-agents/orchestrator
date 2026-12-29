@@ -36,26 +36,27 @@ function varRow(v, setId) {
   </tr>`;
 }
 
-function setCard(set, collapsed) {
+const TILE_ROWS = 6;            // a longer set shows the rest on request
+
+/** One set as a tile: its variables line by line, a click on a line edits the value. */
+function setCard(set) {
   const vars = set.vars || [];
-  return `<section class="card env-set${collapsed ? ' collapsed' : ''}" data-set="${set.id}" data-filter-name="${esc(set.name)}">
-    <header class="card-head">
-      <div>
-        <h3 class="row gap-8">
-          <button class="btn ghost sm ico-only env-chev" data-collapse-set="${set.id}" title="${collapsed ? 'Expand' : 'Collapse'} set" aria-label="${collapsed ? 'Expand' : 'Collapse'} set">${icon('chevronDown', 14)}</button>
-          ${icon('env', 15)} ${esc(set.name)}
-        </h3>
-        <p class="dim">${esc(set.description || 'no description')} · ${vars.length} variable${vars.length === 1 ? '' : 's'}
-          · used by ${set.agents} agent${set.agents === 1 ? '' : 's'}</p>
-      </div>
-      <div class="row"><button class="btn small" data-add-var="${set.id}">+ Variable</button>${setMenu(set)}</div>
-    </header>
-    <div class="env-set-body">
-    ${vars.length ? `<table class="table">
-      <thead><tr><th>Key</th><th>Value</th><th>Kind</th><th></th></tr></thead>
-      <tbody>${vars.map((v) => varRow(v, set.id)).join('')}</tbody>
-    </table>` : '<p class="empty">This set is empty — add the first variable.</p>'}
+  return `<section class="card env-set" data-set="${set.id}" data-filter-name="${esc(set.name)}">
+    <div class="card-top">
+      <div class="agent-avatar">${icon('env', 16)}</div>
+      <div class="flex1"><b>${esc(set.name)}</b>
+        <div class="card-meta truncate" title="${esc(set.description || '')}">${vars.length} ${vars.length === 1 ? 'variable' : 'variables'} · used by ${set.agents} ${set.agents === 1 ? 'agent' : 'agents'}${set.description ? ` · ${esc(set.description)}` : ''}</div></div>
+      ${setMenu(set)}
     </div>
+    <div class="env-lines">${vars.length ? vars.map((v) => `<div class="env-line">
+        <button type="button" class="env-pair" data-edit-var="${v.id}" data-var-key="${esc(v.key)}" data-set-id="${set.id}"
+          title="${esc(v.key)} — click to change"><span class="mono">${esc(v.key)}</span><span class="mono dim">${
+            v.is_secret ? esc(v.preview) : esc(v.value ?? '')}</span></button>
+        ${v.reserved ? `<span class="text-amber" title="Syqenza uses this key itself — the agent does not need it">${icon('warning', 12)}</span>` : ''}
+        <button type="button" class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete ${esc(v.key)}" aria-label="Delete ${esc(v.key)}">${icon('x', 12)}</button>
+      </div>`).join('') : '<p class="tiny faint m-0">Empty — add the first variable.</p>'}</div>
+    ${vars.length > TILE_ROWS ? `<button type="button" class="btn small ghost env-all" data-env-all>Show all ${vars.length}</button>` : ''}
+    <div class="row card-foot"><button class="btn small" data-add-var="${set.id}">+ Variable</button></div>
   </section>`;
 }
 
@@ -104,9 +105,9 @@ export async function envsView(args, ctx) {
     }).join('')}</tbody></table>`;
 
   ctx.view.innerHTML = `
-    ${listBar({ key: 'envs', mode, filters: sets.length > 1 ? `<button type="button" class="btn small ghost" id="env-toggle-all">${
+    ${listBar({ key: 'envs', mode, filters: mode === 'list' && sets.length > 1 ? `<button type="button" class="btn small ghost" id="env-toggle-all">${
       sets.every((s) => collapsed.has(s.id)) ? 'Expand all' : 'Collapse all'}</button>` : '' })}
-    ${sets.length ? (mode === 'list' ? listHtml : sets.map((set) => setCard(set, collapsed.has(set.id))).join(''))
+    ${sets.length ? (mode === 'list' ? listHtml : `<div class="env-grid">${sets.map(setCard).join('')}</div>`)
       : emptyState('No environments yet', 'Keep keys and settings in one place and attach them to the agents that need them.',
         { label: 'Create a set', click: '#new-env-set' })}
   `;
@@ -146,21 +147,23 @@ export async function envsView(args, ctx) {
       const next = collapsedSets();
       if (next.has(id)) next.delete(id); else next.add(id);
       rememberCollapsed(next);
-      const card = btn.closest('.env-set');
-      if (card) {
-        card.classList.toggle('collapsed', next.has(id));
-      } else {
-        const details = ctx.view.querySelector(`[data-set="${id}"] + tr details`);
-        if (details) {
-          details.open = !next.has(id);
-          details.querySelector('summary').textContent =
-            `${next.has(id) ? 'show' : 'hide'} ${details.querySelectorAll('tbody tr').length} variable(s)`;
-        }
+      const details = ctx.view.querySelector(`[data-set="${id}"] + tr details`);
+      if (details) {
+        details.open = !next.has(id);
+        details.querySelector('summary').textContent =
+          `${next.has(id) ? 'show' : 'hide'} ${details.querySelectorAll('tbody tr').length} variable(s)`;
       }
       btn.title = (next.has(id) ? 'Expand' : 'Collapse') + ' set';
     };
     btn.onclick = toggle;
     btn.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+  });
+
+  ctx.view.querySelectorAll('[data-env-all]').forEach((btn) => {
+    btn.onclick = () => {
+      const all = btn.closest('.env-set').classList.toggle('show-all');
+      btn.textContent = all ? 'Show less' : `Show all ${btn.closest('.env-set').querySelectorAll('.env-line').length}`;
+    };
   });
 
   const toggleAll = document.getElementById('env-toggle-all');

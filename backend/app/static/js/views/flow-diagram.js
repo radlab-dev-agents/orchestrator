@@ -815,7 +815,7 @@ function planArrow(edge, chains, positions) {
 }
 
 // Edges may store the canvas side each end connects to (the editor's ports); an
-// edge saved before ports existed falls back to the side the direction implies.
+// edge saved without them leaves through the side that faces the other card.
 const SIDE_VEC = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
 
 function sidePoint(point, side) {
@@ -848,7 +848,8 @@ function pathBetween(a, sideA, b, sideB) {
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
                                         steps = {}, onRerun = null, over = false,
                                         onDoublePick = null, view = null,
-                                        onRefreshAgent = null, staleAgents = new Set() }) {
+                                        onRefreshAgent = null, staleAgents = new Set(),
+                                        fill = false }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -908,8 +909,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     const from = positions[edge.from];
     const to = positions[edge.to];
     if (!from || !to) return '';
-    const sideA = SIDE_VEC[edge.from_port] ? edge.from_port : (dir === 'tb' ? 'bottom' : 'right');
-    const sideB = SIDE_VEC[edge.to_port] ? edge.to_port : (dir === 'tb' ? 'top' : 'left');
+    const sideA = SIDE_VEC[edge.from_port] ? edge.from_port : facing(from, to);
+    const sideB = SIDE_VEC[edge.to_port] ? edge.to_port : facing(to, from);
     const a = sidePoint(from, sideA);
     const b = sidePoint(to, sideB);
     const d = pathBetween(a, sideA, b, sideB);
@@ -1050,7 +1051,10 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   let zoom = 1;
   let tallest = 0;              // the stage only grows while zooming: the pointer stays on it
   let touched = false;          // zoomed or scrolled by hand — worth keeping on a refresh
-  const MAX_HEIGHT = 520;
+  // `fill`: the page gives the diagram its room and the drawing fits into it; otherwise the
+  // stage is as tall as the drawing needs, up to a limit.
+  const maxHeight = () => (fill ? Math.max(160, stage.clientHeight - 38) : 520);
+  if (fill) host.firstElementChild?.classList.add('fd-fill');
 
   function applyZoom(next) {
     zoom = Math.min(1.6, Math.max(0.3, Number(next.toFixed(3))));
@@ -1059,8 +1063,10 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     scaler.style.width = `${width * zoom}px`;
     scaler.style.height = `${height * zoom}px`;
     // Zooming in grows the window (up to its limit) before it starts to scroll.
-    tallest = Math.max(tallest, Math.min(MAX_HEIGHT + 36, Math.round(height * zoom) + 38));
-    stage.style.height = `${tallest}px`;
+    if (!fill) {
+      tallest = Math.max(tallest, Math.min(maxHeight() + 36, Math.round(height * zoom) + 38));
+      stage.style.height = `${tallest}px`;
+    }
     stage.classList.toggle('can-pan',
       stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight);
   }
@@ -1077,7 +1083,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
 
   function fit() {
     const available = (stage.clientWidth || 800) - 12;
-    const scale = Math.min(1, available / width, MAX_HEIGHT / height);
+    const scale = Math.min(1, available / width, maxHeight() / height);
     // The stage height follows the graph — a single row of nodes does not need 380 px of
     // emptiness, and a large graph scrolls anyway.
     tallest = 0;
@@ -1186,6 +1192,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     touched = true;
   }
   if (view?.picked) pick(view.picked);
+  if (fill && typeof ResizeObserver !== 'undefined') {
+    // A resized window or panel fits the drawing again — unless it was zoomed by hand.
+    const watch = new ResizeObserver(() => {
+      if (!stage.isConnected) { watch.disconnect(); return; }
+      if (!touched) fit();
+    });
+    watch.observe(stage);
+  }
   return {
     fit,
     applyZoom,

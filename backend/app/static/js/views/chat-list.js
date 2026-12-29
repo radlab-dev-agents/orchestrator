@@ -14,6 +14,15 @@ const KINDS = [
 let tagFilter = [];              // kept across re-renders, applied by the server
 let liveTimer = null;
 
+// The runs folded in "From flow runs", by id — the list comes back the way it was left.
+const FOLD_KEY = 'orch_run_groups_folded';
+function foldedRuns() {
+  try { return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]')); } catch { return new Set(); }
+}
+function rememberFolded(set) {
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify([...set].slice(-500))); } catch { /* not remembered */ }
+}
+
 function savedKind() {
   try {
     const kind = localStorage.getItem(KIND_KEY);
@@ -68,13 +77,13 @@ async function fetchRows(kind, agentsById) {
 
 const hashOf = (row) => (row.type === 'pchat' ? `#/sessions/chats/${row.id}` : `#/sessions/${row.id}`);
 
-function rowHtml(row, activeId) {
+function rowHtml(row, activeId, title = row.title || 'Chat') {
   return `<div class="item${row.id === activeId ? ' active' : ''}${row.generating ? ' is-generating' : ''}"
       data-row="${esc(row.id)}" ${row.type === 'pchat' ? `data-pchat="${esc(row.id)}"` : `data-session="${esc(row.id)}"`}
       data-filter-name="${esc(row.title || 'Chat')}" tabindex="0">
     <input type="checkbox" class="pick" tabindex="-1" aria-label="Select this chat">
     <b><span class="gen-dot" title="Working…"></span><span class="chat-item-ico">${
-      row.ico ? esc(row.ico) : icon(row.type === 'pchat' ? 'brain' : 'chat', 13)}</span><span class="chat-item-title">${esc(row.title || 'Chat')}</span></b>
+      row.ico ? esc(row.ico) : icon(row.type === 'pchat' ? 'brain' : 'chat', 13)}</span><span class="chat-item-title">${esc(title)}</span></b>
     <small>${[...row.sub.filter(Boolean).map(esc), fmtTime(row.when)].join(' · ')}</small>
     ${row.tags?.length ? `<div class="item-tags">${renderTags(row.tags)}</div>` : ''}
   </div>`;
@@ -84,12 +93,16 @@ function rowHtml(row, activeId) {
 function runGroupsHtml(rows, activeId) {
   const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
   const { groups, ungrouped } = groupFlowSessions(rows.map((row) => row.raw));
-  const body = (sessions) => `<div class="run-group-body">${sessions.map((s) => rowHtml(byId[s.id], activeId)).join('')}</div>`;
+  const folded = foldedRuns();
+  // The run is named above its chats: "flow 1a2b3c4d / step" would only repeat it.
+  const step = (s) => (s.title || 'Chat').replace(/^flow [0-9a-f]{8} \/ /, '');
+  const body = (sessions) => `<div class="run-group-body">${sessions.map((s) => rowHtml(byId[s.id], activeId, step(s))).join('')}</div>`;
   return groups.map((group) => {
     const first = group.sessions[0];
     const id = esc(group.run.flow_run_id);
-    return `<div class="run-group" data-run-group="${id}">
-      <div class="run-group-head" data-run-toggle="${id}" role="button" aria-expanded="true" title="Fold or unfold">
+    const fold = folded.has(group.run.flow_run_id);
+    return `<div class="run-group${fold ? ' collapsed' : ''}" data-run-group="${id}">
+      <div class="run-group-head" data-run-toggle="${id}" role="button" tabindex="0" aria-expanded="${!fold}" title="Fold or unfold">
         <span class="run-group-chevron">${icon('chevronDown', 12)}</span>
         <a class="run-group-link" href="#/runs/${id}" title="Open this run">${esc(first.flow_name || 'Run')}</a>
         ${first.run_status ? statusBadge(first.run_status) : ''}
@@ -125,6 +138,8 @@ export async function mountChatList(listEl, { ctx, agentsById, activeId, reload 
         <button type="button" class="btn small danger right" id="pick-delete" disabled>Delete (0)</button>
       </div>
     </div>
+    ${kind === 'flow' && rows.some((row) => row.raw.flow_run_id) ? `<div class="fold-bar"><span class="tiny faint">${
+      new Set(rows.map((row) => row.raw.flow_run_id).filter(Boolean)).size} runs</span><button type="button" class="btn tiny ghost" id="fold-all"></button></div>` : ''}
     <div id="session-items">${rows.length
       ? (kind === 'flow' ? runGroupsHtml(rows, activeId) : rows.map((row) => rowHtml(row, activeId)).join(''))
       : `<div class="empty tiny p-24">${tagFilter.length ? 'No chat carries these tags' : 'No chats here yet'}</div>`}</div>
@@ -252,11 +267,34 @@ export async function mountChatList(listEl, { ctx, agentsById, activeId, reload 
     }
   };
 
+  const groups = () => [...listEl.querySelectorAll('.run-group[data-run-group]:not([data-run-group=""])')];
+  const foldAll = listEl.querySelector('#fold-all');
+  const paintFoldAll = () => {
+    if (!foldAll) return;
+    const open = groups().some((group) => !group.classList.contains('collapsed'));
+    foldAll.innerHTML = `${icon(open ? 'chevronUp' : 'chevronDown', 13)} ${open ? 'Fold all' : 'Unfold all'}`;
+  };
+  const setFolded = (list, on) => {
+    const known = foldedRuns();
+    list.forEach((group) => {
+      group.classList.toggle('collapsed', on);
+      group.querySelector('.run-group-head').setAttribute('aria-expanded', String(!on));
+      known.delete(group.dataset.runGroup);
+      if (on) known.add(group.dataset.runGroup);
+    });
+    rememberFolded(known);
+    paintFoldAll();
+  };
+  paintFoldAll();
+  if (foldAll) foldAll.onclick = () => setFolded(groups(), groups().some((g) => !g.classList.contains('collapsed')));
   listEl.querySelectorAll('[data-run-toggle]').forEach((head) => {
-    head.onclick = (event) => {
-      if (event.target.closest('a')) return;
-      const folded = head.closest('[data-run-group]').classList.toggle('collapsed');
-      head.setAttribute('aria-expanded', String(!folded));
+    const flip = () => {
+      const group = head.closest('[data-run-group]');
+      setFolded([group], !group.classList.contains('collapsed'));
+    };
+    head.onclick = (event) => { if (!event.target.closest('a')) flip(); };
+    head.onkeydown = (event) => {
+      if (event.target === head && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); flip(); }
     };
   });
 

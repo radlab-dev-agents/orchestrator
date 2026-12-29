@@ -1,6 +1,6 @@
 import { api, getEngines } from '../api.js';
 import {
-  esc, icon, modal, toast, confirmAction, viewMode, wireViewToggle, wireFilter, infoButton,
+  modal, toast, confirmAction, viewMode, wireViewToggle, wireFilter, infoButton,
   wireBulkBar, bulkReport,
 } from '../ui.js';
 import { currentProjectId, listQuery } from '../context.js';

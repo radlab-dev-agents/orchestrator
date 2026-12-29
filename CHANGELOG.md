@@ -21,12 +21,23 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   flow editor checks the flow by itself and says whether it can run. The same things have the
   same names everywhere (*needs approval*, *done*, *step*, *chat*), and the first-run tour has
   six cards instead of sixteen.
+- **The page of a run fits one screen.** The diagram and the list of steps stand side by side;
+  a step is one line and opens in place with its answer, so a run of fifteen steps no longer
+  scrolls away. The side panel can be widened.
+- **Flow editor:** the name, project, tags and files of a flow moved to a panel behind
+  *Settings*; the prompt of a step fills the panel, opens in a large window, and *Insert* puts
+  the result of another step into it. The panel can be widened.
+- **Environments** are tiles, three in a row, with their variables on them.
+- **Pinned messages** are listed under a pin at the top of the chat. Chats *from flow runs* fold
+  all at once, and the list remembers what was folded.
 - The **Runs** list filters by one flow at a time (it used to take several).
 - **Approve** and **Try again** on the page of a run act at once, without a second question.
 
 ### Fixed
 
 - `GET /api/search?project_id=…` always answered with an empty list.
+- The list of tags was cut off by the window it was in; a submenu near the edge covered its menu;
+  the tabs of a section showed a scroll bar.
 - A click on a top bar button right after a page opened was lost while its data was loading.
 
 ### Added

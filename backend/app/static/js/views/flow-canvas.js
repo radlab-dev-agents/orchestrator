@@ -3556,8 +3556,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Add agent', icon: KINDS.agent.icon, submenu: agentEntries(point) },
       { label: 'Add approval', icon: KINDS.approval.icon, onClick: () => addNodeAt('approval', point) },
       { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
-      { label: 'Add sub-flow', icon: KINDS.subflow.icon, onClick: () => addNodeAt('subflow', point) },
-      { label: 'Add fan-out', icon: KINDS.foreach.icon, onClick: () => addNodeAt('foreach', point) },
+      { label: 'Add another flow', icon: KINDS.subflow.icon, onClick: () => addNodeAt('subflow', point) },
+      { label: 'Add repeat for each', icon: KINDS.foreach.icon, onClick: () => addNodeAt('foreach', point) },
       { label: 'Add decision', icon: KINDS.decision.icon, onClick: () => addNodeAt('decision', point) },
       { label: 'Add note', icon: KINDS.note.icon, onClick: () => addNodeAt('note', point) },
       '-',
@@ -3565,24 +3565,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         icon: icon('flow', 13), submenu: groups || [], disabled: !groups },
       '-',
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group selected nodes…',
-        hint: 'Ctrl+G', disabled: !count, onClick: groupSelectionInteractive },
-      { label: 'Save selection as a group…', disabled: !count, onClick: saveSelectionAsGroup },
-      { label: 'Share selection globally…', disabled: !count, onClick: shareSelectionGlobally },
+        icon: icon('grid', 13), hint: 'Ctrl+G', disabled: !count, onClick: groupSelectionInteractive },
+      { label: 'Save selection as a group…', icon: icon('library', 13), disabled: !count, onClick: saveSelectionAsGroup },
+      { label: 'Share selection globally…', icon: icon('globe', 13), disabled: !count, onClick: shareSelectionGlobally },
       '-',
-      { label: 'Paste here', hint: 'Ctrl+V', disabled: !CLIPBOARD, onClick: () => pasteClipboard(point) },
-      { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
+      { label: 'Paste here', icon: icon('copy', 13), hint: 'Ctrl+V', disabled: !CLIPBOARD, onClick: () => pasteClipboard(point) },
+      { label: 'Select all', icon: icon('check', 13), hint: 'Ctrl+A', onClick: selectAll },
       '-',
-      { label: 'Auto layout', icon: icon('flow', 13), submenu: [
-        { label: 'Autolayout', hint: 'organic snake through the pane — edges crossing as little as possible',
-          onClick: () => applyLayout('autolayout') },
-        { label: 'Flow order (left → right)', hint: 'start → end, branches in order, no wrap',
-          onClick: () => applyLayout('flow-right') },
-        { label: 'Flow order (top → bottom)', hint: 'start → end, branches in order, no wrap',
-          onClick: () => applyLayout('flow-down') },
-        { label: 'Wrapped columns', hint: 'bands fitted to the pane (the original auto layout)',
-          onClick: () => applyLayout('wrapped') },
+      { label: 'Arrange the steps', icon: icon('tidy', 13), submenu: [
+        { label: 'Tidy up', icon: icon('tidy', 13), onClick: () => applyLayout('autolayout') },
+        { label: 'Left to right', icon: icon('arrowRight', 13), onClick: () => applyLayout('flow-right') },
+        { label: 'Top to bottom', icon: icon('arrowDown', 13), onClick: () => applyLayout('flow-down') },
+        { label: 'In columns', icon: icon('columns', 13), onClick: () => applyLayout('wrapped') },
       ] },
-      { label: 'Fit to view', onClick: () => fitZoom() },
+      { label: 'Show everything', icon: icon('fit', 13), onClick: () => fitZoom() },
     ]);
   }
 
@@ -3600,7 +3596,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         ? { label: `Rename “${selectedChain.name}”…`, onClick: () => renameChain(selectedChain) }
         : { label: 'Rename a plan…', disabled: true },
       '-',
-      { label: 'Select all', hint: 'Ctrl+A', onClick: selectAll },
+      { label: 'Select all', icon: icon('check', 13), hint: 'Ctrl+A', onClick: selectAll },
       { label: 'Fit to view', onClick: () => fitZoom() },
     ]);
   }
@@ -3676,8 +3672,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       ...moveEntries(key),
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group this node…',
         hint: 'Ctrl+G', onClick: groupSelectionInteractive },
-      { label: 'Save selection as a group…', onClick: saveSelectionAsGroup },
-      { label: 'Share selection globally…', onClick: shareSelectionGlobally },
+      { label: 'Save selection as a group…', icon: icon('library', 13), onClick: saveSelectionAsGroup },
+      { label: 'Share selection globally…', icon: icon('globe', 13), onClick: shareSelectionGlobally },
       group ? { label: `Take out of “${group.name}”`,
                 onClick: () => removeFromGroup(group, [...selNodes]) } : null,
       '-',
@@ -4046,6 +4042,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     storageKey: 'orch_fc_palette_w',
     min: 180, max: 480,
     apply: (w) => host.querySelector('.fc-grid').style.setProperty('--fc-palette-w', w + 'px'),
+  });
+
+  makeResizable(inspectorPanel, {
+    storageKey: 'orch_fc_inspector_w', edge: 'left',
+    min: 300, max: 900,
+    apply: (w) => host.querySelector('.fc-grid').style.setProperty('--fc-inspector-w', w + 'px'),
   });
 
   stage.addEventListener('dragover', (event) => {
@@ -5296,6 +5298,54 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (!inspectorHeld) renderInspector();
   }
 
+  /** What a prompt can use: the task of the run and the results of the other steps. */
+  function openInsertMenu(btn, area, steps) {
+    const at = { start: area.selectionStart ?? area.value.length, end: area.selectionEnd ?? area.value.length };
+    const insert = (snippet) => {
+      area.value = area.value.slice(0, at.start) + snippet + area.value.slice(at.end);
+      area.dispatchEvent(new Event('input'));
+      area.focus();
+      area.setSelectionRange(at.start + snippet.length, at.start + snippet.length);
+    };
+    const box = btn.getBoundingClientRect();
+    openMenu(box.left, box.bottom + 4, [
+      { label: 'The task of the run', icon: icon('play', 13), onClick: () => insert('{{ inputs.task }}') },
+      ...(steps.length ? [{ header: 'The result of a step' }] : []),
+      ...steps.filter((step) => step.kind !== 'note').map((step) => ({
+        label: step.label || step.key, icon: KINDS[step.kind || 'agent']?.icon || '',
+        onClick: () => insert(`{{ nodes.${step.key}.output }}`),
+      })),
+    ]);
+  }
+
+  /** The same prompt in a large window; every keystroke lands in the field of the panel. */
+  function openPromptWindow(node, area, steps) {
+    modal({
+      title: `Prompt — ${node.label || node.key}`,
+      size: 'xl',
+      body: `<div class="fc-prompt-window"><div class="row mb-8">
+          <button type="button" class="btn small" id="fc-big-insert" aria-haspopup="menu">${icon('plus', 13)} Insert</button>
+          <span class="tiny faint right" id="fc-big-count"></span></div>
+        <textarea id="fc-big-prompt" aria-label="Prompt" placeholder="What should the agent do in this step?">${esc(area.value)}</textarea></div>`,
+      actions: [{ label: 'Done', kind: 'primary' }],
+      onMount: (overlay) => {
+        const big = overlay.querySelector('#fc-big-prompt');
+        const count = overlay.querySelector('#fc-big-count');
+        const sync = () => {
+          count.textContent = `${big.value.trim() ? big.value.trim().split(/\s+/).length : 0} words`;
+          if (area.value === big.value) return;
+          area.value = big.value;
+          area.dispatchEvent(new Event('input'));
+        };
+        big.oninput = sync;
+        overlay.querySelector('#fc-big-insert').onclick = (event) => openInsertMenu(event.currentTarget, big, steps);
+        sync();
+        big.focus();
+        big.setSelectionRange(area.selectionStart ?? 0, area.selectionEnd ?? 0);
+      },
+    });
+  }
+
   function renderInspector() {
     // A field being typed into (the textarea, the schema) is about to be replaced by
     // this very re-render — commit its value first, or the keystrokes are lost.
@@ -5304,8 +5354,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     // clears the selection, so later redraws keep the panel closed.
     if (!plannedMode) {
       const open = !inspectorBlocked && selectionSize() > 0;
+      const opening = open && inspectorPanel.hidden;
       inspectorPanel.hidden = !open;
       host.querySelector('.fc-grid').classList.toggle('fc-no-inspector', !open);
+      if (opening && selected?.type === 'node') {
+        // The panel takes room from the canvas: the step it is about stays in sight.
+        const card = canvas.querySelector(`.fc-node[data-key="${CSS.escape(selected.key)}"]`)?.getBoundingClientRect();
+        const over = card ? card.right + 24 - stage.getBoundingClientRect().right : 0;
+        if (over > 0) stage.scrollLeft += over;
+      }
       if (!open) { inspector.innerHTML = ''; return; }
     }
     // The sets decide what the inspector is about; `selected` only names the last item.
@@ -5898,10 +5955,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </select>`, agentPrompt(agentsById[node.agent_id])
           ? ''
           : '')}
-        ${field('Prompt', `<textarea id="fc-prompt" class="minh-130">${esc(node.prompt || '')}</textarea>`,
-          '<span class="mono">{{ inputs.task }}</span> is the task of the run.'
-          + (others.length ? ` Click to use the result of a step:<div class="fc-vars">${others.map((o) =>
-            `<button class="chip fc-var" data-var="${esc(o.key)}">${esc(o.key)}</button>`).join('')}</div>` : ''))}
+        <div class="field fc-prompt-field"><div class="fc-prompt-head"><span class="lbl">Prompt</span>
+            <button type="button" class="btn tiny ghost" id="fc-insert" aria-haspopup="menu"
+              title="Put the task or the result of a step into the prompt">${icon('plus', 12)} Insert</button>
+            <button type="button" class="btn tiny ghost" id="fc-prompt-open" title="Write in a large window">${icon('expand', 12)} Enlarge</button></div>
+          <textarea id="fc-prompt" aria-label="Prompt" placeholder="What should the agent do in this step?">${esc(node.prompt || '')}</textarea></div>
         ${(copilotFeature('node_prompt') || copilotFeature('node_review')) ? `<div class="row mt-2 mb-8">
           ${copilotFeature('node_prompt') ? `<button type="button" class="btn small ghost" id="fc-prompt-ai">${icon('sparkles', 12)} Write with helper</button>` : ''}
           ${copilotFeature('node_review') ? `<button type="button" class="btn small ghost" id="fc-prompt-review">Review prompt</button>` : ''}
@@ -6351,16 +6409,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       render();
     };
 
-    inspector.querySelectorAll('.fc-var').forEach((btn) => {
-      btn.onclick = () => {
-        const area = inspector.querySelector('#fc-prompt');
-        const snippet = `{{ nodes.${btn.dataset.var}.output }}`;
-        const start = area.selectionStart ?? area.value.length;
-        area.value = `${area.value.slice(0, start)}${snippet}${area.value.slice(area.selectionEnd ?? start)}`;
-        area.dispatchEvent(new Event('input'));
-        area.focus();
-      };
-    });
+    const insertBtn = inspector.querySelector('#fc-insert');
+    if (insertBtn) {
+      const area = inspector.querySelector('#fc-prompt');
+      insertBtn.onclick = () => openInsertMenu(insertBtn, area, others);
+      inspector.querySelector('#fc-prompt-open').onclick = () => openPromptWindow(node, area, others);
+    }
     inspector.querySelector('#fc-del-node').onclick = deleteSelected;
   }
 

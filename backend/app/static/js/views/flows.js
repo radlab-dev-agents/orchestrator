@@ -571,6 +571,7 @@ async function editor(flowId, ctx) {
 
   ctx.setChrome(flow.name, `
     <button class="btn small ghost" id="flow-state" title="Is this flow ready to run?"></button>
+    <button class="btn small ghost" id="btn-flow-settings" aria-expanded="false" title="Name, project, description, tags and files">${icon('settings', 13)} Settings</button>
     <button class="btn small" id="btn-save" title="Ctrl+S">Save</button>
     <button class="btn small primary" id="btn-run">${icon('play', 12)} Run</button>
     ${moreMenu([
@@ -578,10 +579,10 @@ async function editor(flowId, ctx) {
     { label: 'Check for problems', attrs: 'id="btn-validate"', icon: 'check' },
     { label: 'Versions', attrs: 'id="btn-versions"', icon: 'history' },
     '-',
-    { label: 'Tidy up the steps', attrs: 'data-layout="autolayout"', icon: 'grid' },
-    { label: 'Arrange left to right', attrs: 'data-layout="flow-right"', icon: 'grid' },
-    { label: 'Arrange top to bottom', attrs: 'data-layout="flow-down"', icon: 'grid' },
-    { label: 'Arrange in columns', attrs: 'data-layout="wrapped"', icon: 'grid' },
+    { label: 'Tidy up the steps', attrs: 'data-layout="autolayout"', icon: 'tidy' },
+    { label: 'Arrange left to right', attrs: 'data-layout="flow-right"', icon: 'arrowRight' },
+    { label: 'Arrange top to bottom', attrs: 'data-layout="flow-down"', icon: 'arrowDown' },
+    { label: 'Arrange in columns', attrs: 'data-layout="wrapped"', icon: 'columns' },
     '-',
     { label: 'Insert an example', attrs: 'id="btn-example"', icon: 'flow' },
   ])}`,
@@ -596,16 +597,12 @@ async function editor(flowId, ctx) {
       .map((f) => `<a href="#/flows/${esc(f.id)}">a step of “${esc(f.name)}” →</a>`),
   ];
 
-  let detailsOpen = false;
-  try { detailsOpen = localStorage.getItem('orch_flow_details_open') === 'true'; } catch { /* private mode */ }
   ctx.view.innerHTML = `
     <div id="problems"></div>
     <div class="fc-workspace">
-    <details class="fc-details" id="fc-details"${detailsOpen ? ' open' : ''}>
-      <summary><span class="fc-details-title">${icon('settings', 14)} Name and settings</span>
-        <span class="fc-details-hint">${esc(flow.description || 'Name, project, description and files')}</span>
-        <span class="fc-dirty" id="fc-dirty"></span>
-        ${icon('chevronDown', 14, 'fc-details-chevron')}</summary>
+    <aside class="fc-details" id="fc-details" aria-label="Settings of the flow" hidden>
+      <header><b>Settings of the flow</b><span class="fc-dirty" id="fc-dirty"></span>
+        <button type="button" class="btn small ghost ico-only" id="fc-details-close" title="Close (Esc)" aria-label="Close">${icon('x', 15)}</button></header>
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
         <span class="row gap-6"><input type="text" id="f-name" value="${esc(flow.name)}" class="flex1">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Helper: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
@@ -618,16 +615,16 @@ async function editor(flowId, ctx) {
         <input type="text" id="f-target-branch" value="${esc(flow.target_branch || '')}" placeholder="the current one" class="flex1">
         <span class="hint">Runs on a separate copy start from it and merge into it.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
-        <span class="row gap-6 items-start"><textarea id="f-desc" rows="2" placeholder="What this flow does" class="flex1">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row gap-6 items-start"><textarea id="f-desc" rows="4" placeholder="What this flow does" class="flex1">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field"><span class="lbl">Tags</span>
         <div id="f-tags"></div></div>
       <div class="field fc-files"><span class="lbl">Files</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
-      <label class="field"><span class="lbl">Properties panel</span>
-        <span><input type="checkbox" id="f-hide-properties"> Do not open it when a step is clicked</span></label>
+      <label class="field"><span class="lbl">Settings of a step</span>
+        <span><input type="checkbox" id="f-hide-properties"> Do not open them when a step is clicked</span></label>
     </div>
-    </details>
+    </aside>
     <div class="fc-shell" id="fc-host"></div>
     </div>
     ${usedIn.length ? `<div class="row wrap tiny mt-12 gap-16">
@@ -639,9 +636,25 @@ async function editor(flowId, ctx) {
     </div>
   `;
 
+  // The settings slide over the canvas and leave when you go back to drawing.
   const details = ctx.view.querySelector('#fc-details');
-  details.addEventListener('toggle', () => {
-    try { localStorage.setItem('orch_flow_details_open', String(details.open)); } catch { /* private mode */ }
+  const settingsBtn = document.getElementById('btn-flow-settings');
+  const showDetails = (open) => {
+    details.hidden = !open;
+    settingsBtn.classList.toggle('on', open);
+    settingsBtn.setAttribute('aria-expanded', String(open));
+    if (open) details.querySelector('#f-name').focus({ preventScroll: true });
+  };
+  settingsBtn.onclick = () => showDetails(details.hidden);
+  details.querySelector('#fc-details-close').onclick = () => showDetails(false);
+  details.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !details.querySelector('.tag-picker-list')?.hidden) return;
+    showDetails(false);
+    settingsBtn.focus();
+  });
+  ctx.view.querySelector('#fc-host').addEventListener('pointerdown', () => { if (!details.hidden) showDetails(false); }, true);
+  details.querySelector('#f-name').addEventListener('input', (event) => {
+    if (!ctx.stale) document.getElementById('view-title').textContent = event.target.value.trim() || 'Flow';
   });
 
   let dirty = false;

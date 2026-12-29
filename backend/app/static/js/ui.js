@@ -64,6 +64,13 @@ const ICONS = {
   library: '<rect x="4" y="4" width="4" height="16" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/><path d="M16.5 5.2l3.8-1 3.7 15" transform="translate(-1.5 .5)"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.6-3 4"/><line x1="12" y1="17" x2="12" y2="17.01"/>',
   menu: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>',
+  arrowRight: '<path d="M4 12h15"/><polyline points="13 6 19 12 13 18"/>',
+  arrowDown: '<path d="M12 4v15"/><polyline points="6 13 12 19 18 13"/>',
+  columns: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="9.5" y="4" width="5" height="16" rx="1"/><rect x="16" y="4" width="5" height="16" rx="1"/>',
+  tidy: '<rect x="3" y="4" width="7" height="5" rx="1"/><rect x="14" y="4" width="7" height="5" rx="1"/><rect x="8.5" y="15" width="7" height="5" rx="1"/><path d="M6.5 9v3h11V9M12 12v3"/>',
+  expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><path d="M21 3l-7 7M3 21l7-7"/>',
+  fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   arrowLeft: '<path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/>',
   more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
   github: '<path fill="currentColor" stroke="none" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>',
@@ -454,7 +461,9 @@ function buildMenu(items, depth) {
         sub.dataset.from = item.label;
         document.body.appendChild(sub);
         const box = btn.getBoundingClientRect();
-        placeMenu(sub, box.right - 4, box.top - 6);
+        // No room on the right: open to the left, never over the menu it belongs to.
+        const left = box.right - 4 + sub.offsetWidth > window.innerWidth - 8;
+        placeMenu(sub, left ? box.left + 4 : box.right - 4, box.top - 6, left);
         menuEls.push(sub);
       };
       btn.onmouseenter = open;
@@ -773,13 +782,15 @@ export function wireFilter(root, key, onChange) {
  * and it will be called with each new width instead; the handle still lives
  * on the panel and drags over its right edge.
  *
+ * `edge: 'left'` puts the handle on the left side — for a panel docked on the right.
+ *
  * The handle is inserted as the panel's last child and is absolutely
  * positioned over the panel's right edge, so it never shifts the layout.
  */
-export function makeResizable(panel, { storageKey, min = 160, max = 720, apply }) {
+export function makeResizable(panel, { storageKey, min = 160, max = 720, apply, edge = 'right' }) {
   if (!panel) return;
   const handle = document.createElement('div');
-  handle.className = 'panel-resize-handle';
+  handle.className = `panel-resize-handle${edge === 'left' ? ' on-left' : ''}`;
   panel.appendChild(handle);
 
   const set = (w) => {
@@ -800,7 +811,7 @@ export function makeResizable(panel, { storageKey, min = 160, max = 720, apply }
 
   const onMove = (e) => {
     if (!dragging) return;
-    set(startW + (e.clientX - startX));
+    set(startW + (e.clientX - startX) * (edge === 'left' ? -1 : 1));
   };
   const onUp = () => {
     if (!dragging) return;
