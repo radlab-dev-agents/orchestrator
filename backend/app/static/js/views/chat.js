@@ -1,6 +1,6 @@
 import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
 import {
-  esc, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, emptyState,
+  copyText, esc, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, emptyState,
   confirmAction, infoButton, openMenu, moreOptions, moreMenu,
 } from '../ui.js';
 import { md } from '../md.js';
@@ -1313,27 +1313,6 @@ ${turn.result_text || ''}`.toLowerCase();
       .filter(Boolean)
       .join(hasDeltas ? '' : '\n\n')
       .trim();
-  }
-
-  // The Clipboard API needs a secure context (https / localhost): over plain
-  // http on a LAN address navigator.clipboard is undefined, so a bare
-  // `if (navigator.clipboard)` silently copies nothing. Fall back to a
-  // temporary textarea + execCommand, and report whether anything landed.
-  async function copyText(text) {
-    if (navigator.clipboard?.writeText) {
-      try { await navigator.clipboard.writeText(text); return true; }
-      catch { /* permission denied or not focused — try the fallback */ }
-    }
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch { /* unsupported */ }
-    ta.remove();
-    return ok;
   }
 
   // Stream a helper reply into a modal <pre>; extra actions receive the
