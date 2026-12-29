@@ -119,6 +119,8 @@ function place(el) {
   return { x: box.left - from.left, y: box.top - from.top, w: box.width, h: box.height };
 }
 
+const letters = $$('.name li').map((row) => ({ row, y: 0 }));   // the name lights up as the signal passes
+
 function measure() {
   const narrow = innerWidth <= 860;
   const shown = steps.filter((step) => step.offsetParent !== null);
@@ -146,6 +148,10 @@ function measure() {
     if (!step.matches('.finish')) d += `V${toY + node.h}`;
     x = toX;
     y = step.matches('.finish') ? toY : toY + node.h;
+  });
+  letters.forEach((letter) => {
+    const box = place(letter.row);
+    letter.y = box.h ? box.y + box.h / 2 : Infinity;
   });
   svg.setAttribute('width', main.clientWidth);
   svg.setAttribute('height', main.offsetHeight);
@@ -201,6 +207,7 @@ function tick() {
   signal.setAttribute('y', spot.y - 7);
   signal.style.opacity = heroProgress() > .99 && head > 2 && head < total - 1 ? 1 : 0;
   base.style.opacity = done.style.opacity = heroProgress() > .99 ? 1 : 0;
+  letters.forEach(({ row, y }) => row.classList.toggle('lit', spot.y >= y));
   paintStates();
   if (head !== target) requestAnimationFrame(tick); else moving = false;
 }
