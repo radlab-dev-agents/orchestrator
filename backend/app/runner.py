@@ -1329,10 +1329,13 @@ class Runner:
                 # Only the turn the node is waiting for speaks for it: a "Retry" of
                 # an older attempt (before a rerun) must not overwrite the node.
                 if node_run and node_run.turn_id == turn_id:
-                    node_run.status = ("succeeded" if status == "succeeded" else
-                                       "failed" if status in ("failed", "timeout") else
-                                       "cancelled")
-                    node_run.finished_at = utcnow()
+                    # "held": the engine still has to merge the step's own copy or run
+                    # its check, so an answer alone does not let the next steps start.
+                    if status != "succeeded" or not (node_run.outputs or {}).get("held"):
+                        node_run.status = ("succeeded" if status == "succeeded" else
+                                           "failed" if status in ("failed", "timeout") else
+                                           "cancelled")
+                        node_run.finished_at = utcnow()
                     node_run.outputs = clean({
                         **(node_run.outputs or {}),       # keeps the prompt that was sent
                         "text": (turn.result_text or "")[:20000],

@@ -512,6 +512,8 @@ function previewBlocks(node, definition, agent, cmdsById) {
       label: 'Node prompt', note: 'template — variables are filled in when it runs',
       body: template,
     });
+    if (definition.until) blocks.push({ label: 'Repeats until this passes', body: definition.until,
+      meta: `at most ${definition.until_tries || 5} answers` });
     if (own) blocks.push({ label: `Agent prompt — ${agent.name}`, body: own });
     if (!sent && !template && !own) {
       blocks.push({ label: 'Prompt', note: 'none set', body: 'This node has no prompt.' });
@@ -567,8 +569,10 @@ function costHtml(cost) {
   if (!cost || (!cost.cost_usd && !cost.unpriced && !cost.limit)) return '';
   const notes = [cost.estimated && 'Partly an estimate: tokens at the prices from Settings.',
     cost.unpriced && 'Some steps ran on an engine that names no price, so it cost more. Set prices in Settings → Spending.'].filter(Boolean);
+  const sum = !cost.cost_usd && cost.unpriced ? 'cost not known'
+    : `${cost.estimated ? '≈ ' : ''}${money(cost.cost_usd)}${cost.unpriced ? '+' : ''}`;
   return `<span class="tiny faint" id="run-cost" title="${esc(notes.join(' ') || 'What the agents of this run cost')}">${
-    cost.estimated ? '≈ ' : ''}${money(cost.cost_usd)}${cost.unpriced ? '+' : ''}${cost.limit ? ` of ${money(cost.limit)}` : ''}</span>`;
+    sum}${cost.limit ? ` of ${money(cost.limit)}` : ''}</span>`;
 }
 
 /** The runs a sub-flow or fan-out step started (one per item), known from their start. */
@@ -735,6 +739,8 @@ async function detail(runId, ctx) {
               title="The run of item ${child.index + 1}">#${child.index + 1}${
                 child.status ? ` · ${esc(child.status)}` : ''}</a>`).join('')}</div>` : ''}
           ${text ? `<div class="tl-answer body-text">${node.kind === 'script' ? `<pre>${esc(text.slice(0, 20000))}</pre>` : md(text.slice(0, 20000))}</div>` : ''}
+          ${outputs.until ? `<details class="tool" ${outputs.until.passed ? '' : 'open'}><summary>${outputs.until.passed ? 'Check passed' : 'Check did not pass'}: ${esc(outputs.until.command)}
+            · try ${outputs.until.tries} of ${outputs.until.limit}</summary><div class="tools-body">${esc(outputs.until.text || outputs.until.error || '(it printed nothing)')}</div></details>` : ''}
           ${structured ? `<details class="tool"${text ? '' : ' open'}><summary>Result as data</summary><div class="tools-body">${esc(JSON.stringify(structured, null, 2))}</div></details>` : ''}
           ${preview ? `<details class="tool"><summary>${node.kind === 'script' ? 'The script' : 'What it was told'}</summary><div class="tl-preview tools-body">${preview}</div></details>` : ''}
           ` : ''}

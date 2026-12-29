@@ -257,6 +257,19 @@ def max_iterations_problems(graph: dict | None) -> list[str]:
     return problems
 
 
+def until_problems(graph: dict | None) -> list[str]:
+    """`until` — the command an agent step repeats for until it exits with 0."""
+    problems: list[str] = []
+    for node in _nodes(graph):
+        if node.get("until") is not None and not isinstance(node["until"], str):
+            problems.append(f"node '{node['key']}': until must be a shell command")
+        tries = node.get("until_tries")
+        if tries is not None and (not isinstance(tries, int) or isinstance(tries, bool)
+                                  or not 1 <= tries <= 20):
+            problems.append(f"node '{node['key']}': until_tries must be between 1 and 20")
+    return problems
+
+
 def decision_problems(graph: dict | None) -> list[str]:
     """Decision nodes and condition expressions, wherever they appear."""
     nodes = {n["key"]: n for n in _nodes(graph)}

@@ -88,6 +88,8 @@ INSTRUCTIONS = {
         '"message": str (approval nodes), "note": str (note nodes), '
         '"flow_id": str (subflow/foreach), "items": str (foreach), '
         '"cases": [{"label": str, "when": str}] (decision), '
+        '"until": str (agent nodes: a shell command such as the tests; while it '
+        'fails the agent gets its output and tries again), "until_tries": int, '
         '"max_iterations": int (every node in a cycle), '
         '"output_schema": object (REQUIRED on an agent node whose result '
         'another node consumes)}], '
@@ -101,8 +103,9 @@ INSTRUCTIONS = {
         "command_id / flow_id); use agent_key/command_key only for members "
         "you propose in definitions. Pick the shape first — chain, "
         "branching (independent steps get NO edge between them), decision "
-        "(cases + a 'default' edge), repair loop (conditional way back, "
-        "max_iterations on every loop node), fan-out (foreach), note — and "
+        "(cases + a 'default' edge), fix until it passes (ONE agent node with "
+        "\"until\", never a drawn loop for that), repair loop across several "
+        "agents (conditional way back, max_iterations on every loop node), fan-out (foreach), note — and "
         "draw that shape. Labels are 2-5 words, verb + object; keys are "
         "snake_case verb_object. Declare every {{ inputs.* }} in \"inputs\". "
         "pull_request pushes the branch of the run and opens a pull request. "
@@ -184,6 +187,9 @@ INSTRUCTIONS = {
         '"cases": [{"label":str,"when":str}], "message": str, '
         '"note": str, "items": str, "max_parallel": int, '
         '"inputs": obj, "output_schema": obj|null, '
+        '"until": str|null (agent only: a shell command, e.g. the tests; the agent '
+        'gets its output back and tries again until it exits with 0), '
+        '"until_tries": int (at most, default 5), '
         '"connect": {"from":[node keys],"to":[node keys],'
         '"condition":str}|null, '
         '"alternatives": [{"kind":str,"agent_id":str|null,'
@@ -471,6 +477,11 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
         step["prompt"] = str(raw.get("prompt") or "").strip()
         if isinstance(raw.get("output_schema"), dict):
             step["output_schema"] = raw["output_schema"]
+        if _s(raw.get("until")):
+            step["until"] = _s(raw["until"])
+            tries = raw.get("until_tries")
+            if isinstance(tries, int) and not isinstance(tries, bool) and 1 <= tries <= 20:
+                step["until_tries"] = tries
         if defn is not None and _s(defn.get("type")) == "command":
             warnings.append("the definition is a command but the kind is "
                             "agent — it was ignored")

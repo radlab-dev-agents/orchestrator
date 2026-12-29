@@ -25,6 +25,7 @@ from ...flows.order import (
     decision_problems,
     execution_order,
     max_iterations_problems,
+    until_problems,
 )
 from ...flows.order import steps as node_steps
 from ...flows.templates import build_context, referenced_nodes, render
@@ -194,7 +195,7 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
         for extra in ("flow_id", "inputs", "items", "max_parallel", "capabilities", "map_keys",
-                      "cases", "max_iterations", "isolate", "draft"):
+                      "cases", "max_iterations", "isolate", "draft", "until", "until_tries"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -902,6 +903,7 @@ async def validate_flow(flow_id: str):
         problems.extend(conditional_cycle_problems(graph))
         problems.extend(decision_problems(graph))
         problems.extend(max_iterations_problems(graph))
+        problems.extend(until_problems(graph))
 
         agents = {a.id: a for a in (await db.execute(sa.select(Agent))).scalars().all()}
         commands = {c.id: c for c in (await db.execute(

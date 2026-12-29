@@ -70,6 +70,7 @@
 {%Give an agent an API key or a variable||Dać agentowi klucz API lub zmienną%} => Settings > Environments > + New set
 {%Use another computer||Użyć innego komputera%} => Settings > Machines > + New machine
 {%Reconnect a machine||Połączyć maszynę ponownie%} => Settings > Machines > Connect again
+{%Let an agent work until the tests pass||Kazać agentowi pracować, aż testy przejdą%} => {%Flow editor||Edytor flow%} > {%agent step||krok agenta%} > Repeat until this command passes
 {%Limit time or steps||Ograniczyć czas lub kroki%} => Agent > Effort and limits
 {%Limit money||Ograniczyć pieniądze%} => Settings > Spending
 {%Change what an agent may do||Zmienić uprawnienia agenta%} => Agent > Permissions
@@ -283,7 +284,9 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <tr><td><b>Note</b></td><td>{%A remark on the drawing. It does nothing in a run.||Notatka na rysunku. W runie nic nie robi.%}</td></tr>
 </tbody></table></div>
 <h3>{%Arrows||Strzałki%}</h3>
-<p>{%Drag from the edge of one step to another. Click the arrow to say when it is used: always, when the previous step succeeded, when it failed, or by your own expression. When several arrows meet, <b>Σ all</b> waits for every one and <b>Σ any</b> for the first. Arrows cannot make a circle.||Przeciągnij od krawędzi jednego kroku do drugiego. Kliknij strzałkę, aby wskazać, kiedy działa: zawsze, gdy poprzedni krok się udał, gdy zawiódł albo według własnego wyrażenia. Gdy schodzi się kilka strzałek, <b>Σ all</b> czeka na wszystkie, a <b>Σ any</b> na pierwszą. Strzałki nie mogą tworzyć pętli.%}</p>
+<p>{%Drag from the edge of one step to another. Click the arrow to say when it is used: always, when the previous step succeeded, when it failed, or by your own expression. When several arrows meet, <b>Σ all</b> waits for every one and <b>Σ any</b> for the first. Arrows cannot make a circle; to repeat a step, fill <b>Repeat until this command passes</b> in it.||Przeciągnij od krawędzi jednego kroku do drugiego. Kliknij strzałkę, aby wskazać, kiedy działa: zawsze, gdy poprzedni krok się udał, gdy zawiódł albo według własnego wyrażenia. Gdy schodzi się kilka strzałek, <b>Σ all</b> czeka na wszystkie, a <b>Σ any</b> na pierwszą. Strzałki nie mogą tworzyć pętli; aby powtarzać krok, wypełnij w nim <b>Repeat until this command passes</b>.%}</p>
+<h3>{%Repeat until it works||Powtarzaj, aż się uda%}</h3>
+<p>{%In an agent step fill <b>Repeat until this command passes</b>, for example <code>npm test</code>. After every answer the app runs it. While it fails, the agent gets the output and fixes the work, at most 5 times. If the last try fails too, the step fails.||W kroku agenta wypełnij <b>Repeat until this command passes</b>, na przykład <code>npm test</code>. Aplikacja uruchamia tę komendę po każdej odpowiedzi. Dopóki komenda nie przejdzie, agent dostaje jej wynik i poprawia pracę, najwyżej 5 razy. Jeśli ostatnia próba też się nie uda, krok kończy się błędem.%}</p>
 <h3>{%Pass results on||Przekazywanie wyników%}</h3>
 <p>{%Write these in a prompt or a command. They are filled in when the step starts.||Wpisz je w prompcie lub komendzie. Zostaną podstawione, gdy krok ruszy.%}</p>
 <div class="table-wrap"><table><tbody>

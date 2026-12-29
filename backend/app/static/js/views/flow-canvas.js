@@ -705,6 +705,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <span class="fc-node-icon">${isFlowNode ? icon('flow', 14) : meta.icon}</span>
         <span class="fc-node-title">${esc(node.label || node.key)}</span>
         ${effort ? `<span class="fc-badge effort" title="Reasoning effort for this node">${icon('bolt', 9)} ${esc(effort)}</span>` : ''}
+        ${node.kind === 'agent' && node.until ? `<span class="fc-badge" title="${esc(`Repeats until “${node.until}” passes, at most ${node.until_tries || 5} times`)}">↻ ${node.until_tries || 5}</span>` : ''}
         ${isNoteNode ? '<span class="fc-badge note" title="Sticky note — not a step">not a step</span>' : ''}
         ${isFlowNode && node.flow_id && !flow ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
         ${missingTarget ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
@@ -1062,8 +1063,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }
     const link = isNote(from) || isNote(to);
     if (!link && reachable(to, from)) {
-      toast('This edge would create a cycle — to change the order, drop one card on the other',
-            'err');
+      toast('An arrow back would make a loop. To repeat a step, open it and fill “Repeat until this command passes”. '
+        + 'To change the order, drop one card on the other.', 'err');
       render();
       return;
     }
@@ -2821,6 +2822,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         }
         step.prompt = String(raw.prompt || '').trim();
         if (raw.output_schema && typeof raw.output_schema === 'object') step.output_schema = raw.output_schema;
+        if (raw.until) step.until = String(raw.until).trim();
+        if (Number.isInteger(raw.until_tries)) step.until_tries = raw.until_tries;
         const wantsNew = defn0 && defn0.type !== 'command' && (pref === 'new' || !agentId);
         if (wantsNew && pref !== 'existing') {
           if (agentId && pref !== 'new') warnings.push('A catalog agent matched — the proposed new definition was not used');
@@ -3332,6 +3335,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         node = addNodeAt('agent', createPoint, step.agent_id || null);
         node.prompt = step.prompt || node.prompt || '';
         if (step.output_schema) node.output_schema = step.output_schema;
+        if (step.until) node.until = step.until;
+        if (step.until_tries) node.until_tries = step.until_tries;
       } else if (step.kind === 'script') {
         if (step.mode === 'inline') {
           node = addNodeAt('script', createPoint, null, null);
@@ -5979,6 +5984,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           ${copilotFeature('node_review') ? `<button type="button" class="btn small ghost" id="fc-prompt-review">Review prompt</button>` : ''}
         </div>` : ''}
         <div id="fc-cap-keys">${keyFields(shownKeys)}</div>
+        ${field('Repeat until this command passes', `<input type="text" id="fc-until" class="mono" value="${esc(node.until || '')}"
+          placeholder="e.g. npm test" spellcheck="false" autocomplete="off">`,
+    node.until ? '' : 'Runs after the answer. While it fails, the agent gets its output and fixes it. Empty = one answer, no check.')}
+        ${node.until ? field('At most', `<span class="row gap-8 items-center"><input type="number" id="fc-until-tries" min="1" max="20" class="w-88"
+          value="${esc(String(node.until_tries || 5))}"> <span class="tiny faint">answers, then the step fails</span></span>`, '') : ''}
     ` : node.kind === 'approval' ? `
         ${field('Message', `<textarea id="fc-message" class="minh-80">${esc(node.message || '')}</textarea>`,
           'The flow waits here until you approve.')}
@@ -6101,6 +6111,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bind('#fc-command', 'command');
     const draftBox = inspector.querySelector('#fc-draft');
     if (draftBox) draftBox.onchange = () => { node.draft = draftBox.checked; chainChange?.(); };
+    bind('#fc-until', 'until', (v) => v.trim() || undefined);
+    bind('#fc-until-tries', 'until_tries', (v) => Math.max(1, Math.min(20, Math.round(Number(v)) || 5)));
     bind('#fc-note', 'note');
     bind('#fc-join', 'join');
     bind('#fc-foreach-items', 'items');

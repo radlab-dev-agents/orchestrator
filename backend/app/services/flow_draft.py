@@ -231,6 +231,10 @@ def catalog_section(cat: dict) -> str:
         "them; a later step that needs several branches waits on all of them.",
         "- decision: an earlier node's output picks the route — a \"decision\" "
         "node with exhaustive cases + a \"default\" edge (below).",
+        "- fix until it passes: ONE agent node with \"until\": \"<shell command, "
+        "e.g. the tests>\" and optional \"until_tries\" (1-20, default 5) — the "
+        "agent gets the output back and tries again while the command fails. Prefer "
+        "it over a drawn loop when one agent both works and repairs.",
         "- repair loop: a conditional way back through a decision "
         "(fix -> re-test -> decision -> back to fix); every node in the loop "
         "carries \"max_iterations\".",
