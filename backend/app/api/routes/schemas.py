@@ -709,6 +709,19 @@ class BudgetDecisionIn(BaseModel):
     decision: str = Field(pattern="^(allow|stop)$")
 
 
+class ChatFlowStepIn(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+    prompt: str = Field(min_length=1, max_length=100_000)
+
+
+class ChatFlowIn(BaseModel):
+    """A flow made from the messages of a chat (services/chat_flow.py)."""
+    name: str = Field(min_length=1, max_length=200)
+    steps: list[ChatFlowStepIn] = Field(min_length=1, max_length=30)
+    check: str = Field(default="", max_length=4000)
+    ask_task: bool = False
+
+
 class NotificationsIn(BaseModel):
     """Where to send what waits for a human (Settings page); an empty url = nowhere."""
     url: str = Field(default="", max_length=2000, pattern=r"^\s*(https?://\S+)?\s*$")

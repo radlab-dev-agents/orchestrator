@@ -57,6 +57,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Make a flow from this chat.** In the menu of a chat: its messages become the steps and the
+  tests the agent ran become the check of the last one.
 - **Repeat until it works.** Give an agent step a command, such as the tests: while it fails
   the agent gets its output and fixes the work, up to a number of tries you set.
 - **Limits on money.** A limit for the month and for one run (or its own for a flow). At a

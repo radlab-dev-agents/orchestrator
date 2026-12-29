@@ -485,6 +485,17 @@ create a worktree per firing. Isolation is still one click away — per run in t
 and per trigger in the **Triggers** modal (`isolate`, off by default;
 `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
 
+### A flow from a chat
+
+When a chat went well, ⋯ → **Make a flow from this chat** turns it into a flow without asking a
+model: every message with a finished answer becomes a step of the same agent, in order. In the
+window uncheck the detours and polish the words. A step starts a new chat, so it does not
+remember the earlier messages; it gets the answer of the step before. **The first step gets a
+new task every time** puts the task of the run in place of the first message. If the agent ran
+tests, a linter or a build, the last such command is offered as the check the last step
+repeats until it passes. Only the version of the chat on the screen counts; attachments are
+not carried over.
+
 ### Repeat until it works
 
 An agent step can carry a command, usually the tests: **Repeat until this command passes**.

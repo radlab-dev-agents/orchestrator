@@ -4,6 +4,7 @@ import {
   confirmAction, infoButton, openMenu, moreOptions, moreMenu,
 } from '../ui.js';
 import { md } from '../md.js';
+import { openChatFlow } from '../chat-flow.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject } from '../context.js';
 import { promptKeys } from '../kv.js';
@@ -697,6 +698,7 @@ export async function chatView(args, ctx) {
     '-',
     copilotFeature('summarize') && { label: 'Summarize', attrs: 'id="btn-summarize"', icon: 'sparkles' },
     { label: 'Save a summary point', attrs: 'id="btn-checkpoint"', icon: 'note' },
+    { label: 'Make a flow from this chat', attrs: 'id="btn-chat-flow"', icon: 'flow' },
     { label: 'Export to Markdown', attrs: 'id="btn-export"', icon: 'download' },
     '-',
     { label: 'Delete chat', attrs: 'id="del-session"', icon: 'x', danger: true },
@@ -3130,6 +3132,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         checkpointBtn.disabled = false;
       }
     };
+    const chatFlowBtn = paneEl.querySelector('#btn-chat-flow');
+    if (chatFlowBtn) chatFlowBtn.onclick = () => openChatFlow(sessionId)
+      .catch((err) => toast(err.message || 'Could not read the chat', 'err'));
     const exportBtn = paneEl.querySelector('#btn-export');
     if (exportBtn) exportBtn.onclick = async () => {
       try {
