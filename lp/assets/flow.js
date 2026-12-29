@@ -19,6 +19,7 @@ const ICONS = {
   approval: '<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   script: '<path d="M4 17l6-6-6-6M12 19h8"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  fork: '<path d="M4 12h5M9 12c4 0 4-6 8-6h3M9 12c4 0 4 6 8 6h3"/>',
   repeat: '<path d="M4 11V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M8 21l-3-3 3-3"/>',
   flow: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 9h4v6h6"/>',
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5v.01M7 16.5v.01"/>',
@@ -29,11 +30,14 @@ $$('[data-ico]').forEach((el) => {
   el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[el.dataset.ico]}</svg>`;
 });
 
-const started = Number(store.get('syq_start')) || Date.now();
+let started = Number(store.get('syq_start')) || Date.now();
 store.set('syq_start', started);
 let approvedAt = Number(store.get('syq_ok')) || 0;
 let rejected = false;
+let way = store.get('syq_way') || '';     // the road picked at the fork: all, short or not yet
 const gate = $('#approval');
+const choice = $('#choice');
+const rest = $('#rest');
 const steps = $$('.step, .finish');
 
 // --- the squares of the logo, and the steps they become ---------------------
@@ -164,7 +168,7 @@ function measure() {
 
 function aim() {
   const end = scrollY + innerHeight >= root.scrollHeight - 4;
-  if (end && approvedAt) return total;
+  if (end && approvedAt && way) return total;
   const line = scrollY - main.offsetTop + innerHeight * .56;
   let low = 0;
   let high = heights.length;
@@ -173,13 +177,14 @@ function aim() {
     if (heights[mid] <= line) low = mid + 1; else high = mid;
   }
   const target = Math.min(total, low * 6);
-  const wall = approvedAt ? Infinity : stops.find((stop) => stop.step === gate)?.at ?? Infinity;
+  const closed = !approvedAt ? gate : !way ? choice : null;
+  const wall = stops.find((stop) => stop.step === closed)?.at ?? Infinity;
   return Math.min(target, wall);
 }
 
 const WORDS = root.lang === 'pl'
-  ? { queued: 'w kolejce', running: 'w toku', waiting: 'czeka na zgodę', done: 'gotowe', rejected: 'odrzucone' }
-  : { queued: 'queued', running: 'running', waiting: 'needs approval', done: 'done', rejected: 'rejected' };
+  ? { queued: 'w kolejce', running: 'w toku', waiting: 'czeka na zgodę', asking: 'czeka na wybór', skipped: 'pominięte', done: 'gotowe', rejected: 'odrzucone' }
+  : { queued: 'queued', running: 'running', waiting: 'needs approval', asking: 'needs an answer', skipped: 'skipped', done: 'done', rejected: 'rejected' };
 
 function paintStates() {
   const at = stops.filter((stop) => head >= stop.at - 1).length - 1;
@@ -187,13 +192,15 @@ function paintStates() {
     const i = stops.findIndex((stop) => stop.step === step);
     let state = i < 0 || i > at ? 'queued' : i < at || step.matches('.finish') ? 'done' : 'running';
     if (step === gate && i >= 0 && i <= at) state = approvedAt ? 'done' : rejected ? 'rejected' : 'waiting';
+    if (step === choice && i >= 0 && i <= at) state = way ? 'done' : 'waiting';
+    if (way === 'short' && rest.contains(step)) state = 'skipped';
     const node = $('.node', step);
     if (node.dataset.state === state) return;
     node.dataset.state = state;
-    $('.state', node).textContent = WORDS[state];
+    $('.state', node).textContent = WORDS[state === 'waiting' && step === choice ? 'asking' : state];
     const link = $(`#rail a[href="#${step.id}"]`);
     if (link) link.dataset.state = state;
-    if (state !== 'queued') arrive(step);
+    if (state !== 'queued' && state !== 'skipped') arrive(step);
   });
 }
 
@@ -264,21 +271,22 @@ function wave(x, y, color) { if (!calm) { waves.push({ x, y, color, born: perfor
 
 // --- the gate ------------------------------------------------------------------
 const answer = $('#gate-answer');
+// The band opens in a circle that starts under the button that was pressed.
+function openBand(band, button, ...colors) {
+  const box = band.getBoundingClientRect();
+  const from = button.getBoundingClientRect();
+  const x = from.left + from.width / 2;
+  const y = from.top + from.height / 2;
+  band.style.setProperty('--x', `${x}px`);
+  band.style.setProperty('--y', `${y - box.top}px`);
+  colors.forEach((color) => wave(x, y, color));
+}
 function release(event) {
   approvedAt = approvedAt || Date.now();
   store.set('syq_ok', approvedAt);
-  const button = $('#approve');
-  const box = gate.getBoundingClientRect();
-  const from = button.getBoundingClientRect();
-  if (event && from.width) {
-    const x = from.left + from.width / 2;
-    const y = from.top + from.height / 2;
-    gate.style.setProperty('--x', `${x}px`);
-    gate.style.setProperty('--y', `${y - box.top}px`);
-    wave(x, y, '#f59e0b');
-    wave(x, y, '#2563eb');
-  }
+  if (event) openBand(gate, $('#approve'), '#f59e0b', '#2563eb');
   root.classList.remove('held');
+  root.classList.toggle('asking', !way);
   gate.classList.add('approved');
   answer.textContent = `${answer.dataset.yes} ${clock(approvedAt)}`;
   measure();
@@ -294,6 +302,57 @@ $('#reject').addEventListener('click', () => {
   answer.textContent = answer.dataset.no;
   go();
 });
+
+// --- the fork: the road that is not taken is skipped -------------------------------
+const chosen = $('#choice-answer');
+function choose(road, event) {
+  if (event) openBand(choice, event.currentTarget, '#ea580c', '#2563eb');
+  way = road;
+  store.set('syq_way', way);
+  root.classList.remove('asking');
+  root.classList.toggle('short', way === 'short');
+  choice.classList.add('approved');
+  chosen.textContent = chosen.dataset[way];
+  met.delete('finish');                   // the other road, another receipt
+  measure();
+  go();
+}
+const travel = (selector, wait) => setTimeout(() => $(selector).scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' }), calm ? 0 : wait);
+$$('[data-way]').forEach((button) => button.addEventListener('click', (event) => {
+  choose(button.dataset.way, event);
+  chosen.focus({ preventScroll: true });
+  travel(way === 'all' ? '#subflow' : '#skipped', 1000);
+}));
+$('#unskip').addEventListener('click', () => { choose('all'); travel('#subflow', 0); });
+
+// --- once more: from the gate, or the whole page -------------------------------------
+let again = false;
+function rerun(fromGate) {
+  approvedAt = 0;
+  rejected = false;
+  way = '';
+  again = true;
+  ['syq_ok', 'syq_way'].forEach((key) => store.set(key, ''));
+  history.replaceState(null, '', location.pathname + location.search);   // an old #step would open the gate on reload
+  [gate, choice].forEach((band) => band.classList.remove('approved'));
+  [answer, chosen].forEach((line) => { line.textContent = ''; });
+  root.classList.remove('asking', 'short');
+  root.classList.add('held');
+  met.clear();
+  if (fromGate) met.add('plan');
+  else {
+    started = Date.now();
+    store.set('syq_start', started);
+    head = 0;
+    scrollTo({ top: 0, behavior: 'instant' });
+    if (!calm) { born = 0; wake(); }
+  }
+  drawStage();
+  measure();
+  go();
+}
+$('#again').addEventListener('click', () => { rerun(true); $('#approve').focus({ preventScroll: true }); });
+$('#rerun').addEventListener('click', () => { rerun(false); $('.hero .btn').focus({ preventScroll: true }); });
 
 // --- the sentence that turns into steps -----------------------------------------
 const examples = JSON.parse($('#examples').textContent);
@@ -355,11 +414,15 @@ function lineOf(text) {
   else row.textContent = text;
   return row;
 }
+let shift = 0;
 function work() {
+  const mine = ++shift;
   let left = lanes.length;
+  $('#merge').classList.remove('on');
   lanes.forEach(({ pre, lines }, lane) => {
     pre.replaceChildren();
     const next = (i) => {
+      if (mine !== shift) return;
       if (i === lines.length) { left -= 1; if (!left) $('#merge').classList.add('on'); return; }
       pre.append(lineOf(lines[i]));
       if (calm) next(i + 1); else setTimeout(() => next(i + 1), 260 + ((lane * 137 + i * 211) % 420));
@@ -593,6 +656,7 @@ function paintReceipt() {
   $('#r-took').textContent = `${seconds >= 60 ? `${Math.floor(seconds / 60)} min ` : ''}${seconds % 60} s`;
   const finished = steps.filter((step) => $('.node', step).dataset.state === 'done').length;
   $('#r-steps').textContent = `${finished} / ${steps.length}`;
+  $('#r-skip').textContent = way === 'short' ? $$('.step', rest).length : 0;
 }
 
 // The first time the signal reaches a step, the step does its thing.
@@ -600,6 +664,7 @@ const met = new Set();
 function arrive(step) {
   if (met.has(step.id)) return;
   met.add(step.id);
+  if (step.id === 'plan' && again) tell(0);
   if (step.id === 'build') work();
   if (step.id === 'repeat') runList();
   if (step.id === 'tests') takeRoad();
@@ -609,15 +674,21 @@ function arrive(step) {
 
 // --- start ---------------------------------------------------------------------------------------
 $('#rail').innerHTML = steps.map((step) => `<a href="#${step.id}" aria-label="${step.dataset.label}">${$('.node-ico', step).innerHTML}<span>${step.dataset.label}</span></a>`).join('');
-const behind = (hash) => Boolean(hash && $('#after, .finish') && [...$$('#after .step'), $('#finish')].some((el) => `#${el.id}` === hash));
+const behind = (hash) => Boolean(hash) && $$('#after section, .finish').some((el) => `#${el.id}` === hash);
+const beyondFork = (hash) => Boolean(hash) && $$('#rest section, .name, .finish').some((el) => `#${el.id}` === hash);
 document.addEventListener('click', (event) => {
-  const link = event.target.closest('#rail a');
-  if (!link || approvedAt || !behind(link.hash)) return;
-  event.preventDefault();                 // the run cannot jump over the gate: show what it waits for
-  gate.scrollIntoView({ behavior: calm ? 'auto' : 'smooth' });
+  const link = event.target.closest('#rail a, .name a');
+  if (!link) return;
+  const wall = !approvedAt && behind(link.hash) ? gate : !way && beyondFork(link.hash) ? choice : null;
+  if (wall) {
+    event.preventDefault();               // the run cannot jump over a gate: show what it waits for
+    wall.scrollIntoView({ behavior: calm ? 'auto' : 'smooth' });
+  } else if (way === 'short' && rest.contains($(link.hash))) choose('all');   // a skipped step was asked for
 });
+if (beyondFork(location.hash) && (!way || rest.contains($(location.hash)))) way = 'all';
 if (approvedAt || behind(location.hash)) {
   release();
+  if (way) choose(way);
   if (location.hash) $(location.hash)?.scrollIntoView();
 } else root.classList.add('held');
 

@@ -91,11 +91,12 @@
         <button type="button" class="btn line" id="reject">Reject</button>
       </div>
       <p class="answer" id="gate-answer" tabindex="-1" role="status" data-yes="Zatwierdzone przez Ciebie o" data-no="Odrzucone. W Syqenzie run skończyłby się w tym miejscu, a dalej poszłaby tylko ścieżka „po niepowodzeniu”. Zmiana zdania?"></p>
+      <button type="button" class="btn small again" id="again">Uruchom ponownie od tego miejsca</button>
     </div>
   </div>
 </section>
 
-<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Repeat</span><span>Tests</span><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><p>Osiem kroków czeka na Twoją decyzję</p></div>
+<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Repeat</span><span>Tests</span><span>Decision</span><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><p>Dziewięć kroków czeka na Ciebie</p></div>
 
 <div id="after">
 <section class="step" id="build" data-kind="agent" data-side="left" data-label="Praca">
@@ -159,6 +160,26 @@ ok    1 file changed</pre></div>
   </div>
 </section>
 
+<section class="step gate choice" id="choice" data-kind="decision" data-side="right" data-label="Decyzja">
+  <div class="gate-fill" aria-hidden="true"></div>
+  <div class="node"><span class="node-ico" data-ico="fork"></span><b>Decision</b><small>branch</small><i class="state"></i></div>
+  <div class="body">
+    <h2>Dwie drogi, jedna wybrana</h2>
+    <p>Krok <b>Decision</b> odczytuje wynik i wybiera drogę. Kroki na tej drugiej są pomijane, a run wyraźnie to pokazuje.</p>
+    <div class="ask">
+      <p>Na tej stronie wynikiem jest Twoja odpowiedź. Którędy?</p>
+      <div class="roads">
+        <button type="button" data-way="all"><b>Pokaż więcej</b><span>Jeszcze pięć kroków: subflow, maszyny, sekrety, harmonogram, przegląd</span></button>
+        <button type="button" data-way="short"><b>Prosto do końca</b><span>Pomiń pięć kroków i uruchom własny run</span></button>
+      </div>
+      <p class="answer" id="choice-answer" tabindex="-1" role="status" data-all="Wybrana dłuższa droga" data-short="Wybrany skrót"></p>
+    </div>
+  </div>
+</section>
+
+<div class="queue skipped" id="skipped"><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><button type="button" class="btn small" id="unskip">Uruchom je jednak</button></div>
+
+<div id="rest">
 <section class="step" id="subflow" data-kind="flow" data-side="right" data-label="Inne flow">
   <div class="node"><span class="node-ico" data-ico="flow"></span><b>Subflow</b><small>another flow</small><i class="state"></i></div>
   <div class="body">
@@ -244,6 +265,8 @@ ok    1 file changed</pre></div>
     </dl>
   </div>
 </section>
+</div>
+
 <section class="name" id="name" aria-labelledby="name-title">
   <h2 id="name-title">Co mówi nazwa</h2>
   <p>Wspólna specyfikacja, skoordynowany przebieg i agenci, którzy pracują tam, gdzie są.</p>
@@ -270,14 +293,18 @@ cd syqenza
 ./init.sh --insert-demo
 ./run.sh</pre></div>
     </div>
+    <div>
     <dl class="receipt" id="receipt">
       <div><dt>Uruchomione przez</dt><dd>Twoją wizytę</dd></div>
       <div><dt>Start</dt><dd id="r-start">–</dd></div>
       <div><dt>Zatwierdzone</dt><dd id="r-ok" data-none="jeszcze nie">–</dd></div>
       <div><dt>Trwało</dt><dd id="r-took">–</dd></div>
       <div><dt>Kroki</dt><dd id="r-steps">–</dd></div>
+      <div><dt>Pominięte</dt><dd id="r-skip">–</dd></div>
       <div><dt>Koszt</dt><dd>$0.00</dd></div>
     </dl>
+    <button type="button" class="btn line rerun" id="rerun">Uruchom tę stronę jeszcze raz</button>
+    </div>
   </div>
 </section>
 </main>

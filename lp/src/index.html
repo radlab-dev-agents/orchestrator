@@ -72,11 +72,12 @@
         <button type="button" class="btn line" id="reject">Reject</button>
       </div>
       <p class="answer" id="gate-answer" tabindex="-1" role="status" data-yes="{%Approved by you at||Zatwierdzone przez Ciebie o%}" data-no="{%Rejected. In Syqenza the run would end here, and only a path drawn for “on failure” would go on. Changed your mind?||Odrzucone. W Syqenzie run skończyłby się w tym miejscu, a dalej poszłaby tylko ścieżka „po niepowodzeniu”. Zmiana zdania?%}"></p>
+      <button type="button" class="btn small again" id="again">{%Run again from here||Uruchom ponownie od tego miejsca%}</button>
     </div>
   </div>
 </section>
 
-<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Repeat</span><span>Tests</span><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><p>{%Eight steps are waiting for your decision||Osiem kroków czeka na Twoją decyzję%}</p></div>
+<div class="queue" id="queue" aria-hidden="true"><span>Build</span><span>Repeat</span><span>Tests</span><span>Decision</span><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><p>{%Nine steps are waiting for you||Dziewięć kroków czeka na Ciebie%}</p></div>
 
 <div id="after">
 <section class="step" id="build" data-kind="agent" data-side="left" data-label="{%Build||Praca%}">
@@ -140,6 +141,26 @@ ok    1 file changed</pre></div>
   </div>
 </section>
 
+<section class="step gate choice" id="choice" data-kind="decision" data-side="right" data-label="{%Decision||Decyzja%}">
+  <div class="gate-fill" aria-hidden="true"></div>
+  <div class="node"><span class="node-ico" data-ico="fork"></span><b>Decision</b><small>branch</small><i class="state"></i></div>
+  <div class="body">
+    <h2>{%Two roads, one gets taken||Dwie drogi, jedna wybrana%}</h2>
+    <p>{%A <b>Decision</b> step reads a result and picks the way. The steps on the other road are skipped, and the run says so.||Krok <b>Decision</b> odczytuje wynik i wybiera drogę. Kroki na tej drugiej są pomijane, a run wyraźnie to pokazuje.%}</p>
+    <div class="ask">
+      <p>{%On this page the result is your answer. Which way?||Na tej stronie wynikiem jest Twoja odpowiedź. Którędy?%}</p>
+      <div class="roads">
+        <button type="button" data-way="all"><b>{%Show me more||Pokaż więcej%}</b><span>{%Five more steps: subflows, machines, secrets, schedule, review||Jeszcze pięć kroków: subflow, maszyny, sekrety, harmonogram, przegląd%}</span></button>
+        <button type="button" data-way="short"><b>{%Straight to the end||Prosto do końca%}</b><span>{%Skip five steps and start your own run||Pomiń pięć kroków i uruchom własny run%}</span></button>
+      </div>
+      <p class="answer" id="choice-answer" tabindex="-1" role="status" data-all="{%You chose the longer road||Wybrana dłuższa droga%}" data-short="{%You chose the shortcut||Wybrany skrót%}"></p>
+    </div>
+  </div>
+</section>
+
+<div class="queue skipped" id="skipped"><span>Subflow</span><span>Machines</span><span>Secrets</span><span>Schedule</span><span>Review</span><button type="button" class="btn small" id="unskip">{%Run them after all||Uruchom je jednak%}</button></div>
+
+<div id="rest">
 <section class="step" id="subflow" data-kind="flow" data-side="right" data-label="{%Another flow||Inne flow%}">
   <div class="node"><span class="node-ico" data-ico="flow"></span><b>Subflow</b><small>another flow</small><i class="state"></i></div>
   <div class="body">
@@ -225,6 +246,8 @@ ok    1 file changed</pre></div>
     </dl>
   </div>
 </section>
+</div>
+
 <section class="name" id="name" aria-labelledby="name-title">
   <h2 id="name-title">{%What the name says||Co mówi nazwa%}</h2>
   <p>{%Specify together, coordinate the flow, let agents work wherever they are.||Wspólna specyfikacja, skoordynowany przebieg i agenci, którzy pracują tam, gdzie są.%}</p>
@@ -251,14 +274,18 @@ cd syqenza
 ./init.sh --insert-demo
 ./run.sh</pre></div>
     </div>
+    <div>
     <dl class="receipt" id="receipt">
       <div><dt>{%Started by||Uruchomione przez%}</dt><dd>{%your visit||Twoją wizytę%}</dd></div>
       <div><dt>{%Started||Start%}</dt><dd id="r-start">–</dd></div>
       <div><dt>{%Approved||Zatwierdzone%}</dt><dd id="r-ok" data-none="{%not yet||jeszcze nie%}">–</dd></div>
       <div><dt>{%Took||Trwało%}</dt><dd id="r-took">–</dd></div>
       <div><dt>{%Steps||Kroki%}</dt><dd id="r-steps">–</dd></div>
+      <div><dt>{%Skipped||Pominięte%}</dt><dd id="r-skip">–</dd></div>
       <div><dt>{%Cost||Koszt%}</dt><dd>$0.00</dd></div>
     </dl>
+    <button type="button" class="btn line rerun" id="rerun">{%Run this page again||Uruchom tę stronę jeszcze raz%}</button>
+    </div>
   </div>
 </section>
 </main>
