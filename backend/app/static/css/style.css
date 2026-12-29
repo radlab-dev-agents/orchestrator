@@ -1973,6 +1973,8 @@ details.tool .tools-body {
   font-size: var(--fs-1); font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
   color: var(--text-faint); margin-bottom: 4px;
 }
+.duel-row { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 8px; }
+.duel-row.won { border-color: var(--green); }
 .chat-flow-step { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--border); }
 .chat-flow-step > input { margin-top: 10px; width: auto; }
 .chat-flow-step textarea { margin-top: 6px; min-height: 56px; }

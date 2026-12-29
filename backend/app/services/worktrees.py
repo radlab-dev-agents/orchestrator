@@ -180,6 +180,12 @@ async def diff_patch(worktree: str, base_ref: str = "HEAD", limit_bytes: int = 2
     return "".join(chunks)[:limit_bytes]
 
 
+async def branch_patch(repo: str, base: str, branch: str, limit_bytes: int = 2_000_000) -> str:
+    """The changes committed on a branch since `base`; works after its worktree is gone."""
+    _, out, _ = await _git("diff", "--no-color", f"{base}..{branch}", "--", cwd=repo, check=False)
+    return out if len(out) <= limit_bytes else out[:limit_bytes] + "\n… (cut)"
+
+
 async def commit_all(worktree: str, message: str) -> str | None:
     """Commits the agent's work in the worktree; returns the SHA, or None when nothing changed."""
     if not worktree or not Path(worktree).is_absolute():

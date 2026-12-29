@@ -217,7 +217,14 @@ export function validateDraft(draft) {
       && (!Number.isInteger(value) || value < 1 || value > 100)) {
       errors.push(`node '${node.key}': max_iterations must be an integer between 1 and 100`);
     }
-    const { until, until_tries: tries } = node;
+    const { until, until_tries: tries, rivals } = node;
+    if (rivals !== undefined && rivals !== null
+      && (!Array.isArray(rivals) || rivals.length > 3 || !rivals.every((r) => r && typeof r === 'string'))) {
+      errors.push(`node '${node.key}': rivals must be at most 3 agents`);
+    } else if (rivals?.length && node.isolate === false) {
+      errors.push(`node '${node.key}': several agents need copies of their own, `
+        + 'so the step cannot work on the copy of the run');
+    }
     if (until !== undefined && until !== null && typeof until !== 'string') {
       errors.push(`node '${node.key}': until must be a shell command`);
     }

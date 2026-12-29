@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...db import session_scope
 from ...engines.registry import engine_names
+from ...flows.order import step_agents
 from ...models import Agent, AgentEnvSet, Approval, ChatSession, EnvSet, Flow, Project, Runner, Turn, utcnow
 from ...runner import runner
 from ...services import agent_files, versions
@@ -333,7 +334,7 @@ async def _flow_usage(db: AsyncSession, agent_id: str) -> int:
     flows = (await db.execute(sa.select(Flow))).scalars().all()
     return sum(1 for flow in flows
                for node in (flow.graph or {}).get("nodes", [])
-               if node.get("agent_id") == agent_id)
+               if agent_id in step_agents(node))
 
 
 @router.post("/agents/{agent_id}/smoke")

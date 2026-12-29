@@ -1,4 +1,5 @@
 import { approvalRowHtml, wireApprovals } from '../approvals.js';
+import { duelHtml, wireDuel } from '../agent-duel.js';
 import { pullRequestHtml, wirePullRequest } from '../pull-request.js';
 import { api, openSocket } from '../api.js';
 import {
@@ -697,7 +698,7 @@ async function detail(runId, ctx) {
         node.status === 'waiting' && outputs.merge_conflict && !outputs.merge_conflict.pending_merge
           && `<button class="btn small primary" data-resolve-merge="${node.id}"
               title="The changes of this step clash with the run — choose what stays">Resolve the conflict</button>`,
-        node.status === 'waiting' && !outputs.merge_conflict
+        node.status === 'waiting' && !outputs.merge_conflict && !outputs.duel
           && `<button class="btn small primary" data-approve="${node.id}">Approve</button>
               <button class="btn small" data-reject="${node.id}">Reject</button>`,
         ['failed', 'cancelled', 'skipped'].includes(node.status)
@@ -738,6 +739,7 @@ async function detail(runId, ctx) {
             ${children.map((child) => `<a class="chip" href="#/runs/${esc(child.id)}"
               title="The run of item ${child.index + 1}">#${child.index + 1}${
                 child.status ? ` · ${esc(child.status)}` : ''}</a>`).join('')}</div>` : ''}
+          ${duelHtml(node)}
           ${text ? `<div class="tl-answer body-text">${node.kind === 'script' ? `<pre>${esc(text.slice(0, 20000))}</pre>` : md(text.slice(0, 20000))}</div>` : ''}
           ${outputs.until ? `<details class="tool" ${outputs.until.passed ? '' : 'open'}><summary>${outputs.until.passed ? 'Check passed' : 'Check did not pass'}: ${esc(outputs.until.command)}
             · try ${outputs.until.tries} of ${outputs.until.limit}</summary><div class="tools-body">${esc(outputs.until.text || outputs.until.error || '(it printed nothing)')}</div></details>` : ''}
@@ -1119,6 +1121,7 @@ async function detail(runId, ctx) {
           onDone: () => setTimeout(load, 400) });
       };
     });
+    wireDuel(ctx.view, () => setTimeout(load, 400));
     const budgetNotice = ctx.view.querySelector('#run-budget');
     if (budgetNotice) wireApprovals(budgetNotice, () => setTimeout(load, 400));
     ctx.view.querySelectorAll('[data-approve]').forEach((btn) => {

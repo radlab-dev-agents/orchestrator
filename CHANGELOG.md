@@ -41,6 +41,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- Deleting or stopping a run missed the answers of a step that was run again.
 - A step working on its own copy let the next steps start before its changes were merged into
   the run, and an app restart at that moment left the changes out.
 - The cost of an answer from another machine was missing from the total of its chat.
@@ -57,6 +58,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Several agents on one step.** Up to four agents do the same step at the same time, each on
+  its own copy. The check drops the weak results and you choose the best one.
 - **Make a flow from this chat.** In the menu of a chat: its messages become the steps and the
   tests the agent ran become the check of the last one.
 - **Repeat until it works.** Give an agent step a command, such as the tests: while it fails

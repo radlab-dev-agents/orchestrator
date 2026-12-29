@@ -257,6 +257,39 @@ def max_iterations_problems(graph: dict | None) -> list[str]:
     return problems
 
 
+MAX_RIVALS = 3
+
+
+def step_agents(node: dict) -> list[str]:
+    """Every agent of a step: its own one and those who try the same (`rivals`)."""
+    if (node.get("kind") or "agent") != "agent" or not node.get("agent_id"):
+        return []
+    rivals = node.get("rivals")
+    return [node["agent_id"], *(r for r in rivals if isinstance(r, str) and r)] \
+        if isinstance(rivals, list) else [node["agent_id"]]
+
+
+def undecided(outputs: dict | None) -> bool:
+    """Is a step done by several agents waiting for a human to choose one answer?"""
+    duel = (outputs or {}).get("duel")
+    return bool(duel) and duel.get("winner") is None
+
+
+def rivals_problems(graph: dict | None) -> list[str]:
+    problems: list[str] = []
+    for node in _nodes(graph):
+        rivals = node.get("rivals")
+        if rivals is None:
+            continue
+        if not isinstance(rivals, list) or len(rivals) > MAX_RIVALS \
+                or not all(isinstance(r, str) and r for r in rivals):
+            problems.append(f"node '{node['key']}': rivals must be at most {MAX_RIVALS} agents")
+        elif rivals and node.get("isolate") is False:
+            problems.append(f"node '{node['key']}': several agents need copies of their own, "
+                            "so the step cannot work on the copy of the run")
+    return problems
+
+
 def until_problems(graph: dict | None) -> list[str]:
     """`until` — the command an agent step repeats for until it exits with 0."""
     problems: list[str] = []

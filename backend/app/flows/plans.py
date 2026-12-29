@@ -582,7 +582,7 @@ async def cancel_flow_run(flow_run_id: str) -> int:
         run.status = "cancelled"
         run.finished_at = utcnow()
         turns = (await db.execute(sa.select(Turn).join(
-            NodeRun, NodeRun.turn_id == Turn.id).where(
+            NodeRun, NodeRun.id == Turn.node_run_id).where(
             NodeRun.flow_run_id == flow_run_id,
             Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
         turn_ids = [turn.id for turn in turns]

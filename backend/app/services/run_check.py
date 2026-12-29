@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from ..flows.order import step_agents
 from ..flows.templates import TemplateRenderError, free_names, render
 from ..models import Agent, Flow
 from . import run_files
@@ -88,13 +89,17 @@ async def steps(db, flow: Flow, inputs: dict | None = None, typed: dict | None =
             continue
         if kind != "agent":
             continue
-        agent = await db.get(Agent, node.get("agent_id") or "")
-        caps = (agent.capabilities or {}) if agent is not None else {}
-        if not caps.get("input_vars"):
-            continue
-        texts = [node.get("prompt") or "", *role_prompts(agent).values()]
-        auto = REVIEW_KEYS if caps.get("review") else ()
-        names = [key for key in extract_keys("\n".join(texts)) if key not in auto]
+        agent, names = None, []
+        for agent_id in step_agents(node):           # several agents may do the same step
+            each = await db.get(Agent, agent_id)
+            caps = (each.capabilities or {}) if each is not None else {}
+            if not caps.get("input_vars"):
+                continue
+            texts = [node.get("prompt") or "", *role_prompts(each).values()]
+            auto = REVIEW_KEYS if caps.get("review") else ()
+            agent = agent or each
+            names += [key for key in extract_keys("\n".join(texts))
+                      if key not in auto and key not in names]
         if not names:
             continue
         own = (node.get("capabilities") or {}).get("vars") or {}

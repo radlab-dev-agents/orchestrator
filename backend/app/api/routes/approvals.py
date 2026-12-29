@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from ...config import settings
 from ...db import session_scope
+from ...flows.order import undecided
 from ...models import Approval, ApprovalRule, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...services import approvals as approvals_svc
@@ -126,6 +127,7 @@ async def pending_approvals(project_id: str | None = None,
                 "message": definition.get("message") or "",
                 # A clash of changes is not a yes/no question: it is settled in the run.
                 "merge": bool((node.outputs or {}).get("merge_conflict")),
+                "choose": undecided(node.outputs),
                 "created_at": node.created_at.isoformat() if node.created_at else None,
             })
 

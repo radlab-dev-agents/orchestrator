@@ -496,6 +496,17 @@ tests, a linter or a build, the last such command is offered as the check the la
 repeats until it passes. Only the version of the chat on the screen counts; attachments are
 not carried over.
 
+### Several agents on one step
+
+In an agent step **Let others try it too** adds up to three more agents (the same one may be
+added again). They all get the same prompt, at the same time, each on its own copy of the
+project and in its own chat, so the run needs a git repository. Those that end with an error or
+fail *Repeat until this command passes* drop out. When one is left, the flow goes on with it;
+when more, the step waits for you, on the page of the run: compare the answers and changes and
+press **Use this one**. Its changes go into the run. The work of the others stays on the
+branches `node/<step run>-<attempt>-<n>`, the copies are removed. Every answer costs, so the
+step costs as much as all of them together. In the graph: `rivals`.
+
 ### Repeat until it works
 
 An agent step can carry a command, usually the tests: **Repeat until this command passes**.

@@ -705,6 +705,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <span class="fc-node-icon">${isFlowNode ? icon('flow', 14) : meta.icon}</span>
         <span class="fc-node-title">${esc(node.label || node.key)}</span>
         ${effort ? `<span class="fc-badge effort" title="Reasoning effort for this node">${icon('bolt', 9)} ${esc(effort)}</span>` : ''}
+        ${node.rivals?.length ? `<span class="fc-badge" title="${node.rivals.length + 1} agents do this step, you choose the best result">${node.rivals.length + 1} agents</span>` : ''}
         ${node.kind === 'agent' && node.until ? `<span class="fc-badge" title="${esc(`Repeats until “${node.until}” passes, at most ${node.until_tries || 5} times`)}">↻ ${node.until_tries || 5}</span>` : ''}
         ${isNoteNode ? '<span class="fc-badge note" title="Sticky note — not a step">not a step</span>' : ''}
         ${isFlowNode && node.flow_id && !flow ? '<span class="fc-badge note" title="This flow no longer exists">missing</span>' : ''}
@@ -5974,6 +5975,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </select>`, agentPrompt(agentsById[node.agent_id])
           ? ''
           : '')}
+        <div class="field"><span class="lbl">Let others try it too</span>
+          ${(node.rivals || []).map((id, n) => `<div class="row gap-6 mb-4"><span class="chip flex1">${esc(agentsById[id]?.emoji || '')} ${esc(agentsById[id]?.name || '⚠ missing agent')}</span>
+            <button type="button" class="btn small ghost ico-only" data-rival-del="${n}" title="Remove" aria-label="Remove">${icon('x', 13)}</button></div>`).join('')}
+          ${(node.rivals || []).length < 3 ? `<select id="fc-rival" aria-label="Add an agent"><option value="">+ Add an agent</option>
+            ${scopedOptions(agents, (a) => `<option value="${a.id}">${esc(a.emoji || '')} ${esc(a.name)}</option>`)}</select>` : ''}
+          ${node.rivals?.length ? '<span class="hint">Each works on its own copy, then you choose the best result. Those that fail the command below drop out. It costs as much as all of them together.</span>' : ''}</div>
         <div class="field fc-prompt-field"><div class="fc-prompt-head"><span class="lbl">Prompt</span>
             <button type="button" class="btn tiny ghost" id="fc-insert" aria-haspopup="menu"
               title="Put the task or the result of a step into the prompt">${icon('plus', 12)} Insert</button>
@@ -6111,6 +6118,17 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bind('#fc-command', 'command');
     const draftBox = inspector.querySelector('#fc-draft');
     if (draftBox) draftBox.onchange = () => { node.draft = draftBox.checked; chainChange?.(); };
+    const rivalSelect = inspector.querySelector('#fc-rival');
+    const setRivals = (list) => {
+      if (list.length) node.rivals = list; else delete node.rivals;
+      if (list.length && node.isolate === false) delete node.isolate;   // each needs its own copy
+      chainChange?.();
+      render();
+    };
+    if (rivalSelect) rivalSelect.onchange = () => rivalSelect.value && setRivals([...(node.rivals || []), rivalSelect.value]);
+    inspector.querySelectorAll('[data-rival-del]').forEach((btn) => {
+      btn.onclick = () => setRivals(node.rivals.filter((_, n) => n !== Number(btn.dataset.rivalDel)));
+    });
     bind('#fc-until', 'until', (v) => v.trim() || undefined);
     bind('#fc-until-tries', 'until_tries', (v) => Math.max(1, Math.min(20, Math.round(Number(v)) || 5)));
     bind('#fc-note', 'note');

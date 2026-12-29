@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 import os
@@ -32,15 +33,26 @@ import sqlalchemy as sa
 from ..config import settings
 from ..db import session_scope
 from ..engines.base import clean_effort
-from ..models import Agent, ChatSession, CommandDef, Flow, FlowRun, NodeRun, Project, Turn, utcnow
+from ..models import (
+    Agent,
+    ChatSession,
+    CommandDef,
+    Flow,
+    FlowRun,
+    Job,
+    NodeRun,
+    Project,
+    Turn,
+    utcnow,
+)
 from ..realtime import bus
 from ..sanitize import clean, clean_text
 from ..services import pull_requests, run_check, run_files, versions, worktrees
-from ..services.capabilities import CapabilityError, prepare_prompt
+from ..services.capabilities import prepare_prompt
 from ..services.decide_links import link_for
 from ..services.limits import get_limits
 from ..services.notifications import notify, notify_soon
-from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable, sccs
+from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable, sccs, step_agents
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
 log = logging.getLogger("syqenza.flows")
@@ -127,6 +139,8 @@ class FlowSupervisor:
         self._stopping = False
         # One integration lock per run: parallel agent nodes finishing at the
         # same time must merge into the run's worktree one at a time.
+        # Several agents of one step report into the same row (see `_run_duel`).
+        self._row_lock = asyncio.Lock()
         self._integration_locks: dict[str, asyncio.Lock] = {}
         # One merge lock per repository: two finished runs must not merge
         # into the same target branch at the same time.
@@ -319,7 +333,7 @@ class FlowSupervisor:
                 # A run worktree is needed when the run asks for one, when any
                 # agent node is isolated, or when the run isolates its agents.
                 isolate = bool(ctx.get("isolate", False)) or bool(ctx.get("isolate_agents", False)) \
-                    or any(n.get("kind") == "agent" and n.get("isolate") is True
+                    or any(n.get("kind") == "agent" and (n.get("isolate") is True or n.get("rivals"))
                            for n in nodes)
                 if project and isolate and await worktrees.is_git_repo(project.root_path):
                     # The run forks from its target branch (default: current HEAD)
@@ -407,7 +421,11 @@ class FlowSupervisor:
                         and (state["outputs"] or {}).get("held")
                         and (flow_run_id, key) not in self._node_tasks):
                     row = await s.get(NodeRun, state["node_run_id"], populate_existing=True)
-                    if row is not None and row.status == "running" and row.turn_id:
+                    if row is None or row.status != "running":
+                        continue
+                    if (row.outputs or {}).get("duel"):
+                        self._watch(flow_run_id, key, self._follow_duel(row.id, flow_run_id))
+                    elif row.turn_id:
                         self.follow(flow_run_id, key, row.id, row.turn_id)
                     continue
                 if state["status"] != "pending":
@@ -547,126 +565,276 @@ class FlowSupervisor:
             "verdict": verdict, "structured": {"verdict": verdict},
             "text": verdict or ""})
 
+    async def _agent_of_step(self, s, flow_run: FlowRun, agent_id: str) -> tuple[Any, str | None]:
+        """(agent, version id) as the run was launched with; ValueError says why not."""
+        agent = await s.get(Agent, agent_id or "")
+        if agent is None:
+            raise ValueError("node has no agent assigned")
+        # The definition this run was launched with: prompts and capabilities
+        # bind from the snapshot, never the live agent.
+        agent, version_id = await versions.agent_for_run(s, flow_run, agent)
+        if agent is None:
+            raise ValueError("node has no agent assigned")
+        if agent.project_id and flow_run.project_id and agent.project_id != flow_run.project_id:
+            # the agent is bound to another project — never run it here
+            raise ValueError("the agent belongs to another project")
+        return agent, version_id
+
+    @staticmethod
+    async def _own_copy(ctx: dict, node_run_id: str, tag: str) -> tuple[Any, str]:
+        """(worktree, base commit): a worktree of the step's own, forked from the run's
+        current HEAD. No run worktree (not a git repo, creation failed) is a hard error —
+        silently sharing the directory would defeat the isolation."""
+        run_wt = ctx.get("worktree_path") or ""
+        base = await worktrees.resolve_ref(run_wt, "HEAD") if run_wt else None
+        if not run_wt or not base:
+            raise ValueError("isolated node needs a run worktree, but the run has "
+                             f"none ({ctx.get('worktree_error') or 'not a git repository'})")
+        try:
+            return await worktrees.create_worktree(
+                ctx.get("base_root") or run_wt, node_run_id, base_ref=base,
+                prefix="node", branch=f"node/{node_run_id}-{tag}",
+                dest=settings.worktrees_dir / f"node-{node_run_id[:8]}-{tag}"), base
+        except worktrees.GitError as exc:
+            raise ValueError(f"could not create the node's worktree: {exc}") from exc
+
+    async def _open_answer(self, s, flow_run: FlowRun, node: dict, agent, version_id: str | None,
+                           workdir: str, copy_) -> Turn:
+        """The chat of a step and its first message, not queued yet. A broken template or
+        capability raises ValueError (TemplateRenderError / CapabilityError)."""
+        ctx = flow_run.context or {}
+        context = node["_context"]
+        session = ChatSession(
+            agent_id=agent.id,
+            project_id=flow_run.project_id,
+            workspace_id=None,
+            title=f"flow {flow_run.id[:8]} / {node['key']}",
+            origin="flow",
+            isolate_worktree=False,           # the runner just uses `working_dir`
+            working_dir=workdir,
+        )
+        # Queue time — the same rules as POST /api/sessions/{id}/turns,
+        # with the node's capability fields as per-run overrides: review
+        # diff, [[KEY]] binding, then render(..., strict=False) — a missing
+        # variable does not kill the node (typos in node keys are caught by
+        # graph validation) — and the sections appended last.
+        overrides = node.get("capabilities")
+        overrides = dict(overrides) if isinstance(overrides, dict) else {}
+        # [[KEY]] values typed in the Run window, for this run only.
+        typed = (ctx.get("vars") or {}).get(run_check.step_id(flow_run.flow_id, node["key"]))
+        if typed:
+            overrides["vars"] = {**(overrides.get("vars") or {}), **typed}
+        prepared = await prepare_prompt(
+            s, session, agent, node.get("prompt") or "",
+            overrides=overrides,
+            node_schema=node.get("output_schema"),
+            render_fn=lambda text: render(text, context, strict=False),
+            empty_is_missing=True)
+        attached = run_files.prompt_lines(
+            ctx.get("files"), await run_files.flow_refs(s, flow_run), agent, node)
+        prompt = prepared.prompt
+        if attached:
+            prompt = prompt.rstrip() + "\n\n" + "\n".join(attached)
+        s.add(session)
+        await s.flush()
+        turn = Turn(session_id=session.id, seq=1, prompt=prompt,
+                    status="queued", node_run_id=node["_node_run_id"],
+                    effort=turn_effort(node), agent_version_id=version_id,
+                    output_schema=prepared.schema, role_prompts=prepared.role)
+        if copy_ is not None:
+            # Remembered on the turn so `_follow_turn` can integrate the
+            # node's worktree even after a restart or a chat retry.
+            turn.worktree_path = copy_.path
+            turn.worktree_branch = copy_.branch
+            turn.output = {"base_root": ctx.get("worktree_path") or ""}
+        s.add(turn)
+        await s.flush()
+        return turn
+
     async def _run_agent_node(self, node: dict) -> None:
         from ..runner import runner  # local import: avoids a cycle
 
         flow_run_id = node["_flow_run_id"]
         node_run_id = node["_node_run_id"]
-        context = node["_context"]
-
-        async with session_scope() as s:
-            flow_run = await s.get(FlowRun, flow_run_id)
-            agent = await s.get(Agent, node.get("agent_id") or "")
-            if agent is not None and flow_run is not None:
-                # The definition this run was launched with: prompts and
-                # capabilities bind from the snapshot, never the live agent.
-                agent, agent_version_id = await versions.agent_for_run(s, flow_run, agent)
-            else:
-                agent_version_id = None
-            if agent is None:
-                await self._set_node(node_run_id, flow_run_id, "failed",
-                                     error="node has no agent assigned")
-                return
-            if (agent.project_id and flow_run.project_id
-                    and agent.project_id != flow_run.project_id):
-                # the agent is bound to another project — never run it here
-                await self._set_node(node_run_id, flow_run_id, "failed",
-                                     error="the agent belongs to another project")
-                return
-            ctx = flow_run.context or {}
-            workdir = ctx.get("worktree_path") or ctx.get("base_root") or ""
-            agent_wt = None
-            if node_isolated(node, ctx):
-                # The node gets a worktree of its own, forked from the run's
-                # current HEAD; `_follow_turn` merges it back into the run's
-                # worktree before the node counts as succeeded. No run
-                # worktree (not a git repo, creation failed) is a hard error —
-                # silently sharing the directory would defeat the isolation.
-                run_wt = ctx.get("worktree_path") or ""
-                node_run_row = await s.get(NodeRun, node_run_id)
-                attempt = node_run_row.attempt if node_run_row else 1
-                base = await worktrees.resolve_ref(run_wt, "HEAD") if run_wt else None
-                if not run_wt or not base:
-                    await self._set_node(
-                        node_run_id, flow_run_id, "failed",
-                        error="isolated node needs a run worktree, but the run has "
-                              f"none ({ctx.get('worktree_error') or 'not a git repository'})")
-                    return
-                try:
-                    agent_wt = await worktrees.create_worktree(
-                        ctx.get("base_root") or run_wt, node_run_id, base_ref=base,
-                        prefix="node", branch=f"node/{node_run_id}-{attempt}",
-                        dest=settings.worktrees_dir / f"node-{node_run_id[:8]}-{attempt}")
-                except worktrees.GitError as exc:
-                    await self._set_node(node_run_id, flow_run_id, "failed",
-                                         error=f"could not create the node's worktree: {exc}")
-                    return
-                workdir = agent_wt.path
-            session = ChatSession(
-                agent_id=agent.id,
-                project_id=flow_run.project_id,
-                workspace_id=None,
-                title=f"flow {flow_run_id[:8]} / {node['key']}",
-                origin="flow",
-                isolate_worktree=False,           # the runner just uses `working_dir`
-                working_dir=workdir,
-            )
-            # Queue time — the same rules as POST /api/sessions/{id}/turns,
-            # with the node's capability fields as per-run overrides: review
-            # diff, [[KEY]] binding, then render(..., strict=False) — a missing
-            # variable does not kill the node (typos in node keys are caught by
-            # graph validation) — and the sections appended last.
-            overrides = node.get("capabilities")
-            overrides = dict(overrides) if isinstance(overrides, dict) else {}
-            # [[KEY]] values typed in the Run window, for this run only.
-            typed = (ctx.get("vars") or {}).get(run_check.step_id(flow_run.flow_id, node["key"]))
-            if typed:
-                overrides["vars"] = {**(overrides.get("vars") or {}), **typed}
-            try:
-                prepared = await prepare_prompt(
-                    s, session, agent, node.get("prompt") or "",
-                    overrides=overrides,
-                    node_schema=node.get("output_schema"),
-                    render_fn=lambda text: render(text, context, strict=False),
-                    empty_is_missing=True)
-                attached = run_files.prompt_lines(
-                    ctx.get("files"), await run_files.flow_refs(s, flow_run), agent, node)
-            except (TemplateRenderError, CapabilityError) as exc:
-                await self._set_node(node_run_id, flow_run_id, "failed",
-                                     error=str(exc))
-                return
-            prompt, schema = prepared.prompt, prepared.schema
-            if attached:
-                prompt = prompt.rstrip() + "\n\n" + "\n".join(attached)
-
-            s.add(session)
-            await s.flush()
-            last = (await s.execute(sa.select(Turn.seq).where(
-                Turn.session_id == session.id).order_by(Turn.seq.desc()).limit(1))).scalar()
-            turn = Turn(session_id=session.id, seq=(last or 0) + 1, prompt=prompt,
-                        status="queued", node_run_id=node_run_id,
-                        effort=turn_effort(node), agent_version_id=agent_version_id,
-                        output_schema=schema, role_prompts=prepared.role)
-            s.add(turn)
-            if agent_wt is not None:
-                # Remembered on the turn so `_follow_turn` can integrate the
-                # node's worktree even after a restart or a chat retry.
-                turn.worktree_path = agent_wt.path
-                turn.worktree_branch = agent_wt.branch
-                turn.output = {"base_root": ctx.get("worktree_path") or ""}
-            await s.flush()
-            turn_id, session_id = turn.id, session.id
-            node_run = await s.get(NodeRun, node_run_id)
-            if node_run:
-                node_run.session_id = session_id
-                node_run.turn_id = turn_id
-                node_run.outputs = {**(node_run.outputs or {}), "prompt": prompt[:20000]}
-                if agent_wt is not None or (node.get("until") or "").strip():
-                    node_run.outputs = {**node_run.outputs, "held": True}
+        if node.get("rivals"):
+            await self._run_duel(node)
+            return
+        try:
+            async with session_scope() as s:
+                flow_run = await s.get(FlowRun, flow_run_id)
+                agent, version_id = await self._agent_of_step(s, flow_run, node.get("agent_id"))
+                ctx = flow_run.context or {}
+                workdir = ctx.get("worktree_path") or ctx.get("base_root") or ""
+                agent_wt = None
+                if node_isolated(node, ctx):
+                    # The node gets a worktree of its own; `_follow_turn` merges it back
+                    # into the run's worktree before the node counts as succeeded.
+                    row = await s.get(NodeRun, node_run_id)
+                    agent_wt, _ = await self._own_copy(ctx, node_run_id,
+                                                       str(row.attempt if row else 1))
+                    workdir = agent_wt.path
+                turn = await self._open_answer(s, flow_run, node, agent, version_id,
+                                               workdir, agent_wt)
+                turn_id = turn.id
+                node_run = await s.get(NodeRun, node_run_id)
+                if node_run:
+                    node_run.session_id = turn.session_id
+                    node_run.turn_id = turn_id
+                    held = agent_wt is not None or bool((node.get("until") or "").strip())
+                    node_run.outputs = {**(node_run.outputs or {}), "prompt": turn.prompt[:20000],
+                                        **({"held": True} if held else {})}
+        except ValueError as exc:      # also a broken template or capability
+            await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
+            return
         await bus.publish(f"flow:{flow_run_id}", {
             "kind": "node.turn", "node": node["key"], "turn_id": turn_id})
         await runner.enqueue_turn(turn_id, priority=50)
         await self._follow_turn(node_run_id, flow_run_id, turn_id)
+
+    # ------------------------------------------------ one step, several agents
+    async def _run_duel(self, node: dict) -> None:
+        """The same step by several agents, each on its own copy and in its own chat.
+
+        The row keeps no `turn_id` until one is chosen, so no single answer settles it;
+        the state of each lives in `outputs["duel"]["entries"]`, which is also what a
+        restart picks up from.
+        """
+        flow_run_id, node_run_id = node["_flow_run_id"], node["_node_run_id"]
+        copies: list[str] = []
+        try:
+            async with session_scope() as s:
+                flow_run = await s.get(FlowRun, flow_run_id)
+                row = await s.get(NodeRun, node_run_id)
+                ctx = flow_run.context or {}
+                entries, base, prompt = [], "", ""
+                for index, agent_id in enumerate(step_agents(node)):
+                    agent, version_id = await self._agent_of_step(s, flow_run, agent_id)
+                    own, base = await self._own_copy(ctx, node_run_id, f"{row.attempt}-{index + 1}")
+                    copies.append(own.path)
+                    turn = await self._open_answer(s, flow_run, node, agent, version_id,
+                                                   own.path, own)
+                    self._queue(s, turn.id)
+                    prompt = prompt or turn.prompt
+                    entries.append({"agent_id": agent.id, "name": agent.name,
+                                    "emoji": agent.emoji, "turn_id": turn.id,
+                                    "session_id": turn.session_id, "path": own.path,
+                                    "branch": own.branch, "status": "running"})
+                row.turn_id = row.session_id = None
+                row.outputs = {"held": True, "prompt": prompt[:20000],
+                               "duel": {"base": base, "entries": entries}}
+        except ValueError as exc:
+            for path in copies:                # nothing worked in them yet
+                with contextlib.suppress(Exception):
+                    await worktrees.remove_worktree(ctx.get("base_root") or path, path)
+            await self._set_node(node_run_id, flow_run_id, "failed", error=str(exc))
+            return
+        await bus.publish(f"flow:{flow_run_id}", {"kind": "node.turn", "node": node["key"]})
+        await self._follow_duel(node_run_id, flow_run_id)
+
+    @staticmethod
+    def _queue(s, turn_id: str) -> None:
+        """In the transaction that saves the turn: an app stopped in between would leave
+        a message that nothing ever sends."""
+        s.add(Job(kind="turn", ref_id=turn_id, priority=50, state="queued"))
+
+    async def _entry(self, node_run_id: str, slot: int, **changes) -> dict:
+        """One agent's state in a duel, after writing `changes` to it."""
+        async with self._row_lock, session_scope() as s:
+            row = await s.get(NodeRun, node_run_id)
+            outputs = copy.deepcopy(row.outputs or {}) if row else {}
+            entries = (outputs.get("duel") or {}).get("entries") or []
+            if slot >= len(entries):
+                return {"status": "failed"}          # the step was run again meanwhile
+            if changes:
+                entries[slot].update(changes)
+                row.outputs = clean(outputs)
+            return entries[slot]
+
+    async def _follow_rival(self, node_run_id: str, flow_run_id: str, slot: int) -> None:
+        """One agent of a duel until its answer passed the check, or it dropped out."""
+        entry = await self._entry(node_run_id, slot)
+        while entry["status"] == "running":
+            status = await self._await_turn(entry["turn_id"])
+            verdict, why = ("failed", f"the agent ended with: {status}") if status != "succeeded" \
+                else await self._check_answer(node_run_id, flow_run_id, entry["turn_id"], slot)
+            if verdict == "stale":
+                return
+            if verdict == "again":
+                entry = await self._entry(node_run_id, slot)
+                continue
+            changes = {"status": "ok" if verdict == "ok" else "failed", "error": why}
+            async with session_scope() as s:
+                row = await s.get(NodeRun, node_run_id)
+                turn = await s.get(Turn, entry["turn_id"])
+                base = ((row.outputs or {}).get("duel") or {}).get("base") if row else ""
+                changes["text"] = ((turn.result_text or "") if turn else "")[:20000]
+            # Committed on its branch now: the choice is made on what is really there, and
+            # the answers that lose stay on their branches after the copies are removed.
+            with contextlib.suppress(worktrees.GitError):
+                await worktrees.commit_all(entry["path"], f"flow {flow_run_id[:8]} / {entry['name']}")
+                changes["diff_stat"] = await worktrees.diff_stat(entry["path"], base or "HEAD")
+            entry = await self._entry(node_run_id, slot, **changes)
+            await bus.publish(f"flow:{flow_run_id}", {"kind": "node.answer", "node_run_id": node_run_id})
+
+    async def _follow_duel(self, node_run_id: str, flow_run_id: str) -> None:
+        async with session_scope() as s:
+            row = await s.get(NodeRun, node_run_id)
+            duel = ((row.outputs or {}).get("duel") or {}) if row else {}
+            key = row.node_key if row else ""
+        if duel.get("winner") is None:
+            await asyncio.gather(*(self._follow_rival(node_run_id, flow_run_id, slot)
+                                   for slot in range(len(duel.get("entries") or []))))
+            async with self._row_lock, session_scope() as s:
+                row = await s.get(NodeRun, node_run_id)
+                duel = copy.deepcopy((row.outputs or {}).get("duel") or {}) if row else {}
+                entries = duel.get("entries") or []
+                good = [n for n, entry in enumerate(entries) if entry["status"] == "ok"]
+                if not entries or row.status != "running" \
+                        or any(e["status"] == "running" for e in entries):
+                    return                           # stopped, or run again from here
+                if len(good) == 1:
+                    row.outputs = {**row.outputs, "duel": {**duel, "winner": good[0]}}
+                elif good:
+                    row.status = "waiting"
+            if not good:
+                await self._set_node(node_run_id, flow_run_id, "failed", error="; ".join(
+                    f"{e['name']}: {e.get('error') or 'failed'}" for e in entries))
+                return
+            if len(good) > 1:
+                await bus.publish(f"flow:{flow_run_id}", {
+                    "kind": "node.waiting", "node": key, "message": "choose an answer"})
+                await self._ask_human(flow_run_id, node_run_id, key,
+                                      f"{len(good)} answers are ready — choose the best one.",
+                                      f"{settings.base_url}/#/runs/{flow_run_id}")
+                return
+        await self._take_winner(node_run_id, flow_run_id)
+
+    def settle_duel(self, flow_run_id: str, node_key: str, node_run_id: str) -> None:
+        """Go on with the answer a human chose (`duel.winner` is saved already)."""
+        self._watch(flow_run_id, node_key, self._take_winner(node_run_id, flow_run_id))
+
+    async def _take_winner(self, node_run_id: str, flow_run_id: str) -> None:
+        async with session_scope() as s:
+            row = await s.get(NodeRun, node_run_id)
+            flow_run = await s.get(FlowRun, flow_run_id)
+            duel = ((row.outputs or {}).get("duel") or {}) if row else {}
+            if duel.get("winner") is None or flow_run is None:
+                return
+            entry = duel["entries"][duel["winner"]]
+            losers = [e for e in duel["entries"] if e is not entry]
+            turn = await s.get(Turn, entry["turn_id"])
+            row.turn_id, row.session_id = entry["turn_id"], entry["session_id"]
+            row.outputs = clean({
+                **row.outputs, "text": (turn.result_text if turn else "")[:20000],
+                "structured": (turn.output or {}).get("structured") if turn else None,
+                **({"until": entry["until"]} if entry.get("until") else {})})
+            ctx = flow_run.context or {}
+            run_wt, base_root, key = ctx.get("worktree_path"), ctx.get("base_root"), row.node_key
+        await self._merge_and_finish(node_run_id, flow_run_id, key, entry["path"],
+                                     entry["branch"], run_wt, base_root)
+        for loser in losers:
+            with contextlib.suppress(Exception):     # its work stays on its branch
+                await worktrees.remove_worktree(base_root or run_wt, loser["path"])
 
     async def retry_pending_integrations(self, flow_run_id: str) -> None:
         """Re-attempt nodes parked as `pending_merge` after a manual merge.
@@ -730,20 +898,36 @@ class FlowSupervisor:
         `_finalize` reports a turn that ran, but not one stopped while still
         queued — without a watcher the node would stay `running` for good.
         """
-        slot = (flow_run_id, node_key)
-        task = asyncio.create_task(self._follow_turn(node_run_id, flow_run_id, turn_id))
-        self._node_tasks[slot] = task
-        task.add_done_callback(lambda _t: self._node_tasks.pop(slot, None))
+        self._watch(flow_run_id, node_key, self._follow_turn(node_run_id, flow_run_id, turn_id))
 
-    async def _check_answer(self, node_run_id: str, flow_run_id: str,
-                            turn_id: str) -> tuple[str, str]:
+    def _watch(self, flow_run_id: str, node_key: str, work) -> None:
+        """One task per step: the loop of the run and a click may both want to start it."""
+        slot = (flow_run_id, node_key)
+        running = self._node_tasks.get(slot)
+        if running is not None and not running.done():
+            work.close()
+            return
+        task = asyncio.create_task(work)
+        self._node_tasks[slot] = task
+        task.add_done_callback(lambda t: self._node_tasks.get(slot) is t
+                               and self._node_tasks.pop(slot))
+
+    async def _check_answer(self, node_run_id: str, flow_run_id: str, turn_id: str,
+                            slot: int | None = None) -> tuple[str, str]:
         """Run the check of a step that repeats until it passes (`until`).
 
         Returns ("ok", "") when there is no check or it passed, ("again", <id of the next
         turn>) when the agent got the output back to fix it, ("failed", why) when the
         tries are used up. The next try is another message in the same chat, so the
         agent knows what it did before. An own copy is checked before it is merged.
+        `slot` is the agent's place in a duel: its tries are counted there.
         """
+        def mine(outputs: dict) -> dict:
+            if slot is None:
+                return outputs
+            entries = (outputs.get("duel") or {}).get("entries") or []
+            return entries[slot] if slot < len(entries) else {}
+
         async with session_scope() as s:
             node_run = await s.get(NodeRun, node_run_id)
             flow_run = await s.get(FlowRun, flow_run_id)
@@ -759,7 +943,7 @@ class FlowSupervisor:
                 return "ok", ""
             session = await s.get(ChatSession, turn.session_id)
             agent = await s.get(Agent, session.agent_id) if session else None
-            tries = int(((node_run.outputs or {}).get("until") or {}).get("tries") or 0) + 1
+            tries = int((mine(node_run.outputs or {}).get("until") or {}).get("tries") or 0) + 1
             limit = node.get("until_tries") or DEFAULT_TRIES
             cwd = turn.worktree_path or (session.working_dir if session else "")
             runner_id = agent.runner_id if agent else None
@@ -773,14 +957,18 @@ class FlowSupervisor:
         passed = result.get("status") == "succeeded"
         again = not passed and tries < limit
         next_id = ""
-        async with session_scope() as s:
+        async with self._row_lock, session_scope() as s:
             node_run = await s.get(NodeRun, node_run_id)
             turn = await s.get(Turn, turn_id)
-            if node_run is None or turn is None or node_run.turn_id != turn_id:
+            outputs = copy.deepcopy(node_run.outputs or {}) if node_run else {}
+            part = mine(outputs)
+            current = part.get("turn_id") if slot is not None else \
+                node_run.turn_id if node_run else None
+            if turn is None or current != turn_id:
                 return "stale", ""                    # run again from here in the meantime
-            node_run.outputs = clean({**(node_run.outputs or {}), "until": {
+            part["until"] = {
                 "command": command, "tries": tries, "limit": limit, "passed": passed,
-                "text": (result.get("text") or "")[-8000:], "error": result.get("error") or ""}})
+                "text": (result.get("text") or "")[-8000:], "error": result.get("error") or ""}
             if again:
                 last = (await s.execute(sa.select(sa.func.max(Turn.seq)).where(
                     Turn.session_id == turn.session_id))).scalar() or 0
@@ -795,12 +983,15 @@ class FlowSupervisor:
                 s.add(follow_up)
                 await s.flush()
                 next_id = follow_up.id
-                node_run.turn_id = next_id
+                self._queue(s, next_id)
+                if slot is None:
+                    node_run.turn_id = next_id
+                else:
+                    part["turn_id"] = next_id
+            node_run.outputs = clean(outputs)
         if again:
-            from ..runner import runner  # local import: avoids a cycle
             await bus.publish(f"flow:{flow_run_id}", {
                 "kind": "node.turn", "node": node["key"], "turn_id": next_id})
-            await runner.enqueue_turn(next_id, priority=50)
             return "again", next_id
         if passed:
             return "ok", ""
@@ -839,24 +1030,31 @@ class FlowSupervisor:
         # An isolated node's worktree is integrated into the run's worktree
         # before the node counts as succeeded, so downstream nodes see the
         # changes — in the run's tree, not in the node's private one.
-        error = f"turn: {status}"
         if final == "succeeded" and agent_path and agent_branch \
                 and agent_branch != "(detached)" and run_wt:
-            int_status, int_error, files = await self._integrate_agent(
-                flow_run_id, node_key, agent_path, agent_branch, run_wt, base_root)
-            if int_status in ("conflict", "pending"):
-                # The agent's work is done but cannot be merged automatically:
-                # park the node in `waiting` (like an approval) so a human can
-                # resolve the merge at node level; the agent worktree is kept.
-                await self._park_node_for_merge(
-                    node_run_id, flow_run_id, node_key, agent_path, agent_branch,
-                    run_wt, int_error, files, pending=int_status == "pending")
-                return
-            if int_status != "ok":
-                final = "failed"
-                error = f"integration failed: {int_error}"
+            await self._merge_and_finish(node_run_id, flow_run_id, node_key, agent_path,
+                                         agent_branch, run_wt, base_root)
+            return
         await self._set_node(node_run_id, flow_run_id, final,
-                             error="" if final == "succeeded" else error)
+                             error="" if final == "succeeded" else f"turn: {status}")
+
+    async def _merge_and_finish(self, node_run_id: str, flow_run_id: str, node_key: str,
+                                agent_path: str, agent_branch: str, run_wt: str,
+                                base_root: str | None) -> None:
+        """The step's own copy goes into the run's worktree, and the step is done."""
+        int_status, int_error, files = await self._integrate_agent(
+            flow_run_id, node_key, agent_path, agent_branch, run_wt, base_root)
+        if int_status in ("conflict", "pending"):
+            # The agent's work is done but cannot be merged automatically:
+            # park the node in `waiting` (like an approval) so a human can
+            # resolve the merge at node level; the agent worktree is kept.
+            await self._park_node_for_merge(
+                node_run_id, flow_run_id, node_key, agent_path, agent_branch,
+                run_wt, int_error, files, pending=int_status == "pending")
+            return
+        await self._set_node(node_run_id, flow_run_id,
+                             "succeeded" if int_status == "ok" else "failed",
+                             error="" if int_status == "ok" else f"integration failed: {int_error}")
 
     async def _park_node_for_merge(self, node_run_id: str, flow_run_id: str,
                                    node_key: str, agent_path: str,
@@ -1012,7 +1210,7 @@ class FlowSupervisor:
         for run_id in child_ids:
             async with session_scope() as s:
                 turns = (await s.execute(sa.select(Turn).join(
-                    NodeRun, NodeRun.turn_id == Turn.id).where(
+                    NodeRun, NodeRun.id == Turn.node_run_id).where(
                     NodeRun.flow_run_id == run_id,
                     Turn.status.in_(("queued", "running",
                                      "waiting_approval"))))).scalars().all()
@@ -1086,7 +1284,7 @@ class FlowSupervisor:
             turn_ids: list[str] = []
             for kid in stale:
                 turns = (await s.execute(sa.select(Turn).join(
-                    NodeRun, NodeRun.turn_id == Turn.id).where(
+                    NodeRun, NodeRun.id == Turn.node_run_id).where(
                     NodeRun.flow_run_id == kid.id,
                     Turn.status.in_(("queued", "running",
                                      "waiting_approval"))))).scalars().all()
@@ -1929,10 +2127,14 @@ async def apply_rerun(flow_run_id: str, node_key: str,
         targets = downstream_of(graph, node_key)
         runs = {r.node_key: r for r in (await s.execute(sa.select(NodeRun).where(
             NodeRun.flow_run_id == flow_run_id))).scalars().all()}
-        active_turns = [runs[key].turn_id for key in targets
-                        if key in runs and runs[key].turn_id
-                        and runs[key].turn_id != retry_turn_id
-                        and runs[key].status in ("pending", "running", "waiting")]
+        rows = [runs[key].id for key in targets if key in runs
+                and runs[key].status in ("pending", "running", "waiting")]
+        # Every turn at work for these steps: a step done by several agents has one each.
+        at_work = (await s.execute(sa.select(Turn.id).where(
+            Turn.node_run_id.in_(rows),
+            Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars()
+        active_turns = sorted({*at_work, *(r.turn_id for r in runs.values()
+                                           if r.id in rows and r.turn_id)} - {retry_turn_id})
 
     cancelled_nodes = await supervisor.cancel_nodes(flow_run_id, targets)
     for turn_id in active_turns:

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 
 import sqlalchemy as sa
 
+from ..flows.order import step_agents
 from ..models import Agent, AgentEnvSet, DefinitionVersion, Flow, FlowRun, Turn
 
 # Agent columns that are identity/lifecycle, not definition: a rollback must
@@ -303,13 +304,11 @@ async def stamp_run(db, run: FlowRun, flow: Flow | None = None) -> None:
     graph = (flow_version.payload or {}).get("graph") or flow.graph or {}
     agents: dict[str, str] = {}
     for node in graph.get("nodes") or []:
-        agent_id = node.get("agent_id") if isinstance(node, dict) else None
-        if not agent_id or agent_id in agents or node.get("kind", "agent") != "agent":
-            continue
-        agent = await db.get(Agent, agent_id)
-        if agent is not None:
-            version = await ensure_version(db, "agent", agent, source="run", label=label)
-            agents[agent_id] = version.id
+        for agent_id in step_agents(node) if isinstance(node, dict) else ():
+            agent = None if agent_id in agents else await db.get(Agent, agent_id)
+            if agent is not None:
+                version = await ensure_version(db, "agent", agent, source="run", label=label)
+                agents[agent_id] = version.id
     run.agent_versions = agents
 
 

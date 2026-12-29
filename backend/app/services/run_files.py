@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 import sqlalchemy as sa
 
+from ..flows.order import step_agents
 from ..models import Agent, Flow, FlowRun, NodeRun, PlanRun
 from . import agent_files
 from .capabilities import (
@@ -183,14 +184,15 @@ async def survey(db, graph: dict | None, seen: set[str] | None = None) -> dict:
     for node in (graph or {}).get("nodes") or []:
         kind = node.get("kind", "agent")
         if kind == "agent":
-            agent = await db.get(Agent, node.get("agent_id") or "")
-            if agent is None:
-                continue
-            if agent.runner_id:
-                found["remote_agents"].append(agent.name)
-            else:
-                found["local"] = True
-                found["ingest"] = found["ingest"] or takes_files(agent)
+            for agent_id in step_agents(node):
+                agent = await db.get(Agent, agent_id)
+                if agent is None:
+                    continue
+                if agent.runner_id:
+                    found["remote_agents"].append(agent.name)
+                else:
+                    found["local"] = True
+                    found["ingest"] = found["ingest"] or takes_files(agent)
         elif kind == "script":
             found["local"] = True               # worst case a remote one — it just misses them
         elif kind in ("subflow", "foreach"):
