@@ -38,6 +38,8 @@ class MergeConflict(GitError):
 
 
 async def _git(*args: str, cwd: str | Path, check: bool = True) -> tuple[int, str, str]:
+    if not Path(cwd).is_dir():
+        raise GitError(f"the folder {cwd} is not there any more — was it moved or deleted?")
     proc = await asyncio.create_subprocess_exec(
         "git", *args, cwd=str(cwd),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -53,6 +55,43 @@ async def resolve_ref(repo: str | Path, ref: str) -> str | None:
     code, out, _ = await _git("rev-parse", "--verify", f"{ref}^{{commit}}",
                               cwd=repo, check=False)
     return out.strip() if code == 0 and out.strip() else None
+
+
+async def locate(ctx: dict, project_root: str = "") -> tuple[str, str]:
+    """Where the repository of a run and its separate copy are now: (repository, copy).
+
+    A run remembers full paths, and folders get moved or renamed. The repository is then
+    looked for in the present folder of the project, the copy among the present copies; git
+    is told about the new place (`worktree repair`). The copy is "" when it was removed.
+    """
+    branch, old = ctx.get("worktree_branch") or "", ctx.get("base_root") or ""
+    for repo in dict.fromkeys(p for p in (old, project_root) if p):
+        if Path(repo).is_dir() and await resolve_ref(repo, f"refs/heads/{branch}"):
+            break
+    else:
+        if not any(Path(p).is_dir() for p in (old, project_root) if p):
+            raise GitError(f"the repository of this run was in {old}, which is not there any more. "
+                           "If you moved it, set the new folder in the project and try again")
+        raise GitError(f"the branch of this run ({branch}) is not in the repository any more")
+    recorded = ctx.get("worktree_path") or ""
+    if not recorded:
+        return repo, ""
+    tree = next((str(p) for p in (Path(recorded), settings.worktrees_dir / Path(recorded).name)
+                 if p.is_dir()), "")
+    if not tree:
+        return repo, ""
+
+    async def works() -> bool:
+        # the top must be the copy itself, not a repository that happens to contain it
+        code, top, _ = await _git("rev-parse", "--show-toplevel", cwd=tree, check=False)
+        return code == 0 and Path(top.strip()).resolve() == Path(tree).resolve()
+
+    if not await works():
+        await _git("worktree", "repair", tree, cwd=repo, check=False)
+        if not await works():
+            raise GitError(f"the separate copy of this run ({tree}) has lost its repository, so what "
+                           "was not committed there cannot be read")
+    return repo, tree
 
 
 async def ensure_target_branch(repo: str | Path, target: str,

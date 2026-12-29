@@ -10,7 +10,7 @@ import pytest
 from app import db as db_mod
 from app.api.routes import flows as flows_routes
 from app.api.routes.schemas import FlowRunIn, PullRequestIn
-from app.models import FlowRun
+from app.models import FlowRun, Project
 from app.services import pull_requests
 from app_harness import app_env_fixture, make_agent, make_flow, run_app, wait_for_runs  # noqa: F401
 from fastapi import HTTPException
@@ -135,6 +135,33 @@ def test_a_run_merged_here_goes_on_to_the_main_branch(app_env, repo, monkeypatch
         with pytest.raises(HTTPException) as caught:
             await flows_routes.propose_pull_request(run_id)
         assert "already in “main”" in caught.value.detail
+
+    run_app(monkeypatch, scenario)
+
+
+def test_a_run_whose_folders_were_moved(app_env, repo, monkeypatch):
+    async def scenario(_queue, _supervisor):
+        await make_agent(app_env, "A")
+        run_id, merged_id = await finished(GRAPH), await finished(GRAPH)
+        moved = repo.rename(app_env / "moved")
+        with pytest.raises(HTTPException) as caught:
+            await flows_routes.propose_pull_request(run_id)
+        assert caught.value.status_code == 400 and "set the new folder" in caught.value.detail
+        async with db_mod.session_scope() as s:
+            run = await s.get(FlowRun, run_id)
+            (await s.get(Project, run.project_id)).root_path = str(moved)
+        # the copies were moved too: the recorded path is of another data folder
+        for ident in (run_id, merged_id):
+            async with db_mod.session_scope() as s:
+                run = await s.get(FlowRun, ident)
+                name = Path(run.context["worktree_path"]).name
+                run.context = {**run.context, "worktree_path": f"/gone/worktrees/{name}"}
+        plan = await flows_routes.propose_pull_request(run_id)
+        assert "new.txt" in plan["body"]
+        done = await flows_routes.create_pull_request(run_id, PullRequestIn())
+        assert "new.txt" in git(app_env / "remote.git", "show", "--name-only", done["branch"])
+        result = await flows_routes.merge_flow_run(merged_id)
+        assert result["ok"] and (moved / "new.txt").exists()
 
     run_app(monkeypatch, scenario)
 
