@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, infoButton,
          viewMode, viewToggle, wireViewToggle, filterBox, wireFilter,
-         bulkBarHtml, wireBulkBar, formRow } from '../ui.js';
+         bulkBarHtml, wireBulkBar, formRow, actionMenu } from '../ui.js';
 import { currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -13,31 +13,35 @@ let providerTagFilter = [];
 
 const KIND_LABELS = { ollama: 'Ollama', openai: 'OpenAI-compatible' };
 
+function providerActions(p) {
+  return `<div class="resource-actions">
+    <button class="btn small" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)} New chat</button>
+    ${actionMenu(`<button class="btn small" data-edit="${p.id}">Edit</button>
+      <button class="btn small" data-test="${p.id}">Test connection</button>
+      <button class="btn small" data-models="${p.id}">Models</button>
+      <button class="btn small danger" data-del="${p.id}">Delete provider</button>`)}
+  </div>`;
+}
+
 function card(p) {
-  return `<div class="card provider" data-provider="${p.id}" data-filter-name="${esc(p.name)}">
+  return `<div class="card provider resource-card" data-provider="${p.id}" data-filter-name="${esc(p.name)}">
     <div class="row">
       <input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider">
       <div class="agent-avatar">${icon('brain', 18)}</div>
       <div class="flex1">
         <b>${esc(p.name)}</b>
-        <div class="tiny faint mono">${esc(p.base_url || 'no host')}</div>
       </div>
+      ${providerActions(p)}
+    </div>
+    <div class="tiny faint mono my-10">${esc(p.base_url || 'no host')}</div>
+    <div class="row wrap card-tags">
       <span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span>
       <span data-status-for="${p.id}"><span class="badge warn dot">checking…</span></span>
-    </div>
-    <div class="row wrap card-tags my-10">
       <span class="chip ${p.api_key ? 'ok' : 'dim'}">${p.api_key ? 'API key set' : 'no API key'}</span>
       <span class="chip" data-default-for="${p.id}" style="${p.default_model ? '' : 'display:none'}">default: ${esc(p.default_model || '')}</span>
       ${p.timeout_s ? `<span class="chip">timeout ${Math.round(p.timeout_s)}s</span>` : ''}
       <span class="chip">${p.chats || 0} chat(s)</span>
       ${p.tags?.length ? renderTags(p.tags) : ''}
-    </div>
-    <div class="row wrap card-foot">
-      <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
-      <button class="btn small ghost" data-test="${p.id}">Test connection</button>
-      <button class="btn small ghost" data-models="${p.id}">Models</button>
-      <button class="btn small ghost" data-edit="${p.id}">Edit</button>
-      <button class="btn small danger right" data-del="${p.id}">Delete</button>
     </div>
   </div>`;
 }
@@ -52,6 +56,7 @@ function providerForm(p) {
       <option value="ollama" ${!p || p.kind === 'ollama' ? 'selected' : ''}>Ollama</option>
       <option value="openai" ${p?.kind === 'openai' ? 'selected' : ''}>OpenAI-compatible</option>
     </select>` }),
+    '<h3 class="resource-section">Connection settings</h3>',
     formRow({ label: 'Host',
       control: `<input type="text" id="p-url" class="mono" value="${esc(p?.base_url || '')}"
       placeholder="http://localhost:11434">`,
@@ -69,7 +74,8 @@ function providerForm(p) {
       labelHtml: 'Request timeout <span class="tiny faint">(seconds; 0 = the Settings default)</span>',
       control: `<input type="number" id="p-timeout" class="mono" min="0" step="1" value="${esc(p?.timeout_s || 0)}">`,
     }),
-    formRow({ label: 'Connection', as: 'div',
+    '<h3 class="resource-section">Models</h3>',
+    formRow({ as: 'div',
       control: `<div class="row gap-8 items-center flex-wrap">
       <button type="button" class="btn small" id="p-test">Test connection</button>
       <button type="button" class="btn small ghost" id="p-fetch">Fetch models</button>
@@ -93,6 +99,7 @@ function openProviderModal(ctx, p) {
   const editing = Boolean(p);
   let tagPicker = null;
   modal({
+    drawer: true,
     title: editing ? `Edit provider — ${p.name}` : 'New model provider',
     body: providerForm(p),
     onClose: () => tagPicker?.destroy(),
@@ -252,13 +259,7 @@ function rowHtml(p) {
       ? `<span class="chip mono">${esc(p.default_model)}</span>`
       : '<span class="tiny faint">—</span>'}</span></td>
     <td class="tiny">${p.chats || 0}</td>
-    <td class="right nowrap">
-      <button class="btn small ico-only" data-new-chat="${p.id}" title="New chat with the default model">${icon('chat', 14)}</button>
-      <button class="btn small ghost" data-test="${p.id}">Test</button>
-      <button class="btn small ghost" data-models="${p.id}">Models</button>
-      <button class="btn small ghost" data-edit="${p.id}">Edit</button>
-      <button class="btn small danger" data-del="${p.id}">Delete</button>
-    </td>
+    <td>${providerActions(p)}</td>
   </tr>`;
 }
 
@@ -358,6 +359,7 @@ export async function providersView(_args, ctx) {
   if (ctx.view.dataset.providersWired) return;
   ctx.view.dataset.providersWired = '1';
   ctx.view.addEventListener('click', async (event) => {
+    if (!event.target.closest('[data-provider]')) return;
     const testBtn = event.target.closest('[data-test]');
     const modelsBtn = event.target.closest('[data-models]');
     const editBtn = event.target.closest('[data-edit]');

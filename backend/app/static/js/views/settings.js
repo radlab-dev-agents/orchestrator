@@ -490,6 +490,10 @@ export async function settingsView(_args, ctx) {
 
   ctx.view.innerHTML = `
     <div class="settings-page">
+      <nav class="row wrap mb-12" aria-label="Data management">
+        <a class="btn" href="#/definitions">${icon('note')} Definitions</a>
+        <a class="btn" href="#/backup">${icon('backup')} Backup</a>
+      </nav>
       <div class="settings-grid">
         <div class="settings-col">
           <div class="settings-group-title">Runtime &amp; system</div>

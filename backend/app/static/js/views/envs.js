@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, toolbar } from '../ui.js';
+         filterBox, wireFilter, infoButton, actionMenu } from '../ui.js';
 
 // The "Environments" view — the library of environment variable sets.
 // Secret values never come back from the API: we only show a "••••abc" preview.
@@ -28,10 +28,18 @@ function varRow(v, setId) {
     <td>${value}</td>
     <td>${badges}</td>
     <td class="right w-88">
-      <button class="btn ghost sm ico-only" data-edit-var="${v.id}" data-var-key="${esc(v.key)}" data-set-id="${setId}" title="Edit value" aria-label="Edit value">${icon('settings', 13)}</button>
-      <button class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete variable" aria-label="Delete variable">${icon('x', 13)}</button>
+      ${actionMenu(`<button class="btn small" data-edit-var="${v.id}" data-var-key="${esc(v.key)}" data-set-id="${setId}">Edit value</button>
+        <button class="btn small danger" data-del-var="${v.id}">Delete variable</button>`)}
     </td>
   </tr>`;
+}
+
+function setActions(set) {
+  return `<div class="resource-actions">
+    <button class="btn small" data-add-var="${set.id}">+ Variable</button>
+    ${actionMenu(`<button class="btn small" data-edit-set="${set.id}">Edit set</button>
+      <button class="btn small danger" data-del-set="${set.id}">Delete set</button>`)}
+  </div>`;
 }
 
 function setCard(set, collapsed) {
@@ -43,12 +51,10 @@ function setCard(set, collapsed) {
           <button class="btn ghost sm ico-only env-chev" data-collapse-set="${set.id}" title="${collapsed ? 'Expand' : 'Collapse'} set" aria-label="${collapsed ? 'Expand' : 'Collapse'} set">${icon('chevronDown', 14)}</button>
           ${icon('env', 15)} ${esc(set.name)}
         </h3>
-        <p class="dim">${esc(set.description || 'no description')} · ${vars.length} var.
+        <p class="dim">${set.description ? `${esc(set.description)} · ` : ''}${vars.length} var.
           · used by ${set.agents} agent(s)</p>
       </div>
-      ${toolbar(`<button class="btn ghost sm" data-edit-set="${set.id}" title="Edit set">Edit</button>`
-    + `<button class="btn ghost sm" data-add-var="${set.id}">+ variable</button>`
-    + `<button class="btn ghost sm danger" data-del-set="${set.id}">Delete set</button>`)}
+      ${setActions(set)}
     </header>
     <div class="env-set-body">
     ${vars.length ? `<table class="table">
@@ -63,8 +69,8 @@ export async function envsView(args, ctx) {
   const mode = viewMode('envs', 'grid');
   const collapsed = collapsedSets();
   ctx.setChrome('Environments', viewToggle('envs', mode)
-    + `<button class="btn ghost sm" id="env-collapse-all">Zwin wszystkie</button>`
-    + `<button class="btn ghost sm" id="env-expand-all">Rozwin wszystkie</button>`
+    + `<button class="btn ghost sm" id="env-collapse-all">Collapse all</button>`
+    + `<button class="btn ghost sm" id="env-expand-all">Expand all</button>`
     + `<button class="btn primary" id="new-env-set">+ New set</button>`, infoButton(`Environment variable library. You attach a set to an agent in the agent form —\n      on every run its process receives these variables. Values are encrypted\n      (key: <span class="mono">SYQENZA_SECRET_KEY</span> or <span class="mono">data/secret.key</span>)\n      and never travel back to the browser in plain text. For engine\n      variables (local models, gateways), see <a href="#/howto/principles">Help → Principles</a>.`));
   wireViewToggle(() => envsView(args, ctx));
   const sets = await api.get('/api/env-sets');
@@ -79,14 +85,10 @@ export async function envsView(args, ctx) {
       const isCollapsed = collapsed.has(set.id);
       return `<tr data-set="${set.id}" data-filter-name="${esc(set.name)}">
         <td><b><span class="env-chev" data-collapse-set="${set.id}" title="${isCollapsed ? 'Expand' : 'Collapse'} set" role="button" tabindex="0">${icon('chevronDown', 13)}</span> ${icon('env', 13)} ${esc(set.name)}</b>
-          <div class="tiny faint">${esc(set.description || 'no description')}</div></td>
-        <td class="tiny nowrap">${vars.length} var.
-          <button class="btn small ghost ml-6" data-add-var="${set.id}">+ variable</button></td>
+          ${set.description ? `<div class="tiny faint">${esc(set.description)}</div>` : ''}</td>
+        <td class="tiny nowrap">${vars.length} var.</td>
         <td class="tiny">${set.agents} agent(s)</td>
-        <td class="right">
-          <button class="btn small ghost" data-edit-set="${set.id}" title="Edit set">Edit</button>
-          <button class="btn small danger" data-del-set="${set.id}">Delete set</button>
-        </td>
+        <td>${setActions(set)}</td>
       </tr>
       ${vars.length ? `<tr data-filter-name="${esc(set.name)}" data-filter-extra><td colspan="4" class="pt-0">
         <details${isCollapsed ? '' : ' open'} class="mb-8">
@@ -152,6 +154,7 @@ export async function envsView(args, ctx) {
         }
       }
       btn.title = (next.has(id) ? 'Expand' : 'Collapse') + ' set';
+      btn.setAttribute('aria-label', btn.title);
     };
     btn.onclick = toggle;
     btn.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
@@ -188,6 +191,7 @@ export async function envsView(args, ctx) {
 export function openSetForm(ctx, existing = null) {
   const editing = !!existing;
   modal({
+    drawer: true,
     title: editing ? 'Edit variable set' : 'New variable set',
     body: `<label class="field"><span class="lbl">Name</span>
         <input type="text" id="s-name" placeholder="e.g. ACME client (staging)" value="${existing ? esc(existing.name) : ''}">
@@ -221,15 +225,14 @@ export function openSetForm(ctx, existing = null) {
 
 export function openVarForm(setId, ctx) {
   modal({
+    drawer: true,
     title: 'Environment variable',
-    body: `<div class="two">
-        <label class="field"><span class="lbl">Key</span>
-          <input type="text" id="v-key" placeholder="OPENAI_API_KEY" class="mono">
-        </label>
-        <label class="field"><span class="lbl">Value</span>
-          <input type="password" id="v-value" placeholder="••••••" class="mono" autocomplete="new-password">
-        </label>
-      </div>
+    body: `<label class="field"><span class="lbl">Key</span>
+        <input type="text" id="v-key" placeholder="OPENAI_API_KEY" class="mono">
+      </label>
+      <label class="field"><span class="lbl">Value</span>
+        <input type="password" id="v-value" placeholder="••••••" class="mono" autocomplete="new-password">
+      </label>
       <label class="field flex gap-9 items-center">
         <input type="checkbox" id="v-secret" checked class="w-auto">
         <span>Secret (value hidden, never returned by the API)</span>
@@ -263,6 +266,7 @@ export function openVarForm(setId, ctx) {
 // re-add for that. An empty value on save keeps the stored one.
 export function openEditVarForm(setId, key, ctx) {
   modal({
+    drawer: true,
     title: `Edit variable · ${key}`,
     body: `<label class="field"><span class="lbl">Key</span>
         <input type="text" id="v-key" class="mono" value="${esc(key)}" readonly>

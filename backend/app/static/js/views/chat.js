@@ -1,6 +1,6 @@
 import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
 import { esc, h, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, jsonBlock,
-         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu, makeResizable } from '../ui.js';
+         emptyState, confirmAction, filterBox, wireFilter, infoButton, openMenu, makeResizable, actionMenu } from '../ui.js';
 import { md } from '../md.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
@@ -475,7 +475,9 @@ export async function chatView(args, ctx) {
   // when the last-visited tab was Chats — otherwise the id is swallowed.
   if (sessionId && originEarly === 'chats') originEarly = 'chat';
   const pcMode = chatsRoute || originEarly === 'chats';
-  ctx.setChrome('Sessions', `<button class="btn primary" id="new-session">${pcMode ? '+ New chat' : '+ New session'}</button>`,
+  ctx.setChrome('Sessions', `<button class="btn small ghost" id="chat-list-toggle" aria-controls="chat-list"
+    aria-expanded="true">${icon('list', 14)} History</button>
+    <button class="btn primary" id="new-session">${pcMode ? '+ New chat' : '+ New session'}</button>`,
     infoButton(`A <b>session</b> is one conversation with one agent. The <b>Sessions</b> tab lists plain chats you started from here; <b>Flow Sessions</b> lists the sessions flow runs create — one per agent node, named after the run. The search box looks inside transcripts, not just titles. New chats are created in the project picked in the top-right switcher, or as global chats when none is picked. <b>Select</b> marks several sessions for deletion. <b>Draft flow</b> in the composer makes the agent propose a whole flow from this conversation — for this project or for the global library — which you save from the draft card in the transcript. The <b>Chats</b> tab lists conversations with a bare model of a <b>provider</b> (Ollama or OpenAI-compatible, managed under Providers) — no agent involved.`));
   ctx.flush(true);
 
@@ -502,11 +504,18 @@ export async function chatView(args, ctx) {
   ctx.view.innerHTML = `<div class="chat">
     <div class="chat-list" id="chat-list"></div>
     <div class="chat-pane" id="chat-pane"></div>
-    <aside class="chat-side" id="chat-side"></aside>
+    <aside class="chat-side closed" id="chat-side" aria-label="Conversation context"></aside>
   </div>`;
 
   const listEl = ctx.view.querySelector('#chat-list');
   const paneEl = ctx.view.querySelector('#chat-pane');
+  const historyToggle = document.getElementById('chat-list-toggle');
+  const showHistory = (show) => {
+    listEl.hidden = !show;
+    historyToggle.setAttribute('aria-expanded', String(show));
+  };
+  showHistory(!(sessionId || providerChatId) || ctx.view.clientWidth >= 760);
+  historyToggle.onclick = () => showHistory(listEl.hidden);
 
   const tab = (value, label) => `<button class="${origin === value ? 'on' : ''}" data-origin="${value}">${label}</button>`;
   // One session row — shared by the flat (chat) list and the run groups
@@ -1039,12 +1048,15 @@ export async function chatView(args, ctx) {
           </div>
         </div>
         <div class="right row">
-          <span class="badge">${money(session.total_cost_usd)}</span>
-          <button class="btn small ghost" id="btn-side"
-            title="Toggle the inspector panel (draft state, conversation files, session memory)">Inspector</button>
-          <button class="btn small ghost" id="btn-rules"
-            title="Approval rules remembered for this session">Rules</button>
-          <button class="btn small danger" id="del-session">Delete</button>
+          <span class="tiny muted" title="Session cost">${money(session.total_cost_usd)}</span>
+          <button class="btn small ghost" id="btn-side" aria-controls="chat-side" aria-expanded="${state.sideOpen}"
+            title="Draft state, conversation files and session memory">Context</button>
+          ${actionMenu(`
+            <button class="btn small ghost" id="btn-rules">Approval rules</button>
+            <button class="btn small ghost" id="btn-checkpoint"
+              title="Queue a summary for future branches">Checkpoint</button>
+            <button class="btn small ghost" id="btn-export">Export Markdown</button>
+            <button class="btn small danger" id="del-session">Delete session</button>`)}
         </div>
       </div>
       <div class="chat-tools row">
@@ -1058,10 +1070,6 @@ export async function chatView(args, ctx) {
         <span class="right row gap-6 items-center">
           ${copilotFeature('summarize') ? `<button class="btn small ghost" id="btn-summarize"
             title="Helper: summarize this conversation into a brief for a fresh chat">${icon('sparkles', 12)} Summarize</button>` : ''}
-          <button class="btn small ghost" id="btn-checkpoint"
-            title="Queue a summarize-me turn on this branch — branches forked later start from its summary">${icon('note', 12)} Checkpoint</button>
-          <button class="btn small ghost" id="btn-export"
-            title="Download this branch's transcript as Markdown">${icon('download', 12)} Export</button>
           <label class="tiny faint" for="branch-switch">Branch</label>
           <select id="branch-switch">${branchOptionsHtml()}</select>
         </span>
@@ -1326,15 +1334,21 @@ export async function chatView(args, ctx) {
   }
 
   function renderSide() {
-    const el = document.querySelector('#chat-side');
+    const el = ctx.view.querySelector('#chat-side');
     if (!el) return;
+    paneEl.querySelector('#btn-side')?.setAttribute('aria-expanded', String(state.sideOpen));
     el.classList.toggle('closed', !state.sideOpen);
     el.classList.toggle('open', !!state.sideOpen);
     if (!state.sideOpen) return;
-    el.innerHTML = `<div class="side-head"><b>Inspector</b>`
-      + `<button class="btn tiny ghost" id="side-close" title="Hide the inspector">×</button></div>`
+    el.innerHTML = `<div class="side-head"><b>Conversation context</b>`
+      + `<button class="btn small ghost" id="side-close" aria-label="Close context">×</button></div>`
       + sideDraftSection() + sideFilesSection() + sideMemorySection();
-    el.querySelector('#side-close').onclick = () => { state.sideOpen = false; storeSide(false); renderSide(); };
+    el.querySelector('#side-close').onclick = () => {
+      state.sideOpen = false;
+      storeSide(false);
+      renderSide();
+      paneEl.querySelector('#btn-side')?.focus();
+    };
     el.querySelectorAll('[data-file-map]').forEach((btn) => {
       btn.onclick = () => ensureConversationMap(convEntries([btn.dataset.fileMap]))
         .catch((e) => { state.convMapNote = `Could not map files: ${e.message || e}`; renderSide(); });
@@ -2078,7 +2092,18 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     el.querySelectorAll('[data-att-thumb]').forEach((img) => {
       if (img.src?.startsWith('blob:')) URL.revokeObjectURL(img.src);
     });
+    const expanded = [...el.querySelectorAll('details[data-tool-key][open]')].map((d) => ({
+      key: d.dataset.toolKey, standalone: !d.closest('.tool-group'),
+    }));
     el.innerHTML = turnHtml(turn, events);
+    expanded.forEach(({ key, standalone }) => {
+      const block = el.querySelector(`details[data-tool-key="${key}"]`);
+      if (block) {
+        block.open = true;
+        const group = block.parentElement.closest('.tool-group');
+        if (group && standalone) group.open = true;
+      }
+    });
     // The live reasoning block follows its own stream: pinned to the newest
     // lines instead of sitting at the top of the block.
     const liveThink = el.querySelector('.think.live .think-body');
@@ -2762,13 +2787,22 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         </details>`;
       }
       if (item.kind === 'tool') {
-        const card = item.card;
-        return `<details class="tool">
-          <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
-            <span class="faint mono fs-11">${esc(summarizeInput(card.input))}</span>
-          </summary>
-          <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── result ──\n${esc(card.result)}` : ''}</div>
-        </details>`;
+        if (flow[index - 1]?.kind === 'tool') return '';
+        let end = index + 1;
+        while (flow[end]?.kind === 'tool') end++;
+        const calls = flow.slice(index, end);
+        const cards = calls.map(({ card }, offset) => `<details class="tool" data-tool-key="call-${index + offset}">
+            <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
+              ${card.isError ? '<span class="tool-error">Failed</span>' : ''}
+              <span class="faint mono fs-11">${esc(summarizeInput(card.input))}</span>
+            </summary>
+            <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── result ──\n${esc(card.result)}` : ''}</div>
+          </details>`).join('');
+        if (calls.length === 1) return cards;
+        const errors = calls.filter(({ card }) => card.isError).length;
+        return `<details class="tool-group" data-tool-key="group-${index}">
+          <summary>${calls.length} tool calls${errors ? ` · <span class="tool-error">${errors} failed</span>` : ''}</summary>
+          ${cards}</details>`;
       }
       if (item.kind === 'attached') return `<div class="notice">${attachedLine(item.names)}</div>`;
       return `<div class="notice ${item.level}">${esc(item.message)}</div>`;
@@ -2855,7 +2889,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           <div class="msg-foot row wrap">
             ${statusBadge(turn.status)}
             ${turn.cost_usd ? `<span class="chip">${money(turn.cost_usd)}</span>` : ''}
-            ${turn.tokens_in || turn.tokens_out ? `<span class="chip">${turn.tokens_in}→${turn.tokens_out} tok.</span>` : ''}
+            ${turn.tokens_in || turn.tokens_out ? `<span class="chip">${turn.tokens_in ?? 0} in · ${turn.tokens_out ?? 0} out tokens</span>` : ''}
             ${turn.started_at ? `<span class="chip">${fmtDuration(turn.started_at, turn.finished_at)}</span>` : ''}
             ${turn.engine_version ? `<span class="chip mono">${esc(turn.engine_version)}</span>` : ''}
           </div>

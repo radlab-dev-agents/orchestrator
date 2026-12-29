@@ -292,7 +292,7 @@ async function planRunView(planRunId, ctx) {
     ctx.navigate('#/planned');
     return;
   }
-  ctx.setChrome('Planned — plan run', `
+  ctx.setChrome('Scheduled — plan run', `
     <button class="btn" id="btn-back">← list</button>
     <button class="btn" id="btn-refresh">Refresh</button>`);
 
@@ -531,7 +531,7 @@ export async function plannedView(args, ctx) {
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const plannedQs = qs ? `${qs}${tagFilterQuery(plannedTagFilter)}`
     : (plannedTagFilter.length ? `?${tagFilterQuery(plannedTagFilter).slice(1)}` : '');
-  ctx.setChrome('Planned', `
+  ctx.setChrome('Scheduled', `
     ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}
     <button class="btn ghost" id="refresh">Refresh</button>`,
     infoButton(`A <b>plan</b> is a line of flows: each step starts when its arrow's condition fires — after success, after failure, always, or on a cron/webhook trigger. Plans live inside a project: pick one in the switcher (top right) to draw or run them; with no project picked, this page is an index of what exists where. <b>+ New plan</b> opens the canvas editor. Below your plans are the standalone triggers and recent plan runs.`));
@@ -777,8 +777,8 @@ async function editor(ctx, chainId = null) {
   const initialChains = isNew ? [] : (targetChain ? [targetChain] : stored);
   const origLenById = new Map(stored.map((c) => [c.id, (c.steps || []).length]));
 
-  const title = isNew ? 'Planned — new plan'
-    : targetChain ? `Planned · ${targetChain.name}` : 'Planned — canvas';
+  const title = isNew ? 'Scheduled — new plan'
+    : targetChain ? `Scheduled · ${targetChain.name}` : 'Scheduled — canvas';
   ctx.setChrome(title, `
     <button class="btn" id="btn-back">← list</button>
     ${singlePlan ? '<button class="btn ghost" id="btn-all-plans">All plans</button>' : ''}
@@ -1054,7 +1054,7 @@ async function detail(triggerId, ctx) {
     return;
   }
 
-  ctx.setChrome(`Planned · ${item.flow_name || 'flow'}`, `
+  ctx.setChrome(`Scheduled · ${item.flow_name || 'flow'}`, `
     <button class="btn" id="back">← list</button>
     ${item.kind === 'webhook' ? '<button class="btn" id="btn-new-secret">New secret</button>' : ''}
     <button class="btn danger" id="btn-del-trigger">Delete</button>`);

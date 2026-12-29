@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, closeModal, confirmAction, emptyState, toast, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+         filterBox, wireFilter, infoButton, actionMenu } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -44,32 +44,36 @@ function members(template) {
   </div>`;
 }
 
+function groupActions() {
+  return `<div class="resource-actions">
+    <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
+    ${actionMenu(`<button class="btn small" data-act="rename">Edit</button>
+      <button class="btn small danger" data-act="delete">Delete group</button>`)}
+  </div>`;
+}
+
 function groupCard(template, projectName = null) {
   const kinds = (template.kinds || []).join(' · ') || 'agent';
   const scope = template.project_id
     ? `<span class="chip proj" title="Belongs to a project">${icon('folder', 11)}<span class="chip-lbl">${esc(projectName || 'project')}</span></span>`
     : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
-  return `<div class="card" data-group="${esc(template.id)}" data-filter-name="${esc(template.name)}">
+  return `<div class="card resource-card" data-group="${esc(template.id)}" data-filter-name="${esc(template.name)}">
     <div class="row">
       <div class="agent-avatar">${icon('flow', 18)}</div>
       <div class="flex1">
         <b>${esc(template.name)}</b>
-        <div class="tiny faint">${esc(template.description || 'no description')}</div>
+        ${template.description ? `<div class="tiny faint">${esc(template.description)}</div>` : ''}
       </div>
+      ${groupActions()}
     </div>
     ${members(template)}
-    <div class="row wrap card-tags mb-10">
+    <div class="row wrap card-tags">
       ${scope}
       <span class="chip">${template.node_count} node(s)</span>
       <span class="chip">${template.edge_count} edge(s)</span>
       <span class="chip">${esc(kinds)}</span>
       <span class="chip" title="Created">${esc(when(template.created_at))}</span>
       ${template.tags?.length ? renderTags(template.tags) : ''}
-    </div>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-act="rename">Edit</button>
-      <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
-      <button class="btn small danger right" data-act="delete">Delete</button>
     </div>
   </div>`;
 }
@@ -153,18 +157,14 @@ export async function groupsView(_args, ctx) {
       : `<span class="chip glob" title="Shared library — visible to every project">${icon('globe', 11)}<span class="chip-lbl">global</span></span>`;
     return `<tr data-group="${esc(t.id)}" data-filter-name="${esc(t.name)}">
       <td><b>${esc(t.name)}</b>
-        <div class="tiny faint truncate maxw-260">${esc(t.description || 'no description')}</div>
+        ${t.description ? `<div class="tiny faint truncate maxw-260">${esc(t.description)}</div>` : ''}
         ${t.tags?.length ? `<div class="mt-4">${renderTags(t.tags)}</div>` : ''}</td>
-      <td class="tiny nowrap">${esc((t.kinds || []).join(' · ') || 'agent')}
+      <td class="tiny">${esc((t.kinds || []).join(' · ') || 'agent')}
         <span class="chip">${t.node_count} node(s)</span>
         <span class="chip">${t.edge_count} edge(s)</span></td>
       <td class="tiny nowrap">${scope}
         <span class="chip" title="Created">${esc(when(t.created_at))}</span></td>
-      <td class="right nowrap">
-        <button class="btn small" data-act="rename">Edit</button>
-        <button class="btn small" data-act="insert" title="Open the flow editor and pick it from the palette">Use in a flow…</button>
-        <button class="btn small danger" data-act="delete">Delete</button>
-      </td>
+      <td>${groupActions()}</td>
     </tr>`;
   }).join('');
 
@@ -198,6 +198,7 @@ export async function groupsView(_args, ctx) {
     card.querySelector('[data-act="rename"]').onclick = () => {
       let tagPicker = null;
       modal({
+        drawer: true,
         title: 'Edit group',
         body: `<label class="field"><span class="lbl">Group name</span>
             <input type="text" id="g-name" value="${esc(template.name)}">

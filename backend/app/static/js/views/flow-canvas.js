@@ -150,7 +150,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   host.innerHTML = `
     <div class="fc-grid${plannedMode ? '' : ' fc-no-inspector'}">
-    <aside class="fc-palette">
+    <aside class="fc-palette" id="fc-palette" aria-label="Node palette">
+      ${plannedMode ? '' : '<button type="button" class="btn small mb-10" id="btn-example">Insert example</button>'}
       ${plannedMode ? `
       <h4>Flows</h4>
       <div class="fc-agents" id="fc-flows">
@@ -243,6 +244,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       </div>
     </div>
     <div class="fc-zoom">
+      ${plannedMode ? '' : `<button type="button" class="btn small ghost" id="fc-toggle-palette"
+        aria-controls="fc-palette" aria-expanded="true">${icon('list', 13)} Palette</button>`}
       <button class="btn small ghost" data-history="undo" title="Undo (Ctrl/Cmd+Z)"
               aria-label="Undo">↶</button>
       <button class="btn small ghost" data-history="redo" title="Redo (Ctrl/Cmd+Shift+Z)"
@@ -4007,6 +4010,16 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   // While a step is dragged the arrows are easier to hit, and the one under it lights up.
   const palette = host.querySelector('.fc-palette');
+  const paletteToggle = host.querySelector('#fc-toggle-palette');
+  if (paletteToggle) {
+    const showPalette = (show) => {
+      palette.hidden = !show;
+      paletteToggle.setAttribute('aria-expanded', String(show));
+      palette.parentElement.classList.toggle('fc-no-palette', !show);
+    };
+    showPalette(host.clientWidth >= 640);
+    paletteToggle.onclick = () => showPalette(palette.hidden);
+  }
   palette.addEventListener('dragstart', (event) => {
     const [tag, value] = (event.dataTransfer.getData('text/plain') || '').split(':');
     stage.classList.toggle('placing', splits(tag, value));

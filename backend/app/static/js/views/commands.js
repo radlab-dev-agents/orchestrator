@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+         filterBox, wireFilter, infoButton, actionMenu } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -21,26 +21,30 @@ function machineBadge(cmd, runners) {
     `${icon('machine', 11)} ${esc(runner?.name || 'remote')}</span>`;
 }
 
+function commandActions() {
+  return `<div class="resource-actions">
+    <button class="btn small" data-act="edit">Edit</button>
+    ${actionMenu('<button class="btn small danger" data-act="delete">Delete command</button>')}
+  </div>`;
+}
+
 function commandCard(cmd, runners, projects) {
-  return `<div class="card" data-command="${cmd.id}" data-filter-name="${esc(cmd.name)}">
+  return `<div class="card resource-card" data-command="${cmd.id}" data-filter-name="${esc(cmd.name)}">
     <div class="row">
       <div class="agent-avatar">${icon('script', 18)}</div>
       <div class="flex1">
         <b>${esc(cmd.name)}</b>
-        <div class="tiny faint minh-30">${esc(cmd.description || 'no description')}</div>
+        ${cmd.description ? `<div class="tiny faint">${esc(cmd.description)}</div>` : ''}
       </div>
-      ${machineBadge(cmd, runners)}
+      ${commandActions()}
     </div>
     <div class="mono tiny cmd-code">${esc(cmd.command)}</div>
-    <div class="row wrap card-tags mb-10">
+    <div class="row wrap card-tags">
+      ${machineBadge(cmd, runners)}
       ${scopeChip(cmd.project_id, { projects })}
       <span class="chip">timeout ${cmd.timeout_s}s</span>
       <span class="chip">${cmd.flows} flow node(s)</span>
       ${cmd.tags?.length ? renderTags(cmd.tags) : ''}
-    </div>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger right" data-act="delete">Delete</button>
     </div>
   </div>`;
 }
@@ -72,18 +76,15 @@ export async function commandsView(_args, ctx) {
   // so the bindings below work in either layout.
   const listRows = commands.map((c) => `<tr data-command="${c.id}" data-filter-name="${esc(c.name)}">
     <td><b>${esc(c.name)}</b>
-      <div class="tiny faint truncate maxw-240">${esc(c.description || 'no description')}</div>
+      ${c.description ? `<div class="tiny faint truncate maxw-240">${esc(c.description)}</div>` : ''}
       ${c.tags?.length ? `<div class="mt-4">${renderTags(c.tags)}</div>` : ''}</td>
     <td class="mono tiny maxw-320 truncate"
       title="${esc(c.command)}">${esc(c.command)}</td>
-    <td class="tiny nowrap">${machineBadge(c, runners)}
+    <td class="tiny">${machineBadge(c, runners)}
       ${scopeChip(c.project_id, { projects })}
       <span class="chip">timeout ${c.timeout_s}s</span>
       <span class="chip">${c.flows} flow node(s)</span></td>
-    <td class="right nowrap">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger" data-act="delete">Delete</button>
-    </td>
+    <td>${commandActions()}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
@@ -133,23 +134,13 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
   const scopeDefault = cmd ? (cmd.project_id || '') : currentProjectId();
   let tagPicker = null;
   modal({
+    drawer: true,
     title: cmd ? 'Edit command' : 'New command',
-    body: `<div class="two">
-        <label class="field"><span class="lbl">Name</span>
-          <input type="text" id="c-name" value="${esc(cmd?.name || '')}"
-            placeholder="e.g. Run tests">
-          <span class="hint">Visible in the flow editor — keep it tidy.</span>
-        </label>
-        <label class="field"><span class="lbl">Where this command runs</span>
-          <select id="c-runner">
-            <option value="" ${!cmd?.runner_id ? 'selected' : ''}>This machine (local)</option>
-            ${machines.map((r) => `<option value="${r.id}" ${cmd?.runner_id === r.id ? 'selected' : ''}>` +
-              `${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
-          </select>
-          <span class="hint">A remote machine needs <span class="mono">run-worker.sh</span>
-            to be running (Machines tab).</span>
-        </label>
-      </div>
+    body: `<label class="field"><span class="lbl">Name</span>
+        <input type="text" id="c-name" value="${esc(cmd?.name || '')}"
+          placeholder="e.g. Run tests">
+        <span class="hint">Visible in the flow editor — keep it tidy.</span>
+      </label>
       <label class="field"><span class="lbl">Scope</span>
         <select id="c-project">
           <option value="" ${scopeDefault ? '' : 'selected'}>Global — usable in every project</option>
@@ -164,12 +155,21 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
       <div class="field"><span class="lbl">Tags</span>
         <div id="c-tags"></div>
         <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
+      <h3 class="resource-section">Execution</h3>
       <label class="field"><span class="lbl">Command (shell)</span>
         <textarea id="c-command" class="mono minh-110"
           placeholder="python -m pytest -q">${esc(cmd?.command || '')}</textarea>
         <span class="hint">Runs in the working tree of the flow run.
           Templates work: <span class="mono">{{ inputs.task }}</span>,
           <span class="mono">{{ nodes.key.output }}</span>.</span>
+      </label>
+      <label class="field"><span class="lbl">Where this command runs</span>
+        <select id="c-runner">
+          <option value="" ${!cmd?.runner_id ? 'selected' : ''}>This machine (local)</option>
+          ${machines.map((r) => `<option value="${r.id}" ${cmd?.runner_id === r.id ? 'selected' : ''}>` +
+            `${esc(r.name)}${r.online ? ' — online' : ' — offline'}</option>`).join('')}
+        </select>
+        <span class="hint">Remote machines need <span class="mono">run-worker.sh</span> running.</span>
       </label>
       <label class="field"><span class="lbl">Timeout (seconds)</span>
         <input type="number" id="c-timeout" min="1" max="86400"

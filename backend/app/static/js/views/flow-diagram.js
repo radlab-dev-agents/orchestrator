@@ -841,7 +841,7 @@ function pathBetween(a, sideA, b, sideB) {
 //               single clicks still pick as usual; only a genuine double-click fires it);
 // `view`      — what `view()` of the previous mount returned, so a live refresh keeps the
 //               zoom, the scroll position and the picked node.
-export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
+export function mountFlowDiagram(host, { graph, nodeRuns = null, agents = [], direction, onPick,
                                         steps = {}, onRerun = null, over = false,
                                         onDoublePick = null, view = null,
                                         onRefreshAgent = null, staleAgents = new Set() }) {
@@ -852,7 +852,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     return null;
   }
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
-  const runsByKey = Object.fromEntries(nodeRuns.map((run) => [run.node_key, run]));
+  const runsByKey = Object.fromEntries((nodeRuns || []).map((run) => [run.node_key, run]));
   const dir = direction || ((host.clientWidth || 700) < 780 ? 'tb' : 'lr');
 
   // A note is a sticky note: an edge touching one is an annotation, not a transition,
@@ -982,15 +982,15 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       : node.kind === 'agent' && node.agent_id
         ? ' — double-click to open this agent in the flow editor'
         : node.kind === 'flow' ? ' — double-click to open its latest run' : '';
-    return `<div class="fd-node st-${esc(state)}"
+    return `<div class="fd-node ${nodeRuns ? `st-${esc(state)}` : 'is-preview'}"
         data-node="${esc(node.key)}" data-kind="${esc(node.kind || 'agent')}"
-        style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"
-        title="${esc(status.label)}${dblHint}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
+        style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${nodeRuns ? status.color : meta.color}"
+        title="${esc(nodeRuns ? status.label : meta.label)}${dblHint}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
       <div class="fd-node-head">
         <span class="fd-node-icon">${meta.icon}</span>
         ${step ? `<span class="fd-node-step" title="step ${step} of the run">${step}</span>` : ''}
         <span class="fd-node-title">${esc(node.label || node.key)}</span>
-        <span class="fd-node-st">${status.icon}</span>
+        ${nodeRuns ? `<span class="fd-node-st">${status.icon}</span>` : ''}
         ${canRerun ? `<button type="button" class="fd-rerun" data-rerun="${esc(node.key)}"
             title="Run again from this node — it and everything that depends on it">${icon('rerun', 12)}</button>` : ''}
         ${canRefresh ? `<button type="button" class="fd-refresh" data-refresh-agent="${esc(node.agent_id)}"
@@ -1001,7 +1001,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       <div class="fd-node-foot">
         <span class="fd-node-key mono">${esc(node.key)}</span>
         ${effort ? `<span class="fd-node-effort" title="Reasoning effort">${icon('bolt', 9)} ${esc(effort)}</span>` : ''}
-        <span class="fd-node-status">${esc(status.label)}${duration ? ` · ${duration}` : ''}</span>
+        ${nodeRuns ? `<span class="fd-node-status">${esc(status.label)}${duration ? ` · ${duration}` : ''}</span>` : ''}
       </div>
     </div>`;
   }).join('');
@@ -1034,6 +1034,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       </div>
     </div>
     <div class="fd-zoom">
+      <span class="diagram-mode">${nodeRuns ? 'Run view' : 'Preview'}</span>
       <button type="button" class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
       <button type="button" class="btn small ghost" data-zoom="fit" title="Show the whole graph">fit</button>
       <button type="button" class="btn small ghost" data-zoom="in" title="Zoom in">+</button>

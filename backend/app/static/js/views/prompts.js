@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar } from '../ui.js';
+         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, actionMenu } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -21,25 +21,29 @@ function bodyPreview(body) {
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
 }
 
+function promptActions() {
+  return `<div class="resource-actions">
+    <button class="btn small" data-act="edit">Edit</button>
+    ${actionMenu('<button class="btn small danger" data-act="delete">Delete prompt</button>')}
+  </div>`;
+}
+
 function promptCard(prompt, projects) {
-  return `<div class="card" data-prompt="${prompt.id}" data-filter-name="${esc(prompt.name)}">
+  return `<div class="card resource-card" data-prompt="${prompt.id}" data-filter-name="${esc(prompt.name)}">
     <div class="row">
       <input type="checkbox" class="bulk-check" data-bulk-id="${prompt.id}" title="Select prompt">
       <div class="agent-avatar">${icon('prompt', 18)}</div>
       <div class="flex1">
         <b>${esc(prompt.name)}</b>
-        <div class="tiny faint minh-30">${esc(prompt.description || 'no description')}</div>
+        ${prompt.description ? `<div class="tiny faint">${esc(prompt.description)}</div>` : ''}
       </div>
+      ${promptActions()}
     </div>
-    <div class="tiny faint prompt-body">${esc(bodyPreview(prompt.body))}</div>
-    <div class="row wrap card-tags mb-10">
+    <div class="tiny muted prompt-body mt-10">${esc(bodyPreview(prompt.body))}</div>
+    <div class="row wrap card-tags">
       ${scopeChip(prompt.project_id, { projects })}
       <span class="chip">${prompt.body.length} chars</span>
       ${prompt.tags?.length ? renderTags(prompt.tags) : ''}
-    </div>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger right" data-act="delete">Delete</button>
     </div>
   </div>`;
 }
@@ -68,16 +72,13 @@ export async function promptsView(_args, ctx) {
   const listRows = prompts.map((p) => `<tr data-prompt="${p.id}" data-filter-name="${esc(p.name)}">
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select prompt"></td>
     <td><b>${esc(p.name)}</b>
-      <div class="tiny faint truncate maxw-240">${esc(p.description || 'no description')}</div>
+      ${p.description ? `<div class="tiny faint truncate maxw-240">${esc(p.description)}</div>` : ''}
       ${p.tags?.length ? `<div class="mt-4">${renderTags(p.tags)}</div>` : ''}</td>
     <td class="tiny faint maxw-340 truncate"
       title="${esc(bodyPreview(p.body))}">${esc(bodyPreview(p.body))}</td>
     <td class="tiny nowrap">${scopeChip(p.project_id, { projects })}
       <span class="chip">${p.body.length} chars</span></td>
-    <td class="right nowrap">
-      <button class="btn small" data-act="edit">Edit</button>
-      <button class="btn small danger" data-act="delete">Delete</button>
-    </td>
+    <td>${promptActions()}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
@@ -141,6 +142,7 @@ export function openPromptForm(prompt, ctx, projects = []) {
   const scopeDefault = prompt ? (prompt.project_id || '') : currentProjectId();
   let tagPicker = null;
   modal({
+    drawer: true,
     title: prompt ? 'Edit prompt' : 'New prompt',
     body: `<label class="field"><span class="lbl">Name</span>
         <input type="text" id="p-name" value="${esc(prompt?.name || '')}"
@@ -161,7 +163,7 @@ export function openPromptForm(prompt, ctx, projects = []) {
       <div class="field"><span class="lbl">Tags</span>
         <div id="p-tags"></div>
         <span class="hint">Press Enter or a comma to add a tag; unknown names are created on the fly.</span></div>
-      <label class="field"><span class="lbl">Prompt (the instruction)</span>
+      <label class="field"><span class="lbl resource-section">Prompt (the instruction)</span>
         <textarea id="p-body"
           placeholder="Describe the recipe: the flow shape, gates, loops, commands, what to propose when the catalog lacks a fit..." class="minh-260">${esc(prompt?.body || '')}</textarea>
         <span class="hint">Inserted into the message box while Draft flow is on — the user

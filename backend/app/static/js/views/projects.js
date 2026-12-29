@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { esc, modal, toast, confirmAction, emptyState, fmtTime, statusBadge, icon, approvalChip, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport, card } from '../ui.js';
+         filterBox, wireFilter, infoButton, bulkBarHtml, wireBulkBar, bulkReport, card, actionMenu } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
@@ -37,6 +37,15 @@ function runStatusChip(counts = {}) {
     return `<span class="chip running" title="${activeRuns} active run${activeRuns === 1 ? '' : 's'} in this project">${icon('runs', 11)}<span class="chip-lbl">${label}</span></span>`;
   }
   return `<span class="chip idle" title="No active runs in this project">${icon('clock', 11)}<span class="chip-lbl">not running</span></span>`;
+}
+
+function projectActions(p, isActive) {
+  const id = esc(p.id);
+  return `<div class="resource-actions">
+    <button class="btn small" data-open-project="${id}">Open</button>
+    ${actionMenu(`${isActive ? '' : `<button class="btn small" data-ctx="${id}">Use as context</button>`}
+      <button class="btn small danger" data-del="${id}">Delete project</button>`)}
+  </div>`;
 }
 
 export async function projectsView(args, ctx) {
@@ -96,12 +105,7 @@ export async function projectsView(args, ctx) {
           <div><b>${counts.runs ?? 0}</b><span>runs</span></div>
           <div><b>${counts.agents ?? 0}</b><span>agents</span></div>
         </div>
-        <div class="proj-row-actions">
-          ${isActive
-            ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
-            : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
-          <button class="btn small ghost danger-ghost" data-del="${esc(p.id)}" title="Delete project">Delete</button>
-        </div>
+        ${projectActions(p, isActive)}
       </div>`;
   }).join('')}</div>`;
 
@@ -109,11 +113,16 @@ export async function projectsView(args, ctx) {
     const counts = p.counts || {};
     const firstRepo = (p.repos || [])[0];
     const isActive = p.id === active;
-    return `<div class="card pointer" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
-      <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project"><b>${esc(p.name)}</b>
-        ${isActive ? `<span class="chip proj right">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}</div>
-      <p class="muted tiny mt-6 mb-8 minh-18">${esc(p.description || 'no description')}</p>
-      <div class="row wrap card-tags mb-8">
+    return `<div class="card pointer resource-card" data-open="${esc(p.id)}" data-filter-name="${esc(p.name)}">
+      <div class="row">
+        <input type="checkbox" class="bulk-check" data-bulk-id="${esc(p.id)}" title="Select project">
+        <div class="agent-avatar">${icon('folder', 18)}</div>
+        <b class="flex1">${esc(p.name)}</b>
+        ${projectActions(p, isActive)}
+      </div>
+      ${p.description ? `<p class="muted tiny mt-6">${esc(p.description)}</p>` : ''}
+      <div class="row wrap card-tags my-8">
+        ${isActive ? `<span class="chip proj">${icon('check', 10)}<span class="chip-lbl">in context</span></span>` : ''}
         ${runStatusChip(counts)}
         ${approvalChip(counts.waiting_approvals)}
         ${p.is_git ? '<span class="chip ok">git</span>' : '<span class="chip warn">no git</span>'}
@@ -134,12 +143,6 @@ export async function projectsView(args, ctx) {
         <span class="chip">${counts.plans ?? 0} plans</span>
         <span class="chip">${counts.runs ?? 0} runs</span>
         <span class="chip">${counts.agents ?? 0} agents</span>
-      </div>
-      <div class="row mt-10">
-        ${isActive
-          ? `<button class="btn small" disabled>${icon('check', 12)} Active</button>`
-          : `<button class="btn small" data-ctx="${esc(p.id)}">Use as context</button>`}
-        <button class="btn small ghost danger-ghost right" data-del="${esc(p.id)}" title="Delete project">Delete</button>
       </div>
     </div>`;
   }).join('')}</div>`;
@@ -173,7 +176,7 @@ export async function projectsView(args, ctx) {
   const open = (id) => { setProjectId(id); ctx.navigate(`#/projects/${id}`); };
   ctx.view.querySelectorAll('[data-open]').forEach((card) => {
     card.onclick = (event) => {
-      if (event.target.closest('button') || event.target.closest('a')) return;
+      if (!event.target.closest('[data-open-project]') && event.target.closest('.resource-actions, input, a, button')) return;
       open(card.dataset.open);
     };
   });
@@ -555,6 +558,7 @@ function projectFormModal(project, ctx, onDone = null) {
     return saved;
   };
   modal({
+    drawer: true,
     title: editing ? 'Edit project' : 'New project',
     body: `
       <label class="field"><span class="lbl">Name *</span>
@@ -567,6 +571,7 @@ function projectFormModal(project, ctx, onDone = null) {
       <label class="field"><span class="lbl">Website</span>
         <input type="text" id="p-website" class="mono" value="${esc(project?.website || '')}" placeholder="https://example.com">
         <span class="hint">The project's public site — not the repository URL below.</span></label>
+      <h3 class="resource-section">Workspace</h3>
       <label class="field"><span class="lbl">Local path *</span>
         <input type="text" id="p-path" class="mono" value="${esc(project?.root_path || '')}"
                placeholder="/home/you/repos/my-project">
@@ -630,6 +635,7 @@ function reposModal(project, ctx, onDone) {
   const repos = (project.repos || []).slice();
   if (!repos.length) repos.push({ url: '', path: project.root_path, branch: '' });
   modal({
+    drawer: true,
     title: `Repositories — ${project.name}`,
     body: `
       <div id="repo-rows">${repos.map((r, i) => repoRow(r, i)).join('')}</div>

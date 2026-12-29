@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { esc, h, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction, emptyState,
          viewMode, viewToggle, wireViewToggle, filterBox, wireFilter, closeModal, infoButton,
-         bulkBarHtml, wireBulkBar, bulkReport } from '../ui.js';
+         bulkBarHtml, wireBulkBar, bulkReport, actionMenu } from '../ui.js';
 import { currentProjectId, getProjects, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
@@ -114,12 +114,22 @@ export async function flowsView(args, ctx) {
   const chip = (flow) => (inProject && flow.project_id ? ''
     : scopeChip(flow.project_id, { projects }));
 
+  const actions = (flow, run) => `
+    <button class="btn small primary" data-run-flow="${flow.id}" title="Run this flow">${icon('play', 12)} Run</button>
+    <button class="btn small" data-open="${flow.id}">Edit</button>
+    ${actionMenu(`
+      ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
+      <button class="btn small" data-triggers="${flow.id}">Triggers</button>
+      <button class="btn small" data-versions="${flow.id}">Definition versions</button>
+      <button class="btn small" data-dup="${flow.id}">Duplicate</button>
+      <button class="btn small danger" data-del="${flow.id}">Delete</button>`)}`;
+
   const gridHtml = `<div class="grid">${flows.map((flow) => {
       const run = lastRun[flow.id];
       const nodes = (flow.graph?.nodes || []).length;
       const edges = (flow.graph?.edges || []).length;
-      return `<div class="card" data-filter-name="${esc(flow.name)}">
-        <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow"><b>${esc(flow.name)}</b>
+      return `<div class="card flow-card" data-filter-name="${esc(flow.name)}">
+        <div class="row"><input type="checkbox" class="bulk-check" data-bulk-id="${flow.id}" title="Select flow">${icon('flow', 16)}<b>${esc(flow.name)}</b>
           <span class="badge right">${nodes} nodes / ${edges} edges</span></div>
         <p class="muted tiny minh-32 my-8">${esc(flow.description || 'no description')}</p>
         <div class="row wrap card-tags mb-10">
@@ -127,15 +137,7 @@ export async function flowsView(args, ctx) {
           ${run ? `${statusBadge(run.status)}${approvalChip((pendingByFlow[flow.id] || []).length)}<span class="chip">${fmtTime(run.created_at)}</span>` : '<span class="chip">never run</span>'}
         </div>
         ${flow.tags?.length ? `<div class="mt-n2 mb-10">${renderTags(flow.tags)}</div>` : ''}
-        <div class="row wrap card-foot">
-          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
-          <button class="btn small" data-open="${flow.id}">Edit</button>
-          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
-          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
-          <button class="btn small ico-only" data-versions="${flow.id}" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
-          <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
-          <button class="btn small danger right" data-del="${flow.id}">Delete</button>
-        </div>
+        <div class="row wrap card-foot">${actions(flow, run)}</div>
       </div>`;
     }).join('')}</div>`;
 
@@ -158,15 +160,7 @@ export async function flowsView(args, ctx) {
              <span class="tiny faint">${fmtTime(run.created_at)}</span>`
           : '<span class="chip">never run</span>'}</td>
         <td class="tiny nowrap">${nodes} nodes / ${edges} edges</td>
-        <td class="right nowrap">
-          <button class="btn small primary ico-only" data-run-flow="${flow.id}" title="Run this flow — no need to open the editor" aria-label="Run this flow">${icon('play', 12)}</button>
-          <button class="btn small" data-open="${flow.id}">Edit</button>
-          ${run ? `<button class="btn small" data-run="${run.id}">Last run</button>` : ''}
-          <button class="btn small" data-triggers="${flow.id}">Triggers</button>
-          <button class="btn small ico-only" data-versions="${flow.id}" title="Definition versions — what ran, what changed, roll back" aria-label="Definition versions">${icon('history', 12)}</button>
-          <button class="btn small ico-only" data-dup="${flow.id}" title="Duplicate this flow" aria-label="Duplicate this flow">${icon('copy', 12)}</button>
-          <button class="btn small danger" data-del="${flow.id}">Delete</button>
-        </td>
+        <td class="right nowrap">${actions(flow, run)}</td>
       </tr>`;
     }).join('')}</tbody></table>`;
 
@@ -632,8 +626,7 @@ async function editor(flowId, ctx) {
     }
   });
 
-  ctx.setChrome(`Flow: ${flow.name}`, `
-    <button class="btn small ghost" id="btn-example">Insert example</button>
+  ctx.setChrome(`Edit flow: ${flow.name}`, `
     <label class="tiny faint layout-pick">Layout
       <select id="autolayout-mode" title="Arrange the nodes now — choosing a layout applies it (after a confirmation)">
         <option value="autolayout" selected>Autolayout</option>
@@ -642,11 +635,12 @@ async function editor(flowId, ctx) {
         <option value="wrapped">Wrapped columns</option>
       </select>
     </label>
-    <button class="btn small" id="btn-validate">Validate</button>
-    <button class="btn small" id="btn-triggers">Triggers</button>
-    <button class="btn small" id="btn-versions">Versions</button>
-    <button class="btn small" id="btn-save">Save</button>
-    <button class="btn small primary" id="btn-run">Run ▶</button>`,
+    ${actionMenu(`
+      <button class="btn small" id="btn-triggers">Triggers</button>
+      <button class="btn small" id="btn-versions">Versions</button>`)}
+    <button class="btn small ghost" id="btn-validate" title="Save and check the flow without running it">Validate</button>
+    <button class="btn small primary" id="btn-save">Save</button>
+    <button class="btn small" id="btn-run" title="Configure a new run">${icon('play', 13)} Run</button>`,
     infoButton(`The canvas is the flow definition: drag nodes from the left palette, wire them with arrows — the arrow's condition decides when the next step starts — and click a node to edit it in the inspector. Dragging a node type, agent or command onto an arrow inserts it mid-chain. <b>Save</b> persists the graph as a new definition version; <b>Run</b> starts it in the current project (or one you pick, for a global flow). Node positions are geometry, not definition — dragging on the canvas does not burn a version.`));
 
   const usedIn = [
@@ -657,8 +651,11 @@ async function editor(flowId, ctx) {
       .map((f) => `<a href="#/flows/${esc(f.id)}">sub-flow of “${esc(f.name)}” →</a>`),
   ];
 
-  let detailsOpen = true;
-  try { detailsOpen = localStorage.getItem('orch_flow_details_open') !== 'false'; } catch { /* private mode */ }
+  let detailsOpen = !graph.nodes.length;
+  try {
+    const saved = localStorage.getItem('orch_flow_details_open');
+    if (saved !== null) detailsOpen = saved === 'true';
+  } catch { /* private mode */ }
   ctx.view.innerHTML = `
     <div class="fc-workspace">
     <details class="fc-details" id="fc-details"${detailsOpen ? ' open' : ''}>
@@ -704,6 +701,8 @@ async function editor(flowId, ctx) {
 
   const details = ctx.view.querySelector('#fc-details');
   details.addEventListener('toggle', () => {
+    if (details.open === detailsOpen) return;
+    detailsOpen = details.open;
     try { localStorage.setItem('orch_flow_details_open', String(details.open)); } catch { /* private mode */ }
   });
 

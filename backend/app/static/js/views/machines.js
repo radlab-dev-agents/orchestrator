@@ -1,6 +1,6 @@
 import { api, ApiError, openSocket } from '../api.js';
 import { esc, icon, modal, toast, fmtTime, confirmAction, emptyState, viewMode, viewToggle, wireViewToggle,
-         filterBox, wireFilter, infoButton } from '../ui.js';
+         filterBox, wireFilter, infoButton, actionMenu } from '../ui.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 
 let machineTagFilter = [];
@@ -24,40 +24,41 @@ function installStatusChip(runner) {
        + `${failed ? '✗' : '✓'} install ${esc(status)}</span>`;
 }
 
+function machineActions(runner) {
+  return `<div class="resource-actions">
+    <button class="btn small" data-info="${runner.id}">Info</button>
+    ${actionMenu(`<button class="btn small" data-rename="${runner.id}">Edit</button>
+      <button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>
+      <button class="btn small danger" data-del="${runner.id}">Delete machine</button>`)}
+  </div>`;
+}
+
 function card(runner) {
   const engines = (runner.engines || []).map((e) =>
     `<span class="chip ${e.installed ? 'ok' : 'dim'}" title="${esc(e.version || '')}">${esc(e.name)}${e.installed ? '' : ' ✗'}</span>`
   ).join(' ');
   const busy = runner.online
     ? `<span class="chip">${runner.busy}/${runner.max_concurrency} turns</span>` : '';
-  return `<div class="card machine" data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
+  return `<div class="card machine resource-card" data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
     <div class="row">
       <div class="agent-avatar">${icon('machine', 18)}</div>
       <div class="flex1">
         <b>${esc(runner.name)}</b>
         <div class="tiny faint">${esc(runner.host || 'no hostname')} ${runner.platform ? '· ' + esc(runner.platform) : ''}</div>
       </div>
-      ${statusPill(runner)}
+      ${machineActions(runner)}
     </div>
-    <div class="row wrap card-tags my-10">
+    <div class="row wrap tiny faint my-10">
+      ${statusPill(runner)}
+      ${runner.last_seen ? `${runner.online ? 'connected' : 'last seen'} · ${fmtTime(runner.last_seen)}` : runner.online ? '' : 'never connected yet'}
+    </div>
+    <div class="row wrap card-tags">
       ${engines || '<span class="chip dim">no engines reported</span>'}
       ${busy}
       <span class="chip">${runner.agents} agent(s)</span>
       ${runner.commands ? `<span class="chip">${runner.commands} command(s)</span>` : ''}
       ${installStatusChip(runner)}
       ${runner.tags?.length ? renderTags(runner.tags) : ''}
-    </div>
-    <p class="tiny faint mt-0 mb-10">
-      ${runner.online
-        ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
-        : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}
-    </p>
-    <div class="row wrap card-foot">
-      <button class="btn small" data-info="${runner.id}">Info</button>
-      <button class="btn small" data-rename="${runner.id}">Edit</button>
-      ${runner.status !== 'revoked'
-        ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
-      <button class="btn small danger right" data-del="${runner.id}">Delete</button>
     </div>
   </div>`;
 }
@@ -74,8 +75,6 @@ export async function machinesView(_args, ctx) {
   const runners = await api.get(`/api/runners${tagQs}`);
   if (ctx.stale) return;
 
-  // The same machines as one row each — both action buttons live in the row,
-  // so the bindings below work in either layout.
   const live = runners.filter((r) => r.status !== 'revoked');
   const listRows = live.map((runner) => `<tr data-runner="${runner.id}" data-filter-name="${esc(runner.name)}">
     <td><b>${esc(runner.name)}</b>
@@ -92,13 +91,7 @@ export async function machinesView(_args, ctx) {
     <td class="tiny faint nowrap">${runner.online
       ? `connected${runner.last_seen ? ' · ' + fmtTime(runner.last_seen) : ''}`
       : runner.last_seen ? `last seen: ${fmtTime(runner.last_seen)}` : 'never connected yet'}</td>
-    <td class="right nowrap">
-      <button class="btn small" data-info="${runner.id}">Info</button>
-      <button class="btn small" data-rename="${runner.id}">Edit</button>
-      ${runner.status !== 'revoked'
-        ? `<button class="btn small danger" data-revoke="${runner.id}">Revoke secret</button>` : ''}
-      <button class="btn small danger" data-del="${runner.id}">Delete</button>
-    </td>
+    <td>${machineActions(runner)}</td>
   </tr>`).join('');
 
   ctx.view.innerHTML = `
@@ -155,6 +148,7 @@ export async function machinesView(_args, ctx) {
       const runner = runners.find((r) => r.id === btn.dataset.rename);
       let tagPicker = null;
       modal({
+        drawer: true,
         title: 'Edit machine',
         body: `<label class="field"><span class="lbl">Name</span>
           <input type="text" id="m-name" value="${esc(runner.name)}"></label>
@@ -564,6 +558,7 @@ async function openMachineInfo(ctx, runnerId) {
 function openNewMachine(ctx) {
   let tagPicker = null;
   modal({
+    drawer: true,
     title: 'New machine',
     body: `<label class="field"><span class="lbl">Name</span>
         <input type="text" id="m-name" placeholder="e.g. MacBook / GPU server" autofocus>

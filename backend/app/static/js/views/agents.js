@@ -2,44 +2,60 @@ import { api } from '../api.js';
 import { esc, icon, modal, toast, confirmAction, viewMode, viewToggle, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport } from '../ui.js';
 import { currentProjectId, currentProject, ctxQuery } from '../context.js';
 import { openVersions } from './versions.js';
-import { fetchTags, mountTagPicker, tagDotHtml } from '../tags.js';
+import { mountTagPicker, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { attachmentBoxes } from '../attached-files.js';
-import {
-  agentCardHtml, agentRowHtml, agentsListHtml, agentFormBodyHtml,
-} from '../templates/agents.js';
+import { agentsListHtml, agentFormBodyHtml } from '../templates/agents.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
 let agentTagFilter = [];
 
-const tagFilterQuery = (ids) => ids.map((id) => `&tag_ids=${encodeURIComponent(id)}`).join('');
-const sameIdSet = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
+const filters = { engine: '', permission: '', status: '' };
 
-/** Fill a `.tag-filter-bar` placeholder with one toggle chip per tag.
- *  A failed or empty tag load leaves the bar hidden and the list untouched. */
-async function wireTagFilterBar(bar, { selected, onChange }) {
-  let tags = [];
-  try { tags = await fetchTags(); } catch { return; }
-  if (!bar?.isConnected || !Array.isArray(tags) || !tags.length) {
-    if (bar) bar.hidden = true;
-    return;
-  }
-  const paint = (current) => {
-    bar.innerHTML = `<span class="tiny faint">Tags</span>`
-      + tags.map((t) => `<button type="button" class="chip tag-filter-chip${current.includes(t.id) ? ' on' : ''}" `
-        + `data-tag-filter-id="${esc(t.id)}" aria-pressed="${current.includes(t.id)}" `
-        + `title="Show only items with this tag">${tagDotHtml(t)}<span class="chip-lbl">${esc(t.name)}</span></button>`).join('')
-      + (current.length ? `<button type="button" class="btn small ghost" data-tag-filter-clear>Clear</button>` : '');
-    bar.querySelectorAll('[data-tag-filter-id]').forEach((btn) => {
-      btn.onclick = () => {
-        const id = btn.dataset.tagFilterId;
-        onChange(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
-      };
-    });
-    const clear = bar.querySelector('[data-tag-filter-clear]');
-    if (clear) clear.onclick = () => onChange([]);
+function wireAgentFilters(root, engines, bulk, selected, reload) {
+  const search = root.querySelector('[data-list-filter="agents"]');
+  if (!search) return;
+  const selects = root.querySelectorAll('[data-agent-filter]');
+  const items = root.querySelectorAll('[data-filter-name]');
+  const reset = root.querySelector('[data-agent-reset]');
+  const apply = wireFilter(root, 'agents', () => {
+    let active = 0;
+    let archived = 0;
+    for (const item of items) {
+      const { engine, permission, agent } = item.dataset;
+      const status = engines[engine]?.installed ? 'ready' : 'missing';
+      if ((filters.engine && filters.engine !== engine) || (filters.permission && filters.permission !== permission)
+          || (filters.status && filters.status !== status)) item.hidden = true;
+      if (item.hidden) {
+        if (selected.delete(agent)) {
+          item.querySelector('.bulk-check').checked = false;
+          item.classList.remove('bulk-on');
+        }
+      } else if (agent) active++;
+      else archived++;
+    }
+    root.querySelector('[data-agent-results]').hidden = !active;
+    root.querySelector('.agent-archive').hidden = !archived;
+    root.querySelector('[data-archive-count]').textContent = archived;
+    root.querySelector('[data-agent-empty]').hidden = Boolean(active || archived);
+    root.querySelector('[data-filter-count]').textContent = `${active + archived} of ${items.length}`;
+    reset.disabled = !agentTagFilter.length && !search.value && !Object.values(filters).some(Boolean);
+    bulk.sync();
+  });
+  selects.forEach((select) => {
+    const key = select.dataset.agentFilter;
+    select.value = filters[key];
+    select.onchange = () => { filters[key] = select.value; apply(); };
+  });
+  reset.onclick = () => {
+    selects.forEach((select) => { filters[select.dataset.agentFilter] = select.value = ''; });
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    if (agentTagFilter.length) {
+      agentTagFilter = [];
+      reload();
+    }
   };
-  paint(selected);
 }
 
 export async function agentsView(_args, ctx) {
@@ -47,7 +63,7 @@ export async function agentsView(_args, ctx) {
   const projectId = currentProjectId();
   const projectName = currentProject()?.name || 'project';
   ctx.setChrome('Agents', viewToggle('agents', mode)
-    + `<button class="btn primary" id="new-agent">+ New agent</button>`,
+    + `<button class="btn primary" id="new-agent" disabled>+ New agent</button>`,
     infoButton(`An agent is a definition: engine (Claude Code / Codex), model, role prompt and a permission set.
       Every session and every flow run creates its own session inside that agent.
       ${projectId
@@ -65,25 +81,17 @@ export async function agentsView(_args, ctx) {
   const engines = {};
   (engineInfo.engines || []).forEach((e) => { engines[e.name] = e; });
 
-  const cards = agents.filter((a) => !a.is_archived)
-    .map((agent) => agentCardHtml(agent, { engines, projects, runners }))
-    .join('');
+  ctx.view.innerHTML = agentsListHtml({ agents, mode, engines, projects, runners, filtering: agentTagFilter.length });
 
-  // The same agents as one row each — every data-act button the bindings below
-  // expect is present, so either layout wires up the same way.
-  const listRows = agents.filter((a) => !a.is_archived)
-    .map((agent) => agentRowHtml(agent, { engines, projects }))
-    .join('');
-
-  ctx.view.innerHTML = agentsListHtml({ agents, mode, cards, listRows });
-
-  document.getElementById('new-agent').onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
+  if (ctx.stale) return;
+  const create = document.getElementById('new-agent');
+  create.onclick = () => openAgentForm(null, projects, engines, ctx, envSets, runners);
+  create.disabled = false;
   const tagBar = ctx.view.querySelector('#tag-filter-bar');
   if (tagBar) wireTagFilterBar(tagBar, {
     selected: agentTagFilter,
     onChange: (ids) => { agentTagFilter = ids; agentsView(_args, ctx); },
   });
-  wireFilter(ctx.view, 'agents');
   ctx.view.querySelectorAll('[data-unarchive]').forEach((chip) => {
     chip.onclick = async () => {
       const agent = agents.find((a) => a.id === chip.dataset.unarchive);
@@ -99,8 +107,9 @@ export async function agentsView(_args, ctx) {
       agentsView(_args, ctx);
     };
   });
-  wireBulkBar(ctx.view, {
-    selected: new Set(), projects,
+  const selected = new Set();
+  const bulk = wireBulkBar(ctx.view, {
+    selected, projects,
     onDelete: async (ids) => {
       if (!await confirmAction(
         `Delete ${ids.length} agent(s) permanently? Their sessions and history go with them — `
@@ -116,6 +125,8 @@ export async function agentsView(_args, ctx) {
         () => agentsView(_args, ctx));
     },
   });
+
+  wireAgentFilters(ctx.view, engines, bulk, selected, () => agentsView(_args, ctx));
 
   ctx.view.querySelectorAll('[data-agent]').forEach((card) => {
     const agent = agents.find((a) => a.id === card.dataset.agent);
@@ -173,6 +184,35 @@ export async function agentsView(_args, ctx) {
   });
 }
 
+function wireAgentTabs(overlay) {
+  const tabs = [...overlay.querySelectorAll('.agent-tabs [role="tab"]')];
+  tabs.forEach((tab, i) => {
+    tab.onclick = () => {
+      for (const button of tabs) {
+        button.setAttribute('aria-selected', button === tab);
+        button.tabIndex = button === tab ? 0 : -1;
+        overlay.querySelector(`#${button.getAttribute('aria-controls')}`).hidden = button !== tab;
+      }
+      overlay.querySelector('.body').scrollTop = 0;
+      tab.focus();
+    };
+    tab.onkeydown = (event) => {
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      tabs[(next + tabs.length) % tabs.length].click();
+    };
+  });
+}
+
+function fieldError(overlay, selector, message) {
+  const field = overlay.querySelector(selector);
+  const panel = field.closest('[role="tabpanel"]');
+  overlay.querySelector(`#${panel.getAttribute('aria-labelledby')}`).click();
+  field.focus();
+  throw new Error(message);
+}
+
 export function openAgentForm(agent, projects, engines, ctx, envSets = [], runners = []) {
   const isNew = !agent;
   const a = agent || {
@@ -198,13 +238,14 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
   modal({
     title: isNew ? 'New agent' : `Edit: ${a.name}`,
     body,
-    wide: true,
+    drawer: true,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
         label: isNew ? 'Create agent' : 'Save',
         kind: 'primary',
         onClick: async (overlay) => {
+          if (!overlay.querySelector('#f-name').value.trim()) fieldError(overlay, '#f-name', 'Name is required');
           await fileBoxes.settle();          // files still uploading belong to the agent
           if (!overlay.isConnected) return;  // cancelled while they were on their way
           // Attachments unticked: nothing new is attached; the saved files stay saved.
@@ -254,17 +295,16 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
                 const raw = overlay.querySelector('#f-output-schema').value.trim();
                 let schema = null;
                 try { schema = JSON.parse(raw); } catch (err) {
-                  throw new Error(`Output schema is not valid JSON — ${err.message}`);
+                  fieldError(overlay, '#f-output-schema', `Output schema is not valid JSON — ${err.message}`);
                 }
                 if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
-                  throw new Error('Output schema must be a JSON object');
+                  fieldError(overlay, '#f-output-schema', 'Output schema must be a JSON object');
                 }
                 built.output = { schema };
               }
               return built;
             })(),
           };
-          if (!payload.name) throw new Error('Name is required');
           // tag_ids is sent on create; on edit only when the selection changed,
           // so an untouched picker leaves the saved tags alone.
           const tagIds = tagPicker?.getIds() || [];
@@ -279,17 +319,19 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
     ],
     onClose: () => tagPicker?.destroy(),
     onMount: (overlay) => {
+      wireAgentTabs(overlay);
+      const markChanged = () => overlay.querySelector('.agent-form').dispatchEvent(new Event('change', { bubbles: true }));
       const tagHost = overlay.querySelector('#f-tags');
       if (tagHost) {
         try {
-          tagPicker = mountTagPicker(tagHost, { initial: agent?.tags || [] });
+          tagPicker = mountTagPicker(tagHost, { initial: agent?.tags || [], onChange: markChanged });
         } catch { tagPicker = null; }
       }
       fileBoxes = attachmentBoxes(overlay);
       fileBoxes.wire('agent-form', {
         list: () => files,
-        add: (refs) => { files = [...files, ...refs]; },
-        remove: (gone) => { files = files.filter((ref) => !gone.includes(ref)); },
+        add: (refs) => { files = [...files, ...refs]; markChanged(); },
+        remove: (gone) => { files = files.filter((ref) => !gone.includes(ref)); markChanged(); },
       });
       // --- custom engine: the command field follows the engine select ---
       const engineSel = overlay.querySelector('#f-engine');
@@ -321,6 +363,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       emojiPanel.querySelectorAll('[data-emoji]').forEach((btn) => {
         btn.onclick = () => {
           emojiInput.value = btn.dataset.emoji;
+          markChanged();
           emojiPanel.hidden = true;
           emojiPanel.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
           btn.classList.add('sel');
@@ -361,7 +404,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
             : '<p class="hint p-8">no subdirectories</p>';
           listEl.querySelectorAll('[data-dir]').forEach((row) => {
             row.onclick = () => load(row.dataset.dir);
-            row.ondblclick = () => { cwdInput.value = row.dataset.dir; picker.hidden = true; };
+            row.ondblclick = () => { cwdInput.value = row.dataset.dir; picker.hidden = true; markChanged(); };
           });
           overlay.querySelector('#dir-up').disabled = !data.parent;
           overlay.querySelector('#dir-up').onclick = () => data.parent && load(data.parent);
@@ -379,6 +422,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
       };
       overlay.querySelector('#dir-pick').onclick = () => {
         cwdInput.value = current;
+        markChanged();
         picker.hidden = true;
         toast('Working directory set', 'ok');
       };
@@ -412,10 +456,9 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         });
       });
       overlay.querySelectorAll('.preset').forEach((preset) => {
-        preset.addEventListener('click', () => {
+        preset.addEventListener('change', () => {
           overlay.querySelectorAll('.preset').forEach((p) => p.classList.remove('sel'));
           preset.classList.add('sel');
-          preset.querySelector('input').checked = true;
         });
       });
     },
