@@ -12,10 +12,11 @@ from ...db import session_scope
 from ...models import Approval, ApprovalRule, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...services import approvals as approvals_svc
+from ...services import budgets
 from ...services.decide_links import link_for
 from ...services.notifications import notify_soon
 from .common import _log
-from .schemas import ApprovalIn, ToolDecisionIn
+from .schemas import ApprovalIn, BudgetDecisionIn, ToolDecisionIn
 
 router = APIRouter()
 
@@ -62,6 +63,25 @@ async def create_approval(turn_id: str, body: ApprovalIn):
                      "tool": body.tool_name, "reason": (body.reason or "")[:300]},
                     link_for("tool", payload["id"]))
     return payload
+
+
+@router.post("/budget-questions/{ident}")
+async def decide_budget(ident: str, body: BudgetDecisionIn):
+    """Go on past a cost limit (as much again as it was), or stop the run."""
+    async with session_scope() as db:
+        state = await budgets.question(db, ident)
+        if state is None:
+            raise HTTPException(409, "this limit no longer waits for a decision")
+        if body.decision == "allow":
+            limit = await budgets.allow_more(db, state)
+            _log(db, "budget.raised", state["scope"], state["id"], {"limit_usd": round(limit, 4)})
+        elif state["scope"] == "month":
+            raise HTTPException(400, "nothing to stop: work simply waits for the next month")
+    if body.decision == "stop":
+        from .flows import cancel_flow_run
+        await cancel_flow_run(state["id"])
+    await bus.publish("global", {"kind": "budget.decided", "id": ident, "decision": body.decision})
+    return {"ok": True, "scope": state["scope"], "id": state["id"], "decision": body.decision}
 
 
 # Registered before /approvals/{approval_id} on purpose: FastAPI resolves in
@@ -135,6 +155,21 @@ async def pending_approvals(project_id: str | None = None,
                 "session_title": session_title, "run_id": run_id_,
                 "flow_id": flow_id_, "flow_name": flow_name,
                 "created_at": approval.created_at.isoformat() if approval.created_at else None,
+            })
+
+        # --- cost limits that hold work back: a run's belongs to its project,
+        # the month's to everybody ---------------------------------------------
+        for state in await budgets.blocked(db):
+            run = await db.get(FlowRun, state["id"]) if state["scope"] == "run" else None
+            if (run_id and (run is None or run.id != run_id)) \
+                    or (flow_id and (run is None or run.flow_id != flow_id)) \
+                    or (project_id and run is not None and run.project_id != project_id):
+                continue
+            items.append({
+                "kind": "budget", "id": budgets.question_id(state), "scope": state["scope"],
+                "run_id": run.id if run else None, "flow_id": state.get("flow_id"),
+                "flow_name": state.get("flow_name"), "spent": state["spent"],
+                "limit": state["limit"], "step": state["step"], "created_at": None,
             })
 
     # oldest first — the longest wait is the most urgent

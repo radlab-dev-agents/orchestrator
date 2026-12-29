@@ -165,7 +165,7 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   and **What I always allow** in the ⋯ menu of the chat lists them and forgets them one by one.
 - **Durable queue** — job state lives in the database: restarting the process does not lose
   turns, orphaned processes are killed, there is a heartbeat and recovery.
-- **Cost and permission control** — presets (read only → no questions), budget limits,
+- **Cost and permission control** — presets (read only → no questions), limits on money for an answer, a run and a month,
   an event log.
 - **The `demo` engine** — lets you click through the whole app without API keys and without
   a CLI. It also serves as an installation smoke test.
@@ -484,6 +484,23 @@ makes chains cheap: a flow started *after another flow* or by a cron trigger doe
 create a worktree per firing. Isolation is still one click away — per run in this dialog,
 and per trigger in the **Triggers** modal (`isolate`, off by default;
 `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+
+### Limits on money
+
+**Settings → Spending** takes a limit for a calendar month (chats and flows together) and one
+for each run of a flow; a flow can have its own in its settings, 0 there means none. A run
+counts with everything it started: sub-flows, repeated steps, attempts that failed. At a limit
+nothing fails: running steps finish, further ones stay in the queue, and you are asked — on
+Home, on the run, and by notification — whether to allow as much again or to stop the run. So
+the sum can end above the limit by what was under way.
+
+Claude Code and OpenCode report their cost. For Codex, Gemini and Qwen enter the price of
+tokens in the same card and the cost is estimated (≈); without a price they count as $0.
+Copilot and custom commands report no usage, so no limit sees them, and neither are direct
+model chats and the helper counted.
+
+The budget of an agent is for one answer. Claude Code keeps to it itself and OpenCode is
+stopped when it passes it; the others report what they used only at the end, too late to stop.
 
 ### From a run to a pull request
 

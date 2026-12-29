@@ -70,7 +70,8 @@
 {%Give an agent an API key or a variable||Dać agentowi klucz API lub zmienną%} => Settings > Environments > + New set
 {%Use another computer||Użyć innego komputera%} => Settings > Machines > + New machine
 {%Reconnect a machine||Połączyć maszynę ponownie%} => Settings > Machines > Connect again
-{%Limit money, time or steps||Ograniczyć pieniądze, czas lub kroki%} => Agent > Effort and limits
+{%Limit time or steps||Ograniczyć czas lub kroki%} => Agent > Effort and limits
+{%Limit money||Ograniczyć pieniądze%} => Settings > Spending
 {%Change what an agent may do||Zmienić uprawnienia agenta%} => Agent > Permissions
 {%Go back to an older flow||Wrócić do starszej wersji flow%} => {%Flow editor||Edytor flow%} > ⋯ > Versions
 {%Save a shell command for many flows||Zapisać komendę dla wielu flow%} => Library > Commands
@@ -446,7 +447,7 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <li>{%Begin with <b>Read only</b> and add permissions when they are needed.||Zaczynaj od <b>Read only</b> i dodawaj uprawnienia, gdy są potrzebne.%}</li>
 <li>{%Let agents that write work on a separate copy.||Agentom, którzy piszą, daj osobną kopię.%}</li>
 <li>{%Put an <b>Approval</b> step before anything you cannot undo: a merge, a release, a message to people.||Wstaw krok <b>Approval</b> przed wszystkim, czego nie cofniesz: scaleniem, wydaniem, wiadomością do ludzi.%}</li>
-<li>{%Set a budget and a time limit, above all for flows that start on their own.||Ustaw budżet i limit czasu, zwłaszcza dla flow, które startują same.%}</li>
+<li>{%Set a limit in <b>Settings &gt; Spending</b>, above all when flows start on their own. At the limit the run waits and asks you.||Ustaw limit w <b>Settings &gt; Spending</b>, zwłaszcza gdy flow startują same. Przy limicie run czeka i pyta Cię o zgodę.%}</li>
 </ol>
 <p>{%The app listens only on your own computer by default. When you open it to a network, it requires <code>APP_TOKEN</code>.||Domyślnie aplikacja jest dostępna tylko z Twojego komputera. Gdy otworzysz ją na sieć, wymaga <code>APP_TOKEN</code>.%}</p>
 </section>

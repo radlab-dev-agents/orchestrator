@@ -1,8 +1,9 @@
+import { approvalRowHtml, wireApprovals } from '../approvals.js';
 import { pullRequestHtml, wirePullRequest } from '../pull-request.js';
 import { api, openSocket } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, emptyState,
-  confirmAction, viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport,
+  confirmAction, money, viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport,
   listBar, makeResizable, moreMenu,
 } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
@@ -561,6 +562,15 @@ function triggerChip({ trigger, upstream, plan_step: planStep }) {
     : `<span class="chip" title="This run was not started by hand">${what}</span>`;
 }
 
+/** What the run cost so far, out of its limit when it has one. */
+function costHtml(cost) {
+  if (!cost || (!cost.cost_usd && !cost.unpriced && !cost.limit)) return '';
+  const notes = [cost.estimated && 'Partly an estimate: tokens at the prices from Settings.',
+    cost.unpriced && 'Some steps ran on an engine that names no price, so it cost more. Set prices in Settings → Spending.'].filter(Boolean);
+  return `<span class="tiny faint" id="run-cost" title="${esc(notes.join(' ') || 'What the agents of this run cost')}">${
+    cost.estimated ? '≈ ' : ''}${money(cost.cost_usd)}${cost.unpriced ? '+' : ''}${cost.limit ? ` of ${money(cost.limit)}` : ''}</span>`;
+}
+
 /** The runs a sub-flow or fan-out step started (one per item), known from their start. */
 function childRuns({ outputs }) {
   if (outputs?.child_run_id) return [{ id: outputs.child_run_id }];
@@ -741,6 +751,7 @@ async function detail(runId, ctx) {
         ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}
         ${run.tags?.length ? renderTags(run.tags) : ''}
         ${markMenu(run)}${ctxInfo.worktree_path ? `<span title="On a separate copy: ${esc(ctxInfo.worktree_path)}">${gitMenu(run)}</span>` : ''}
+        ${costHtml(data.cost)}
         <div class="right row wrap">
           ${terminal && staleEntries.length
             ? `<button class="btn small" id="update-all-agents" title="Some agents changed after this run started. The steps already done stay as they are.">${icon('refresh', 11)} Use the current agents (${staleEntries.length})</button>` : ''}
@@ -753,6 +764,8 @@ async function detail(runId, ctx) {
         </div>
       </div>
       ${run.error ? `<div class="notice err">${esc(run.error)}</div>` : ''}
+      ${data.cost?.question ? `<div class="notice warn" id="run-budget">${approvalRowHtml({ kind: 'budget', scope: 'run',
+    id: data.cost.question, spent: data.cost.cost_usd, limit: data.cost.limit, step: data.cost.step, flow_name: flow?.name })}</div>` : ''}
       ${data.waiting_for ? `<div class="notice warn">${esc(data.waiting_for)}</div>` : ''}
       ${ctxInfo.worktree_error ? `<div class="notice warn">Could not make a separate copy: ${esc(ctxInfo.worktree_error)}</div>` : ''}
       <div class="run-split">
@@ -1100,6 +1113,8 @@ async function detail(runId, ctx) {
           onDone: () => setTimeout(load, 400) });
       };
     });
+    const budgetNotice = ctx.view.querySelector('#run-budget');
+    if (budgetNotice) wireApprovals(budgetNotice, () => setTimeout(load, 400));
     ctx.view.querySelectorAll('[data-approve]').forEach((btn) => {
       btn.onclick = async () => {
         await api.post(`/api/node-runs/${btn.dataset.approve}/approve`, { decision: 'approved' });

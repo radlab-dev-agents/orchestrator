@@ -37,14 +37,14 @@
   {% if page.message %}<p class="message">{{ page.message }}</p>{% endif %}
   {% if page.state == 'yes' %}<p class="state yes">Approved. The work goes on.</p>
   {% elif page.state == 'no' %}<p class="state no">Rejected.</p>
-  {% elif page.state == 'expired' %}<p class="state">This no longer waits for a decision here. Open the app to see what happened.</p>{% endif %}
+  {% elif page.state == 'expired' %}<p class="state">This no longer waits for a decision. Open the app to see what happened.</p>{% endif %}
   {% if page.state == 'open' and page.changes %}<h2>Files changed so far</h2><pre>{{ page.changes }}</pre>{% endif %}
   {% for name, text in page.blocks or [] %}<h2>{{ name }}</h2><pre>{{ text }}</pre>{% endfor %}
   {% if page.state == 'open' %}
   <form method="post">
-    <label>Note (optional)<input name="note" maxlength="4000" autocomplete="off"></label>
+    {% if not page.no_note %}<label>Note (optional)<input name="note" maxlength="4000" autocomplete="off"></label>{% endif %}
     <div class="buttons">
-      <button name="decision" value="no">{{ page.no }}</button>
+      {% if page.no %}<button name="decision" value="no">{{ page.no }}</button>{% endif %}
       <button class="yes" name="decision" value="yes">{{ page.yes }}</button>
     </div>
   </form>

@@ -56,6 +56,7 @@ from ...realtime import bus
 from ...runner import runner
 from ...services import (
     agent_files,
+    budgets,
     copilot,
     flow_draft,
     merge_conflict,
@@ -68,6 +69,7 @@ from ...services import (
 from ...services import (
     tags as tag_svc,
 )
+from ...services.costs import run_cost
 from ...services.marks import only_archived, with_marks
 from ...services.secretbox import encrypt, preview
 from .common import _log, _rows, _slugify, copy_name
@@ -267,7 +269,8 @@ async def _insert_flow(db, body: FlowIn) -> dict:
     files, nodes = agent_files.flow_files(body.files, body.nodes)
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
                 graph=_graph(nodes, body.edges, body.groups), files=files,
-                target_branch=(body.target_branch or "").strip()[:200])
+                target_branch=(body.target_branch or "").strip()[:200],
+                max_cost_usd=body.max_cost_usd)
     db.add(flow)
     await db.flush()
     if body.tag_ids is not None:
@@ -809,6 +812,8 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow.name = body.name
         flow.description = body.description
         flow.target_branch = (body.target_branch or "").strip()[:200]
+        if "max_cost_usd" in body.model_fields_set:
+            flow.max_cost_usd = body.max_cost_usd
         # An explicit null makes the flow global; a body without the key keeps it.
         if "project_id" in body.model_fields_set:
             flow.project_id = await _checked_project(db, body.project_id)
@@ -1205,6 +1210,19 @@ async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit:
             {**_run_row(r), "tags": tags_by_id.get(r.id, [])} for r in rows])
 
 
+async def _cost_row(db, run: FlowRun) -> dict:
+    """What the run cost so far and, for a run of its own, how much it may."""
+    cost = await run_cost(db, run.id)
+    if not run.parent_run_id:
+        state = await budgets.run_state(db, run.id)
+        cost["limit"] = state["limit"]
+        if budgets.used_up(state) and run.status in ("pending", "running", "waiting") \
+                and any(q["id"] == run.id for q in await budgets.blocked(db)):
+            cost["question"] = budgets.question_id(state)
+            cost["step"] = state["step"]
+    return cost
+
+
 @router.get("/flow-runs/{flow_run_id}")
 async def get_flow_run(flow_run_id: str):
     async with session_scope() as db:
@@ -1234,6 +1252,7 @@ async def get_flow_run(flow_run_id: str):
         return {"flow_run": await embed_tags(db, _run_row(flow_run), "run", flow_run.id),
                 "node_runs": node_rows,
                 "flow": flow_row,
+                "cost": await _cost_row(db, flow_run),
                 "execution_order": order, "steps": node_steps(graph),
                 "waiting_for": await supervisor.waiting_reason(db, flow_run)}
 

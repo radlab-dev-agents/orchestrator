@@ -158,6 +158,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 — never block startup on a data fix-up
         log.warning("project scope backfill failed: %s", exc)
     try:
+        from .db import session_scope as _spend_scope
+        from .services import budgets
+        async with _spend_scope() as _db:
+            await budgets.backfill(_db)
+    except Exception as exc:  # noqa: BLE001 — older costs only miss from this month's sum
+        log.warning("reading the costs of earlier turns failed: %s", exc)
+    try:
         await _lift_step_files()
     except Exception as exc:  # noqa: BLE001
         log.warning("moving step files to their flows failed: %s", exc)

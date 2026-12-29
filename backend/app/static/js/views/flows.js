@@ -642,6 +642,9 @@ async function editor(flowId, ctx) {
       <label class="field"><span class="lbl">Branch</span>
         <input type="text" id="f-target-branch" value="${esc(flow.target_branch || '')}" placeholder="the current one" class="flex1">
         <span class="hint">Runs on a separate copy start from it and merge into it.</span></label>
+      <label class="field"><span class="lbl">Cost limit of one run (USD)</span>
+        <input type="number" id="f-max-cost" min="0" step="any" value="${flow.max_cost_usd ?? ''}" placeholder="as in Settings" class="flex1">
+        <span class="hint">At the limit the run waits and asks you. 0 = no limit.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
         <span class="row gap-6 items-start"><textarea id="f-desc" rows="4" placeholder="What this flow does" class="flex1">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field"><span class="lbl">Tags</span>
@@ -905,9 +908,11 @@ async function editor(flowId, ctx) {
 
   function payload() {
     const data = canvas.getGraph();
+    const limit = ctx.view.querySelector('#f-max-cost')?.value.trim() ?? '';
     const out = {
       name: ctx.view.querySelector('#f-name').value.trim() || 'Flow',
       target_branch: ctx.view.querySelector('#f-target-branch')?.value.trim() || '',
+      max_cost_usd: limit === '' ? null : Number(limit),
       description: ctx.view.querySelector('#f-desc').value.trim(),
       project_id: ctx.view.querySelector('#f-project').value || null,   // null = global
       nodes: data.nodes,
