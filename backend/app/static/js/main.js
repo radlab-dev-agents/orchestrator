@@ -19,6 +19,7 @@ import { commandsView } from './views/commands.js';
 import { promptsView } from './views/prompts.js';
 import { backupView } from './views/backup.js';
 import { plannedView } from './views/planned.js';
+import { galleryView } from './views/gallery.js';
 import { projectsView } from './views/projects.js';
 import { howtoView } from './views/howto.js';
 import { definitionsView } from './views/definitions.js';
@@ -73,6 +74,7 @@ const routes = {
   envs: envsView,
   backup: backupView,
   planned: plannedView,
+  gallery: galleryView,
   settings: settingsView,
   stats: statsView,
   howto: howtoView,
