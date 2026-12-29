@@ -553,7 +553,8 @@ stopped when it passes it; the others report what they used only at the end, too
 
 ### From a run to a pull request
 
-A finished run that worked on a separate copy and changed something has **Create pull request**.
+A finished run that worked on a separate copy has **Create pull request**; with nothing to propose
+it says why. A run already merged into its branch here is proposed to the main branch.
 The window shows everything before it leaves the computer: the title (the first line of the
 task), the description (task, answer of the last agent, results of the script steps, files,
 cost), the target branch and the address of the remote. *Create* commits what the run left,
