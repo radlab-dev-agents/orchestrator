@@ -24,10 +24,30 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+class UtcDateTime(sa.TypeDecorator):
+    """A moment in time, always read back with its time zone.
+
+    SQLite keeps no zone, so a time came back without one, and the browser took it for
+    local time: everything was shown shifted by the user's offset from UTC.
+    """
+    impl = sa.DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+    def process_result_value(self, value, dialect):
+        if value is None or value.tzinfo:
+            return value
+        return value.replace(tzinfo=UTC)
+
+
 class TimestampMixin:
-    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
-        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+        UtcDateTime(), default=utcnow, onupdate=utcnow)
 
 
 # --------------------------------------------------------------------------- #
@@ -135,7 +155,7 @@ class ChatSession(Base, TimestampMixin):
     # `[[KEY]]` values bound into prompts of input_vars agents (PATCH …/vars).
     vars: Mapped[dict] = mapped_column(JSONType, default=dict)
     total_cost_usd: Mapped[float] = mapped_column(sa.Float, default=0.0)
-    last_activity_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    last_activity_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     parent_session_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     # The branch new turns are appended to (see ChatBranch): 'main' until the
     # user regenerates/forks somewhere else; switching is session state.
@@ -172,8 +192,8 @@ class Turn(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(sa.String(24), default="queued", index=True)
     # queued|running|waiting_approval|succeeded|failed|cancelled|timeout
     exit_code: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
-    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     cost_usd: Mapped[float] = mapped_column(sa.Float, default=0.0)
     tokens_in: Mapped[int] = mapped_column(sa.Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(sa.Integer, default=0)
@@ -219,7 +239,7 @@ class RunEvent(Base):
     id: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=True)
     turn_id: Mapped[str] = mapped_column(sa.ForeignKey("turns.id", ondelete="CASCADE"), index=True)
     seq: Mapped[int] = mapped_column(sa.Integer, default=0)
-    ts: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    ts: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
     type: Mapped[str] = mapped_column(sa.String(40))
     payload: Mapped[dict] = mapped_column(JSONType, default=dict)
     raw_type: Mapped[str] = mapped_column(sa.String(60), default="")
@@ -240,7 +260,7 @@ class SearchDoc(Base):
     project_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     text: Mapped[str] = mapped_column(sa.Text, default="")
     updated_at: Mapped[datetime] = mapped_column(
-        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+        UtcDateTime(), default=utcnow, onupdate=utcnow)
 
 
 class Approval(Base, TimestampMixin):
@@ -252,7 +272,7 @@ class Approval(Base, TimestampMixin):
     tool_input: Mapped[dict] = mapped_column(JSONType, default=dict)
     status: Mapped[str] = mapped_column(sa.String(20), default="pending")  # pending|approved|denied|expired
     note: Mapped[str] = mapped_column(sa.Text, default="")
-    decided_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class Artifact(Base):
@@ -262,7 +282,7 @@ class Artifact(Base):
     kind: Mapped[str] = mapped_column(sa.String(24), default="file")
     path: Mapped[str] = mapped_column(sa.String(1024), default="")
     meta: Mapped[dict] = mapped_column(JSONType, default=dict)
-    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
 
 
 # --------------------------------------------------------------------------- #
@@ -278,15 +298,15 @@ class Job(Base):
     priority: Mapped[int] = mapped_column(sa.Integer, default=100)
     attempt: Mapped[int] = mapped_column(sa.Integer, default=0)
     max_attempts: Mapped[int] = mapped_column(sa.Integer, default=1)
-    run_after: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    run_after: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     locked_by: Mapped[str | None] = mapped_column(sa.String(80), nullable=True)
     pid: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
-    heartbeat_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     version: Mapped[int] = mapped_column(sa.Integer, default=0)
     error: Mapped[str] = mapped_column(sa.Text, default="")
-    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
-        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+        UtcDateTime(), default=utcnow, onupdate=utcnow)
 
 
 # --------------------------------------------------------------------------- #
@@ -375,8 +395,8 @@ class FlowRun(Base, TimestampMixin):
     flow_version_id: Mapped[str | None] = mapped_column(
         sa.String(36), nullable=True, index=True)
     agent_versions: Mapped[dict] = mapped_column(JSONType, default=dict)
-    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class DefinitionVersion(Base, TimestampMixin):
@@ -415,7 +435,7 @@ class Spend(Base):
     a run must not give the money back to this month's limit (services/budgets.py)."""
     __tablename__ = "spend"
     id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
-    at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow, index=True)
+    at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow, index=True)
     turn_id: Mapped[str] = mapped_column(sa.String(36), index=True)
     agent_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     engine: Mapped[str] = mapped_column(sa.String(40), default="")
@@ -440,15 +460,15 @@ class NodeRun(Base, TimestampMixin):
     session_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     turn_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     outputs: Mapped[dict] = mapped_column(JSONType, default=dict)
-    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     error: Mapped[str] = mapped_column(sa.Text, default="")
 
 
 class AuditLog(Base):
     __tablename__ = "audit_log"
     id: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=True)
-    ts: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow, index=True)
+    ts: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow, index=True)
     actor: Mapped[str] = mapped_column(sa.String(80), default="local")
     action: Mapped[str] = mapped_column(sa.String(80))
     entity: Mapped[str] = mapped_column(sa.String(40), default="")
@@ -480,9 +500,9 @@ class EnvVar(Base):
     value_enc: Mapped[str] = mapped_column(sa.Text, default="")   # encrypted value
     preview: Mapped[str] = mapped_column(sa.String(40), default="")  # safe hint for the UI
     is_secret: Mapped[bool] = mapped_column(sa.Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
-        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+        UtcDateTime(), default=utcnow, onupdate=utcnow)
 
 
 class AgentEnvSet(Base):
@@ -513,9 +533,9 @@ class Runner(Base):
     capabilities: Mapped[dict] = mapped_column(JSONType, default=dict)
     max_concurrency: Mapped[int] = mapped_column(sa.Integer, default=1)
     status: Mapped[str] = mapped_column(sa.String(16), default="offline")  # offline|online|revoked
-    last_seen: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
-    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -644,8 +664,8 @@ class PlanRun(Base, TimestampMixin):
     position: Mapped[int] = mapped_column(sa.Integer, default=0)     # the step being run
     total: Mapped[int] = mapped_column(sa.Integer, default=0)
     isolated: Mapped[bool] = mapped_column(sa.Boolean, default=False)
-    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class PlanStepRun(Base, TimestampMixin):
@@ -671,8 +691,8 @@ class PlanStepRun(Base, TimestampMixin):
     trigger_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     error: Mapped[str] = mapped_column(sa.Text, default="")
-    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class Trigger(Base, TimestampMixin):
@@ -706,8 +726,27 @@ class Trigger(Base, TimestampMixin):
     # a recurring trigger would otherwise leave one worktree behind per firing.
     isolate: Mapped[bool] = mapped_column(sa.Boolean, default=False)
     last_fired_at: Mapped[datetime | None] = mapped_column(
-        sa.DateTime(timezone=True), nullable=True)
+        UtcDateTime(), nullable=True)
     last_flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+
+
+class TriggerFiring(Base):
+    """What a trigger did: started a run, could not start one, or missed its time.
+
+    Times missed in one go (the app was off, the computer asleep) are one row: `count` of
+    them between `since` and `at`.
+    """
+    __tablename__ = "trigger_firings"
+    id: Mapped[str] = mapped_column(ID, primary_key=True, default=new_id)
+    trigger_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("triggers.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow, index=True)
+    status: Mapped[str] = mapped_column(sa.String(16))       # started | refused | missed
+    source: Mapped[str] = mapped_column(sa.String(16), default="")
+    flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
+    count: Mapped[int] = mapped_column(sa.Integer, default=1)
+    since: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    note: Mapped[str] = mapped_column(sa.Text, default="")
 
 
 class ApprovalRule(Base):
@@ -718,7 +757,7 @@ class ApprovalRule(Base):
         sa.ForeignKey("sessions.id", ondelete="CASCADE"), index=True)
     tool_name: Mapped[str] = mapped_column(sa.String(120))
     decision: Mapped[str] = mapped_column(sa.String(16), default="allow")  # allow|deny
-    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
 
 
 class AppSetting(Base):
@@ -727,7 +766,7 @@ class AppSetting(Base):
     key: Mapped[str] = mapped_column(sa.String(60), primary_key=True)
     value: Mapped[dict] = mapped_column(JSONType, default=dict)
     updated_at: Mapped[datetime] = mapped_column(
-        sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+        UtcDateTime(), default=utcnow, onupdate=utcnow)
 
 
 class ModelProvider(Base, TimestampMixin):
@@ -800,8 +839,8 @@ class EntityMark(Base):
     __tablename__ = "entity_marks"
     entity_type: Mapped[str] = mapped_column(sa.String(20), primary_key=True)
     entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
-    pinned_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    archived_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    pinned_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class ProviderMessage(Base, TimestampMixin):

@@ -41,6 +41,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- With SQLite, times were shown shifted by your offset from UTC, and a step that had just
+  started showed an hour of work.
+- *Schedule* showed the next start of a cron trigger by UTC, while it fired by local time.
+- One trigger that failed to fire no longer holds back the others due at the same minute.
 - Deleting or stopping a run missed the answers of a step that was run again.
 - A step working on its own copy let the next steps start before its changes were merged into
   the run, and an app restart at that moment left the changes out.
@@ -58,6 +62,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **The history of a trigger**: when it fired, how each run went and which times it missed
+  because the app was off. *Run now* on the same page.
+- "Repeat for each" has a limit of items, 100 unless the step says otherwise. A longer list
+  starts nothing.
 - **Ready-made flows.** A gallery to start from, flows opened from a link or a file, and *Save
   as a file* to share yours. Every command is shown, risky ones marked, before a flow is added.
 - **Several agents on one step.** Up to four agents do the same step at the same time, each on

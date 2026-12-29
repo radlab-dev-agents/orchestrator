@@ -1976,6 +1976,7 @@ details.tool .tools-body {
 .gallery-card { gap: 8px; }
 .gallery-card p { margin: 0; flex: 1; }
 .modal .notice + .field, .modal .notice + .form-row { margin-top: 14px; }
+.firings { max-height: 320px; overflow: auto; }
 .gallery-steps { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .gallery-command { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 6px; }
 .gallery-command pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

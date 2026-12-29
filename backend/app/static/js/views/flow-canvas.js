@@ -6057,6 +6057,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           `<input type="number" id="fc-foreach-parallel" min="1" max="10"
             value="${esc(String(node.max_parallel || 1))}">`,
           'How many child runs may be in flight at once (1–10).')}
+        ${field('Most items',
+          `<input type="number" id="fc-foreach-most" min="1" max="1000"
+            value="${esc(String(node.max_items || 100))}">`,
+          'A longer list starts nothing: the step fails and says how long it was.')}
       `;
     })() : node.kind === 'decision' ? `
         ${field('Cases', `<div class="fc-cases">${(node.cases || []).map((c, i) => `
@@ -6136,6 +6140,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     bind('#fc-foreach-items', 'items');
     bind('#fc-foreach-parallel', 'max_parallel',
       (v) => Math.max(1, Math.min(10, Number(v) || 1)));
+    bind('#fc-foreach-most', 'max_items',
+      (v) => Math.max(1, Math.min(1000, Math.round(Number(v)) || 100)));
     bind('#fc-max-iter', 'max_iterations',
       (v) => (v === '' ? undefined : Math.max(1, Math.min(100, Number(v) || 10))));
 

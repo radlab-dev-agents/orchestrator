@@ -36,7 +36,7 @@ MAX_NESTED = 20
 TIMEOUT_S = 15
 # Where a step may differ between installations; nothing else of a node is carried over.
 NODE_FIELDS = ("key", "kind", "label", "prompt", "command", "message", "note", "join",
-               "output_schema", "timeout_s", "position", "inputs", "items", "max_parallel",
+               "output_schema", "timeout_s", "position", "inputs", "items", "max_parallel", "max_items",
                "cases", "max_iterations", "isolate", "draft", "until", "until_tries", "effort",
                "role", "rival_roles", "command_key", "flow_key")
 # Commands worth a second look. A hint for the reader, never a promise that the rest is safe.

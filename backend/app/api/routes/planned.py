@@ -21,7 +21,7 @@ from datetime import datetime
 
 import sqlalchemy as sa
 
-from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger, utcnow
+from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger
 from ...services import tags as tag_svc
 from ...services import triggers as svc
 from ...services.marks import with_marks
@@ -44,12 +44,12 @@ def _next_times(schedule: str) -> list[str]:
     except (CronError, ValueError):
         return []
     times: list[str] = []
-    moment = utcnow()
+    moment = datetime.now()          # cron reads the clock of this computer, like cron_tick
     for _ in range(5):
         moment = svc.next_matches(parsed, moment)
         if moment is None:
             break
-        times.append(moment.isoformat())
+        times.append(moment.astimezone().isoformat())
     return times
 
 
@@ -203,6 +203,8 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
     flow_names = {flow_id: flow.name for flow_id, flow in flows.items()}
     held = await svc.held_triggers(db)        # by switched-off plans, of every project
 
+    missed = await svc.missed_since_last(db, [trigger.id for trigger in triggers])
+
     # --- items: one per trigger, the ones that fire first, then by flow name --------
     items = []
     for trigger in triggers:
@@ -213,6 +215,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         item["plan_off"] = held.get(trigger.id, [])
         item["next_times"] = (_next_times(trigger.schedule)
                               if trigger.kind == "cron" and not item["plan_off"] else [])
+        item["missed"] = missed.get(trigger.id, 0)       # times, since it last fired
         item["last_run"] = _run_out(_latest_run_of(runs, trigger.flow_id))
         if trigger.kind == "flow_run":
             item["source_last_run"] = _run_out(_latest_run_of(runs, trigger.source_flow_id))
@@ -296,7 +299,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         and trigger.source_flow_id in graph_flow_ids and trigger.flow_id in graph_flow_ids]
 
     nodes = [{"key": flow_id, "kind": "flow", "label": flows[flow_id].name,
-              "summary": _summary_of(flow_id, per_flow, flow_names, utcnow())}
+              "summary": _summary_of(flow_id, per_flow, flow_names, datetime.now())}
              for flow_id in sorted(graph_flow_ids, key=lambda fid: flows[fid].name.lower())]
 
     # --- node_runs: colour each flow node with its latest run ------------------------

@@ -54,6 +54,7 @@ from ..services.limits import get_limits
 from ..services.notifications import notify, notify_soon
 from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable, sccs, step_agents
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
+from .validate import DEFAULT_ITEMS
 
 log = logging.getLogger("syqenza.flows")
 
@@ -1461,6 +1462,13 @@ class FlowSupervisor:
                                         recorded_ids if reattach else set())
         by_index = {c.get("index"): c.get("id") for c in recorded
                     if c.get("id")}
+        most = node.get("max_items") or DEFAULT_ITEMS
+        if len(items) > most and not by_index:       # one that has begun is seen through
+            await self._set_node(
+                node_run_id, flow_run_id, "failed",
+                error=f"The list has {len(items)} items and this step takes at most {most}, "
+                      f"so nothing was started. Raise “Most items” in the step if you mean it.")
+            return
         sem = asyncio.Semaphore(max_parallel)
 
         async def ensure_child(index: int, item: object) -> str:
