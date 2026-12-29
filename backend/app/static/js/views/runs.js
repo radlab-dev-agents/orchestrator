@@ -570,6 +570,10 @@ function childRuns({ outputs }) {
 const MINI_KEY = 'orch_run_side_mini';
 function sideIsMini() { try { return localStorage.getItem(MINI_KEY) === '1'; } catch { return false; } }
 function rememberMini(on) { try { localStorage.setItem(MINI_KEY, on ? '1' : '0'); } catch { /* not remembered */ } }
+// Pinned, the strip stays a strip: a click marks the step and only the panel button unfolds it.
+const MINI_PIN_KEY = 'orch_run_side_mini_pin';
+function miniIsPinned() { try { return localStorage.getItem(MINI_PIN_KEY) === '1'; } catch { return false; } }
+function rememberMiniPin(on) { try { localStorage.setItem(MINI_PIN_KEY, on ? '1' : '0'); } catch { /* not remembered */ } }
 
 async function detail(runId, ctx) {
   let socket = null;
@@ -752,6 +756,7 @@ async function detail(runId, ctx) {
         <div class="run-map" id="fd-host"></div>
         <aside class="run-side${sideIsMini() ? ' mini' : ''}">
           <div class="run-side-head"><b>Steps</b><span class="tiny faint">${doneCount} of ${stepCount} done</span>
+            <button type="button" class="btn small ghost ico-only" id="run-side-pin">${icon('env', 15)}</button>
             <button type="button" class="btn small ghost ico-only" id="run-side-toggle"></button></div>
           <div class="run-steps timeline">
             ${Object.keys(run.inputs || {}).length ? `<details class="tool run-given"><summary>What it was given</summary>
@@ -786,13 +791,24 @@ async function detail(runId, ctx) {
     };
     setMini(sideIsMini());
     sideBtn.onclick = () => setMini(!side.classList.contains('mini'));
+    const pinBtn = ctx.view.querySelector('#run-side-pin');
+    const setPin = (on) => {
+      rememberMiniPin(on);
+      pinBtn.setAttribute('aria-pressed', String(on));
+      pinBtn.title = on ? 'Shrunk steps stay icons when you click one — click to let them unfold'
+        : 'Keep shrunk steps as icons when you click one';
+      pinBtn.setAttribute('aria-label', 'Keep shrunk steps as icons when you click one');
+    };
+    setPin(miniIsPinned());
+    pinBtn.onclick = () => setPin(!miniIsPinned());
 
     /** Open one step (again: close it) and bring it into view in the list — only there. */
     const showStep = (key, { toggle = false } = {}) => {
       picked = true;
-      // From the strip a click always means "show me this one", so the list comes back.
+      // From the strip a click means "show me this one", so the list comes back — unless it
+      // is pinned: then the step is only marked, and is the open one once the list unfolds.
       const wasMini = side.classList.contains('mini');
-      if (wasMini) rememberMini(false);
+      if (wasMini && !miniIsPinned()) rememberMini(false);
       openStep = toggle && !wasMini && openStep === key ? null : key;
       if (openStep) diagram?.pick(openStep);
       const top = listEl.scrollTop;

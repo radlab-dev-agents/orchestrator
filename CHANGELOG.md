@@ -24,7 +24,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - **The page of a run fits one screen.** The diagram and the list of steps stand side by side;
   a step is one line and opens in place with its answer, so a run of fifteen steps no longer
   scrolls away. The side panel can be widened, or shrunk to a strip of icons with a dot for the
-  state of each step.
+  state of each step. Locked, the strip stays folded when a step is clicked.
 - **Flow editor:** the name, project, tags and files of a flow moved to a panel behind
   *Settings*; the prompt of a step fills the panel, opens in a large window, and *Insert* puts
   the result of another step into it. The panel can be widened.

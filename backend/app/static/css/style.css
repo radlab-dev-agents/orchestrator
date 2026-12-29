@@ -3307,7 +3307,8 @@ details.fc-legend > summary { cursor: pointer; font-size: var(--fs-1); font-weig
 .run-side-head { gap: 8px; }
 .run-side-head .tiny { margin-left: auto; }
 .run-side.mini { width: 56px !important; }
-.run-side.mini .run-side-head { justify-content: center; padding: 10px 0; }
+#run-side-pin[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.run-side.mini .run-side-head { flex-direction: column-reverse; justify-content: center; gap: 4px; padding: 10px 0; }
 .run-side.mini .run-side-head > :not(button), .run-side.mini .run-given, .run-side.mini .tl-body, .run-side.mini .panel-resize-handle,
 .run-side.mini .tl-head > :not(.tl-ico) { display: none; }
 .run-side.mini .tl-head { position: relative; justify-content: center; min-height: 36px; padding: 0; }
