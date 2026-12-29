@@ -3274,6 +3274,10 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .options-body { padding: 4px 0 8px 20px; }
+.steps { margin: 0; padding-left: 18px; }
+.steps li + li { margin-top: 10px; }
+.copy-line { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.copy-line code { flex: 1; min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; user-select: all; }
 textarea.prose { font-family: inherit; font-size: var(--fs-2); }
 
 /* ---------- chats ---------- */

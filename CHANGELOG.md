@@ -62,6 +62,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Browser notifications from another computer**: when the browser blocks them, Settings shows
+  how to allow them, with an exception in Chrome or Edge or an SSH tunnel.
 - **The history of a trigger**: when it fired, how each run went and which times it missed
   because the app was off. *Run now* on the same page.
 - "Repeat for each" has a limit of items, 100 unless the step says otherwise. A longer list

@@ -938,7 +938,9 @@ something waits), and the flows list, the runs list and the run header wear the 
 ## Outbound notifications
 
 **Settings → Notifications** has two switches. *Show notifications in this browser* tells you
-when something starts to wait while the app is open in another tab. *Send to my phone or a
+when something starts to wait while the app is open in another tab. Browsers allow that only
+over https or on localhost; opened at `http://<address in your network>`, the page shows two ways
+around it, with the commands filled in: an exception in Chrome or Edge, and an SSH tunnel. *Send to my phone or a
 chat* takes one address and the app POSTs to it when a decision waits (`approval.pending`: an
 approval step, a tool call, a clash of changes), a flow run finished (`flow.finished`) or a
 plan run finished (`plan.finished`). ntfy, Slack and Discord are recognised by the address and
