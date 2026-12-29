@@ -845,12 +845,23 @@ something waits), and the flows list, the runs list and the run header wear the 
 
 ## Outbound notifications
 
-Set `NOTIFY_WEBHOOK_URL` in `.env` and the app POSTs a small JSON document
-(`{kind, title, app, at, url, data}`) when something a human usually wants to know about
-happens: an approval card is waiting (`approval.pending`), a flow run finished
-(`flow.finished`) or a plan run finished (`plan.finished`). Slack/Discord webhooks, ntfy,
-Zapier and friends all take the same shape. Empty = the feature is off; a failing receiver
-is logged and swallowed — a notification never breaks the run that triggered it.
+**Settings → Notifications** has two switches. *Show notifications in this browser* tells you
+when something starts to wait while the app is open in another tab. *Send to my phone or a
+chat* takes one address and the app POSTs to it when a decision waits (`approval.pending`: an
+approval step, a tool call, a clash of changes), a flow run finished (`flow.finished`) or a
+plan run finished (`plan.finished`). ntfy, Slack and Discord are recognised by the address and
+get a message in their own format; anything else gets JSON
+(`{kind, title, app, at, url, data}`). The simplest phone setup is the free
+[ntfy](https://ntfy.sh) app and a topic with a long random name. `NOTIFY_WEBHOOK_URL` in
+`.env` works until an address is saved in Settings. A failing receiver is logged and
+swallowed — a notification never breaks the run that triggered it.
+
+**Deciding from the phone.** The message about a decision links to a page made for that one
+decision (`/a/…`): what is asked, the results of the steps before it, the files changed so
+far, a note and two buttons. The page needs no app token, because the link is signed and *is*
+the permission: whoever has it can answer that decision, and only that one. Opening the link
+decides nothing, so link previews in chats are harmless. The phone must reach the app: set
+`SYQENZA_PUBLIC_URL` to such an address (a VPN such as Tailscale, or a proxy with https).
 
 ## Resuming turns and housekeeping
 

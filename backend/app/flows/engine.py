@@ -37,8 +37,9 @@ from ..realtime import bus
 from ..sanitize import clean, clean_text
 from ..services import run_check, run_files, versions, worktrees
 from ..services.capabilities import CapabilityError, prepare_prompt
+from ..services.decide_links import link_for
 from ..services.limits import get_limits
-from ..services.notifications import notify
+from ..services.notifications import notify, notify_soon
 from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable, sccs
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 
@@ -357,6 +358,7 @@ class FlowSupervisor:
     async def _start_ready(self, flow_run_id: str, nodes: dict[str, dict],
                            edges: list[dict], states: dict[str, dict]) -> bool:
         started = False
+        waiting: list[tuple[str, dict]] = []       # steps that now ask a human
         groups = _cycle_groups(nodes, edges)
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
@@ -424,6 +426,7 @@ class FlowSupervisor:
                     started = True
                     await bus.publish(f"flow:{flow_run_id}", {
                         "kind": "node.waiting", "node": key, "message": node.get("message", "")})
+                    waiting.append((node_run.id, node))
                     continue
                 node_run.status = "running"
                 node_run.started_at = utcnow()
@@ -432,7 +435,21 @@ class FlowSupervisor:
                 self._node_tasks[slot] = task
                 task.add_done_callback(lambda _t, s=slot: self._node_tasks.pop(s, None))
                 started = True
+        # Past the commit: whoever opens the link must find the step already waiting.
+        for node_run_id, node in waiting:
+            await self._ask_human(flow_run_id, node_run_id, node.get("label") or node["key"],
+                                  node.get("message") or "", link_for("gate", node_run_id))
         return started
+
+    @staticmethod
+    async def _ask_human(flow_run_id: str, node_run_id: str, label: str, message: str,
+                         link: str) -> None:
+        async with session_scope() as s:
+            run = await s.get(FlowRun, flow_run_id)
+            flow = await s.get(Flow, run.flow_id) if run else None
+        notify_soon("approval.pending", f"{flow.name if flow else 'Flow'}: {label}",
+                    {"flow_run_id": flow_run_id, "flow_id": flow.id if flow else None,
+                     "node_run_id": node_run_id, "message": message[:300]}, link)
 
     async def _run_node(self, node: dict) -> None:
         flow_run_id = node["_flow_run_id"]
@@ -736,6 +753,9 @@ class FlowSupervisor:
         await bus.publish(f"flow:{flow_run_id}", {
             "kind": "node.waiting", "node": node_key,
             "message": "merge conflict — manual resolution required"})
+        await self._ask_human(flow_run_id, node_run_id, node_key,
+                              "The changes of this step clash with the run — choose what stays.",
+                              f"{settings.base_url}/#/runs/{flow_run_id}")
 
     async def _integrate_agent(self, flow_run_id: str, node_key: str,
                                agent_path: str, agent_branch: str,
@@ -1451,7 +1471,8 @@ class FlowSupervisor:
                          {"flow_run_id": flow_run_id,
                           "flow_id": fr.flow_id if fr else None,
                           "status": status,
-                          "error": (fr.error or "")[:300] if fr else ""})
+                          "error": (fr.error or "")[:300] if fr else ""},
+                         f"{settings.base_url}/#/runs/{flow_run_id}")
         # Flows chained to this one: a `flow_run` trigger watching this flow starts its
         # own run now. A failure here must never make a finished run look unfinished.
         with contextlib.suppress(Exception):

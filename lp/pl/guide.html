@@ -310,7 +310,13 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 <li><b>Thinking display</b>: ile rozumowania agenta widzisz.</li>
 <li><b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.</li>
 </ul>
-<p>Aby dostawać gdzie indziej wiadomości o zgodach i ukończonych runach, ustaw <code>NOTIFY_WEBHOOK_URL</code> w pliku <code>.env</code>.</p>
+<h3>Odpowiadaj z telefonu</h3>
+<ol>
+<li>Zainstaluj darmową aplikację <b>ntfy</b> i zasubskrybuj temat o długiej, losowej nazwie.</li>
+<li>Wklej jego adres, na przykład <code>https://ntfy.sh/twoja-losowa-nazwa</code>, w <b>Settings → Notifications</b> i naciśnij <b>Send a test</b>.</li>
+<li>Ustaw w <code>.env</code> <code>SYQENZA_PUBLIC_URL</code> na adres, który telefon otworzy, na przykład w Twoim VPN-ie.</li>
+</ol>
+<p>Gdy coś na Ciebie czeka, wiadomość otwiera stronę z tą jedną decyzją i dwoma przyciskami. Sam link jest uprawnieniem, więc go nie przekazuj.</p>
 </section>
 
 <section id="safety">

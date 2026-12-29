@@ -24,6 +24,7 @@ import { howtoView } from './views/howto.js';
 import { definitionsView } from './views/definitions.js';
 import { archiveView, pinnedView } from './views/marks.js';
 import { inSight } from './marks.js';
+import { desktopNotifyOn, tellAbout } from './desktop-notify.js';
 import { launchOnboarding, getOnboardingCompleted } from './views/onboarding.js';
 
 const viewEl = document.getElementById('view');
@@ -166,6 +167,8 @@ async function paintWaiting() {
   try {
     const id = currentProjectId();
     const waiting = await api.get(`/api/approvals/pending${id ? `?project_id=${encodeURIComponent(id)}` : ''}`);
+    // The badge follows the project in view, a notification does not: it is about you.
+    if (desktopNotifyOn()) tellAbout(id ? await api.get('/api/approvals/pending') : waiting);
     const el = document.querySelector('[data-nav-count="home"]');
     if (!el) return;
     el.textContent = waiting.length || '';

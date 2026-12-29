@@ -4,6 +4,7 @@ import { themeMode, setThemeMode } from '../theme.js';
 import { copilotInvalidate } from '../copilot.js';
 import { launchOnboarding } from './onboarding.js';
 import { inSight } from '../marks.js';
+import { notifyCard, wireNotifyCard } from './settings-notify.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
 const LIMITS = [
@@ -474,6 +475,7 @@ export async function settingsView(_args, ctx) {
       api.get('/api/copilot/settings').catch(() => null),
       api.get('/api/model-providers').catch(() => []),
       api.get('/api/system/onboarding').catch(() => null),
+      api.get('/api/system/notifications').catch(() => null),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -483,7 +485,7 @@ export async function settingsView(_args, ctx) {
     if (err && err.status === 401) { tokenGate(ctx); return; }
     throw err;
   }
-  const [info, engines, audit, copilotInfo, providers, onboardingInfo] = fetched;
+  const [info, engines, audit, copilotInfo, providers, onboardingInfo, notifyInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];
   const installedCount = engineList.filter((e) => e.installed).length;
@@ -537,6 +539,8 @@ export async function settingsView(_args, ctx) {
                 </div>`).join('')}
             </div>
           </div>
+
+          ${notifyInfo ? notifyCard(notifyInfo) : ''}
 
           <div class="card settings-card" data-settings-card="environment"
               data-icon="machine" data-subtitle="Database, paths, version and API token">
@@ -598,6 +602,7 @@ export async function settingsView(_args, ctx) {
 
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
   wireSettingsCards(ctx.view);
+  wireNotifyCard(ctx.view, setCardSummary);
   const toggleAllBtn = document.getElementById('settings-toggle-all');
   if (toggleAllBtn) toggleAllBtn.onclick = () => {
     const cards = [...ctx.view.querySelectorAll('[data-settings-card]')];

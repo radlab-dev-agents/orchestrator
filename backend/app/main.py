@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import maintenance
-from .api import routes, ws
+from .api import decide, routes, ws
 from .config import app_version, settings
 from .db import dispose_db, init_db
 from .flows.engine import supervisor
@@ -166,6 +166,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 — branches backfill must never block startup
         log.warning("main-branch backfill failed: %s", exc)
     try:
+        from .db import session_scope as _notify_scope
+        from .services import notifications
+        async with _notify_scope() as _db:
+            await notifications.load(_db)
+    except Exception as exc:  # noqa: BLE001 — the address in .env still works
+        log.warning("reading the notification settings failed: %s", exc)
+    try:
         from .db import session_scope as _scope
         from .services.chat_prompts import seed_chat_prompts
         async with _scope() as _db:
@@ -201,6 +208,7 @@ app.add_middleware(
 app.include_router(routes.router)
 app.include_router(routes.hook_router)   # /hooks/{id} — trigger-secret auth, no APP_TOKEN
 app.include_router(ws.router)
+app.include_router(decide.router)        # /a/{link} — a signed link to one decision
 app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
 
 

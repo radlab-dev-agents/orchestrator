@@ -12,7 +12,8 @@ from ...db import session_scope
 from ...models import Approval, ApprovalRule, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...services import approvals as approvals_svc
-from ...services.notifications import notify
+from ...services.decide_links import link_for
+from ...services.notifications import notify_soon
 from .common import _log
 from .schemas import ApprovalIn, ToolDecisionIn
 
@@ -39,7 +40,7 @@ async def create_approval(turn_id: str, body: ApprovalIn):
         session = await db.get(ChatSession, turn.session_id)
         rule = (await approvals_svc.rule_for(db, turn.session_id, body.tool_name)
                 if session else None)
-        row = Approval(turn_id=turn_id, tool_name=body.tool_name,
+        row = Approval(turn_id=turn_id, node_run_id=turn.node_run_id, tool_name=body.tool_name,
                        tool_input=body.tool_input, status="pending",
                        note=body.reason)
         db.add(row)
@@ -56,9 +57,10 @@ async def create_approval(turn_id: str, body: ApprovalIn):
             "kind": "approval.requested", "approval": payload})
         await bus.publish("global", {"kind": "approval.requested", "turn_id": turn_id,
                                      "approval": payload})
-        await notify("approval.pending", f"Approval needed: {body.tool_name}",
-                    {"turn_id": turn_id, "approval_id": payload.get("id"),
-                     "tool": body.tool_name, "reason": (body.reason or "")[:300]})
+        notify_soon("approval.pending", f"Approval needed: {body.tool_name}",
+                    {"turn_id": turn_id, "approval_id": payload["id"],
+                     "tool": body.tool_name, "reason": (body.reason or "")[:300]},
+                    link_for("tool", payload["id"]))
     return payload
 
 
@@ -102,6 +104,8 @@ async def pending_approvals(project_id: str | None = None,
                 "node_key": node.node_key,
                 "label": definition.get("label") or node.node_key,
                 "message": definition.get("message") or "",
+                # A clash of changes is not a yes/no question: it is settled in the run.
+                "merge": bool((node.outputs or {}).get("merge_conflict")),
                 "created_at": node.created_at.isoformat() if node.created_at else None,
             })
 

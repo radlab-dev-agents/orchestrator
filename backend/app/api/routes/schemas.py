@@ -689,6 +689,12 @@ class LimitsIn(BaseModel):
     max_flows: int | None = Field(default=None, ge=0, le=MAX_LIMIT)            # 0 = none
 
 
+class NotificationsIn(BaseModel):
+    """Where to send what waits for a human (Settings page); an empty url = nowhere."""
+    url: str = Field(default="", max_length=2000, pattern=r"^\s*(https?://\S+)?\s*$")
+    format: str = Field(default="auto", pattern="^(auto|json|ntfy|slack|discord)$")
+
+
 class ProjectMoveIn(BaseModel):
     """Move a flow/run between scopes: a project id, or null = Global."""
     project_id: str | None = None

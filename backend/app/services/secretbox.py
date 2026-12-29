@@ -44,6 +44,7 @@ def _load_key() -> bytes:
 
 
 _fernet: Fernet | None = None
+_signing: dict[str, bytes] = {}
 
 
 def fernet() -> Fernet:
@@ -51,6 +52,14 @@ def fernet() -> Fernet:
     if _fernet is None:
         _fernet = Fernet(_load_key())
     return _fernet
+
+
+def signing_key(purpose: str) -> bytes:
+    """A key for signatures, derived from the same secret but useless for decryption."""
+    if purpose not in _signing:
+        _signing[purpose] = hashlib.sha256(
+            b"syqenza:sign:" + purpose.encode("utf-8") + b":" + _load_key()).digest()
+    return _signing[purpose]
 
 
 def encrypt(value: str) -> str:

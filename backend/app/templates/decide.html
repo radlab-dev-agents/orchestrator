@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ page.title }}</title>
+  <style>
+    :root { --bg: #fafafa; --card: #fff; --line: #e4e4e7; --text: #18181b; --dim: #62626b; --code: #f4f4f5; --accent: #2563eb; --ok: #15803d; --no: #b91c1c; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #09090b; --card: #131316; --line: #2a2a2f; --text: #f4f4f5; --dim: #a1a1aa; --code: #1c1c20; --ok: #4ade80; --no: #f87171; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 640px; margin: 0 auto; padding: 24px 16px 40px; }
+    .where { margin: 0 0 4px; color: var(--dim); font-size: 14px; }
+    h1 { margin: 0 0 12px; font-size: 22px; line-height: 1.25; text-wrap: balance; overflow-wrap: anywhere; }
+    h2 { margin: 20px 0 6px; font-size: 13px; font-weight: 600; color: var(--dim); }
+    h2::first-letter { text-transform: uppercase; }
+    .message { white-space: pre-wrap; overflow-wrap: anywhere; }
+    pre { margin: 0; padding: 12px; max-height: 45vh; overflow: auto; background: var(--code); border: 1px solid var(--line); border-radius: 8px; font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    form { position: sticky; bottom: 0; margin-top: 24px; padding: 12px 0; background: var(--bg); border-top: 1px solid var(--line); }
+    label { display: block; font-size: 14px; color: var(--dim); }
+    input { width: 100%; margin-top: 4px; padding: 10px 12px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+    .buttons { display: flex; gap: 10px; margin-top: 12px; }
+    button { flex: 1; min-height: 48px; font: inherit; font-weight: 600; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; cursor: pointer; }
+    button.yes { background: var(--accent); border-color: var(--accent); color: #fff; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .state { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-weight: 600; }
+    .state.yes { color: var(--ok); } .state.no { color: var(--no); }
+  </style>
+</head>
+<body>
+<main>
+  {% if page.where %}<p class="where">{{ page.where }}</p>{% endif %}
+  <h1>{{ page.title }}</h1>
+  {% if page.message %}<p class="message">{{ page.message }}</p>{% endif %}
+  {% if page.state == 'yes' %}<p class="state yes">Approved. The work goes on.</p>
+  {% elif page.state == 'no' %}<p class="state no">Rejected.</p>
+  {% elif page.state == 'expired' %}<p class="state">This no longer waits for a decision here. Open the app to see what happened.</p>{% endif %}
+  {% if page.state == 'open' and page.changes %}<h2>Files changed so far</h2><pre>{{ page.changes }}</pre>{% endif %}
+  {% for name, text in page.blocks or [] %}<h2>{{ name }}</h2><pre>{{ text }}</pre>{% endfor %}
+  {% if page.state == 'open' %}
+  <form method="post">
+    <label>Note (optional)<input name="note" maxlength="4000" autocomplete="off"></label>
+    <div class="buttons">
+      <button name="decision" value="no">{{ page.no }}</button>
+      <button class="yes" name="decision" value="yes">{{ page.yes }}</button>
+    </div>
+  </form>
+  {% endif %}
+</main>
+</body>
+</html>

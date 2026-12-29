@@ -360,6 +360,7 @@ def test_a_worktree_diff_and_merge_never_carry_the_files(app_env, monkeypatch):
         await wait_for_runs([run["id"]])
         async with db_mod.session_scope() as s:
             turn = (await s.execute(sa.select(Turn))).scalar_one()
+        assert turn.status == "succeeded" and turn.working_dir
         worktree = Path(turn.worktree_path or turn.working_dir)
         delivered = (worktree / "uploads/abcdef0123/data.csv").is_file()
         sha = await worktrees.commit_all(str(worktree), "keep")
