@@ -75,7 +75,11 @@ def test_claude_passes_the_effort_flag():
     assert ClaudeEngine().build_env(_req(effort="xhigh"))["CLAUDE_CODE_EFFORT_LEVEL"] == "xhigh"
 
 
-def test_claude_without_effort_says_nothing():
+def test_claude_without_effort_says_nothing(monkeypatch):
+    # the host environment may carry the variable (a Claude Code session sets
+    # it); with no effort picked the engine must not invent one, but a value
+    # inherited from the host is not the engine's own doing
+    monkeypatch.delenv("CLAUDE_CODE_EFFORT_LEVEL", raising=False)
     argv = ClaudeEngine().build_command(_req())
     assert "--effort" not in argv
     assert "CLAUDE_CODE_EFFORT_LEVEL" not in ClaudeEngine().build_env(_req())

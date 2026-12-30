@@ -401,7 +401,8 @@ def test_only_restricts_the_export(tmp_path):
         return document
 
     document = _run(scenario)
-    assert list(document["sections"]) == ["agents"]
+    # `agents` is taggable, so its tag assignments travel along with it
+    assert list(document["sections"]) == ["agents", "entity_tags"]
 
 
 # --- failures ------------------------------------------------------------------
