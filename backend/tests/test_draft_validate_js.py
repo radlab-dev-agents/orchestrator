@@ -14,7 +14,7 @@ JS_DIR = Path(__file__).resolve().parent.parent / "app" / "static" / "js"
 
 HARNESS = """
 import { readFileSync } from 'node:fs';
-import { applyLayout, chooseLayoutStrategy, droppedDraftItems,
+import { applyLayout, droppedDraftItems,
          draftExecutionOrder, layoutMetrics, validateDraft }
   from './js/views/draft-validate.js';
 
@@ -23,11 +23,10 @@ const out = {};
 if (input.op === 'validate') out.result = validateDraft(input.draft);
 if (input.op === 'dropped') out.result = droppedDraftItems(input.draft);
 if (input.op === 'order') out.result = draftExecutionOrder(input.draft);
-if (input.op === 'strategy') out.result = chooseLayoutStrategy(input.nodes, input.edges);
 if (input.op === 'layout') {
-  const placed = applyLayout(input.nodes, input.edges);
+  const placed = applyLayout(input.nodes, input.edges, { groups: input.groups });
   out.result = { strategy: placed.strategy, metrics: placed.metrics,
-                 positions: placed.positions };
+                 positions: placed.positions, ports: placed.ports };
 }
 if (input.op === 'metrics') out.result = layoutMetrics(input.nodes, input.edges, input.positions);
 process.stdout.write(JSON.stringify(out));
@@ -95,28 +94,39 @@ def test_execution_order_excludes_notes_and_flags_cycles(draft_js):
     assert result["hasCycle"] is True
 
 
-def test_deep_chain_uses_serpentine_bands(draft_js):
+def test_a_chain_runs_straight_down(draft_js):
     nodes = [agent(f"s{i}") for i in range(10)]
     edges = [{"from": f"s{i}", "to": f"s{i + 1}"} for i in range(9)]
-    result = draft_js({"op": "strategy", "nodes": nodes, "edges": edges})
-    assert result["strategy"] == "layered" and result["bands"] == "auto"
+    result = draft_js({"op": "layout", "nodes": nodes, "edges": edges})
+    assert result["strategy"]["strategy"] == "autolayout"
+    assert len({p["x"] for p in result["positions"].values()}) == 1
+    ys = [result["positions"][f"s{i}"]["y"] for i in range(10)]
+    assert ys == sorted(set(ys))
+    assert result["ports"] == [{"from_port": "bottom", "to_port": "top"}] * 9
 
 
-def test_wide_branching_uses_autolayout(draft_js):
+def test_branches_stand_in_one_row_around_their_fork(draft_js):
     nodes = [agent("start"), *[agent(f"b{i}") for i in range(4)], agent("merge")]
     edges = ([{"from": "start", "to": f"b{i}"} for i in range(4)]
              + [{"from": f"b{i}", "to": "merge"} for i in range(4)])
-    result = draft_js({"op": "strategy", "nodes": nodes, "edges": edges})
-    assert result["strategy"] == "autolayout"
-
-
-def test_small_chain_stays_layered_and_clean(draft_js):
-    nodes = [agent("a"), agent("b"), agent("c")]
-    edges = [{"from": "a", "to": "b"}, {"from": "b", "to": "c"}]
     result = draft_js({"op": "layout", "nodes": nodes, "edges": edges})
-    assert result["strategy"]["strategy"] == "layered"
-    assert result["metrics"]["overlaps"] == 0
-    assert set(result["positions"]) == {"a", "b", "c"}
+    along, across = ("y", "x") if result["strategy"]["direction"] == "tb" else ("x", "y")
+    at = result["positions"]
+    assert len({at[f"b{i}"][along] for i in range(4)}) == 1
+    middle = sum(at[f"b{i}"][across] for i in range(4)) / 4
+    assert abs(at["start"][across] - middle) <= 1
+    assert result["metrics"]["crossings"] == 0
+
+
+def test_the_way_back_of_a_loop_goes_round_the_steps(draft_js):
+    nodes = [agent("fix"), agent("check"), agent("gate")]
+    edges = [{"from": "fix", "to": "check"}, {"from": "check", "to": "gate"},
+             {"from": "gate", "to": "fix", "condition": "on_failure"}]
+    result = draft_js({"op": "layout", "nodes": nodes, "edges": edges})
+    ys = [result["positions"][key]["y"] for key in ("fix", "check", "gate")]
+    assert ys == sorted(set(ys))
+    back = result["ports"][2]
+    assert back["from_port"] == back["to_port"] and back["from_port"] in ("left", "right")
 
 
 def test_layout_metrics_count_overlaps_and_crossings(draft_js):

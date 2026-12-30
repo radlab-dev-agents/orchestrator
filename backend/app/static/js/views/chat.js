@@ -1710,8 +1710,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
       .map((e) => ({ from: String(e.from), to: String(e.to),
                      ...(e.condition ? { condition: e.condition } : {}) }));
-    const layout = applyLayout(nodes, edges);
+    const layout = applyLayout(nodes, edges, { groups: draft.groups });
     nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
+    edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
     const defs = draft.definitions || {};
     const targetPid = scope === 'project'
       ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
@@ -2153,7 +2154,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const layoutNodes = (draft.nodes || []).map((node, i) => ({
       ...node, key: String(node?.key || `step${i + 1}`),
     }));
-    const layout = applyLayout(layoutNodes, edges);
+    const layout = applyLayout(layoutNodes, edges, { groups: draft.groups });
     state.draftLayouts.set(uid, layout);
     const blocking = validation.errors.length > 0;
     // Across repair rounds every card stays visible; mark the best so far
@@ -3222,7 +3223,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
         .map((e) => ({ from: String(e.from), to: String(e.to),
                        ...(e.condition ? { condition: e.condition } : {}) }));
-      mountFlowDiagram(host, { graph: { nodes, edges, groups: draft.groups || [] } });
+      edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
+      mountFlowDiagram(host, { graph: { nodes, edges, groups: draft.groups || [] }, readable: 0.55 });
     });
   }
 
@@ -3462,8 +3464,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             // The positions the card preview showed — computed once, in
             // applyLayout, for preview and save alike.
             const layout = state.draftLayouts.get(btn.dataset.draft)
-              || applyLayout(nodes, edges);
+              || applyLayout(nodes, edges, { groups: current.groups });
             nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
+            edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
             const card = btn.closest('.draft-card');
             const defs = current.definitions || {};
             const picked = (kind, list) => (list || []).filter((d) => {
