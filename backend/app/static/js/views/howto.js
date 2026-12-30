@@ -17,16 +17,10 @@ const VERDICTS = {
 const KIND_ICONS = { engine: 'prompt', gateway: 'globe', setup: 'machine', guide: 'note' };
 const KIND_GROUPS = { engine: 'Engines', gateway: 'Gateway', setup: 'Machine setup', guide: 'Guides' };
 const OS_LABELS = { ubuntu: 'Linux (Ubuntu)', windows: 'Windows', macos: 'macOS' };
-const SETUP_OS_KEY = 'orch_howto_setup_os';
 const KIND_SUBTITLES = {
   gateway: 'Local-only LLM Router gateway',
   guide: 'General guidance, read first',
 };
-
-function saveSetupOs(os) {
-  if (!os || !OS_LABELS[os]) return;
-  try { localStorage.setItem(SETUP_OS_KEY, os); } catch { /* storage unavailable */ }
-}
 
 async function copyCodeText(text) {
   try {
@@ -126,6 +120,25 @@ function entryCard(entry) {
     </a>`;
 }
 
+const GROUP_ORDER = ['guide', 'gateway', 'setup', 'engine'];
+
+/** The articles in the order the menu shows them; `prev` and `next` follow it too. */
+const inMenuOrder = (entries) => GROUP_ORDER.flatMap((kind) => entries.filter((e) => (e.kind || 'guide') === kind));
+
+/** The menu on the left: every article, in its group. On a narrow screen it folds. */
+function menuHtml(entries, slug = '') {
+  const link = (href, label, on) => `<a href="${href}"${on ? ' class="on" aria-current="page"' : ''}>${esc(label)}</a>`;
+  const groups = GROUP_ORDER.map((kind) => {
+    const own = entries.filter((e) => (e.kind || 'guide') === kind);
+    return own.length ? `<div class="help-menu-title">${esc(KIND_GROUPS[kind])}</div>${own.map((e) => (
+      link(`#/howto/${encodeURIComponent(e.slug)}`,
+        kind === 'setup' ? OS_LABELS[e.os] || e.title : e.title, e.slug === slug))).join('')}` : '';
+  }).join('');
+  return `<details class="help-menu"${window.matchMedia('(max-width: 900px)').matches ? '' : ' open'}>
+    <summary>${icon('list', 14)} All help topics</summary>
+    <nav aria-label="Help topics">${link('#/howto', 'Overview', !slug)}${groups}</nav></details>`;
+}
+
 async function listView(ctx) {
   ctx.setChrome('Help', '', infoButton('How to set up the engines and computers your agents work on. Every guide says when it was last checked.'));
   let data;
@@ -189,7 +202,8 @@ async function listView(ctx) {
       + `<div class="settings-group-title">${esc(KIND_GROUPS.engine)}</div>`
       + `<div class="howto-engines-grid">` + engineEntries.map(entryCard).join('') + '</div></section>'
     : '';
-  ctx.view.innerHTML = `<div class="settings-page howto-page howto-list-page">${topHtml}${setupHtml}${enginesHtml}</div>`;
+  ctx.view.innerHTML = `<div class="help">${menuHtml(entries)}
+    <div class="settings-page howto-page howto-list-page">${topHtml}${setupHtml}${enginesHtml}</div></div>`;
 }
 
 // Every manifest article starts with a single-# heading that repeats the
@@ -198,56 +212,59 @@ function stripLeadingTitle(markdown) {
   return String(markdown || '').replace(/^\s*#[^#\n][^\n]*\n?/, '');
 }
 
+/** "On this page": the headings of the article. The address stays the same — it is the
+ *  route of the app — so an entry scrolls instead of being a link. */
+function wireToc(root) {
+  const heads = [...root.querySelectorAll('.howto-article > h3')];
+  const toc = root.querySelector('.help-toc');
+  if (heads.length < 2) { toc.remove(); return; }
+  toc.innerHTML = `<div class="help-menu-title">On this page</div>${
+    heads.map((head) => `<button type="button">${esc(head.textContent)}</button>`).join('')}`;
+  const buttons = [...toc.querySelectorAll('button')];
+  buttons.forEach((btn, n) => { btn.onclick = () => heads[n].scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  const scroller = document.getElementById('view');
+  const mark = () => {
+    if (!toc.isConnected) { scroller.removeEventListener('scroll', mark); return; }
+    const top = scroller.getBoundingClientRect().top + 60;
+    const atEnd = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+    const now = atEnd ? heads.length - 1
+      : Math.max(0, heads.findLastIndex((head) => head.getBoundingClientRect().top <= top));
+    buttons.forEach((btn, n) => btn.classList.toggle('on', n === now));
+  };
+  scroller.addEventListener('scroll', mark, { passive: true });
+  mark();
+}
+
 async function articleView(slug, ctx) {
   ctx.setChrome('Help');
-  let article;
-  try {
-    article = await api.get(`/api/howto/${encodeURIComponent(slug)}`);
-  } catch (err) {
-    if (ctx.stale) return;
-    if (err.status === 404) {
-      ctx.view.innerHTML = `<div class="notice err">No how-to recipe “${esc(slug)}”. `
-        + '<a href="#/howto">Back to the list</a>.</div>';
-    } else {
-      ctx.view.innerHTML =
-        `<div class="notice err">Could not load the recipe: ${esc(err.message)}</div>`;
-    }
+  // The manifest gives the menu and the head (kind, verdict, verified) — a failure
+  // here must not hide an article that loads fine, nor the other way round.
+  const [article, entries] = await Promise.all([
+    api.get(`/api/howto/${encodeURIComponent(slug)}`).catch((error) => ({ error })),
+    api.get('/api/howto').then((data) => inMenuOrder(data.entries || [])).catch(() => []),
+  ]);
+  if (ctx.stale) return;
+  if (article.error) {
+    const why = article.error.status === 404 ? `There is no help topic “${slug}”.`
+      : `Could not load the topic: ${article.error.message}`;
+    ctx.view.innerHTML = `<div class="help">${menuHtml(entries, slug)}
+      <div class="notice err">${esc(why)} <a href="#/howto">All help topics</a></div></div>`;
     return;
   }
-  if (ctx.stale) return;
-  // The manifest only decorates the head (kind, verdict, verified) — a
-  // failure here must not hide an article that loaded fine.
-  let meta = null;
-  let slugs = null;
-  let setupSiblings = [];
-  try {
-    const manifest = await api.get('/api/howto');
-    const entries = manifest.entries || [];
-    meta = entries.find((entry) => entry.slug === slug) || null;
-    slugs = new Set(entries.map((entry) => entry.slug));
-    if (meta && meta.kind === 'setup') {
-      setupSiblings = entries.filter((entry) => entry.kind === 'setup');
-      saveSetupOs(meta.os);
-    }
-  } catch { /* render without the head meta and leave links plain */ }
-  if (ctx.stale) return;
+  const at = entries.findIndex((entry) => entry.slug === slug);
+  const meta = entries[at] || null;
+  const slugs = new Set(entries.map((entry) => entry.slug));
   ctx.setChrome(article.title || 'Help');
   const subtitle = meta
     ? [kindLabel(meta), verifiedText(meta)].filter(Boolean).join(' · ')
     : '';
   const summary = meta ? verdictBadge(meta.verdict) : '';
-  const osTabsHtml = setupSiblings.length > 1
-    ? `<div class="proj-tabs howto-setup-tabs" role="tablist" aria-label="Operating system">`
-      + setupSiblings.map((entry) =>
-        `<a class="tab${entry.slug === slug ? ' on' : ''}" role="tab" `
-        + `aria-selected="${entry.slug === slug}" `
-        + `href="#/howto/${encodeURIComponent(entry.slug)}">`
-        + `${esc(OS_LABELS[entry.os] || entry.title)}</a>`).join('')
-      + `</div>`
-    : '';
-  ctx.view.innerHTML = `
+  const step = (entry, label, cls) => (entry ? `<a class="help-step ${cls}" href="#/howto/${encodeURIComponent(entry.slug)}">
+    <small>${label}</small><b>${esc(entry.title)}</b></a>` : '<span></span>');
+  ctx.view.innerHTML = `<div class="help has-toc">${menuHtml(entries, slug)}
     <div class="settings-page howto-page">
-      ${osTabsHtml}
+      <nav class="help-crumbs tiny" aria-label="Where you are"><a href="#/howto">Help</a>${
+        meta ? ` <span>›</span> ${esc(KIND_GROUPS[meta.kind] || 'Guides')}` : ''} <span>›</span> <span>${esc(article.title || '')}</span></nav>
       <div class="card settings-card howto-article-card">
         <div class="card-head-row settings-card-head settings-card-head-static howto-article-head">
           <span class="stat-section-icon">${icon(kindIcon(meta && meta.kind), 15)}</span>
@@ -261,7 +278,11 @@ async function articleView(slug, ctx) {
           <article class="body-text howto-article">${md(stripLeadingTitle(article.markdown))}</article>
         </div>
       </div>
-    </div>`;
+      ${at < 0 ? '' : `<nav class="help-steps" aria-label="Next topics">${step(entries[at - 1], '← Previous', '')}${step(entries[at + 1], 'Next →', 'is-next')}</nav>`}
+    </div>
+    <nav class="help-toc" aria-label="On this page"></nav>
+  </div>`;
+  wireToc(ctx.view);
   // Wire the copy buttons md() renders on fenced code blocks (same pattern as chat.js).
   // Attach to the freshly rendered .howto-article so navigating between articles
   // never stacks duplicate listeners if ctx.view is reused.
@@ -276,7 +297,7 @@ async function articleView(slug, ctx) {
   // md() marks a sibling link like [Principles](principles.md) as a file
   // candidate (a.fpath, no href) — in Help it is a recipe, not a file.
   // Point the ones the manifest knows about at their #/howto/ route.
-  if (!slugs) return;
+  if (!slugs.size) return;
   ctx.view.querySelectorAll('a.fpath[data-path]').forEach((link) => {
     const target = link.dataset.path.replace(/^\.\//, '');
     if (!/^[^/]+\.md$/i.test(target)) return;
