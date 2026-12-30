@@ -195,3 +195,90 @@ def test_a_revoked_machine_comes_back_with_a_new_secret(app_env):
             assert verify_secret(back["secret"], row.secret_hash)
             assert not verify_secret(made["secret"], row.secret_hash)
     play(scenario)
+
+
+# --- read-only ----------------------------------------------------------------- #
+async def _conflict(fn):
+    with pytest.raises(HTTPException) as caught:
+        await fn
+    assert caught.value.status_code == 409
+
+
+def test_readonly_persists_and_keeps_row_with_other_marks(app_env):
+    async def scenario():
+        await base()
+        assert (await mark("flow", "f1", readonly=True)) == {"updated": ["f1"], "refused": []}
+        rows = {r["id"]: r for r in await flows.list_flows()}
+        assert rows["f1"]["readonly"] is True and rows["f1"]["read_only"] is True
+        assert rows["f2"]["readonly"] is False
+        assert (await flows.get_flow("f1"))["readonly"] is True
+        # unlocking while pinned keeps the row; unpinning a readonly flow keeps it too
+        await mark("flow", "f1", pinned=True)
+        await mark("flow", "f1", readonly=False)
+        async with session_scope() as db:
+            assert (await db.get(EntityMark, ("flow", "f1"))).pinned_at is not None
+        await mark("flow", "f1", pinned=False)
+        async with session_scope() as db:
+            assert await db.get(EntityMark, ("flow", "f1")) is None
+        await mark("flow", "f1", readonly=True)
+        await mark("flow", "f1", archived=True)      # pin/archive still work read-only
+        await mark("flow", "f1", archived=False)
+        assert (await flows.get_flow("f1"))["readonly"] is True
+        with pytest.raises(HTTPException) as caught:  # readonly only for definition kinds
+            await marks.set_marks(MarksIn(entity_type="run", ids=["x"], readonly=True))
+        assert caught.value.status_code == 400
+    play(scenario)
+
+
+def test_readonly_guards_agent_edits_but_not_smoke_or_unarchive(app_env):
+    from app.api.routes import agents as agents_routes
+    from app.api.routes.schemas import AgentFilesIn, AgentIn, ProjectMoveIn
+    async def scenario():
+        await base()
+        await mark("agent", "a1", readonly=True)
+        await _conflict(agents_routes.update_agent("a1", AgentIn(name="Ann", engine="demo")))
+        await _conflict(agents_routes.move_agent("a1", ProjectMoveIn(project_id="p1")))
+        await _conflict(agents_routes.update_agent_files("a1", AgentFilesIn()))
+        await _conflict(agents_routes.duplicate_agent("a1"))
+        await _conflict(agents_routes.delete_agent("a1"))
+        await agents_routes.unarchive_agent("a1")    # allowed
+        await mark("agent", "a1", readonly=False)    # unlocking restores edits
+        assert (await agents_routes.update_agent(
+            "a1", AgentIn(name="Ann", engine="demo")))["readonly"] is False
+    play(scenario)
+
+
+def test_readonly_guards_command_flow_and_prompt_edits(app_env):
+    from app.api.routes import chat_prompts as prompts_routes, commands as commands_routes
+    from app.api.routes.schemas import (BulkDeleteIn, ChatPromptIn, CommandIn, FlowIn,
+                                        FlowRunIn, ProjectMoveIn)
+    async def scenario():
+        await base()
+        cmd = await commands_routes.create_command(
+            CommandIn(name="Tests", command="pytest -q"))
+        prompt = await prompts_routes.create_chat_prompt(
+            ChatPromptIn(name="P", body="do it"))
+        for kind, fid in (("command", cmd["id"]), ("prompt", prompt["id"])):
+            await mark(kind, fid, readonly=True)
+        await _conflict(commands_routes.update_command(
+            cmd["id"], CommandIn(name="Tests", command="pytest")))
+        await _conflict(commands_routes.delete_command(cmd["id"]))
+        await _conflict(prompts_routes.update_chat_prompt(
+            prompt["id"], ChatPromptIn(name="P", body="other")))
+        await _conflict(prompts_routes.delete_chat_prompt(prompt["id"]))
+        assert (await commands_routes.get_command(cmd["id"]))["readonly"] is True
+        assert (await prompts_routes.get_chat_prompt(prompt["id"]))["readonly"] is True
+        # bulk-delete refuses the read-only prompt but deletes the editable one
+        other = await prompts_routes.create_chat_prompt(ChatPromptIn(name="Q", body="x"))
+        result = await prompts_routes.bulk_delete_chat_prompts(
+            BulkDeleteIn(ids=[prompt["id"], other["id"]]))
+        assert result["deleted"] == 1 and result["refused_ids"] == [prompt["id"]]
+        await mark("flow", "f1", readonly=True)
+        await _conflict(flows.update_flow("f1", FlowIn(name="Release")))
+        await _conflict(flows.move_flow("f1", ProjectMoveIn(project_id="p2")))
+        await _conflict(flows.delete_flow("f1"))
+        await _conflict(flows.duplicate_flow("f1"))
+        # execution and validation stay allowed on a read-only flow
+        assert await flows.validate_flow("f1") is not None
+        assert (await flows.run_flow("f1", FlowRunIn()))["flow_id"] == "f1"
+    play(scenario)

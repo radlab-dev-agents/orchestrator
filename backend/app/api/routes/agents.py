@@ -19,7 +19,7 @@ from ...services import tags as tag_svc
 from ...services.capabilities import MAX_ATTACHMENTS, takes_files
 from ...services.envs import agent_env_summary
 from ...services.marks import only_archived, with_marks
-from .common import _log, _rows, _slugify, copy_name
+from .common import _log, _rows, _slugify, copy_name, require_writable
 from .schemas import AgentFilesIn, AgentIn, ProjectMoveIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
@@ -130,7 +130,8 @@ async def create_agent(body: AgentIn):
         await db.flush()
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent), source="create")
-        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
+        return (await with_marks(db, "agent", [await tag_svc.with_tags(
+            db, _rows(agent), "agent", agent.id)]))[0]
         return await embed_tags(db, _rows(agent), "agent", agent.id)
 
 
@@ -141,6 +142,7 @@ async def duplicate_agent(agent_id: str):
         source = await db.get(Agent, agent_id)
         if not source:
             raise HTTPException(404, "agent does not exist")
+        await require_writable(db, "agent", agent_id)
         taken = set((await db.execute(sa.select(Agent.name))).scalars().all())
         name = copy_name(source.name, taken, 120)
         slugs = set((await db.execute(sa.select(Agent.slug))).scalars().all())
@@ -163,7 +165,8 @@ async def duplicate_agent(agent_id: str):
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent),
             source="create", label="duplicate")
-        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
+        return (await with_marks(db, "agent", [await tag_svc.with_tags(
+            db, _rows(agent), "agent", agent.id)]))[0]
 
 
 @router.get("/agents/{agent_id}")
@@ -174,7 +177,8 @@ async def get_agent(agent_id: str):
             raise HTTPException(404, "agent does not exist")
         item = _rows(agent)
         item["env_sets"] = await agent_env_summary(db, agent.id)
-        return await tag_svc.with_tags(db, item, "agent", agent.id)
+        return (await with_marks(db, "agent", [await tag_svc.with_tags(
+            db, item, "agent", agent.id)]))[0]
         return await embed_tags(db, item, "agent", agent.id)
 
 
@@ -184,6 +188,7 @@ async def update_agent(agent_id: str, body: AgentIn):
         agent = await db.get(Agent, agent_id)
         if not agent:
             raise HTTPException(404, "agent does not exist")
+        await require_writable(db, "agent", agent_id)
         # `exclude_unset`: PATCH sends only what the form changed. With the full
         # model dump a client that omitted `isolate_worktree` silently reset it to
         # the schema default (True) — an agent "switched off worktrees" started
@@ -217,7 +222,8 @@ async def update_agent(agent_id: str, body: AgentIn):
         # hash check keeps it from burning a DefinitionVersion.
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent))
-        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
+        return (await with_marks(db, "agent", [await tag_svc.with_tags(
+            db, _rows(agent), "agent", agent.id)]))[0]
         if tag_ids is not None:
             await set_entity_tags(db, "agent", agent.id, tag_ids)
         # A tag-only PATCH leaves the definition payload unchanged, so
@@ -235,6 +241,7 @@ async def move_agent(agent_id: str, body: ProjectMoveIn):
         agent = await db.get(Agent, agent_id)
         if not agent:
             raise HTTPException(404, "agent does not exist")
+        await require_writable(db, "agent", agent_id)
         if body.project_id and await db.get(Project, body.project_id) is None:
             raise HTTPException(422, "the project does not exist")
         agent.project_id = body.project_id or None
@@ -242,7 +249,8 @@ async def move_agent(agent_id: str, body: ProjectMoveIn):
         await db.flush()
         await versions.record_version(
             db, "agent", agent.id, await versions.agent_payload(db, agent))
-        return await tag_svc.with_tags(db, _rows(agent), "agent", agent.id)
+        return (await with_marks(db, "agent", [await tag_svc.with_tags(
+            db, _rows(agent), "agent", agent.id)]))[0]
 
 
 @router.patch("/agents/{agent_id}/files")
@@ -253,6 +261,7 @@ async def update_agent_files(agent_id: str, body: AgentFilesIn):
         agent = await db.get(Agent, agent_id)
         if not agent:
             raise HTTPException(404, "agent does not exist")
+        await require_writable(db, "agent", agent_id)
         gone = {(ref["batch"], ref["path"]) for ref in agent_files.clean_refs(body.remove)}
         kept = [ref for ref in agent_files.clean_refs(agent.files)
                 if (ref["batch"], ref["path"]) not in gone]
@@ -298,6 +307,7 @@ async def delete_agent(agent_id: str, permanent: bool = False):
         agent = await db.get(Agent, agent_id)
         if not agent:
             raise HTTPException(404, "agent does not exist")
+        await require_writable(db, "agent", agent_id)
         if not permanent:
             agent.is_archived = True
             _log(db, "agent.archived", "agent", agent.id)

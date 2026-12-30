@@ -841,6 +841,7 @@ class EntityMark(Base):
     entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
     pinned_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     archived_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    readonly_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
 
 class ProviderMessage(Base, TimestampMixin):

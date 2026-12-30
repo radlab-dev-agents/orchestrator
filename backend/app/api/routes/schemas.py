@@ -256,6 +256,8 @@ class MarksIn(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=1000)
     pinned: bool | None = None
     archived: bool | None = None
+    readonly: bool | None = None
+    read_only: bool | None = None
 
 
 class SessionIn(BaseModel):
