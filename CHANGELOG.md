@@ -96,6 +96,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Sharing on your LAN.** `SYQENZA_LAN=1` (default `0`) binds `0.0.0.0` unless an
+  explicit `APP_HOST` is set, forces `APP_TOKEN` (generated into `.env` and logged
+  when empty), and pairs with `SYQENZA_PUBLIC_URL` — the address links for other
+  machines are built from, with a warning when it is left empty. In LAN mode a
+  flow's ⋯ and editor menus gain **Share…**: a read-only link
+  `http://<address you opened the page with>[:port]/api/flows/<id>/share?token=<APP_TOKEN>`
+  with a **Copy link** button, warned as carrying the whole instance's token. The
+  gallery accepts `http://` and private-network links only in LAN mode, so a flow
+  can be imported from another machine on the network (reviewed with **Look**,
+  added only on **Add flow**). `./run.sh` shows `SYQENZA_PUBLIC_URL` in its start
+  banner in LAN mode, and the worker command shown when a machine is added uses
+  the configured `APP_PORT` instead of a hardcoded 8080.
 - **Pinned is now one click away from every page**, via a pin button in the top bar.
 - **Browser notifications from another computer**: when the browser blocks them, Settings shows
   how to allow them, with an exception in Chrome or Edge or an SSH tunnel.
