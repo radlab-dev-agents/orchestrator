@@ -269,8 +269,9 @@ async def list_flows(project_id: str | None = None, strict: bool = False,
         return await with_marks(db, "flow", out)
 
 
-async def _insert_flow(db, body: FlowIn) -> dict:
-    """Insert one flow inside the caller's transaction (create route, draft apply)."""
+async def _insert_flow(db, body: FlowIn, *, source_session_id: str | None = None) -> dict:
+    """Insert one flow inside the caller's transaction (create route, draft apply).
+    `source_session_id` = the chat it was made in."""
     project_id = await _checked_project(db, body.project_id)
     if body.tag_ids is not None:
         await tag_svc.require_tags_exist(db, body.tag_ids)   # 404 before any insert
@@ -281,7 +282,7 @@ async def _insert_flow(db, body: FlowIn) -> dict:
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
                 graph=_graph(nodes, body.edges, body.groups), files=files,
                 target_branch=(body.target_branch or "").strip()[:200],
-                max_cost_usd=body.max_cost_usd)
+                max_cost_usd=body.max_cost_usd, source_session_id=source_session_id)
     db.add(flow)
     await db.flush()
     if body.tag_ids is not None:
@@ -728,10 +729,11 @@ async def flow_draft_apply(body: DraftApplyIn):
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
+        source = await db.get(ChatSession, body.session_id) if body.session_id else None
         flow = await _insert_flow(db, FlowIn(
             name=body.flow.name, description=body.flow.description, project_id=target_pid,
             nodes=rewritten, edges=body.flow.edges, groups=body.flow.groups,
-            files=body.flow.files))
+            files=body.flow.files), source_session_id=source.id if source else None)
         # Quality telemetry: only the whitelisted numbers/labels the client
         # measured (layout strategy, L4 metrics, repair rounds) — no text.
         quality = {key: body.draft_quality[key] for key in
@@ -814,9 +816,11 @@ async def get_flow(flow_id: str):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
-        return (await with_marks(db, "flow", [await tag_svc.with_tags(
+        row = (await with_marks(db, "flow", [await tag_svc.with_tags(
             db, _rows(flow), "flow", flow.id)]))[0]
-        return await embed_tags(db, _rows(flow), "flow", flow.id)
+        chat = await db.get(ChatSession, flow.source_session_id) if flow.source_session_id else None
+        row["source_chat"] = {"id": chat.id, "title": chat.title} if chat else None
+        return row
 
 
 @router.patch("/flows/{flow_id}")
