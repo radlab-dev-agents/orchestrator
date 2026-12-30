@@ -82,7 +82,7 @@ from ...services import (
 from ...services.costs import run_cost
 from ...services.marks import only_archived, with_marks
 from ...services.secretbox import encrypt, preview
-from .common import _log, _rows, _slugify, copy_name
+from .common import _log, _rows, _slugify, copy_name, require_writable
 from .schemas import (
     DecisionIn,
     DraftApplyIn,
@@ -291,7 +291,8 @@ async def _insert_flow(db, body: FlowIn) -> dict:
     await db.flush()
     await versions.record_version(
         db, "flow", flow.id, versions.flow_payload(flow), source="create")
-    return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+    return (await with_marks(db, "flow", [await tag_svc.with_tags(
+        db, _rows(flow), "flow", flow.id)]))[0]
     return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
@@ -415,6 +416,12 @@ async def flow_draft_apply(body: DraftApplyIn):
             if not target_pid:
                 raise HTTPException(400, "a project draft needs a target project")
             target_pid = await _checked_project(db, target_pid)
+        existing = (await db.execute(sa.select(Flow).where(
+            Flow.name == body.flow.name,
+            Flow.project_id.is_(None) if target_pid is None else Flow.project_id == target_pid
+        ))).scalars().first()
+        if existing is not None:
+            await require_writable(db, "flow", existing.id)
 
         total_bytes = 0
 
@@ -807,7 +814,8 @@ async def get_flow(flow_id: str):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
-        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+        return (await with_marks(db, "flow", [await tag_svc.with_tags(
+            db, _rows(flow), "flow", flow.id)]))[0]
         return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 
@@ -817,6 +825,7 @@ async def update_flow(flow_id: str, body: FlowIn):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        await require_writable(db, "flow", flow_id)
         if body.tag_ids is not None:
             await tag_svc.require_tags_exist(db, body.tag_ids)   # 404 before any mutation
             await require_tag_ids(db, body.tag_ids)
@@ -838,7 +847,8 @@ async def update_flow(flow_id: str, body: FlowIn):
         # A tag-only PATCH never changes the payload, so record_version's
         # hash check keeps it from burning a DefinitionVersion.
         await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
-        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+        return (await with_marks(db, "flow", [await tag_svc.with_tags(
+            db, _rows(flow), "flow", flow.id)]))[0]
         if body.tag_ids is not None:
             await set_entity_tags(db, "flow", flow.id, body.tag_ids)
         # A tag-only PATCH leaves the payload unchanged, so record_version
@@ -855,11 +865,13 @@ async def move_flow(flow_id: str, body: ProjectMoveIn):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        await require_writable(db, "flow", flow_id)
         flow.project_id = await _checked_project(db, body.project_id)
         _log(db, "flow.moved", "flow", flow.id, {"project_id": flow.project_id})
         await db.flush()
         await versions.record_version(db, "flow", flow.id, versions.flow_payload(flow))
-        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+        return (await with_marks(db, "flow", [await tag_svc.with_tags(
+            db, _rows(flow), "flow", flow.id)]))[0]
 
 
 @router.delete("/flows/{flow_id}")
@@ -868,6 +880,7 @@ async def delete_flow(flow_id: str):
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
+        await require_writable(db, "flow", flow_id)
         await tag_svc.delete_entity_tags(db, "flow", flow.id)
         await purge_entity_tags(db, "flow", flow_id)
         await db.delete(flow)
@@ -881,6 +894,7 @@ async def duplicate_flow(flow_id: str):
         source = await db.get(Flow, flow_id)
         if not source:
             raise HTTPException(404, "flow does not exist")
+        await require_writable(db, "flow", flow_id)
         taken = set((await db.execute(sa.select(Flow.name))).scalars().all())
         flow = Flow(name=copy_name(source.name, taken, 160),
                     description=source.description, project_id=source.project_id,
@@ -892,7 +906,8 @@ async def duplicate_flow(flow_id: str):
         await versions.record_version(
             db, "flow", flow.id, versions.flow_payload(flow),
             source="create", label="duplicate")
-        return await tag_svc.with_tags(db, _rows(flow), "flow", flow.id)
+        return (await with_marks(db, "flow", [await tag_svc.with_tags(
+            db, _rows(flow), "flow", flow.id)]))[0]
         return await embed_tags(db, _rows(flow), "flow", flow.id)
 
 

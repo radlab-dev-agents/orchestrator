@@ -31,12 +31,14 @@ async def set_marks(body: MarksIn):
 
     Answers with what was changed and what was refused, and why — a run that is still
     going or a flow that starts by itself cannot be archived."""
-    if body.pinned is None and body.archived is None:
-        raise HTTPException(422, "say what to change: `pinned` or `archived`")
+    readonly = body.readonly if body.readonly is not None else body.read_only
+    if body.pinned is None and body.archived is None and readonly is None:
+        raise HTTPException(422, "say what to change: `pinned`, `archived` or `readonly`")
     async with session_scope() as db:
         try:
             result = await marks_svc.set_marks(db, body.entity_type, body.ids,
-                                               pinned=body.pinned, archived=body.archived)
+                                               pinned=body.pinned, archived=body.archived,
+                                               readonly=readonly)
         except marks_svc.UnknownMarkTypeError as exc:
             raise HTTPException(400, str(exc)) from exc
         if body.archived is not None:
