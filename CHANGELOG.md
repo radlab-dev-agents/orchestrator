@@ -73,6 +73,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Pinned is now one click away from every page**, via a pin button in the top bar.
 - **Browser notifications from another computer**: when the browser blocks them, Settings shows
   how to allow them, with an exception in Chrome or Edge or an SSH tunnel.
 - **The history of a trigger**: when it fired, how each run went and which times it missed
