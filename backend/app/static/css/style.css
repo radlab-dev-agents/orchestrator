@@ -415,6 +415,13 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 .topbar h1 { flex-shrink: 0; }
 #topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   justify-content: flex-end; min-width: 0; }
+.pinned-btn { position: relative; }
+.pinned-count:not(:empty) {
+  position: absolute; top: -5px; right: -5px; min-width: 18px; padding: 0 5px;
+  border-radius: 999px; text-align: center; line-height: 18px;
+  background: var(--amber); color: var(--bg-card); font-size: var(--fs-1); font-weight: 600;
+}
+.pinned-btn.on { background: var(--bg-hover); color: var(--text); border-color: var(--border-strong); }
 .layout-pick { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .layout-pick select { max-width: 205px; }
 .content { flex: 1; min-height: 0; overflow: auto; padding: 20px; }
