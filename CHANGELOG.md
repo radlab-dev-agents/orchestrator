@@ -11,6 +11,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **One order in the top bar on every page.** What is open and how it stands is on the left: the
+  name, a pin, *Read-only* (click to unlock) and, for a flow, *Ready to run*, *Not saved yet* or
+  its problems. Actions are on the right, and after a line the tools of the app: search, pinned,
+  help. *Refresh* is the same icon everywhere, a read-only flow has no *Save*, the five ways to
+  arrange steps share one entry of the ⋯ menu, and the light/dark switch moved to the bottom of
+  the sidebar.
 - **Diffs are coloured like in a code review tool.** The changes of a run, a chat turn, a plan and
   a step done by several agents show one block per file with line numbers, green and red lines and
   the changed words marked. The summary after a merge is coloured too.
