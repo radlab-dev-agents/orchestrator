@@ -6,6 +6,9 @@ import { launchOnboarding } from './onboarding.js';
 import { inSight } from '../marks.js';
 import { budgetCard, wireBudgetCard } from './settings-budgets.js';
 import { notifyCard, wireNotifyCard } from './settings-notify.js';
+import {
+  localInstallButtonHtml, localInstallMethodsHtml, wireLocalInstall,
+} from '../local-install.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
 const LIMITS = [
@@ -491,6 +494,14 @@ export async function settingsView(_args, ctx) {
   const mode = themeMode();
   const engineList = engines.engines || [];
   const installedCount = engineList.filter((e) => e.installed).length;
+  // Local install (docs/local-engine-install-contract.md §3): all four
+  // fields are always present on a contract backend; absent on older ones,
+  // in which case no install controls are offered at all.
+  const localInstallState = {
+    allowLocalInstall: engines.allow_local_install === true,
+    installInProgress: engines.install_in_progress || null,
+    installMethods: engines.install_methods || {},
+  };
   const dbSummary = `${info.is_sqlite ? 'SQLite' : 'PostgreSQL'} · v${esc(info.version)}`;
 
   ctx.view.innerHTML = `
@@ -503,6 +514,11 @@ export async function settingsView(_args, ctx) {
             <b>Engines</b>
             <span class="settings-summary-src" hidden><span class="badge dot ${installedCount ? 'ok' : 'warn'}">${installedCount} / ${engineList.length} installed</span></span>
             <p class="tiny faint settings-card-intro">Found on this computer. An agent needs its engine installed and logged in.</p>
+            ${localInstallState.installMethods && Object.keys(localInstallState.installMethods).length
+              ? (localInstallState.allowLocalInstall
+                  ? ''
+                  : `<div class="notice warn tiny settings-engine-hint">Local installs are disabled — set <span class="mono">ALLOW_LOCAL_INSTALL=1</span> in <span class="mono">.env</span> and restart the backend.</div>`)
+              : ''}
             <div class="settings-engine-list">
               ${engineList.map((engine) => `
                 <div class="settings-engine">
@@ -521,8 +537,12 @@ export async function settingsView(_args, ctx) {
                         ${Object.entries(engine.caps || {}).filter(([, value]) => value)
                           .map(([cap]) => `<span class="chip">${esc(cap)}</span>`).join('')}
                       </div>` : ''}
+                  ${localInstallButtonHtml(engine, localInstallState)
+                    ? `<div class="row mt-8">${localInstallButtonHtml(engine, localInstallState)}</div>` : ''}
                 </div>`).join('')}
             </div>
+            ${localInstallMethodsHtml(localInstallState.installMethods)}
+            <div id="local-install-status"></div>
           </div>
 
           <div class="card settings-card" data-settings-card="appearance"
@@ -605,6 +625,7 @@ export async function settingsView(_args, ctx) {
 
   document.getElementById('refresh').onclick = () => settingsView([], ctx);
   wireSettingsCards(ctx.view);
+  wireLocalInstall(ctx.view, engines, { onRefresh: () => settingsView([], ctx) });
   wireNotifyCard(ctx.view, setCardSummary);
   wireBudgetCard(ctx.view, setCardSummary);
   const toggleAllBtn = document.getElementById('settings-toggle-all');
