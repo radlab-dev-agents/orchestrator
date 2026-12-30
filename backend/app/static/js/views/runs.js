@@ -5,7 +5,7 @@ import { api, openSocket } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, emptyState,
   confirmAction, money, viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport,
-  listBar, makeResizable, moreMenu,
+  listBar, makeResizable, moreMenu, refreshButton,
 } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { md } from '../md.js';
@@ -13,7 +13,7 @@ import { diffHtml, statHtml } from '../diff-view.js';
 import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
-import { inSight, thingMenu } from '../marks.js';
+import { inSight, pinToggle, thingMenu } from '../marks.js';
 
 let runTagFilter = [];
 
@@ -236,7 +236,7 @@ export async function runsView(args, ctx) {
   const projectId = currentProjectId();
   const qs = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
   const mode = viewMode('runs', 'list');
-  ctx.setChrome('Runs', '<button class="btn ghost" id="refresh">Refresh</button>',
+  ctx.setChrome('Runs', refreshButton('refresh'),
     infoButton(`A <b>run</b> is one execution of a flow. Open one to see its diagram, the answer of every step and
       the changes it made. A <b>mark</b> is your own note on a run (done, failed, in progress…) — it changes nothing in the run itself.`));
   wireViewToggle(() => runsView(args, ctx));
@@ -650,8 +650,8 @@ async function detail(runId, ctx) {
     const flowChanged = flowVersion && runDefinition.flow.current_version
       && flowVersion.id !== runDefinition.flow.current_version.id;
     ctx.setChrome(`Run of ${flow?.name || 'a deleted flow'}`, `
-       ${['running', 'pending'].includes(run.status) ? '<button class="btn small danger" id="cancel-run">Stop</button>' : ''}
-       ${flow ? `<a class="btn small" href="#/flows/${esc(flow.id)}">Open the flow</a>` : ''}
+       ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}
+       ${flow ? `<a class="btn" href="#/flows/${esc(flow.id)}">Open the flow</a>` : ''}
        ${thingMenu('run', run, [
     { label: 'Refresh', attrs: 'id="reload-btn"', icon: 'refresh' },
     { label: 'Edit tags', attrs: 'id="edit-run-tags"', icon: 'tag' },
@@ -662,9 +662,10 @@ async function detail(runId, ctx) {
     ctxInfo.plan_run_id && { label: 'The plan of this run', attrs: 'id="plan-run-btn"', icon: 'clock' },
     '-',
     { label: 'Delete', attrs: 'id="delete-run"', icon: 'x', danger: true },
-  ])}`,
+  ], { pin: false })}`,
       infoButton(`The diagram shows the flow as it was started, coloured by how each step went. Click a step — there or on
-        the list — to read its answer. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.`));
+        the list — to read its answer. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.`),
+      `${pinToggle('run', run)}${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}`);
 
     const follow = () => {
       const latest = (test) => orderedNodes.filter(test).at(-1)?.node_key;
@@ -754,7 +755,6 @@ async function detail(runId, ctx) {
     const diagramView = diagram?.view();    // read before the redraw drops the old one
     ctx.view.innerHTML = `<div class="run-page">
       <div class="run-bar">
-        ${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}
         <span class="tiny faint">${fmtTime(run.started_at || run.created_at)}${run.finished_at ? ` · ${fmtDuration(run.started_at, run.finished_at)}`
           : run.status === 'pending' ? ' · waiting to start' : ''}</span>
         ${ctxInfo.trigger ? triggerChip(ctxInfo) : ''}

@@ -231,8 +231,7 @@ async function articleView(slug, ctx) {
     }
   } catch { /* render without the head meta and leave links plain */ }
   if (ctx.stale) return;
-  ctx.setChrome(article.title || 'Help',
-    `<a class="btn ghost sm" href="#/howto">← All recipes</a>`);
+  ctx.setChrome(article.title || 'Help');
   const subtitle = meta
     ? [kindLabel(meta), verifiedText(meta)].filter(Boolean).join(' · ')
     : '';

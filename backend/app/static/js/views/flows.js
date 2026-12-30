@@ -16,7 +16,7 @@ import { loadCopilot, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
-import { inSight, pinnedFirst, readonlyBadge, thingMenu } from '../marks.js';
+import { inSight, pinnedFirst, pinToggle, readonlyBadge, setMarks, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
@@ -54,7 +54,7 @@ export async function flowsView(args, ctx) {
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const flowQs = `?archived=false&${listQuery()}${tagFilterQuery(flowTagFilter)}`;
   const mode = viewMode('flows', 'grid');
-  ctx.setChrome('Flows', '<a class="btn" href="#/gallery">Ready-made</a><button class="btn primary" id="new-flow">+ New flow</button>',
+  ctx.setChrome('Flows', '<button class="btn primary" id="new-flow">+ New flow</button>',
     infoButton(`A flow is a set of steps you can run again and again: one agent finishes, the next one starts.
       A <b>global</b> flow has no project of its own — you pick one when you run it.`));
   wireViewToggle(() => flowsView(args, ctx));
@@ -677,10 +677,9 @@ async function editor(flowId, ctx) {
   });
 
   ctx.setChrome(flow.name, `
-    <button class="btn small ghost" id="flow-state" title="Is this flow ready to run?"></button>
-    <button class="btn small ghost" id="btn-flow-settings" aria-expanded="false" title="Name, project, description, tags and files">${icon('settings', 13)} Settings</button>
-    <button class="btn small" id="btn-save"${readonly ? ' disabled title="Read-only — unlock it to edit"' : ' title="Ctrl+S"'}>Save</button>${readonly ? ' <span class="badge" title="Read-only — unlock it to edit">🔒 Read-only</span>' : ''}
-    <button class="btn small primary" id="btn-run">${icon('play', 12)} Run</button>
+    <button class="btn ghost ico-only" id="btn-flow-settings" aria-expanded="false" title="Settings of the flow: name, project, description, tags and files" aria-label="Settings of the flow">${icon('settings', 15)}</button>
+    ${readonly ? '' : '<button class="btn" id="btn-save" title="Ctrl+S">Save</button>'}
+    <button class="btn primary" id="btn-run">${icon('play', 12)} Run</button>
     ${thingMenu('flow', flow, [
     { label: 'Start automatically…', attrs: 'id="btn-triggers"', icon: 'clock' },
     { label: 'Check for problems', attrs: 'id="btn-validate"', icon: 'check' },
@@ -688,16 +687,18 @@ async function editor(flowId, ctx) {
     lanOn && { label: 'Share…', attrs: 'id="btn-share-link"', icon: 'link' },
     { label: 'Save as a file', attrs: 'id="btn-share"', icon: 'download' },
     '-',
-    { label: 'Autolayout', attrs: 'data-layout="autolayout"', icon: 'flow' },
-    { label: 'Tidy up the steps', attrs: 'data-layout="tidy"', icon: 'tidy' },
-    { label: 'Arrange left to right', attrs: 'data-layout="flow-right"', icon: 'arrowRight' },
-    { label: 'Arrange top to bottom', attrs: 'data-layout="flow-down"', icon: 'arrowDown' },
-    { label: 'Arrange in columns', attrs: 'data-layout="wrapped"', icon: 'columns' },
+    { label: 'Autolayout', attrs: 'data-layout="autolayout"', icon: 'flow', sub: 'Arrange the steps' },
+    { label: 'Tidy up the steps', attrs: 'data-layout="tidy"', icon: 'tidy', sub: 'Arrange the steps' },
+    { label: 'Arrange left to right', attrs: 'data-layout="flow-right"', icon: 'arrowRight', sub: 'Arrange the steps' },
+    { label: 'Arrange top to bottom', attrs: 'data-layout="flow-down"', icon: 'arrowDown', sub: 'Arrange the steps' },
+    { label: 'Arrange in columns', attrs: 'data-layout="wrapped"', icon: 'columns', sub: 'Arrange the steps' },
     '-',
     { label: 'Insert an example', attrs: 'id="btn-example"', icon: 'flow' },
-  ])}`,
+  ], { pin: false })}`,
     infoButton(`Drag steps from the left and join them by pulling an arrow from one step to another; click a step or an
-      arrow to change it. Drop something <b>on an arrow</b> to put it in between. Right-click anything for more, Ctrl+Z undoes.`));
+      arrow to change it. Drop something <b>on an arrow</b> to put it in between. Right-click anything for more, Ctrl+Z undoes.`),
+    `${pinToggle('flow', flow)}${readonly ? `<button type="button" class="state-btn" id="btn-unlock" title="It cannot be changed — click to make it editable"><span class="badge">${icon('lock', 11)} Read-only</span></button>` : ''}
+    <button type="button" class="state-btn" id="flow-state" title="Is this flow ready to run?"></button>`);
 
   const usedIn = [
     ...(allPlans || []).filter((c) => (c.steps || []).some((s) => s.flow_id === flowId))
@@ -781,7 +782,8 @@ async function editor(flowId, ctx) {
     if (!el || ctx.stale) return;
     const wrong = problems?.length || 0;
     el.innerHTML = wrong ? `<span class="badge warn dot">${wrong} ${wrong === 1 ? 'problem' : 'problems'}</span>`
-      : `<span class="tiny faint">${dirty ? 'Not saved yet' : problems ? 'Ready to run' : ''}</span>`;
+      : dirty ? '<span class="badge dot">Not saved yet</span>'
+        : problems ? '<span class="badge ok dot">Ready to run</span>' : '';
   };
   const showProblems = (open) => {
     const box = ctx.view.querySelector('#problems');
@@ -1063,7 +1065,13 @@ async function editor(flowId, ctx) {
   document.getElementById('flow-state').onclick = () => {
     showProblems(!ctx.view.querySelector('#problems').innerHTML);
   };
-  document.getElementById('btn-save').onclick = () => save();
+  const saveBtn = document.getElementById('btn-save');          // a read-only flow has none
+  if (saveBtn) saveBtn.onclick = () => save();
+  const unlockBtn = document.getElementById('btn-unlock');
+  if (unlockBtn) unlockBtn.onclick = async () => {
+    if (!await confirmAction('This flow is read-only, so nobody changes it by accident. Make it editable?', 'Unlock', 'primary')) return;
+    if ((await setMarks('flow', [flowId], { readonly: false })).length) location.reload();
+  };
 
   document.getElementById('btn-share').onclick = async () => {
     try {

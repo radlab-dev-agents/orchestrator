@@ -42,7 +42,10 @@
       <button class="ctx-btn" id="ctx-btn" title="Where you work: everything new belongs to this project"></button>
     </div>
     <nav class="nav" id="nav" aria-label="Main"></nav>
-    <div class="sidebar-foot" id="sysfoot">loading…</div>
+    <div class="sidebar-foot">
+      <div id="sysfoot">loading…</div>
+      <button type="button" class="btn small ghost ico-only theme-toggle" id="theme-toggle" title="Toggle theme"></button>
+    </div>
   </aside>
   <div class="main">
     <div class="topbar" id="topbar">
@@ -50,12 +53,14 @@
       <a class="btn ghost ico-only" id="view-back" title="Back to the list" aria-label="Back to the list" hidden></a>
       <h1 id="view-title">Home</h1>
       <span id="view-info"></span>
+      <div id="view-state"></div>
       <div class="spacer"></div>
       <div id="topbar-actions" class="row"></div>
-      <button type="button" class="btn ghost search-btn" id="palette-open" title="Go to anything (Ctrl+K)" aria-label="Search and go to anything"></button>
+      <div class="topbar-app">
+      <button type="button" class="btn ghost ico-only" id="palette-open" title="Go to anything (Ctrl+K)" aria-label="Search and go to anything"></button>
       <button type='button' class='btn ghost ico-only pinned-btn' id='pinned-btn' title='Pinned' aria-label='Pinned' aria-haspopup='menu'><span class='pinned-count' data-pinned-count></span></button>
       <a class="btn ghost ico-only" id="help-link" href="#/howto" title="Help" aria-label="Help"></a>
-      <button class="btn ghost ico-only theme-toggle" id="theme-toggle" title="Toggle theme"></button>
+      </div>
     </div>
     <nav class="subnav" id="subnav" aria-label="Section" hidden></nav>
     <div class="content" id="view"></div>

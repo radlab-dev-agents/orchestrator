@@ -59,6 +59,7 @@ const ICONS = {
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   pin: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  pins: '<path d="M16 21l-6-4-6 4V8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M9 2.5h9a2 2 0 0 1 2 2V17"/>',
   search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   chevronUp: '<polyline points="18 15 12 9 6 15"/>',
@@ -222,17 +223,22 @@ export function toolbar(children, cls = 'row') {
   return `<div class="${cls}">${children}</div>`;
 }
 
+/** "Refresh" of the top bar: the same quiet icon on every page that has one. */
+export const refreshButton = (id, label = 'Refresh') =>
+  `<button type="button" class="btn ghost ico-only" id="${id}" title="${esc(label)}" aria-label="${esc(label)}">${icon('refresh', 15)}</button>`;
+
 /**
  * The "⋯" of a card, a row or a toolbar. One main action stays in sight, everything else
  * lives here. `items` are real buttons kept in the DOM, hidden: a view binds them by their
  * attribute (`attrs`) as if they were on the page, and the menu presses them. So a label,
  * a `disabled` or a `hidden` set later by the view shows up the next time the menu opens.
  * An item is `{label, attrs | href, icon, danger, title}`; `'-'` draws a line.
+ * Neighbours with the same `sub` share one entry of that name and open next to it.
  */
 export function moreMenu(items, { label = 'More actions', cls = 'small', ico = 'more', text = '' } = {}) {
   const buttons = items.filter(Boolean).map((item) => (item === '-' ? '<hr>'
     : `<button type="button" tabindex="-1" ${item.attrs || ''} ${item.href ? `data-href="${esc(item.href)}"` : ''} data-ico="${esc(item.icon || '')}"${
-      item.danger ? ' data-danger' : ''}${item.title ? ` title="${esc(item.title)}"` : ''}>${esc(item.label)}</button>`)).join('');
+      item.danger ? ' data-danger' : ''}${item.title ? ` title="${esc(item.title)}"` : ''}${item.sub ? ` data-sub="${esc(item.sub)}"` : ''}>${esc(item.label)}</button>`)).join('');
   return `<span class="more"><button type="button" class="btn ${cls} ghost${text ? '' : ' ico-only'}" data-more-btn
     aria-haspopup="menu" title="${esc(label)}" aria-label="${esc(label)}">${icon(ico, text ? 13 : 15)}${text ? ` ${esc(text)}` : ''}</button><span
     class="more-items" hidden>${buttons}</span></span>`;
@@ -243,8 +249,15 @@ function openMoreMenu(btn) {
     .filter((el) => !el.hidden && el.style.display !== 'none')
     .map((el) => (el.tagName === 'HR' ? '-' : {
       label: el.textContent.trim(), danger: el.hasAttribute('data-danger'), disabled: el.disabled,
-      icon: el.dataset.ico ? icon(el.dataset.ico, 13) : '', onClick: () => el.click(),
+      icon: el.dataset.ico ? icon(el.dataset.ico, 13) : '', onClick: () => el.click(), sub: el.dataset.sub,
     }))
+    .reduce((all, item) => {
+      const last = all.at(-1);
+      if (item === '-' || !item.sub) all.push(item);
+      else if (last?.submenu && last.label === item.sub) last.submenu.push(item);
+      else all.push({ label: item.sub, icon: item.icon, submenu: [item] });
+      return all;
+    }, [])
     // Hidden entries may leave a line at an edge, or two in a row.
     .filter((item, i, all) => item !== '-' || (i > 0 && i < all.length - 1 && all[i - 1] !== '-'));
   const box = btn.getBoundingClientRect();
@@ -414,7 +427,7 @@ export function closeModal() {
   onClose?.();
 }
 
-export function confirmAction(message, okLabel = 'Delete') {
+export function confirmAction(message, okLabel = 'Delete', kind = 'danger') {
   return new Promise((resolve) => {
     let decided = false;
     const settle = (value) => {
@@ -427,7 +440,7 @@ export function confirmAction(message, okLabel = 'Delete') {
       body: `<p class="m-0">${esc(message)}</p>`,
       actions: [
         { label: 'Cancel', kind: 'ghost', onClick: () => settle(false) },
-        { label: okLabel, kind: 'danger', onClick: () => settle(true) },
+        { label: okLabel, kind, onClick: () => settle(true) },
       ],
       onClose: () => settle(false),
     });
