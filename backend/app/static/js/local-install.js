@@ -147,10 +147,22 @@ export function localInstallLastHtml(last) {
 export function wireLocalInstall(root, enginesData, { onRefresh } = {}) {
   const installMethods = enginesData?.install_methods || {};
   const allowLocalInstall = enginesData?.allow_local_install === true;
-  const statusHost = root.querySelector('#local-install-status');
-  if (!statusHost) return;
+  // The status panel belongs to the engine being installed: render it into
+  // that engine's own host in the list. `#local-install-status` stays as a
+  // fallback for jobs whose engines are not (yet) known or not listed.
+  const fallbackHost = root.querySelector('#local-install-status');
+  if (!fallbackHost && !root.querySelector('[data-local-install-status]')) return;
+  const hostFor = (engines) => {
+    for (const name of engines || []) {
+      const host = [...root.querySelectorAll('[data-local-install-status]')]
+        .find((el) => el.dataset.localInstallStatus === name);
+      if (host) return host;
+    }
+    return fallbackHost;
+  };
   const state = {
     job: null, log: [], polling: null, socket: null, finalized: false, done: false,
+    host: null,
   };
 
   const refreshAfterJob = async () => {
@@ -166,9 +178,13 @@ export function wireLocalInstall(root, enginesData, { onRefresh } = {}) {
 
   const renderStatus = () => {
     const { job } = state;
-    if (!job) { statusHost.innerHTML = localInstallLastHtml(enginesData?.install_last); return; }
+    const target = hostFor(job?.engines || enginesData?.install_last?.engines || []);
+    if (!target) return;
+    if (state.host && state.host !== target) state.host.innerHTML = '';
+    state.host = target;
+    if (!job) { target.innerHTML = localInstallLastHtml(enginesData?.install_last); return; }
     const running = !job.finished_at && !LOCAL_TERMINAL_STATUSES.includes(job.status);
-    statusHost.innerHTML = `<div class="row wrap gap-8 mt-12">
+    target.innerHTML = `<div class="row wrap gap-8 mt-12">
         ${running ? '<span class="spinner"></span>' : ''}
         <b class="tiny">${esc(job.status || 'dispatched')}</b>
         <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
@@ -253,7 +269,7 @@ export function wireLocalInstall(root, enginesData, { onRefresh } = {}) {
     modal({
       title: `Install ${name} locally`,
       body: `<p class="tiny">This runs on <b>this computer</b> (the backend's own machine)
-          as the backend's user; its output streams into this card while it works.</p>
+          as the backend's user; its output streams under this engine while it works.</p>
         <pre class="mono tiny m-0 maxh-120 overflow-auto prewrap">${esc(method?.command || '(command unknown — refresh the page)')}</pre>
         ${method?.note ? `<p class="hint mt-8">${esc(method.note)}</p>` : ''}
         ${method?.source ? `<p class="hint">Source: <a href="${esc(method.source)}" target="_blank" rel="noreferrer">${esc(method.source)}</a></p>` : ''}
