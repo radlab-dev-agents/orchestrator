@@ -11,6 +11,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Autolayout makes a drafted flow readable.** A new arrangement, used by the preview in chat,
+  stored when the draft is saved as a flow, and offered as *Autolayout* in the menus of the flow
+  editor (the former one stays as *Tidy up*). Groups never overlap, parallel ones stand side by
+  side, steps follow the order they run in, and arrows go round the cards. Arrows into a step
+  nearly everything leads to are fainter. The preview opens at a readable zoom; *fit* shows it all.
 - **The Engines card in Settings is a short list:** what is on this computer, what is not
   installed, and what is always there. A row opens to show the path and abilities. *Install* shows
   the exact command first and asks for a version there; a failure says why under the engine. When
