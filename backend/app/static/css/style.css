@@ -1100,7 +1100,7 @@ details.tool .tools-body {
 .draft-head-act { flex-shrink: 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .draft-preview-wrap { border-bottom: 1px solid var(--border-soft); background: var(--bg-card); }
 .draft-preview-head { display: flex; gap: 14px; flex-wrap: wrap; padding: 7px 14px 0; }
-.draft-preview { overflow: auto; max-height: 420px; }
+.draft-preview { overflow: hidden; }
 .draft-issues { display: flex; flex-direction: column; gap: 4px; padding: 9px 14px 0; }
 .draft-issue { font-size: var(--fs-1); line-height: 1.45; padding: 6px 9px; border-radius: var(--r-1); }
 .draft-issue.err { color: var(--text); background: color-mix(in srgb, var(--st-failed) 14%, transparent); border: 1px solid color-mix(in srgb, var(--st-failed) 45%, transparent); }
@@ -1800,6 +1800,8 @@ details.tool .tools-body {
 .fd-edges { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
 .fd-edge-line { fill: none; stroke: var(--edge); stroke-width: 1.5; stroke-dasharray: 4 4; }
 .fd-edge.done .fd-edge-line { stroke: var(--edge-done); stroke-dasharray: none; stroke-width: 1.6; }
+/* arrows into a step nearly everything leads to: behind the main course of the flow */
+.fd-edge.faint, .fc-edge.faint:not(.sel, :hover) { opacity: .4; }
 /* a link to a note: dashed on purpose, never a "not traversed yet" transition */
 .fd-edge.link .fd-edge-line { stroke: var(--kind-note); stroke-dasharray: 3 5; stroke-width: 1.4; }
 .fd-edge.active .fd-edge-line {
