@@ -16,7 +16,7 @@ import { loadCopilot, copilotFeature, copilotComplete } from '../copilot.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
-import { inSight, pinnedFirst, thingMenu } from '../marks.js';
+import { inSight, pinnedFirst, readonlyBadge, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
@@ -115,7 +115,7 @@ export async function flowsView(args, ctx) {
         <p class="card-desc">${esc(flow.description || 'No description')}</p>
         <div class="row wrap card-foot">
           <button class="btn small primary" data-run-flow="${flow.id}">${icon('play', 12)} Run</button>
-          <span class="row wrap card-tags">${state(flow, run)}${scopeChip(flow.project_id, { projects })}${flow.tags?.length ? renderTags(flow.tags) : ''}</span>
+          <span class="row wrap card-tags">${readonlyBadge(flow)}${state(flow, run)}${scopeChip(flow.project_id, { projects })}${flow.tags?.length ? renderTags(flow.tags) : ''}</span>
         </div>
       </div>`;
     }).join('')}</div>`;
@@ -129,7 +129,7 @@ export async function flowsView(args, ctx) {
         <td><b>${esc(flow.name)}</b>
           <div class="card-meta truncate maxw-440">${size(flow)}${flow.description ? ` · ${esc(flow.description)}` : ''}</div></td>
         <td class="nowrap">${run ? `${state(flow, run)} <span class="tiny faint">${fmtTime(run.created_at)}</span>` : '<span class="tiny faint">never run</span>'}</td>
-        <td><span class="row wrap card-tags">${scopeChip(flow.project_id, { projects })}${flow.tags?.length ? renderTags(flow.tags) : ''}</span></td>
+        <td><span class="row wrap card-tags">${readonlyBadge(flow)}${scopeChip(flow.project_id, { projects })}${flow.tags?.length ? renderTags(flow.tags) : ''}</span></td>
         <td class="right nowrap"><button class="btn small" data-run-flow="${flow.id}">${icon('play', 12)} Run</button> ${flowMenu(flow, run)}</td>
       </tr>`;
     }).join('')}</tbody></table>`;
@@ -176,11 +176,18 @@ export async function flowsView(args, ctx) {
       ctx.navigate(`#/flows/${flow.id}`);
     };
   }
+  // Read-only flows: Edit opens the view-only editor and Run stays allowed;
+  // Duplicate, Delete and trigger editing are definition edits.
+  const flowById = Object.fromEntries(flows.map((f) => [f.id, f]));
+  ctx.view.querySelectorAll('[data-dup], [data-del], [data-triggers]').forEach((b) => {
+    if (flowById[b.dataset.dup || b.dataset.del || b.dataset.triggers]?.readonly) b.disabled = true;
+  });
   ctx.view.querySelectorAll('[data-share]').forEach((b) => {
     b.onclick = () => saveFlowFile(b.dataset.share).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
   });
   ctx.view.querySelectorAll('[data-dup]').forEach((b) => {
     b.onclick = async () => {
+      if (flowById[b.dataset.dup]?.readonly) { toast('This flow is read-only — unlock it to edit', 'err'); return; }
       b.disabled = true;
       try {
         const copy = await api.post(`/api/flows/${b.dataset.dup}/duplicate`);
@@ -195,7 +202,7 @@ export async function flowsView(args, ctx) {
     b.onclick = () => ctx.navigate(`#/flows/${b.dataset.open}`);
   });
   ctx.view.querySelectorAll('[data-triggers]').forEach((b) => {
-    b.onclick = () => triggersModal(b.dataset.triggers, ctx);
+    b.onclick = () => triggersModal(b.dataset.triggers, ctx, { readonly: !!flowById[b.dataset.triggers]?.readonly });
   });
   ctx.view.querySelectorAll('[data-versions]').forEach((b) => {
     b.onclick = () => {
@@ -212,6 +219,7 @@ export async function flowsView(args, ctx) {
   });
   ctx.view.querySelectorAll('[data-del]').forEach((b) => {
     b.onclick = async () => {
+      if (flowById[b.dataset.del]?.readonly) { toast('This flow is read-only — unlock it to edit', 'err'); return; }
       if (!await confirmAction('Delete this flow together with its run history?', 'Delete')) return;
       await api.del(`/api/flows/${b.dataset.del}`);
       toast('Flow deleted', 'ok');
@@ -420,7 +428,7 @@ function describeTrigger(t) {
   return `on an HTTP call to ${`…/hooks/${t.id.slice(0, 8)}…`}`;
 }
 
-async function triggersModal(flowId, ctx) {
+async function triggersModal(flowId, ctx, { readonly = false } = {}) {
   const [triggers, flows] = await Promise.all([
     api.get(`/api/flows/${flowId}/triggers`), api.get('/api/flows'),
   ]);
@@ -445,6 +453,7 @@ async function triggersModal(flowId, ctx) {
   modal({
     title: 'Flow triggers',
     body: `
+      ${readonly ? '<div class="notice warn mb-12">This flow is read-only — triggers can be viewed and fired, but not added, changed or deleted. Unlock it to edit.</div>' : ''}
       <p class="muted tiny mb-8">
         Three ways to start this flow without pressing Run: on a schedule, from the outside,
         or <b>when a run of another flow finishes</b>. The third one is a trigger, not a lock —
@@ -483,6 +492,7 @@ async function triggersModal(flowId, ctx) {
       <p class="muted tiny mt-6" id="trig-hint"></p>`,
     actions: [
       { label: 'Add', kind: 'primary', onClick: async (overlay) => {
+        if (readonly) { toast('This flow is read-only — unlock it to edit', 'err'); return; }
         const kind = overlay.querySelector('#trig-kind').value;
         const body = {
           kind,
@@ -513,6 +523,10 @@ async function triggersModal(flowId, ctx) {
       { label: 'Close' },
     ],
     onMount: (overlay) => {
+      if (readonly) {
+        overlay.querySelectorAll('#trig-kind, #trig-name, #trig-src, #trig-outcome, #trig-sched, #trig-isolate, [data-toggle], [data-del-t], [data-secret], [data-action="0"]')
+          .forEach((el) => { el.disabled = true; });
+      }
       const kindEl = overlay.querySelector('#trig-kind');
       const schedRow = overlay.querySelector('#trig-cron-row');
       const flowRow = overlay.querySelector('#trig-flow-row');
@@ -568,6 +582,7 @@ async function triggersModal(flowId, ctx) {
 
 async function editor(flowId, ctx) {
   const flow = await api.get(`/api/flows/${flowId}`);
+  const readonly = !!flow.readonly;   // view-only: no saving, no canvas or settings edits
   await loadCopilot();   // the name sparkle + inspector buttons read it
   // The palette shows this project's library plus the global one — agents and
   // commands bound to another project never appear here (same rule as groups).
@@ -605,7 +620,7 @@ async function editor(flowId, ctx) {
   ctx.setChrome(flow.name, `
     <button class="btn small ghost" id="flow-state" title="Is this flow ready to run?"></button>
     <button class="btn small ghost" id="btn-flow-settings" aria-expanded="false" title="Name, project, description, tags and files">${icon('settings', 13)} Settings</button>
-    <button class="btn small" id="btn-save" title="Ctrl+S">Save</button>
+    <button class="btn small" id="btn-save"${readonly ? ' disabled title="Read-only — unlock it to edit"' : ' title="Ctrl+S"'}>Save</button>${readonly ? ' <span class="badge" title="Read-only — unlock it to edit">🔒 Read-only</span>' : ''}
     <button class="btn small primary" id="btn-run">${icon('play', 12)} Run</button>
     ${thingMenu('flow', flow, [
     { label: 'Start automatically…', attrs: 'id="btn-triggers"', icon: 'clock' },
@@ -744,6 +759,7 @@ async function editor(flowId, ctx) {
 
   const asStored = () => JSON.stringify({ ...payload(), files: flowFiles });
   const markDirty = () => {
+    if (readonly) return;   // a read-only editor never becomes dirty
     dirty = true;
     showDirty();
     queueMicrotask(() => {
@@ -815,6 +831,7 @@ async function editor(flowId, ctx) {
   const canvas = createFlowCanvas({
     host: ctx.view.querySelector('#fc-host'),
     graph, agents: activeAgents, commands: usableCommands, onChange: markDirty,
+    readonly,
     projectId: flow.project_id || null,
     flowId, flowName: flow.name || '', flowDescription: flow.description || '',
     runners: allRunners || [],
@@ -908,8 +925,15 @@ async function editor(flowId, ctx) {
     });
   } catch { tagPicker = null; }
   stored = asStored();
+  if (readonly) {
+    // Settings are a preview too: the definition fields go disabled (the
+    // hide-properties preference and the panel's close button stay usable).
+    details.querySelectorAll('input, select, textarea, button').forEach((el) => {
+      if (!el.matches('#f-hide-properties, #fc-details-close')) el.disabled = true;
+    });
+  }
   const autosave = () => {
-    if (dirty || flowBoxes.busy()) return save({ silent: true });
+    if (readonly || dirty || flowBoxes.busy()) return readonly ? null : save({ silent: true });
     return null;
   };
 
@@ -934,6 +958,7 @@ async function editor(flowId, ctx) {
   }
 
   async function save({ silent = false } = {}) {
+    if (readonly) { if (!silent) toast('This flow is read-only — unlock it to edit', 'err'); return null; }
     const body = payload();          // read now — the view may be gone after an await
     await flowBoxes.settle();        // files still uploading belong to the flow
     Object.assign(body, canvas.getGraph(), { files: flowFiles });
@@ -972,7 +997,8 @@ async function editor(flowId, ctx) {
   };
 
   document.querySelectorAll('#topbar-actions [data-layout]').forEach((btn) => {
-    btn.onclick = () => canvas.layout(btn.dataset.layout);      // the canvas asks first
+    if (readonly) btn.disabled = true;
+    btn.onclick = () => { if (!readonly) canvas.layout(btn.dataset.layout); };   // the canvas asks first
   });
   document.getElementById('flow-state').onclick = () => {
     showProblems(!ctx.view.querySelector('#problems').innerHTML);
@@ -986,6 +1012,7 @@ async function editor(flowId, ctx) {
     } catch (err) { toast(err.message || 'Could not save the flow', 'err'); }
   };
   document.getElementById('btn-example').onclick = async () => {
+    if (readonly) { toast('This flow is read-only — unlock it to edit', 'err'); return; }
     if (activeAgents.length < 2) {
       toast('The example needs two agents', 'err');
       return;
@@ -1021,7 +1048,7 @@ async function editor(flowId, ctx) {
     toast('Example inserted — check the agents and save', 'ok');
   };
 
-  document.getElementById('btn-triggers').onclick = () => triggersModal(flowId, ctx);
+  document.getElementById('btn-triggers').onclick = () => triggersModal(flowId, ctx, { readonly });
 
   document.getElementById('btn-versions').onclick = () => openVersions({
     kind: 'flow', id: flowId, name: flow.name,
@@ -1049,6 +1076,7 @@ async function editor(flowId, ctx) {
   // Ctrl+S handler is skipped to avoid a second commit.
   const onCtrlS = (event) => {
     if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) return;
+    if (readonly) { event.preventDefault(); return; }
     event.preventDefault();
     event.stopPropagation();
     const active = document.activeElement;
@@ -1077,7 +1105,7 @@ async function editor(flowId, ctx) {
     document.removeEventListener('keydown', onCtrlS, true);
     tagPicker?.destroy();
     canvas.destroy();
-    if (dirty || flowBoxes.busy()) {
+    if (!readonly && (dirty || flowBoxes.busy())) {
       save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
     }
   }, { once: true });
