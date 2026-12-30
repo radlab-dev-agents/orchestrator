@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.db import Base
 from app.flows import engine as engine_mod
-from app.flows.engine import _cycle_groups, _cycle_ignore, _readiness
+from app.flows.engine import _cycle_entries, _cycle_groups, _cycle_ignore, _readiness
 from app.flows.order import conditional_cycle_problems, decision_problems, max_iterations_problems
 from app.flows.templates import build_context, validate_condition
 from app.models import Flow, FlowRun, NodeRun
@@ -144,17 +144,14 @@ def test_cycle_entry_ignores_only_unrun_in_cycle_predecessors():
              "gate": {"key": "gate", "kind": "decision"}}
     edges = [{"from": "boot", "to": "inc"}, {"from": "inc", "to": "gate"},
              {"from": "gate", "to": "inc", "condition": "again"}]
-    groups = _cycle_groups(nodes, edges)
+    entries = _cycle_entries(nodes, edges, _cycle_groups(nodes, edges))
     st = states(boot={"status": "pending", "attempt": 0},
                 inc={"status": "pending", "attempt": 0},
                 gate={"status": "pending", "attempt": 0})
-    order = list(nodes)
     # inc is entered from boot: the unrun gate predecessor must not hold it back
-    assert _cycle_ignore("inc", [e for e in edges if e["to"] == "inc"], st, groups, order) \
-        == frozenset({"gate"})
+    assert _cycle_ignore("inc", st, entries) == frozenset({"gate"})
     # gate has no outside predecessor: it waits for inc as usual
-    assert _cycle_ignore("gate", [e for e in edges if e["to"] == "gate"], st, groups, order) \
-        == frozenset()
+    assert _cycle_ignore("gate", st, entries) == frozenset()
 
 
 # --------------------------------------------------------------------------- #
@@ -385,3 +382,131 @@ def test_linear_graph_is_not_reset_by_newer_predecessor(temp_db, monkeypatch):
     changed = asyncio.run(engine_mod.supervisor._apply_loop_demands(
         run_id, nodes, graph["edges"], states))
     assert changed is False
+
+
+# --------------------------------------------------------------------------- #
+#  Regression: a run that went well must not go around once more
+# --------------------------------------------------------------------------- #
+def _review_graph(back):
+    """Two checks at once, a verdict, a repair that leads back, and work after the loop."""
+    return {
+        "nodes": [*({"key": key, "kind": "script"} for key in
+                    ("build", "tests", "review", "fix", "polish", "docs", "report")),
+                  {"key": "gate", "kind": "decision",
+                   "cases": [{"label": "ok", "when": "nodes.review.output.ok"}]}],
+        "edges": [
+            {"from": "build", "to": "tests"}, {"from": "build", "to": "review"},
+            {"from": "tests", "to": "gate"}, {"from": "review", "to": "gate"},
+            {"from": "gate", "to": "fix", "condition": "default"},
+            {"from": "fix", "to": "polish", "condition": "on_success"},
+            {"from": "polish", "to": "tests", "condition": back},
+            {"from": "polish", "to": "review", "condition": back},
+            {"from": "gate", "to": "docs", "condition": "ok"},
+            {"from": "docs", "to": "report", "condition": "on_success"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(("back", "rounds"), [
+    ("always", 1), ("on_success", 1), ("nodes.gate.output.verdict != 'x'", 1),
+    ("always", 3), ("on_success", 2)])
+def test_a_loop_goes_around_only_as_often_as_asked(temp_db, monkeypatch, back, rounds):
+    """A repair that was skipped is not a repair: the checks before it must not run again."""
+    rows, status, calls = _run_graph(temp_db, _review_graph(back), monkeypatch, {
+        **{key: lambda n: {} for key in ("build", "tests", "fix", "polish", "docs", "report")},
+        "review": lambda n: {"structured": {"ok": n >= rounds}}})
+    assert status == "succeeded"
+    repairs = {"fix": rounds - 1, "polish": rounds - 1} if rounds > 1 else {}
+    assert calls == {"build": 1, "tests": rounds, "review": rounds, "docs": 1, "report": 1,
+                     **repairs}
+    assert rows["gate"].attempt == rounds
+    assert rows["fix"].status == ("succeeded" if repairs else "skipped")
+
+
+def _demanded(temp_db, graph, stamps):
+    """Which settled steps the engine sends around again; stamps: key -> (start, end, attempt)."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.flows.engine import FlowSupervisor, _state
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async def scenario():
+        flow_run_id = await _seed(temp_db, graph)
+        async with temp_db() as s:
+            for key, (start, end, attempt) in stamps.items():
+                s.add(NodeRun(flow_run_id=flow_run_id, node_key=key, kind="script",
+                              status="succeeded", attempt=attempt,
+                              started_at=at + timedelta(seconds=start),
+                              finished_at=at + timedelta(seconds=end)))
+            await s.commit()
+            states = {r.node_key: _state(r)
+                      for r in (await s.execute(sa.select(NodeRun))).scalars()}
+        await FlowSupervisor()._apply_loop_demands(
+            flow_run_id, {n["key"]: n for n in graph["nodes"]}, graph["edges"], states)
+        return {k for k, r in (await _rows(temp_db, flow_run_id))[0].items()
+                if r.status == "pending"}
+
+    return asyncio.run(scenario())
+
+
+def test_a_lost_race_after_a_loop_is_not_another_round(temp_db):
+    graph = {"nodes": [{"key": k, "kind": "script"} for k in ("a", "b", "slow")]
+             + [{"key": "first", "kind": "script", "join": "any"}],
+             "edges": [{"from": "a", "to": "b"},
+                       {"from": "b", "to": "a", "condition": "on_failure"},
+                       {"from": "b", "to": "first"}, {"from": "b", "to": "slow"},
+                       {"from": "slow", "to": "first"}]}
+    done = {"a": (0, 1, 1), "b": (2, 3, 1), "first": (4, 5, 1)}
+    assert _demanded(temp_db, graph, {**done, "slow": (6, 9, 1)}) == set()
+
+
+def test_a_step_started_again_after_the_race_is_another_round(temp_db):
+    graph = {"nodes": [{"key": k, "kind": "script"} for k in ("a", "b")]
+             + [{"key": "first", "kind": "script", "join": "any"}],
+             "edges": [{"from": "a", "to": "b"},
+                       {"from": "b", "to": "a", "condition": "on_failure"},
+                       {"from": "b", "to": "first"}]}
+    assert _demanded(temp_db, graph, {
+        "a": (6, 7, 2), "b": (8, 9, 2), "first": (4, 5, 1)}) == {"first"}
+
+
+@pytest.mark.parametrize("order", [("plan", "impl", "review"), ("review", "impl", "plan")])
+def test_a_step_with_an_arrow_from_outside_still_waits_inside_the_loop(
+        temp_db, monkeypatch, order):
+    """`review` reads the plan too; that must not let it start before the work it reviews."""
+    seen = []
+    graph = {"nodes": [*({"key": k, "kind": "script"} for k in order),
+                       {"key": "gate", "kind": "decision",
+                        "cases": [{"label": "ok", "when": "nodes.review.output.ok"}]}],
+             "edges": [{"from": "plan", "to": "impl"}, {"from": "plan", "to": "review"},
+                       {"from": "impl", "to": "review"}, {"from": "review", "to": "gate"},
+                       {"from": "gate", "to": "impl", "condition": "default"}]}
+
+    def step(key):
+        return lambda n: seen.append(key) or {}
+
+    _, status, _ = _run_graph(temp_db, graph, monkeypatch, {
+        "plan": step("plan"), "impl": step("impl"),
+        "review": lambda n: seen.append("review") or {"structured": {"ok": n >= 2}}})
+    assert status == "succeeded"
+    assert seen == ["plan", "impl", "review", "impl", "review"]
+
+
+def test_a_loop_entered_in_the_middle_does_not_wait_for_itself():
+    """Every order of steps gets into the loop: nobody waits in a circle."""
+    from itertools import permutations
+
+    edges = [{"from": "out", "to": "a"}, {"from": "out", "to": "d"}, {"from": "a", "to": "b"},
+             {"from": "c", "to": "b"}, {"from": "b", "to": "c"}, {"from": "d", "to": "c"},
+             {"from": "c", "to": "a", "condition": "on_failure"},
+             {"from": "c", "to": "d", "condition": "on_failure"}]
+    for order in permutations("abcd"):
+        nodes = {k: {"key": k, "kind": "script"} for k in ("out", *order)}
+        entries = _cycle_entries(nodes, edges, _cycle_groups(nodes, edges))
+        went = {"out"}
+        while ready := [k for k in order if k not in went and all(
+                e["from"] in went or e["from"] in entries.get(k, ())
+                for e in edges if e["to"] == k)]:
+            went.update(ready)
+        assert went == set(nodes), order

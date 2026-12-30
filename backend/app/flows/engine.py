@@ -388,7 +388,8 @@ class FlowSupervisor:
                            edges: list[dict], states: dict[str, dict]) -> bool:
         started = False
         waiting: list[tuple[str, dict]] = []       # steps that now ask a human
-        groups = _cycle_groups(nodes, edges)
+        entries = _cycle_entries(nodes, edges, _cycle_groups(nodes, edges))
+        now = utcnow()      # one stamp for all: steps started together saw no result of each other
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
             if flow_run is None:
@@ -432,7 +433,7 @@ class FlowSupervisor:
                 if state["status"] != "pending":
                     continue
                 incoming = incoming_edges(nodes, edges, key)
-                ignore = _cycle_ignore(key, incoming, states, groups, list(nodes))
+                ignore = _cycle_ignore(key, states, entries)
                 ready, skip, error = _readiness(incoming, states, context,
                                                 str(node.get("join") or "all"), ignore)
                 if error:
@@ -440,14 +441,14 @@ class FlowSupervisor:
                     if node_run:
                         node_run.status = "failed"
                         node_run.error = error
-                        node_run.finished_at = utcnow()
+                        node_run.finished_at = now
                     started = True
                     continue
                 if skip:
                     node_run = await _get_node_run(s, flow_run_id, key)
                     if node_run:
                         node_run.status = "skipped"
-                        node_run.finished_at = utcnow()
+                        node_run.finished_at = now
                         node_run.outputs = {"reason": "no incoming edge was selected"}
                     started = True
                     continue
@@ -463,14 +464,14 @@ class FlowSupervisor:
                 node["_node_run_id"] = node_run.id
                 if node.get("kind") == "approval":
                     node_run.status = "waiting"
-                    node_run.started_at = utcnow()
+                    node_run.started_at = now
                     started = True
                     await bus.publish(f"flow:{flow_run_id}", {
                         "kind": "node.waiting", "node": key, "message": node.get("message", "")})
                     waiting.append((node_run.id, node))
                     continue
                 node_run.status = "running"
-                node_run.started_at = utcnow()
+                node_run.started_at = now
                 task = asyncio.create_task(self._run_node(node))
                 slot = (flow_run_id, key)
                 self._node_tasks[slot] = task
@@ -1561,8 +1562,8 @@ class FlowSupervisor:
         """Conditional cycles: reset settled nodes whose inputs changed.
 
         A node that already ran (or was skipped) goes around again when a
-        predecessor produced a NEWER execution after this node started, and
-        its incoming edges are taken again on the newest outputs. The same
+        predecessor was STARTED again after this node started, and its
+        incoming edges are taken again on the newest outputs. The same
         NodeRun row is reused (attempt counts the executions; outputs are
         cleared so nothing stale leaks into the next round). Bounded by the
         node's max_iterations and a run-wide execution cap. Returns True when
@@ -1583,6 +1584,7 @@ class FlowSupervisor:
             context = build_context(flow_run.inputs or {}, states,
                                     {"id": flow_run.id, "status": flow_run.status})
             groups = _cycle_groups(nodes, edges)
+            entries = _cycle_entries(nodes, edges, groups)
             # A settled node may be reset only when a cycle member (re-)ran
             # upstream of it: cycle members themselves, plus everything
             # downstream of a cycle (a `finish` node skipped on an earlier
@@ -1616,6 +1618,14 @@ class FlowSupervisor:
                 # A new round is demanded only by a NEWER predecessor whose edge
                 # is actually taken now — an older taken edge (the cycle entry)
                 # must not re-trigger the node once the loop has exited.
+                # What counts is when the predecessor started: a skipped one never
+                # did (its `finished_at` is only the moment it was passed over, and
+                # an `always` arrow out of it still reads as taken), and one that
+                # merely ended late belongs to the round this node already had.
+                # Started together (the same stamp) means this node had to go
+                # ahead without that result, so it does count.
+                ran = int(state.get("attempt") or 0) > 0
+                raced = ran and str(node.get("join") or "all") == "any"
                 newer_taken = False
                 for edge in incoming:
                     src = states.get(edge.get("from"))
@@ -1623,7 +1633,14 @@ class FlowSupervisor:
                         continue
                     if (src.get("outputs") or {}).get("loop_exhausted"):
                         continue
-                    if marker is not None and src["finished_at"] <= marker:
+                    if src.get("started_at") is None:
+                        continue
+                    if marker is not None and src["started_at"] < marker:
+                        continue
+                    # join=any went ahead without this branch: its first result,
+                    # however late, is the race lost and not another round.
+                    if (raced and int(src.get("attempt") or 0) <= 1
+                            and edge.get("from") not in groups.get(key, ())):
                         continue
                     try:
                         if _edge_taken(edge, src, context):
@@ -1633,7 +1650,7 @@ class FlowSupervisor:
                         continue
                 if not newer_taken:
                     continue
-                ignore = _cycle_ignore(key, incoming, states, groups, list(nodes))
+                ignore = _cycle_ignore(key, states, entries)
                 ready, skip, _error = _readiness(
                     incoming, states, context, str(node.get("join") or "all"), ignore)
                 if not ready or skip:
@@ -1982,30 +1999,55 @@ def _cycle_groups(nodes: dict[str, dict], edges: list[dict]) -> dict[str, set[st
     return {key: comp for comp in sccs(graph) if len(comp) > 1 for key in comp}
 
 
-def _cycle_ignore(key: str, incoming: list[dict], states: dict[str, dict],
-                  groups: dict[str, set[str]], order: list[str]) -> frozenset[str]:
-    """In-cycle predecessors that have never run must not hold the FIRST
-    execution of a cycle member back — the cycle is entered from outside it
-    (or, when no edge leads in, through its first member in graph order).
+def _cycle_entries(nodes: dict[str, dict], edges: list[dict],
+                   groups: dict[str, set[str]]) -> dict[str, frozenset[str]]:
+    """Which in-cycle predecessors a cycle member must not wait for the first time.
+
+    Walks each cycle once on paper: a step goes when everything before it went.
+    When nothing can go, the walk has met the way back, and one step is let in
+    without its missing predecessors: rather one entered from outside, rather one
+    where only a verdict or a condition is missing (that is what a way back looks
+    like), then the first in graph order. Waiting only for steps that went earlier
+    in this walk can never deadlock, and a step with an arrow from outside still
+    waits for the in-cycle steps that really come before it.
+    """
+    order = {key: index for index, key in enumerate(nodes)}
+    entries: dict[str, frozenset[str]] = {}
+    for comp in {id(comp): comp for comp in groups.values()}.values():
+        incoming = {key: incoming_edges(nodes, edges, key) for key in comp}
+        went: set[str] = set()
+
+        def missing(key: str, incoming=incoming, comp=comp, went=went) -> list[dict]:
+            return [e for e in incoming[key] if e.get("from") in comp and e.get("from") not in went]
+
+        def rank(key: str, incoming=incoming, comp=comp, missing=missing) -> tuple:
+            plain = any((nodes[e["from"]].get("kind") != "decision")
+                        and (e.get("condition") or "always").strip() in ("always", "on_success")
+                        for e in missing(key))
+            return (all(e.get("from") in comp for e in incoming[key]), plain, order[key])
+
+        while left := sorted(comp - went, key=order.__getitem__):
+            free = [key for key in left if not missing(key)]
+            if free:
+                went.update(free)
+                continue
+            reached = [key for key in left if len(missing(key)) < len(incoming[key])]
+            key = min(reached, key=rank) if reached else left[0]
+            entries[key] = frozenset(e["from"] for e in missing(key))
+            went.add(key)
+    return entries
+
+
+def _cycle_ignore(key: str, states: dict[str, dict],
+                  entries: dict[str, frozenset[str]]) -> frozenset[str]:
+    """The way back into a cycle must not hold the FIRST execution of its entry.
     Once the node has run (attempt >= 1), every predecessor counts again."""
-    state = states.get(key) or {}
-    if int(state.get("attempt") or 0) > 0 or key not in groups:
+    if int((states.get(key) or {}).get("attempt") or 0) > 0:
         return frozenset()
-    comp = groups[key]
-
-    def never_ran(source: str) -> bool:
-        src_state = states.get(source) or {}
-        return (src_state.get("status") == "pending"
-                and int(src_state.get("attempt") or 0) == 0)
-
-    if any(edge.get("from") not in comp for edge in incoming):
-        return frozenset(edge.get("from") for edge in incoming
-                         if edge.get("from") in comp and never_ran(edge.get("from")))
-    members = [k for k in order if k in comp]
-    if members and members[0] == key and all(never_ran(k) for k in members):
-        return frozenset(edge.get("from") for edge in incoming
-                         if edge.get("from") in comp)
-    return frozenset()
+    return frozenset(
+        source for source in entries.get(key, ())
+        if (states.get(source) or {}).get("status") == "pending"
+        and int((states.get(source) or {}).get("attempt") or 0) == 0)
 
 
 def _edge_taken(edge: dict, src: dict, context: dict) -> bool:
