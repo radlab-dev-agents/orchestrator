@@ -1,8 +1,10 @@
 """Ready-made flows: what is shown is what is added, and nothing of the author's travels."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
+import urllib.request
 
 import pytest
 import sqlalchemy as sa
@@ -146,6 +148,93 @@ def test_only_https_links_are_read(address):
 def test_a_link_into_the_own_network_is_refused(host):
     with pytest.raises(gallery.GalleryError, match="private network"):
         gallery._download(f"https://{host}/f.json")
+
+
+def _set_lan(monkeypatch, on: bool) -> None:
+    monkeypatch.setitem(settings.__dict__, "lan", on)
+
+
+class _FakeResponse:
+    def __init__(self, data: bytes):
+        self._data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, size: int = -1) -> bytes:
+        return self._data[:size] if size >= 0 else self._data
+
+
+class _FakeOpener:
+    """Stands in for urllib's opener: every link answers with the same bytes."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+
+    def open(self, request, timeout=None):
+        return _FakeResponse(self.data)
+
+
+def _fetch_over(monkeypatch, data: bytes, address: str) -> dict:
+    monkeypatch.setattr(urllib.request, "build_opener",
+                        lambda *args, **kwargs: _FakeOpener(data))
+    return asyncio.run(gallery.fetch(address))
+
+
+def test_a_http_lan_link_is_refused_without_lan(monkeypatch):
+    _set_lan(monkeypatch, False)
+    with pytest.raises(gallery.GalleryError):
+        gallery.raw_address("http://192.168.1.10/f.json")
+    with pytest.raises(gallery.GalleryError):
+        gallery._public("http://192.168.1.10/f.json")
+    with pytest.raises(gallery.GalleryError, match="private network"):
+        gallery._public("https://192.168.1.10/f.json")
+    with pytest.raises(gallery.GalleryError):
+        gallery._download("http://192.168.1.10/f.json")
+
+
+def test_a_http_lan_link_is_accepted_with_lan(monkeypatch):
+    _set_lan(monkeypatch, True)
+    assert gallery.raw_address("http://192.168.1.10/f.json#x") == "http://192.168.1.10/f.json"
+    gallery._public("http://192.168.1.10/f.json")
+    gallery._public("https://192.168.1.10/f.json")
+    # Credentials in the link are still refused.
+    with pytest.raises(gallery.GalleryError):
+        gallery.raw_address("http://me:pass@192.168.1.10/f.json")
+    seen = _fetch_over(monkeypatch, json.dumps(document()).encode(),
+                       "http://192.168.1.10/f.json")
+    assert seen["name"] == "F"
+
+
+def test_an_https_public_link_still_works(monkeypatch):
+    _set_lan(monkeypatch, False)
+    assert gallery.raw_address("https://8.8.8.8/f.json") == "https://8.8.8.8/f.json"
+    gallery._public("https://8.8.8.8/f.json")
+    seen = _fetch_over(monkeypatch, json.dumps(document()).encode(),
+                       "https://8.8.8.8/f.json")
+    assert seen["name"] == "F"
+
+
+def test_a_redirect_to_a_private_address_is_refused_without_lan(monkeypatch):
+    _set_lan(monkeypatch, False)
+    handler = gallery._CheckedRedirects()
+    request = urllib.request.Request("https://example.com/f.json")
+    with pytest.raises(gallery.GalleryError, match="private network"):
+        handler.redirect_request(request, None, 302, "Found", {}, "https://192.168.1.10/f.json")
+    with pytest.raises(gallery.GalleryError):
+        handler.redirect_request(request, None, 302, "Found", {}, "http://192.168.1.10/f.json")
+
+
+def test_a_redirect_to_a_lan_address_follows_with_lan(monkeypatch):
+    _set_lan(monkeypatch, True)
+    handler = gallery._CheckedRedirects()
+    request = urllib.request.Request("https://example.com/f.json")
+    followed = handler.redirect_request(request, None, 302, "Found", {},
+                                        "http://192.168.1.10/f.json")
+    assert followed.full_url == "http://192.168.1.10/f.json"
 
 
 def test_a_link_is_looked_at_before_anything_is_saved(app_env, monkeypatch):

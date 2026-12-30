@@ -34,19 +34,22 @@ BASE = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 
 
-def _ensure_auth_for_exposed_host() -> None:
+def _ensure_auth_for_exposed_host(env_path: Path | None = None) -> None:
     """A network-exposed app must never run without a token.
 
-    If APP_HOST points outside loopback and APP_TOKEN is empty, we generate a
-    token, persist it into .env (so the next start uses the same one) and switch
-    it on for this process. Loopback-only installs keep working token-free.
+    If APP_HOST points outside loopback — or SYQENZA_LAN=1 exposes the app on
+    the network regardless of APP_HOST — and APP_TOKEN is empty, we generate
+    a token, persist it into .env (so the next start uses the same one) and
+    switch it on for this process. Loopback-only installs keep working
+    token-free.
     """
     host = (settings.host or "").strip()
     is_loopback = host in {"127.0.0.1", "localhost", "::1"} or host.startswith("127.")
-    if is_loopback or settings.auth_token:
+    if settings.auth_token or (is_loopback and not settings.lan):
         return
     token = secrets.token_urlsafe(24)
-    env_path = Path(__file__).resolve().parents[2] / ".env"
+    if env_path is None:
+        env_path = Path(__file__).resolve().parents[2] / ".env"
     try:
         if env_path.exists():
             lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -63,9 +66,10 @@ def _ensure_auth_for_exposed_host() -> None:
     except OSError as exc:
         log.warning("could not save APP_TOKEN to .env: %s", exc)
     object.__setattr__(settings, "auth_token", token)   # settings is frozen
+    reason = ("SYQENZA_LAN=1 exposes the app on the network"
+              if settings.lan else f"APP_HOST={host} exposes the app on the network")
     log.warning(
-        "APP_HOST=%s exposes the app on the network — APP_TOKEN was empty. "
-        "Generated one (saved to .env): %s", host, token)
+        "%s — APP_TOKEN was empty. Generated one (saved to .env): %s", reason, token)
 
 
 async def _backfill_project_scope() -> None:

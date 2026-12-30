@@ -8,6 +8,7 @@ import logging
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query
 
+from ...config import settings
 from ...db import session_scope
 from ...engines.registry import (
     INSTALL_MIN_WORKER_VERSION,
@@ -63,7 +64,7 @@ def _runner_out(row: Runner, online: dict) -> dict:
 
 
 def _worker_command(runner_id: str, secret: str) -> str:
-    return (f"./run-worker.sh --url http://<address-of-this-computer>:8080 "
+    return (f"./run-worker.sh --url http://<address-of-this-computer>:{settings.port} "
             f"--id {runner_id} --secret {secret}")
 
 
