@@ -589,6 +589,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         event.stopPropagation();
         const index = Number(group.dataset.edge);
         if (event.ctrlKey || event.metaKey) { toggleSelect({ type: 'edge', index }); return; }
+        if (isReadonly()) { select({ type: 'edge', index }); return; }   // a click selects; a drag does not rewire
         const at = toCanvas(event.clientX, event.clientY);
         const { from, to } = edgeEnds[index];
         const far = (p) => Math.hypot(p.x - at.x, p.y - at.y);
@@ -1218,6 +1219,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
    * of the same one. A press without a drag just selects the arrow.
    */
   function startEdgeDrag(event, index, end) {
+    if (isReadonly()) { select({ type: 'edge', index }); return; }
     const edge = graph.edges[index];
     const other = end === 'to' ? 'from' : 'to';
     const fixed = edgeEnds[index][other];
@@ -1274,6 +1276,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   /** The arrow's `end` was dropped on side `side` of the node `key`. */
   function moveArrow(index, end, key, side) {
+    if (isReadonly()) return;
     const edge = graph.edges[index];
     if (key === edge[end]) {                        // the same node, maybe another side
       if (!plannedMode && edge[`${end}_port`] !== side) {
