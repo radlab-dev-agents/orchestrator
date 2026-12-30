@@ -294,6 +294,10 @@ async def system_info():
         "engines": engine_names(),
         "presets": presets(),
         "auth_required": bool(settings.auth_token),
+        "lan": bool(settings.lan),
+        # Shareable from another machine only when SYQENZA_PUBLIC_URL is set
+        # in LAN mode; None (not a loopback address) when it is not.
+        "share_base_url": settings.share_base_url or None,
     }
 
 
