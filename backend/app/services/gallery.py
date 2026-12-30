@@ -25,6 +25,7 @@ from urllib.parse import urljoin, urlsplit
 
 import sqlalchemy as sa
 
+from ..config import settings
 from ..flows.order import step_agents
 from ..flows.validate import validate_graph_structure
 from ..gallery import FORMAT, VERSION
@@ -193,11 +194,19 @@ def inspect(doc: dict) -> dict:
 # --------------------------------------------------------------------------- #
 #  A link
 # --------------------------------------------------------------------------- #
+def _allowed_schemes() -> tuple[str, ...]:
+    """https only, unless the app itself sits on the network (SYQENZA_LAN=1),
+    when a plain http link to a machine of that network is wanted too."""
+    return ("https", "http") if settings.lan else ("https",)
+
+
 def raw_address(address: str) -> str:
     """The file behind the page of a file on GitHub, a gist or GitLab."""
     parts = urlsplit(address.strip())
-    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
-        raise GalleryError("give a link that starts with https://")
+    if parts.scheme not in _allowed_schemes() or not parts.hostname \
+            or parts.username or parts.password:
+        raise GalleryError("give a link that starts with "
+                           + ("https://" if not settings.lan else "http:// or https://"))
     host, path = parts.hostname.lower(), parts.path
     if host == "github.com" and (m := re.match(r"^/([^/]+/[^/]+)/(?:blob|raw)/(.+)$", path)):
         return f"https://raw.githubusercontent.com/{m[1]}/{m[2]}"
@@ -210,15 +219,21 @@ def raw_address(address: str) -> str:
 
 def _public(address: str) -> None:
     """Refuse a link into this computer or its network: a page of a router or of another
-    local service must not be read because somebody shared a link to it."""
+    local service must not be read because somebody shared a link to it. In LAN mode
+    (SYQENZA_LAN=1) the app itself is exposed on that network, so http links and
+    addresses inside it are allowed — the user asked for this machine to be reachable."""
     parts = urlsplit(address)
-    if parts.scheme != "https" or not parts.hostname:
-        raise GalleryError("the link leads to an address without https")
+    if parts.scheme not in _allowed_schemes() or not parts.hostname:
+        raise GalleryError("the link leads to an address without "
+                           + ("https" if not settings.lan else "http or https"))
     try:
-        found = socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
+        found = socket.getaddrinfo(parts.hostname,
+                                   parts.port or (443 if parts.scheme == "https" else 80),
+                                   type=socket.SOCK_STREAM)
     except OSError as exc:
         raise GalleryError(f"there is no such address: {parts.hostname}") from exc
-    if not all(ipaddress.ip_address(info[4][0].split("%")[0]).is_global for info in found):
+    if not settings.lan and not all(
+            ipaddress.ip_address(info[4][0].split("%")[0]).is_global for info in found):
         raise GalleryError("the link leads to a private network, not to the internet")
 
 
