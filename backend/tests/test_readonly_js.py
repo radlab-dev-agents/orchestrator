@@ -100,6 +100,22 @@ def test_flow_editor_is_view_only_and_the_canvas_guards_edits():
     assert "lockInspector" in canvas
 
 
+def test_edge_drag_is_blocked_when_readonly():
+    canvas = _source("views", "flow-canvas.js")
+    # The edge-body entry point must not start a drag in read-only mode (a click
+    # still selects the arrow for preview, like a node drag does).
+    handler = canvas.index("edgeLayer.querySelectorAll('[data-edge]')")
+    segment = canvas[handler:handler + 800]
+    assert "startEdgeDrag(event, index" in segment
+    assert segment.index("isReadonly()") < segment.index("startEdgeDrag(event, index")
+    # Defence in depth: neither the drag nor the mutation it ends in may run
+    # when read-only, whichever entry point reached them.
+    drag = canvas.index("function startEdgeDrag")
+    assert "if (isReadonly())" in canvas[drag:drag + 200]
+    move = canvas.index("function moveArrow")
+    assert "if (isReadonly()) return;" in canvas[move:move + 200]
+
+
 def test_toggling_readonly_refreshes_the_surface():
     marks_js = _source("marks.js")
     assert "if (which === 'readonly') { location.reload(); return; }" in marks_js
