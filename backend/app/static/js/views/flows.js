@@ -1071,7 +1071,8 @@ async function editor(flowId, ctx) {
       await saveFlowFile(flowId);
     } catch (err) { toast(err.message || 'Could not save the flow', 'err'); }
   };
-  document.getElementById('btn-share-link')?.onclick = () => openShareDialog(flowId, flow.name);
+  const shareBtn = document.getElementById('btn-share-link');
+  if (shareBtn) shareBtn.onclick = () => openShareDialog(flowId, flow.name);
   document.getElementById('btn-example').onclick = async () => {
     if (readonly) { toast('This flow is read-only — unlock it to edit', 'err'); return; }
     if (activeAgents.length < 2) {

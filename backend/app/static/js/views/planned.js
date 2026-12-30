@@ -3,6 +3,7 @@ import {
   esc, icon, statusBadge, triggerChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
   confirmAction, promptText, modal, wireFilter, infoButton, card, listBar, moreMenu,
 } from '../ui.js';
+import { patchHtml, statHtml } from '../diff-view.js';
 import { currentProjectId, getProjects, setProjectId } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
@@ -374,9 +375,9 @@ async function planRunView(planRunId, ctx) {
           if (host) {
             host.innerHTML = `<details open class="mt-12">
               <summary class="tiny faint">diff of the whole plan</summary>
-              <pre class="tiny">${esc(diff.stat || 'no changes')}</pre>
+              ${statHtml(diff.stat || 'no changes')}
               ${diff.patch ? `<details><summary class="tiny faint">patch</summary>
-                <pre class="tiny">${esc(diff.patch.slice(0, 60000))}</pre></details>` : ''}
+                ${patchHtml(diff.patch)}</details>` : ''}
             </details>`;
           }
         } catch (err) {
