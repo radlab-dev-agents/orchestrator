@@ -113,36 +113,21 @@ def test_resolve_agent_env_order_and_secrets(tmp_path):
     assert [s["env_set"] for s in resolution.sources] == ["first", "second"]
 
 
-def test_a_value_written_with_an_older_key_is_still_read(monkeypatch, tmp_path):
-    """The app was renamed, and ORCH_SECRET_KEY of an existing .env with it."""
+def test_values_saved_before_a_key_was_set_are_still_read(monkeypatch, tmp_path):
     from app.config import settings
     from cryptography.fernet import Fernet
 
-    old = Fernet(secretbox._derive("the old key"))
-    stored = "enc:v1:" + old.encrypt(b"sk-1").decode()
     in_file = Fernet.generate_key()
-    filed = "enc:v1:" + Fernet(in_file).encrypt(b"sk-2").decode()
+    stored = "enc:v1:" + Fernet(in_file).encrypt(b"sk-2").decode()
     monkeypatch.setitem(settings.__dict__, "data_dir", tmp_path)
     monkeypatch.setattr(secretbox, "_fernet", Fernet(Fernet.generate_key()))
-    monkeypatch.delenv("ORCH_SECRET_KEY", raising=False)
-    for value in (stored, filed):
+    for content in (None, b"damaged", Fernet.generate_key()):
+        if content:
+            (tmp_path / "secret.key").write_bytes(content)
         with pytest.raises(ValueError):
-            secretbox.decrypt(value)
-    monkeypatch.setenv("ORCH_SECRET_KEY", "the old key")
+            secretbox.decrypt(stored)
     (tmp_path / "secret.key").write_bytes(in_file)
-    assert (secretbox.decrypt(stored), secretbox.decrypt(filed)) == ("sk-1", "sk-2")
-    assert "ORCH_SECRET_KEY" not in scrub_base_env({"ORCH_SECRET_KEY": "the old key"})
-
-
-def test_old_names_of_settings_still_work(monkeypatch):
-    from app.config import Settings
-
-    for name in ("SECRET_KEY", "PUBLIC_URL"):
-        monkeypatch.delenv(f"SYQENZA_{name}", raising=False)
-        monkeypatch.setenv(f"ORCH_{name}", "old")
-    assert (Settings().secret_key, Settings().public_url) == ("old", "old")
-    monkeypatch.setenv("SYQENZA_SECRET_KEY", "new")
-    assert Settings().secret_key == "new"
+    assert secretbox.decrypt(stored) == "sk-2"
 
 
 def test_the_agent_gets_its_variables_and_the_chat_names_the_lost_ones(

@@ -1208,8 +1208,8 @@ What happens underneath:
 * the values are **encrypted** (Fernet; the key comes from `SYQENZA_SECRET_KEY` or a generated
   `data/secret.key` with `0600` permissions) — the database holds no plaintext secrets;
 * a value saved with a key that is no longer there cannot be read: **Environments** marks it
-  *enter it again*, and an agent that needs it starts with a warning in the chat. All keys at hand
-  are tried, also `ORCH_SECRET_KEY` of an `.env` from before the app was renamed;
+  *enter it again*, and an agent that needs it starts with a warning in the chat. After
+  you set `SYQENZA_SECRET_KEY`, values saved earlier are still read with `data/secret.key`;
 * the API **never** returns a secret value — only a preview `••••abc`;
 * on every run the agent process receives the variables as environment variables (it works
   through the remote runner too — the values are decrypted on the server side);

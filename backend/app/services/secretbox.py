@@ -8,6 +8,7 @@ text, and the user does not have to configure anything for it to work.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import logging
 import os
@@ -43,14 +44,10 @@ def _load_key() -> bytes:
     return key
 
 
-def _other_keys() -> list[bytes]:
-    """Keys that values may have been written with before the present one was in use."""
-    keys = [_derive(value) for name in ("SYQENZA_SECRET_KEY", "ORCH_SECRET_KEY")
-            if (value := os.environ.get(name, "").strip())]
+def _file_key() -> bytes | None:
+    """The generated key: values saved before SYQENZA_SECRET_KEY was set were written with it."""
     key_file = Path(settings.data_dir) / "secret.key"
-    if key_file.exists():
-        keys.append(key_file.read_bytes().strip())
-    return keys
+    return key_file.read_bytes().strip() if key_file.exists() else None
 
 
 _fernet: Fernet | None = None
@@ -86,11 +83,9 @@ def decrypt(stored: str) -> str:
         return fernet().decrypt(token).decode("utf-8")
     except InvalidToken:
         pass
-    for key in _other_keys():
-        try:
+    if key := _file_key():
+        with contextlib.suppress(InvalidToken, ValueError):     # another key, or a damaged file
             return Fernet(key).decrypt(token).decode("utf-8")
-        except (InvalidToken, ValueError):       # another key, or a damaged key file
-            continue
     log.error("cannot decrypt the secret — the key changed (SYQENZA_SECRET_KEY/"
               "secret.key)?")
     raise ValueError("cannot decrypt the secret (encryption key changed)")
