@@ -63,7 +63,7 @@ export async function backupView(_args, ctx) {
       const stamp = new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-');
       const link = document.createElement('a');
       link.href = url;
-      link.download = `orchestrator-backup-${stamp}.json`;
+      link.download = `syqenza_backup-${stamp}.json`;
       document.body.appendChild(link);
       link.click();
       link.remove();
