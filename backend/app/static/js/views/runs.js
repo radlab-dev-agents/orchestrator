@@ -9,6 +9,7 @@ import {
 } from '../ui.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { md } from '../md.js';
+import { diffHtml, statHtml } from '../diff-view.js';
 import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
@@ -1057,7 +1058,7 @@ async function detail(runId, ctx) {
             title: 'Merged into the repository',
             wide: true,
             body: `<p class="tiny faint mono">${esc(result.repo)} (${esc(result.target || 'target')}) ← ${esc(result.branch)}</p>
-              <pre class="prewrap fs-1">${esc(result.output || 'done')}</pre>`,
+              ${statHtml(result.output || 'done')}`,
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } catch (err) {
@@ -1100,8 +1101,7 @@ async function detail(runId, ctx) {
       const diff = await api.get(`/api/flow-runs/${runId}/diff`);
       modal({
         title: 'Run diff', wide: true,
-        body: `<pre class="prewrap fs-1">${esc(diff.stat || '')}</pre>
-          <pre class="prewrap fs-1">${esc(diff.patch || 'no changes')}</pre>`,
+        body: diffHtml(diff),
         actions: [{ label: 'Close', kind: 'ghost' }],
       });
     };

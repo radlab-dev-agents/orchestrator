@@ -2,6 +2,7 @@
 import { api } from './api.js';
 import { esc, icon, modal, statusBadge, toast } from './ui.js';
 import { md } from './md.js';
+import { diffHtml } from './diff-view.js';
 
 const answers = new Map();             // node run id -> its entries, for the windows
 
@@ -42,7 +43,7 @@ export function wireDuel(root, onDone) {
         } else if (what === 'diff') {
           const diff = await api.get(`/api/node-runs/${id}/answers/${slot}/diff`);
           modal({ title: `Changes of ${entry.name}`, wide: true, actions: close,
-            body: `<pre class="prewrap fs-1">${esc(diff.stat)}</pre><pre class="prewrap fs-1">${esc(diff.patch || 'no changes')}</pre>` });
+            body: diffHtml(diff) });
         } else {
           btn.disabled = true;
           await api.post(`/api/node-runs/${id}/pick`, { entry: Number(slot) });

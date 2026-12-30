@@ -4,6 +4,7 @@ import {
   confirmAction, infoButton, openMenu, moreOptions, moreMenu,
 } from '../ui.js';
 import { md } from '../md.js';
+import { diffHtml, statHtml } from '../diff-view.js';
 import { openChatFlow } from '../chat-flow.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject } from '../context.js';
@@ -3279,7 +3280,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           const diff = await api.get(`/api/turns/${turnId}/diff`);
           modal({
             title: 'Changes in this turn', wide: true,
-            body: `<pre class="prewrap mono fs-1">${esc(diff.patch || diff.stat || 'no changes')}</pre>`,
+            body: diffHtml(diff),
             actions: [{ label: 'Close', kind: 'ghost' }],
           });
         } else if (btn.dataset.act === 'retry') {
@@ -3579,7 +3580,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               title: 'Merged into the repository',
               wide: true,
               body: `<p class="tiny faint mono">${esc(result.repo)} ← ${esc(result.branch)}</p>
-                <pre class="prewrap fs-1">${esc(result.output || 'done')}</pre>`,
+                ${statHtml(result.output || 'done')}`,
               actions: [{ label: 'Close', kind: 'ghost' }],
             });
           } catch (err) {
