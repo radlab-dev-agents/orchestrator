@@ -24,7 +24,7 @@ import { projectsView } from './views/projects.js';
 import { howtoView } from './views/howto.js';
 import { definitionsView } from './views/definitions.js';
 import { archiveView, pinnedView } from './views/marks.js';
-import { inSight } from './marks.js';
+import { inSight, openPinnedMenu, paintPinnedCount } from './marks.js';
 import { desktopNotifyOn, tellAbout } from './desktop-notify.js';
 import { launchOnboarding, getOnboardingCompleted } from './views/onboarding.js';
 
@@ -144,6 +144,8 @@ function renderNav() {
 }
 
 function paintNav(name, args) {
+  const pinnedBtn = document.getElementById('pinned-btn');
+  if (pinnedBtn) pinnedBtn.classList.toggle('on', name === 'pinned');
   const section = sectionOf(name);
   document.querySelectorAll('#nav a').forEach((a) => {
     const on = a.dataset.section === section?.key;
@@ -187,6 +189,7 @@ async function route({ switched = false } = {}) {
   // The kind picked on Pinned and Archive is a filter of the page, not a page below it.
   paintNav(routes[name] ? name : 'home', FILTERED.includes(name) ? [] : args);
   paintWaiting();
+  paintPinnedCount();
   closeAllSockets();
   const viewCtx = createViewContext();
   viewCtx.switched = switched;          // drawn again because the project context changed
@@ -275,6 +278,8 @@ renderNav();
 document.getElementById('sidebar-toggle').innerHTML = icon('menu', 16);
 document.getElementById('view-back').innerHTML = icon('arrowLeft', 16);
 document.getElementById('help-link').innerHTML = icon('help', 16);
+document.getElementById('pinned-btn').innerHTML = `${icon('pin', 15)}<span class="pinned-count" data-pinned-count></span>`;
+document.getElementById('pinned-btn').onclick = openPinnedMenu;
 document.getElementById('palette-open').innerHTML = `${icon('search', 15)}<span class="search-lbl">Search</span><kbd>Ctrl K</kbd>`;
 document.getElementById('palette-open').onclick = () => openPalette();
 document.addEventListener('keydown', (event) => {

@@ -3,7 +3,8 @@
 // marks listens to `orch:marks` ({type, ids, pinned?, archived?}) and redraws.
 import { api } from './api.js';
 import { goAndPress } from './palette.js';
-import { esc, icon, moreMenu, toast } from './ui.js';
+import { listQuery } from './context.js';
+import { esc, icon, moreMenu, openMenu, toast } from './ui.js';
 
 /** The kinds of things, in the order Pinned and Archive show them. */
 export const MARK_GROUPS = [
@@ -92,12 +93,73 @@ export async function setMarks(type, ids, marks) {
   const [which, on] = Object.entries(marks)[0];
   const done = which === 'pinned' ? (on ? 'Pinned' : 'Unpinned') : (on ? 'Archived' : 'Back from the archive');
   const count = updated.length > 1 ? ` (${updated.length})` : '';
-  const where = !on ? '' : which === 'pinned' ? ' — see Home → Pinned' : ' — see Home → Archive';
+  const where = !on ? '' : which === 'pinned' ? ' — see the pin in the top bar' : ' — see Home → Archive';
   if (refused.length) {
     toast(`${updated.length ? `${done}${count}. ` : ''}${refused.length > 1 ? `${refused.length} not archived: ` : 'Not archived: '}${refused[0].reason}`, 'err');
   } else toast(`${done}${count}${where}`, 'ok');
   if (updated.length) window.dispatchEvent(new CustomEvent('orch:marks', { detail: { type, ids: updated, ...marks } }));
   return updated;
+}
+
+// The top-bar Pinned button: the newest pins, scoped like the Pinned page.
+// The last GET /api/pins answer is cached; marks and context changes drop it,
+// and opening the menu always fetches fresh.
+let pinsCache = null;
+let pinsMenuToken = 0;
+
+export async function getPins({ fresh = false } = {}) {
+  if (!fresh && pinsCache) return pinsCache;
+  const query = listQuery();
+  const rows = await api.get(`/api/pins${query ? `?${query}` : ''}`);
+  pinsCache = rows;
+  return rows;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('orch:marks', () => { pinsCache = null; });
+  window.addEventListener('orch:ctx', () => { pinsCache = null; });
+}
+
+/** The count pill on the top-bar pin button: hidden when there is nothing pinned. */
+export async function paintPinnedCount() {
+  try {
+    const rows = await getPins();
+    const el = document.querySelector('[data-pinned-count]');
+    if (el) el.textContent = rows.length || '';
+  } catch { /* offline or no token yet: the badge stays as it is */ }
+}
+
+/** The top-bar pin menu: up to 8 newest pins, then the full Pinned page. */
+export async function openPinnedMenu() {
+  const btn = document.getElementById('pinned-btn');
+  if (!btn) return;
+  const token = ++pinsMenuToken;
+  let rows;
+  try {
+    rows = await getPins({ fresh: true });
+  } catch { return; } // open nothing, keep the previous badge
+  if (token !== pinsMenuToken) return; // a newer open superseded this fetch
+  paintPinnedCount();
+  const items = [{ header: 'Pinned' }];
+  if (!rows.length) {
+    items.push({ label: 'Nothing pinned yet — choose Pin in a more-menu', disabled: true });
+  } else {
+    rows.slice(0, 8).forEach((row) => {
+      const group = markGroupOf(row.entity_type);
+      const href = markHref(row);
+      items.push({
+        label: row.title || '—',
+        icon: icon(group?.icon || 'pin', 13),
+        hint: [group?.label, row.sub].filter(Boolean).join(' · '),
+        onClick: () => { if (href) location.hash = href; else openMarked(row); },
+      });
+    });
+  }
+  items.push('-', {
+    label: 'See all pinned', icon: icon('pin', 13), onClick: () => { location.hash = '#/pinned'; },
+  });
+  const box = btn.getBoundingClientRect();
+  openMenu(box.right, box.bottom + 4, items, { flip: true });
 }
 
 globalThis.document?.addEventListener('click', async (event) => {
