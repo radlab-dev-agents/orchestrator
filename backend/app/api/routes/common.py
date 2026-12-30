@@ -6,6 +6,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from fastapi import HTTPException
+
 from ...models import AuditLog
 
 
@@ -21,6 +23,15 @@ def _rows(obj: Any, fields: list[str] | None = None) -> dict:
             value = value.isoformat()
         out[key] = value
     return out
+
+
+async def require_writable(db: AsyncSession, entity_type: str, entity_id: str) -> None:
+    """409 when a definition edit hits a read-only entity (services/marks)."""
+    from ...services import marks as marks_svc
+    try:
+        await marks_svc.require_writable(db, entity_type, entity_id)
+    except marks_svc.ReadOnlyError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 def _log(db: AsyncSession, action: str, entity: str, entity_id: str,

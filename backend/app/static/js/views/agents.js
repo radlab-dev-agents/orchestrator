@@ -12,7 +12,7 @@ import { wireEmoji } from '../emoji.js';
 import {
   agentCardHtml, agentRowHtml, agentsListHtml, agentFormBodyHtml,
 } from '../templates/agents.js';
-import { pinnedFirst } from '../marks.js';
+import { lockModalForm, pinnedFirst } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
@@ -72,12 +72,19 @@ export async function agentsView(_args, ctx) {
 
   ctx.view.querySelectorAll('[data-agent]').forEach((card) => {
     const agent = agents.find((a) => a.id === card.dataset.agent);
+    // Read-only: Edit still opens the form, as a preview; Duplicate and Delete
+    // are definition edits, so they go away. Chat and Test stay allowed.
+    if (agent.readonly) {
+      card.querySelector('[data-act="duplicate"]').disabled = true;
+      card.querySelector('[data-act="delete"]').disabled = true;
+    }
     card.querySelector('[data-act="edit"]').onclick = () => openAgentForm(agent, projects, engines, ctx, envSets, runners);
     card.querySelector('[data-act="versions"]').onclick = () => openVersions({
       kind: 'agent', id: agent.id, name: agent.name,
       onChanged: () => agentsView(_args, ctx),
     });
     card.querySelector('[data-act="duplicate"]').onclick = async (event) => {
+      if (agent.readonly) { toast('This agent is read-only — unlock it to edit', 'err'); return; }
       event.currentTarget.disabled = true;
       try {
         const copy = await api.post(`/api/agents/${agent.id}/duplicate`);
@@ -88,6 +95,7 @@ export async function agentsView(_args, ctx) {
       agentsView(_args, ctx);
     };
     card.querySelector('[data-act="delete"]').onclick = async () => {
+      if (agent.readonly) { toast('This agent is read-only — unlock it to edit', 'err'); return; }
       const sessions = agent.sessions || 0;
       if (!await confirmAction(
         `Delete agent "${agent.name}" permanently? `
@@ -152,6 +160,7 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         label: isNew ? 'Create agent' : 'Save',
         kind: 'primary',
         onClick: async (overlay) => {
+          if (agent?.readonly) throw new Error('This agent is read-only — unlock it to edit');
           await fileBoxes.settle();          // files still uploading belong to the agent
           if (!overlay.isConnected) return;  // cancelled while they were on their way
           // Attachments unticked: nothing new is attached; the saved files stay saved.
@@ -290,6 +299,8 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
           preset.querySelector('input').checked = true;
         });
       });
+      // Read-only: preview only — every control and the Save action go disabled.
+      if (agent?.readonly) lockModalForm(overlay, 'This agent');
     },
   });
 }

@@ -1,6 +1,7 @@
-// Pinned and archived: the two marks anything can carry. Every menu gets the same two
-// entries from here, and one click handler for the whole app saves them. Whoever shows
-// marks listens to `orch:marks` ({type, ids, pinned?, archived?}) and redraws.
+// Pinned, archived and (for definitions) read-only: the marks anything can carry.
+// Every menu gets the same entries from here, and one click handler for the whole
+// app saves them. Whoever shows marks listens to `orch:marks`
+// ({type, ids, pinned?, archived?, readonly?}) and redraws.
 import { api } from './api.js';
 import { goAndPress } from './palette.js';
 import { listQuery } from './context.js';
@@ -55,15 +56,45 @@ export const inSight = (rows, ...keep) => (rows || [])
 /** Pinned things first; otherwise the order stays as it came. */
 export const pinnedFirst = (rows) => [...rows.filter((row) => row.pinned), ...rows.filter((row) => !row.pinned)];
 
-const WORDS = { pinned: ['Pin', 'Unpin', 'pin'], archived: ['Archive', 'Unarchive', 'archive'] };
+const WORDS = { pinned: ['Pin', 'Unpin', 'pin'], archived: ['Archive', 'Unarchive', 'archive'],
+  readonly: ['Read-only', 'Make editable', 'lock'] };
 const markAttrs = (which, type, id, on) =>
   `data-mark="${which}" data-mark-type="${type}" data-mark-id="${esc(id)}" data-mark-on="${Boolean(on)}"`;
 
-/** The two entries for `moreMenu`; `row` is anything the API returned (`pinned`, `archived`). */
+/** The kinds whose definition can be locked read-only — the same four the API guards. */
+export const READONLY_TYPES = ['agent', 'command', 'flow', 'prompt'];
+export const isReadonlyType = (type) => READONLY_TYPES.includes(type);
+
+/** The entries for `moreMenu`; `row` is anything the API returned (`pinned`, `archived`, `readonly`).
+ *  Read-only sits directly above Archive, and only for the kinds that can be locked. */
 export function markItems(type, row) {
-  return ['pinned', 'archived'].map((which) => ({
-    label: WORDS[which][row[which] ? 1 : 0], icon: WORDS[which][2], attrs: markAttrs(which, type, row.id, row[which]),
+  const which = ['pinned', ...(isReadonlyType(type) ? ['readonly'] : []), 'archived'];
+  return which.map((w) => ({
+    label: WORDS[w][row[w] ? 1 : 0], icon: WORDS[w][2], attrs: markAttrs(w, type, row.id, row[w]),
   }));
+}
+
+/** The small lock badge list rows show next to the pinned indicator. */
+export const readonlyBadge = (row) => row?.readonly
+  ? `<span class="badge" title="Read-only — unlock it to edit">${icon('lock', 11)} Read-only</span>` : '';
+
+/** The lock notice a read-only form opens with; the values stay visible as a preview. */
+export const readonlyNotice = (kind = 'This definition') =>
+  `<div class="notice warn mb-12" data-readonly-notice>${icon('lock', 13)} ${esc(kind)} is read-only — `
+  + `unlock it to edit. Choose “Make editable” in the ⋯ menu.</div>`;
+
+/** Disable every control of an open form modal (preview only), leaving Cancel and
+ *  the modal's close button working. The Save/Create action stays disabled too. */
+export function lockModalForm(overlay, kind = 'This definition') {
+  const body = overlay.querySelector('.body');
+  if (body && !body.querySelector('[data-readonly-notice]'))
+    body.insertAdjacentHTML('afterbegin', readonlyNotice(kind));
+  overlay.querySelectorAll('input, select, textarea, button').forEach((el) => {
+    if (el.matches('[data-modal-close]')) return;
+    el.disabled = true;
+  });
+  // Cancel (the first action) is the way out of a preview — keep it usable.
+  overlay.querySelector('[data-action="0"]')?.removeAttribute('disabled');
 }
 
 /** A button that takes one mark off (or puts it on), as the rows of Pinned and Archive have. */
@@ -91,11 +122,15 @@ export async function setMarks(type, ids, marks) {
   }
   const { updated, refused } = answer;
   const [which, on] = Object.entries(marks)[0];
-  const done = which === 'pinned' ? (on ? 'Pinned' : 'Unpinned') : (on ? 'Archived' : 'Back from the archive');
+  const done = which === 'pinned' ? (on ? 'Pinned' : 'Unpinned')
+    : which === 'readonly' ? (on ? 'Made read-only' : 'Made editable')
+    : (on ? 'Archived' : 'Back from the archive');
   const count = updated.length > 1 ? ` (${updated.length})` : '';
-  const where = !on ? '' : which === 'pinned' ? ' — see the pin in the top bar' : ' — see Home → Archive';
+  const where = !on ? '' : which === 'pinned' ? ' — see the pin in the top bar'
+    : which === 'archived' ? ' — see Home → Archive' : '';
+  const refusedWhat = which === 'pinned' ? 'not pinned' : which === 'readonly' ? 'not changed' : 'not archived';
   if (refused.length) {
-    toast(`${updated.length ? `${done}${count}. ` : ''}${refused.length > 1 ? `${refused.length} not archived: ` : 'Not archived: '}${refused[0].reason}`, 'err');
+    toast(`${updated.length ? `${done}${count}. ` : ''}${refused.length > 1 ? `${refused.length} ${refusedWhat}: ` : `${refusedWhat[0].toUpperCase()}${refusedWhat.slice(1)}: `}${refused[0].reason}`, 'err');
   } else toast(`${done}${count}${where}`, 'ok');
   if (updated.length) window.dispatchEvent(new CustomEvent('orch:marks', { detail: { type, ids: updated, ...marks } }));
   return updated;
@@ -177,6 +212,10 @@ globalThis.document?.addEventListener('click', async (event) => {
   const updated = await setMarks(type, [id], { [which]: on });
   btn.disabled = false;
   if (!updated.length) return;
+  // Read-only locks the surface the user is standing on (an open form or flow
+  // editor, a list) — reload so every control picks the new state up at once.
+  // The hash keeps them on the same page; toggling back works the same way.
+  if (which === 'readonly') { location.reload(); return; }
   // A page that is not redrawn (an open flow, run or chat) keeps a truthful menu.
   document.querySelectorAll(`[data-mark="${which}"][data-mark-type="${type}"][data-mark-id="${CSS.escape(id)}"]`).forEach((el) => {
     if (el.classList.contains('is-pinned')) { el.remove(); return; }
