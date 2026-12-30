@@ -43,6 +43,16 @@ def _load_key() -> bytes:
     return key
 
 
+def _other_keys() -> list[bytes]:
+    """Keys that values may have been written with before the present one was in use."""
+    keys = [_derive(value) for name in ("SYQENZA_SECRET_KEY", "ORCH_SECRET_KEY")
+            if (value := os.environ.get(name, "").strip())]
+    key_file = Path(settings.data_dir) / "secret.key"
+    if key_file.exists():
+        keys.append(key_file.read_bytes().strip())
+    return keys
+
+
 _fernet: Fernet | None = None
 _signing: dict[str, bytes] = {}
 
@@ -71,12 +81,19 @@ def decrypt(stored: str) -> str:
         return ""
     if not stored.startswith(_PREFIX):
         return stored           # value written before encryption was enabled
+    token = stored[len(_PREFIX):].encode("ascii")
     try:
-        return fernet().decrypt(stored[len(_PREFIX):].encode("ascii")).decode("utf-8")
+        return fernet().decrypt(token).decode("utf-8")
     except InvalidToken:
-        log.error("cannot decrypt the secret — the key changed (SYQENZA_SECRET_KEY/"
-                  "secret.key)?")
-        raise ValueError("cannot decrypt the secret (encryption key changed)") from None
+        pass
+    for key in _other_keys():
+        try:
+            return Fernet(key).decrypt(token).decode("utf-8")
+        except (InvalidToken, ValueError):       # another key, or a damaged key file
+            continue
+    log.error("cannot decrypt the secret — the key changed (SYQENZA_SECRET_KEY/"
+              "secret.key)?")
+    raise ValueError("cannot decrypt the secret (encryption key changed)")
 
 
 def preview(value: str) -> str:

@@ -18,10 +18,13 @@ function rememberCollapsed(set) {
   try { localStorage.setItem('orch_env_collapsed', JSON.stringify([...set])); } catch { /* ignore */ }
 }
 
+const UNREADABLE = 'Saved with another encryption key, so agents do not get it. Enter the value again.';
+
 function varRow(v, setId) {
   const badges = [
     v.is_secret ? '<span class="chip">secret</span>' : '<span class="chip">plain</span>',
     v.reserved ? `<span class="chip warn" title="Key used by the orchestrator itself — the agent does not need it">${icon('warning', 11)} reserved</span>` : '',
+    v.readable === false ? `<span class="chip warn" title="${UNREADABLE}">${icon('warning', 11)} enter it again</span>` : '',
   ].join(' ');
   const value = v.is_secret
     ? `<span class="mono dim">${esc(v.preview)}</span>`
@@ -55,6 +58,7 @@ function setCard(set, folded) {
           title="${esc(v.key)} — click to change"><span class="mono">${esc(v.key)}</span><span class="mono dim">${
             v.is_secret ? esc(v.preview) : esc(v.value ?? '')}</span></button>
         ${v.reserved ? `<span class="text-amber" title="Syqenza uses this key itself — the agent does not need it">${icon('warning', 12)}</span>` : ''}
+        ${v.readable === false ? `<span class="chip warn" title="${UNREADABLE}">enter it again</span>` : ''}
         <button type="button" class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete ${esc(v.key)}" aria-label="Delete ${esc(v.key)}">${icon('x', 12)}</button>
       </div>`).join('') : '<p class="tiny faint m-0">Empty — add the first variable.</p>'}</div>
     ${vars.length > TILE_ROWS ? `<button type="button" class="btn small ghost env-all" data-env-all>Show all ${vars.length}</button>` : ''}

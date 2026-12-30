@@ -41,6 +41,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Environment variables an agent did not get.** An `.env` from before the rename keeps working
+  (`ORCH_SECRET_KEY`, `ORCH_PUBLIC_URL`, `ORCH_GLOBAL_WORKDIR`), so values saved with its key can be
+  read again. A value that cannot be read is marked in Environments and named in the chat; it
+  was left out without a word before.
 - *Create pull request* and *Merge into* find the repository and the separate copy of a run after
   their folders were moved or renamed, and say what is wrong instead of an internal error.
 - **Create pull request** was missing on runs made by an older version, when the agents had

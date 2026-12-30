@@ -767,6 +767,9 @@ class Runner:
             await sink.add(NormalizedEvent(
                 "info", {"message": "Attached files: " + ", ".join(names),
                          "attached": names}, "internal"))
+        if env_resolution.problem:
+            await sink.add(NormalizedEvent(
+                "info", {"message": env_resolution.problem, "level": "warning"}, "internal"))
         for note in undelivered:
             await sink.add(NormalizedEvent(
                 "info", {"message": note.strip("[]"), "level": "warning"}, "internal"))
@@ -1081,6 +1084,9 @@ class Runner:
             "command": f"[zdalnie] {engine_name}", "cwd": workdir or project_root,
             "seq": seq, "env_keys": env_resolution.keys, "runner_id": runner_id})
 
+        if env_resolution.problem:
+            await sink.add(NormalizedEvent(
+                "info", {"message": env_resolution.problem, "level": "warning"}, "internal"))
         async with session_scope() as s:
             row = await s.get(Turn, turn_id)
             definition = await s.get(Agent, agent["id"]) if agent.get("id") else None
