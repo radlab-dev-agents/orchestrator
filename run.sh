@@ -12,6 +12,36 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
+# --- .env lookup (run.sh does not source .env — read the two LAN keys directly) ---
+# _env_get KEY: value from .env (quotes stripped), or empty when unset/missing.
+_env_get() {
+  [ -f .env ] || return 0
+  awk -v k="$1" '
+    /^[[:space:]]*#/ { next }
+    {
+      key = $1; sub(/=.*/, "", key)
+      sub(/^[[:space:]]+/, "", key); sub(/[[:space:]]+$/, "", key)
+      if (key == k) {
+        val = substr($0, index($0, "=") + 1)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+        if (length(val) >= 2 && (substr(val, 1, 1) == "\"" || substr(val, 1, 1) == "'\''")) {
+          val = substr(val, 2, length(val) - 2)
+        }
+        print val
+        exit
+      }
+    }' .env
+}
+
+# The start banner shows the public address only in LAN mode with a public URL
+# configured; otherwise the loopback default.
+BANNER="http://127.0.0.1:8080"
+LAN="$(printf '%s' "$(_env_get SYQENZA_LAN)" | tr '[:upper:]' '[:lower:]')"
+PUBLIC_URL="$(_env_get SYQENZA_PUBLIC_URL)"
+case "$LAN" in 1|true|yes|on)
+  [ -n "$PUBLIC_URL" ] && BANNER="$PUBLIC_URL" ;;
+esac
+
 MIGRATE=1
 INSERT_DEMO=0
 ARGS=()      # expanded as ${ARGS[@]+…}: bash 3.2 of macOS takes an empty array for an unset one
@@ -54,5 +84,5 @@ if [ "$INSERT_DEMO" = 1 ]; then
 fi
 
 cd backend
-echo "-> start: http://127.0.0.1:8080  (Ctrl+C stops)"
+echo "-> start: $BANNER  (Ctrl+C stops)"
 exec "$PY" run.py ${ARGS[@]+"${ARGS[@]}"}
