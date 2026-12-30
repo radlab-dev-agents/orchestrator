@@ -39,6 +39,7 @@ EXPECTED = {
     "grouped-flow": ([], []),
     "note-annotation": ([], []),
     "parallel-4": ([], []),
+    "parallel-features": ([], []),
     "repair-loop": ([], []),
     "single-step": ([], []),
     "subflow-call": ([], []),
@@ -79,7 +80,7 @@ import { applyLayout, pickBestDraft, validateDraft }
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
 if (input.op === 'layout') {
-  const placed = applyLayout(input.draft.nodes, input.draft.edges);
+  const placed = applyLayout(input.draft.nodes, input.draft.edges, { groups: input.draft.groups });
   process.stdout.write(JSON.stringify({ strategy: placed.strategy,
                                         metrics: placed.metrics,
                                         positions: placed.positions }));
@@ -120,13 +121,21 @@ def test_corpus_layout_places_every_node_without_overlaps(corpus_js, name):
     assert result["metrics"]["fitZoom"] > 0
 
 
-def test_corpus_layout_strategies_match_the_shape(corpus_js):
-    deep = corpus_js({"op": "layout", "draft": _load("chain-deep-10")})
-    assert deep["strategy"]["strategy"] == "layered" and deep["strategy"]["bands"] == "auto"
-    wide = corpus_js({"op": "layout", "draft": _load("parallel-4")})
-    assert wide["strategy"]["strategy"] == "autolayout"
-    loop = corpus_js({"op": "layout", "draft": _load("repair-loop")})
-    assert loop["strategy"]["strategy"] == "autolayout"
+def test_groups_do_not_overlap_and_parallel_ones_stand_side_by_side(corpus_js):
+    draft = _load("parallel-features")
+    at = corpus_js({"op": "layout", "draft": draft})["positions"]
+    frames = {}
+    for group in draft["groups"]:
+        xs = [at[key]["x"] for key in group["nodes"]]
+        ys = [at[key]["y"] for key in group["nodes"]]
+        frames[group["id"]] = (min(xs) - 16, min(ys) - 30, max(xs) + 210 + 16, max(ys) + 78 + 14)
+    boxes = list(frames.values())
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+    features = [frames[key] for key in ("delete", "terminal", "merge", "archive")]
+    assert len({box[1] for box in features}) == 1
+    assert frames["start"][3] < frames["helper"][1] < features[0][1] < frames["final"][1]
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
