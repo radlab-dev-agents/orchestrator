@@ -8,7 +8,7 @@ import {
 } from '../ui.js';
 import { setProjectId, currentProjectId } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
-import { inSight, pinnedFirst, thingMenu } from '../marks.js';
+import { inSight, pinnedFirst, pinToggle, thingMenu } from '../marks.js';
 
 let projectTagFilter = [];
 
@@ -201,8 +201,9 @@ async function projectDetail(projectId, ctx) {
     <button class="btn" id="p-ctx">${isCtx ? `${icon('check', 13)} Working here` : 'Work here'}</button>
     <button class="btn" id="p-edit">Edit</button>
     <button class="btn primary" id="p-new-flow">+ New flow</button>
-    ${thingMenu('project', project, [])}`,
-    infoButton(`Everything about this project in one place. <b>Work here</b> makes it the current project: new chats, flows and runs will belong to it.`));
+    ${thingMenu('project', project, [], { pin: false })}`,
+    infoButton(`Everything about this project in one place. <b>Work here</b> makes it the current project: new chats, flows and runs will belong to it.`),
+    pinToggle('project', project));
 
   ctx.view.innerHTML = `
     <div class="proj-hero">

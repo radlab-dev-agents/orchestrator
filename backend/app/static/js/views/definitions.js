@@ -42,8 +42,8 @@ export async function definitionsView(args, ctx) {
   const sectionCtx = {
     view: sectionEl,
     get stale() { return ctx.stale; },
-    setChrome(_title, actionsHtml = '', infoHtml = '') {
-      ctx.setChrome(active.label, actionsHtml, infoHtml);
+    setChrome(_title, actionsHtml = '', infoHtml = '', stateHtml = '') {
+      ctx.setChrome(active.label, actionsHtml, infoHtml, stateHtml);
     },
     flush(fullscreen) { ctx.flush?.(fullscreen); },
     navigate(hash) { ctx.navigate(hash); },

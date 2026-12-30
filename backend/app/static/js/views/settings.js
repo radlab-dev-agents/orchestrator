@@ -1,5 +1,5 @@
 import { api, setToken, token } from '../api.js';
-import { esc, icon, toast, fmtTime, infoButton, formRow } from '../ui.js';
+import { esc, icon, toast, fmtTime, infoButton, formRow, refreshButton } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 import { copilotInvalidate } from '../copilot.js';
 import { launchOnboarding } from './onboarding.js';
@@ -465,8 +465,7 @@ const APPEARANCE = [
 
 export async function settingsView(_args, ctx) {
   ctx.setChrome('Settings',
-    '<button class="btn ghost" id="settings-toggle-all">Expand all</button>'
-    + '<button class="btn" id="refresh">Refresh</button>',
+    `${refreshButton('refresh')}<button class="btn ghost" id="settings-toggle-all">Expand all</button>`,
     infoButton('Settings of the whole app. The other tabs hold your projects, machines, keys, models and tags.'));
   const refreshBtn = document.getElementById('refresh');
   if (refreshBtn) refreshBtn.onclick = () => settingsView([], ctx);
@@ -490,6 +489,7 @@ export async function settingsView(_args, ctx) {
     if (err && err.status === 401) { tokenGate(ctx); return; }
     throw err;
   }
+  if (ctx.stale) return;           // another page is open by now: its buttons are not ours
   const [info, engines, audit, copilotInfo, providers, onboardingInfo, notifyInfo, budgetInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];

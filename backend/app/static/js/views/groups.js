@@ -120,7 +120,7 @@ async function openFlowPicker(template, ctx) {
 
 export async function groupsView(_args, ctx) {
   const mode = viewMode('groups', 'grid');
-  ctx.setChrome('Groups', '<button class="btn primary" id="to-flows">Open flows</button>',
+  ctx.setChrome('Groups', '<button class="btn" id="to-flows">Open flows</button>',
     infoButton(`A group is a piece of a flow you can drop into any other flow. To make one, open a flow, select
       a few steps (Ctrl+click), right-click and choose <b>Save selection as a group</b>. A dropped group is a copy:
       changing or deleting it here leaves your flows alone.`));

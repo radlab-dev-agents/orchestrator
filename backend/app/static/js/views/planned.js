@@ -1,7 +1,7 @@
 import { api, openSocket } from '../api.js';
 import {
   esc, icon, statusBadge, triggerChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
-  confirmAction, promptText, modal, wireFilter, infoButton, card, listBar, moreMenu,
+  confirmAction, promptText, modal, wireFilter, infoButton, card, listBar, moreMenu, refreshButton,
 } from '../ui.js';
 import { patchHtml, statHtml } from '../diff-view.js';
 import { currentProjectId, getProjects, setProjectId } from '../context.js';
@@ -278,7 +278,7 @@ async function planRunView(planRunId, ctx) {
     ctx.navigate('#/planned');
     return;
   }
-  ctx.setChrome('Run of a plan', '<button class="btn small ghost" id="btn-refresh">Refresh</button>');
+  ctx.setChrome('Run of a plan', refreshButton('btn-refresh'));
 
   const state = { plan: null, busy: false, again: false };
   let timer = null;
@@ -514,7 +514,7 @@ export async function plannedView(args, ctx) {
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const plannedQs = `?archived=false${qs.replace('?', '&')}${tagFilterQuery(plannedTagFilter)}`;
   ctx.setChrome('Schedule', `
-    <button class="btn ghost" id="refresh">Refresh</button>
+    ${refreshButton('refresh')}
     ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}`,
     infoButton(`What starts by itself. A <b>trigger</b> starts one flow: at a set time, when another flow finishes, or from a webhook.
       A <b>plan</b> is a line of flows that run one after another. Plans belong to a project — pick one at the top of the sidebar.`));
@@ -751,8 +751,8 @@ async function editor(ctx, chainId = null) {
   const title = isNew ? 'New plan'
     : targetChain ? `${targetChain.name}` : 'All plans';
   ctx.setChrome(title, `
-    ${singlePlan ? '<button class="btn small ghost" id="btn-all-plans">All plans</button>' : ''}
-    <button class="btn small primary" id="btn-save-chains">Save</button>`, infoButton(singlePlan
+    ${singlePlan ? '<button class="btn ghost" id="btn-all-plans">All plans</button>' : ''}
+    <button class="btn primary" id="btn-save-chains">Save</button>`, infoButton(singlePlan
         ? 'Drag flows from the left onto the canvas (or double-click a flow to add it). '
           + 'Drop one <b>on another flow</b> or drag from a dot to a dot to connect them — '
           + 'click an arrow to set its trigger (after success, failure, any, cron, or webhook). '
@@ -1024,7 +1024,7 @@ async function detail(triggerId, ctx) {
     return;
   }
 
-  ctx.setChrome(`What starts ${item.flow_name || 'this flow'}`, `${item.enabled ? '<button class="btn" id="btn-fire">Run now</button>' : ''}${moreMenu([
+  ctx.setChrome(`What starts ${item.flow_name || 'this flow'}`, `${item.enabled ? '<button class="btn primary" id="btn-fire">Run now</button>' : ''}${moreMenu([
     item.kind === 'webhook' && { label: 'New secret', attrs: 'id="btn-new-secret"', icon: 'env' },
     { label: 'Delete', attrs: 'id="btn-del-trigger"', icon: 'x', danger: true },
   ])}`);
