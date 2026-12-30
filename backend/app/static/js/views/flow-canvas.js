@@ -4,7 +4,9 @@ import { api } from '../api.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
-import { autolayoutGraph, conditionText, findAgentNode, layoutFlowGraph } from './flow-diagram.js';
+import { conditionText, curveBetween, curvePath, curvePoint, crowdedSteps, fanOut, findAgentNode, layoutFlowGraph,
+         organicLayoutGraph } from './flow-diagram.js';
+import { autolayoutGraph } from './flow-layout.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
@@ -458,16 +460,6 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     };
   }
 
-  /** A cubic curve that leaves `a` through its side and enters `b` through its own. */
-  function pathBetween(a, sideA, b, sideB) {
-    const [ax, ay] = SIDE_VEC[sideA] || SIDE_VEC.right;
-    const [bx, by] = SIDE_VEC[sideB] || SIDE_VEC.left;
-    // Handles long enough for a gentle S, short enough that a long edge
-    // never loops far out of its corridor.
-    const k = Math.min(90, Math.max(36, Math.hypot(b.x - a.x, b.y - a.y) * 0.35));
-    return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
-  }
-
   // ------------------------------------------------------------------ notes
   // A note is a sticky note on the canvas: it is never executed, so an
   // edge that touches one is an **annotation** — a dashed line with no arrowhead and
@@ -514,46 +506,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function drawEdges() {
     const byKey = Object.fromEntries(graph.nodes.map((n) => [n.key, n]));
     edgeEnds = [];
-    // Ends sharing a side fan out along it — ordered by where the other end
-    // stands — so several edges leaving one side draw as fingers, not a knot.
-    const spread = new Map();   // `${index}:from|to` → offset along the side
-    if (!plannedMode) {
-      const groups = new Map();
-      graph.edges.forEach((edge, index) => {
-        const from = byKey[edge.from], to = byKey[edge.to];
-        if (!from || !to) return;
-        let sideA = SIDE_VEC[edge.from_port] ? edge.from_port : null;
-        let sideB = SIDE_VEC[edge.to_port] ? edge.to_port : null;
-        if (!sideA || !sideB) {
-          const s = chainSides(from, to);
-          sideA = sideA || s.from_port;
-          sideB = sideB || s.to_port;
-        }
-        const add = (node, side, other, tag) => {
-          const gk = `${node.key}|${side}`;
-          if (!groups.has(gk)) groups.set(gk, []);
-          groups.get(gk).push({ tag: `${index}:${tag}`, other });
-        };
-        add(from, sideA, to, 'from');
-        add(to, sideB, from, 'to');
-      });
-      for (const [gk, list] of groups) {
-        if (list.length < 2) continue;
-        const sep = gk.lastIndexOf('|');
-        const node = byKey[gk.slice(0, sep)];
-        const side = gk.slice(sep + 1);
-        const vertical = side === 'left' || side === 'right';
-        const limit = Math.max(0, (vertical ? nodeSize(node).h : nodeSize(node).w) / 2 - 14);
-        list.sort((a, b) => {
-          const ca = portCenter(a.other), cb = portCenter(b.other);
-          return vertical ? ca.y - cb.y : ca.x - cb.x;
-        });
-        list.forEach((entry, i) => {
-          const off = (i - (list.length - 1) / 2) * 16;
-          spread.set(entry.tag, Math.max(-limit, Math.min(limit, off)));
-        });
-      }
-    }
+    const spread = plannedMode ? new Map() : fanOut(graph.edges.map((edge) => {
+      const from = byKey[edge.from], to = byKey[edge.to];
+      if (!from || !to) return null;
+      const facing = chainSides(from, to);
+      return { from: edge.from, to: edge.to,
+               sideA: SIDE_VEC[edge.from_port] ? edge.from_port : facing.from_port,
+               sideB: SIDE_VEC[edge.to_port] ? edge.to_port : facing.to_port };
+    }), (key) => ({ ...pos(byKey[key]), ...nodeSize(byKey[key]) }));
+    const crowded = plannedMode ? new Set() : crowdedSteps(flowEdges());
     edgeLayer.innerHTML = graph.edges.map((edge, index) => {
       const from = byKey[edge.from];
       const to = byKey[edge.to];
@@ -594,9 +555,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         b = { x: anchor.x, y: anchor.y };
         sideB = anchor.side;
       }
-      const d = pathBetween(a, sideA, b, sideB);
+      const curve = curveBetween(a, sideA, b, sideB);
+      const d = curvePath(curve);
       edgeEnds[index] = { from: { ...a, side: sideA }, to: { ...b, side: sideB } };
-      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const mid = curvePoint(curve, 0.5);
       const isSel = selEdges.has(index);
       // A link to a note: dashed, no arrowhead (there is no direction), no label
       // (there is no condition — nothing runs on it).
@@ -607,6 +569,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         : arrow ? (arrowLabel(arrow.target) || arrow.target?.source_outcome || 'any')
           : (edge.condition && edge.condition !== 'always' ? conditionText(edge.condition) : '');
       return `<g class="fc-edge ${isSel ? 'sel' : ''}${link ? ' link' : ''}${
+        crowded.has(edge.to) && !link ? ' faint' : ''}${
         arrow ? ' chain' : ''}" data-edge="${index}">
         <path d="${d}" class="fc-edge-hit"/>
         <path d="${d}" class="fc-edge-line"
@@ -1005,7 +968,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const a = portPoint(node, side);
     linking = { from: node.key, node, fromSide: side };
     tempPath.style.display = 'block';
-    tempPath.setAttribute('d', pathBetween(a, side, a, side));
+    tempPath.setAttribute('d', curvePath(curveBetween(a, side, a, side)));
 
     const onMove = (move) => {
       const point = toCanvas(move.clientX, move.clientY);
@@ -1022,7 +985,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         : (Math.abs(point.x - a.x) > Math.abs(point.y - a.y)
           ? (point.x >= a.x ? 'right' : 'left')
           : (point.y >= a.y ? 'bottom' : 'top'));
-      tempPath.setAttribute('d', pathBetween(a, side, point, endSide));
+      tempPath.setAttribute('d', curvePath(curveBetween(a, side, point, endSide)));
     };
     const onUp = (up) => {
       window.removeEventListener('pointermove', onMove);
@@ -1278,8 +1241,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       const side = target ? facingSide(target, point)
         : Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
       tempPath.setAttribute('d', end === 'to'
-        ? pathBetween(fixed, fixed.side, point, side)
-        : pathBetween(point, side, fixed, fixed.side));
+        ? curvePath(curveBetween(fixed, fixed.side, point, side))
+        : curvePath(curveBetween(point, side, fixed, fixed.side)));
       markArrowTarget(target && target.key !== edge[other] ? target.key : null);
     };
     const onUp = (up) => {
@@ -3592,7 +3555,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       { label: 'Select all', icon: icon('check', 13), hint: 'Ctrl+A', onClick: selectAll },
       '-',
       { label: 'Arrange the steps', icon: icon('tidy', 13), submenu: [
-        { label: 'Tidy up', icon: icon('tidy', 13), onClick: () => applyLayout('autolayout') },
+        { label: 'Autolayout', icon: icon('flow', 13), onClick: () => applyLayout('autolayout') },
+        { label: 'Tidy up', icon: icon('tidy', 13), onClick: () => applyLayout('tidy') },
         { label: 'Left to right', icon: icon('arrowRight', 13), onClick: () => applyLayout('flow-right') },
         { label: 'Top to bottom', icon: icon('arrowDown', 13), onClick: () => applyLayout('flow-down') },
         { label: 'In columns', icon: icon('columns', 13), onClick: () => applyLayout('wrapped') },
@@ -5127,7 +5091,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   const LAYOUT_MARGIN = 40;
 
   /**
-   * Lay a graph out: positions from `layoutFlowGraph`, then every edge's
+   * `auto`: the arrangement a drafted flow gets — positions and the sides of every arrow
+   * come from `autolayoutGraph` together.
+   *
+   * Otherwise lay a graph out: positions from `layoutFlowGraph`, then every edge's
    * ports re-aimed at the new geometry — an edge leaves through the side its
    * start faces the target with and enters through the side the target
    * faces back, so curves run the short way round (left/right in a
@@ -5136,7 +5103,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
    * ×2.2) so a wrapped drawing covers the pane instead of huddling in a
    * corner of it.
    */
-  function layoutGraph(target = graph, { direction: dir = direction, bands = 'auto', fill = false, auto = false } = {}) {
+  function layoutGraph(target = graph, { direction: dir = direction, bands = 'auto', fill = false, auto = false, organic = false } = {}) {
     const byKey = Object.fromEntries(target.nodes.map((n) => [n.key, n]));
     const measure = (key) => {
       const node = byKey[key];
@@ -5145,8 +5112,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       return { w: sz.w || NODE_W,
                h: Math.max(sz.h || NODE_H, Math.max(NODE_H, 40 + lines * 16)) };
     };
-    const placed = auto
-      ? autolayoutGraph(target.nodes, target.edges || [], {
+    if (auto) {
+      const drawn = autolayoutGraph(target.nodes, target.edges || [], {
+        groups: target.groups || [], spanOf: measure,
+        paneW: stage.clientWidth || 1200, paneH: stage.clientHeight || 800 });
+      target.nodes.forEach((n) => {
+        n.x = snap(drawn.positions[n.key].x);
+        n.y = snap(drawn.positions[n.key].y);
+      });
+      (target.edges || []).forEach((e, index) => Object.assign(e, drawn.ports[index]));
+      if (target === graph) direction = drawn.direction;
+      return target;
+    }
+    const placed = organic
+      ? organicLayoutGraph(target.nodes, target.edges || [], {
           paneW: stage.clientWidth || 1200, paneH: stage.clientHeight || 800,
           spanOf: measure })
       : layoutFlowGraph(target.nodes, target.edges || [], {
@@ -5187,11 +5166,12 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       e.from_port = sides.from_port;
       e.to_port = sides.to_port;
     }
-    if (!auto && target === graph) direction = dir;
+    if (!organic && target === graph) direction = dir;
     return target;
   }
 
-  // The arrangements on offer. Autolayout is the organic one: flow order
+  // The arrangements on offer. Autolayout keeps groups whole and steps in the
+  // order they run (`flow-layout.js`). Tidy up is the organic one: flow order
   // seeded as a serpentine through the pane and relaxed like a physical
   // model, so edges cross as little as the forces manage. The two
   // flow-order layouts never wrap: one strip from the first step to the
@@ -5200,6 +5180,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   // original auto layout, grown up).
   const LAYOUT_MODES = {
     'autolayout': { label: 'Autolayout', auto: true },
+    'tidy': { label: 'Tidy up', organic: true },
     'flow-right': { label: 'Flow order (left → right)', dir: 'lr', bands: 0 },
     'flow-down': { label: 'Flow order (top → bottom)', dir: 'tb', bands: 0 },
     'wrapped': { label: 'Wrapped columns', dir: null, bands: 'auto', fill: true },
@@ -5210,7 +5191,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     if (!await confirmAction(
       `Arrange the nodes with the "${spec.label}" layout? Their current positions will be replaced.`,
       'Apply layout')) return false;
-    layoutGraph(graph, { auto: spec.auto, direction: spec.dir || direction, bands: spec.bands, fill: spec.fill });
+    layoutGraph(graph, { auto: spec.auto, organic: spec.organic, direction: spec.dir || direction, bands: spec.bands, fill: spec.fill });
     chainChange?.();
     render();
     zoomed = false;      // after re-layouting, show the whole graph
