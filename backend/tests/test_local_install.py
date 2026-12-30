@@ -225,6 +225,8 @@ def test_gate_off_is_403_and_engines_report_the_flag(monkeypatch):
         assert out["install_methods"]["claude"]["command"] == (
             "curl -fsSL https://claude.ai/install.sh | bash")
         assert out["install_methods"]["claude"]["pinnable"] is True
+        # the window shows what will really run once a version is typed
+        assert out["install_methods"]["claude"]["command_version"].endswith("-- {version}")
 
     asyncio.run(run())
 

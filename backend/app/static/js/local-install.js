@@ -1,5 +1,5 @@
 import { api, ApiError, openSocket } from './api.js';
-import { esc, icon, modal, toast, fmtTime } from './ui.js';
+import { copyText, esc, icon, modal, toast, fmtTime } from './ui.js';
 
 // Local engine install (docs/local-engine-install-contract.md): installs run
 // on the machine that hosts the backend itself, via
@@ -29,50 +29,69 @@ export function isLocalInstallable(name, installMethods) {
   return LOCAL_INSTALLABLE.includes(name);
 }
 
-// Why an engine's Install button is disabled, in priority order. Empty = go.
-export function localInstallBlockReason(engine, state = {}) {
-  const { allowLocalInstall, installInProgress, installMethods } = state;
-  if (!isLocalInstallable(engine?.name, installMethods)) {
-    return 'this engine cannot be installed locally';
-  }
-  if (!allowLocalInstall) {
-    return 'local installs are disabled — set ALLOW_LOCAL_INSTALL=1 in .env and restart the backend';
-  }
-  if (installInProgress) return 'another install job is already running on this machine';
-  if (engine.installed) return 'already installed';
-  return '';
+const CAP_LABEL = {
+  resume: 'continue a chat', fork: 'branch a chat', approvals: 'ask before it acts',
+  partial_stream: 'answer live', cost: 'report its cost', structured_output: 'return data',
+};
+const BUILT_IN = ['demo', 'custom'];
+
+// `codex login` inside a sentence of the backend reads as code.
+const withCode = (text) => esc(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+// "2.1.358 (Claude Code)" and "codex-cli 0.180.0" stand next to the name already.
+const shortVersion = (text) => String(text || '').match(/\d+(?:\.\d+)+[\w.+-]*/)?.[0] || text || '';
+
+const statusHost = (name) => `<div data-local-install-status="${esc(name)}"></div>`;
+
+function readyEngineHtml(engine) {
+  const caps = Object.entries(engine.caps || {}).filter(([, on]) => on)
+    .map(([cap]) => CAP_LABEL[cap] || cap.replaceAll('_', ' '));
+  const builtIn = BUILT_IN.includes(engine.name);
+  const state = engine.auth_hint ? ['warn', 'check sign-in'] : ['ok', 'ready'];
+  return `<div class="engine" data-engine="${esc(engine.name)}">
+      <details>
+        <summary>
+          <b>${esc(engine.label)}</b>
+          <span class="mono tiny faint">${esc(shortVersion(engine.version))}</span>
+          ${builtIn ? '' : `<span class="engine-state ${state[0]}">${state[1]}</span>`}
+          <span class="engine-chev">${icon('chevronDown', 14)}</span>
+        </summary>
+        <dl class="engine-more">
+          ${engine.binary && !builtIn ? `<dt>Program</dt><dd class="mono">${esc(engine.binary)}</dd>` : ''}
+          ${caps.length ? `<dt>It can</dt><dd>${esc(caps.join(', '))}</dd>` : ''}
+          ${(engine.notes || []).length ? `<dt>Good to know</dt><dd>${engine.notes.map(withCode).join('<br>')}</dd>` : ''}
+        </dl>
+      </details>
+      ${engine.auth_hint ? `<p class="engine-hint">${withCode(engine.auth_hint)}</p>` : ''}
+      ${builtIn ? '' : statusHost(engine.name)}
+    </div>`;
 }
 
-export function localInstallButtonHtml(engine, state = {}) {
-  if (!isLocalInstallable(engine?.name, state.installMethods)) return '';
-  const reason = localInstallBlockReason(engine, state);
-  const method = state.installMethods?.[engine.name] || {};
-  const versionInput = method.pinnable
-    ? `<input type="text" class="tiny" data-local-version="${esc(engine.name)}"
-        placeholder="version (latest)" title="Pin a release, e.g. 1.2.3 — empty installs the latest"
-        ${reason ? 'disabled' : ''}>`
-    : '';
-  return `<span class="row gap-8">
-      ${versionInput}
-      <button type="button" class="btn tiny" data-local-install="${esc(engine.name)}"
-        ${reason ? 'disabled' : ''}${reason ? ` title="${esc(reason)}"` : ''}>Install</button>
-    </span>`;
+function missingEngineHtml(engine, state) {
+  const busy = state.allowLocalInstall && state.installInProgress;
+  const button = !isLocalInstallable(engine.name, state.installMethods) ? ''
+    : `<button type="button" class="btn small" data-local-install="${esc(engine.name)}"
+        ${busy ? 'disabled title="another engine is being installed"' : ''}>${
+          state.allowLocalInstall ? 'Install' : 'How to install'}</button>`;
+  return `<div class="engine" data-engine="${esc(engine.name)}">
+      <div class="engine-row"><b>${esc(engine.label)}</b>${button}</div>
+      ${statusHost(engine.name)}
+    </div>`;
 }
 
-export function localInstallMethodsHtml(installMethods) {
-  const methods = installMethods || {};
-  const names = Object.keys(methods);
-  if (!names.length) return '';
-  return `<details class="tiny mt-12">
-    <summary class="faint pointer">how local installs run (${names.length} engines)</summary>
-    <div class="mt-6">${names.map((name) => {
-      const method = methods[name] || {};
-      return `<div class="my-4"><b>${esc(name)}</b> `
-        + `<span class="chip">${esc(method.method || '')}</span> `
-        + `<span class="mono faint">${esc(method.command || '')}</span>`
-        + (method.pinnable ? ` <span class="chip">version pinning</span>` : '')
-        + `${method.note ? `<div class="faint">${esc(method.note)}</div>` : ''}</div>`;
-    }).join('')}</div></details>`;
+/** How many of the programs that must be installed are there: [found, all]. */
+export function countEngines(engines) {
+  const real = engines.filter((engine) => !BUILT_IN.includes(engine.name));
+  return [real.filter((engine) => engine.installed).length, real.length];
+}
+
+/** The engines by what can be done with them: use, install, or neither (built in). */
+export function enginesHtml(engines, state) {
+  const real = engines.filter((engine) => !BUILT_IN.includes(engine.name));
+  const group = (title, rows) => (rows.length
+    ? `<h3 class="engine-group">${title}</h3><div class="engine-list">${rows.join('')}</div>` : '');
+  return group('On this computer', real.filter((e) => e.installed).map(readyEngineHtml))
+    + group('Not installed', real.filter((e) => !e.installed).map((e) => missingEngineHtml(e, state)))
+    + group('Always there', engines.filter((e) => BUILT_IN.includes(e.name)).map(readyEngineHtml));
 }
 
 function installStepKey(step) {
@@ -97,7 +116,7 @@ export function localInstallLogHtml(entries, id = 'local-install-log') {
     const label = PHASE_LABEL[p.phase] || p.phase || '?';
     return `${p.engine ? `[${p.engine}] ` : ''}${label}${p.message ? ' — ' + p.message : ''}`;
   });
-  return `<pre class="mono tiny mt-8 mb-0 maxh-220 overflow-auto prewrap" id="${id}">${lines.map(esc).join('\n')}</pre>`;
+  return `<pre class="mono tiny mt-8 mb-0 maxh-220 overflow-auto prewrap engine-code" id="${id}">${lines.map(esc).join('\n')}</pre>`;
 }
 
 // Final outcome, in the job's own words: status pill, error reason, and one
@@ -109,7 +128,8 @@ export function localInstallOutcomeHtml(job) {
   const error = job.error || result.error || '';
   const entries = Array.isArray(result.engines_out) ? result.engines_out : [];
   const pill = `<span class="badge ${failed ? 'err' : 'ok'} dot">${esc(job.status)}</span>`;
-  const rows = entries.map((entry) => {
+  // One engine: its error is the reason above already.
+  const rows = (error && entries.length === 1 ? [] : entries).map((entry) => {
     const bits = [];
     if (entry.skipped) bits.push(entry.skipped);
     if (entry.version_installed) bits.push(`version ${entry.version_installed}`);
@@ -130,17 +150,18 @@ export function localInstallOutcomeHtml(job) {
 }
 
 // The newest finished local job, shown when the Settings view reopens
-// (contract §3 install_last). `install_last` may carry a trimmed progress
-// tail, so the log is collapsible.
+// (contract §3 install_last). A success is one folded line; a failure says why.
 export function localInstallLastHtml(last) {
   if (!last) return '';
   const log = Array.isArray(last.progress) ? last.progress : [];
-  return `<div class="mt-16">
-      <h3 class="faint m-0 fs-2">Last local install
-        ${last.finished_at ? `<span class="tiny">${esc(fmtTime(last.finished_at))}</span>` : ''}</h3>
-      ${localInstallOutcomeHtml(last)}
-      ${log.length ? `<details class="mt-6"><summary class="tiny faint pointer">log (${log.length} lines)</summary>
-        ${localInstallLogHtml(log, 'local-install-log-last')}</details>` : ''}
+  const when = last.finished_at ? ` ${esc(fmtTime(last.finished_at))}` : '';
+  const logHtml = log.length ? localInstallLogHtml(log, 'local-install-log-last') : '';
+  if (last.status === 'succeeded') {
+    return `<details class="engine-last"><summary>Installed from here${when}</summary>
+      ${localInstallOutcomeHtml(last)}${logHtml}</details>`;
+  }
+  return `<div class="engine-last">${localInstallOutcomeHtml(last)}
+      ${logHtml ? `<details class="mt-6"><summary>What the installer said${when}</summary>${logHtml}</details>` : ''}
     </div>`;
 }
 
@@ -184,22 +205,19 @@ export function wireLocalInstall(root, enginesData, { onRefresh } = {}) {
     state.host = target;
     if (!job) { target.innerHTML = localInstallLastHtml(enginesData?.install_last); return; }
     const running = !job.finished_at && !LOCAL_TERMINAL_STATUSES.includes(job.status);
-    target.innerHTML = `<div class="row wrap gap-8 mt-12">
-        ${running ? '<span class="spinner"></span>' : ''}
-        <b class="tiny">${esc(job.status || 'dispatched')}</b>
-        <span class="tiny faint">${(job.engines || []).map(esc).join(', ')}</span>
-        ${running ? '<span class="tiny faint">— the installer\'s output streams below</span>' : ''}
-      </div>
-      ${localInstallLogHtml(state.log)}
-      ${running ? '' : localInstallOutcomeHtml(job)}`;
+    target.innerHTML = `<div class="engine-last">
+        ${running ? '<div class="row gap-8"><span class="spinner"></span><span>Installing. This can take a few minutes.</span></div>' : localInstallOutcomeHtml(job)}
+        ${localInstallLogHtml(state.log)}
+      </div>`;
+    const log = target.querySelector('#local-install-log');
+    if (log) log.scrollTop = log.scrollHeight;
   };
 
   const disableButtons = () => {
     root.querySelectorAll('[data-local-install]').forEach((btn) => {
       btn.disabled = true;
-      btn.title = 'an install job is already running on this machine';
+      btn.title = 'another engine is being installed';
     });
-    root.querySelectorAll('[data-local-version]').forEach((input) => { input.disabled = true; });
   };
 
   const handleJobUpdate = (job) => {
@@ -262,57 +280,64 @@ export function wireLocalInstall(root, enginesData, { onRefresh } = {}) {
     });
   };
 
-  // Show the exact command that will run on this machine before starting —
-  // it is a vendor installer script, so the user reads it first.
-  const confirmInstall = (name, version) => new Promise((resolve) => {
-    const method = installMethods[name] || null;
-    modal({
-      title: `Install ${name} locally`,
-      body: `<p class="tiny">This runs on <b>this computer</b> (the backend's own machine)
-          as the backend's user; its output streams under this engine while it works.</p>
-        <pre class="mono tiny m-0 maxh-120 overflow-auto prewrap">${esc(method?.command || '(command unknown — refresh the page)')}</pre>
-        ${method?.note ? `<p class="hint mt-8">${esc(method.note)}</p>` : ''}
-        ${method?.source ? `<p class="hint">Source: <a href="${esc(method.source)}" target="_blank" rel="noreferrer">${esc(method.source)}</a></p>` : ''}
-        <p class="hint">Version: <b>${version ? esc(version) : 'latest'}</b></p>`,
-      actions: [
-        { label: 'Cancel', kind: 'ghost', onClick: () => resolve(false) },
-        { label: 'Install', kind: 'primary', onClick: () => resolve(true) },
-      ],
-      onClose: () => resolve(false),
-    });
-  });
+  const labelOf = (name) => (enginesData?.engines || []).find((e) => e.name === name)?.label || name;
 
-  const startInstall = async (name) => {
-    const input = root.querySelector(`[data-local-version="${name}"]`);
+  // The exact command comes first: it is a vendor's installer script, so the user reads it
+  // before it runs. Where installing from here is off, the same window is the instruction.
+  const openInstall = (name) => {
     const method = installMethods[name] || {};
-    let version = '';
-    if (method.pinnable && input) {
-      version = input.value.trim();
-      if (version && !VERSION_RE.test(version)) {
-        toast(`Version must be a bare release token (e.g. 1.2.3) — got “${version}”`, 'err');
-        return;
-      }
+    const versionOf = (overlay) => overlay.querySelector('#li-version')?.value.trim() || '';
+    const commandOf = (version) => (version && VERSION_RE.test(version) && method.command_version
+      ? method.command_version.replace('{version}', version) : method.command || '');
+    modal({
+      title: `Install ${labelOf(name)}`,
+      body: `<p class="mt-0">${allowLocalInstall
+        ? 'This command runs on the computer Syqenza runs on, as the same user:'
+        : 'Run this in a terminal on the computer Syqenza runs on, then press <b>Refresh</b> here:'}</p>
+        <pre class="mono tiny m-0 prewrap engine-code" id="li-command">${esc(commandOf(''))}</pre>
+        ${method.note ? `<p class="hint">${esc(method.note)}</p>` : ''}
+        ${method.pinnable ? `<label class="engine-version" for="li-version">Version</label>
+          <input type="text" id="li-version" placeholder="latest" autocomplete="off" spellcheck="false">` : ''}
+        ${method.source ? `<p class="hint"><a href="${esc(method.source)}" target="_blank" rel="noreferrer">Instructions of the maker</a></p>` : ''}
+        ${allowLocalInstall ? '' : `<p class="hint">To install with one click instead, set
+          <code>ALLOW_LOCAL_INSTALL=1</code> in the <code>.env</code> file and start Syqenza again.</p>`}`,
+      actions: [
+        { label: allowLocalInstall ? 'Cancel' : 'Close', kind: 'ghost' },
+        allowLocalInstall
+          ? { label: 'Install', kind: 'primary', onClick: (overlay) => startInstall(name, versionOf(overlay)) }
+          : { label: 'Copy the command', kind: 'primary', onClick: async (overlay) => {
+              const done = await copyText(overlay.querySelector('#li-command').textContent);
+              toast(done ? 'Copied' : 'Could not copy. Select the command and press Ctrl+C.', done ? 'ok' : 'err');
+              return false;
+            } },
+      ],
+      onMount: (overlay) => overlay.querySelector('#li-version')?.addEventListener('input', () => {
+        overlay.querySelector('#li-command').textContent = commandOf(versionOf(overlay));
+      }),
+    });
+  };
+
+  // `false` keeps the window open.
+  const startInstall = async (name, version) => {
+    if (version && !VERSION_RE.test(version)) {
+      toast(`A version is a number like 1.2.3, not “${version}”`, 'err');
+      return false;
     }
-    if (!await confirmInstall(name, version)) return;
-    try {
-      const started = await api.post('/api/system/engines/install', {
-        engines: [name],
-        // Non-pinnable recipes ignore the pin server-side, but the UI does
-        // not collect one for them at all (contract §5).
-        ...(version ? { version } : {}),
-      });
-      state.job = { ...started, status: started.status || 'dispatched', progress: [] };
-      state.finalized = false;
-      disableButtons();
-      renderStatus();
-      pollJob(started.job_id);
-    } catch (err) {
-      toast(err.message || 'Failed to start install', 'err');
-    }
+    const started = await api.post('/api/system/engines/install', {
+      engines: [name], ...(version ? { version } : {}),
+    });
+    state.job = { ...started, engines: started.engines || [name],
+                  status: started.status || 'dispatched', progress: [] };
+    state.log = [];
+    state.finalized = false;
+    disableButtons();
+    renderStatus();
+    pollJob(started.job_id);
+    return true;
   };
 
   root.querySelectorAll('[data-local-install]').forEach((btn) => {
-    if (!btn.disabled) btn.onclick = () => startInstall(btn.dataset.localInstall);
+    if (!btn.disabled) btn.onclick = () => openInstall(btn.dataset.localInstall);
   });
 
   // A job already running when the view opened: attach immediately.

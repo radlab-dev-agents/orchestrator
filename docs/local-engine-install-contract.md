@@ -127,6 +127,7 @@ engine, unchanged). Four top-level fields are added:
       "command": "curl -fsSL https://claude.ai/install.sh | bash",
       "source": "https://code.claude.com/docs/en/setup",
       "note": "",
+      "command_version": "curl -fsSL https://claude.ai/install.sh | bash -s -- {version}",
       "pinnable": true
     }
   },

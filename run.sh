@@ -14,7 +14,7 @@ cd "$ROOT"
 
 MIGRATE=1
 INSERT_DEMO=0
-ARGS=()
+ARGS=()      # expanded as ${ARGS[@]+…}: bash 3.2 of macOS takes an empty array for an unset one
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-migrate) MIGRATE=0; shift ;;
@@ -42,7 +42,7 @@ if [ "$MIGRATE" = 1 ]; then
 fi
 
 if [ "$INSERT_DEMO" = 1 ]; then
-  ( cd backend && exec "$PY" run.py "${ARGS[@]}" ) >/tmp/orchestrator-run.log 2>&1 &
+  ( cd backend && exec "$PY" run.py ${ARGS[@]+"${ARGS[@]}"} ) >/tmp/orchestrator-run.log 2>&1 &
   SEED_SERVER_PID=$!
   for _ in $(seq 1 40); do
     curl -fsS "http://127.0.0.1:8080/healthz" >/dev/null 2>&1 && break
@@ -55,4 +55,4 @@ fi
 
 cd backend
 echo "-> start: http://127.0.0.1:8080  (Ctrl+C stops)"
-exec "$PY" run.py "${ARGS[@]}"
+exec "$PY" run.py ${ARGS[@]+"${ARGS[@]}"}

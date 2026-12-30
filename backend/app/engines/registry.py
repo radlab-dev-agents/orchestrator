@@ -313,6 +313,7 @@ def install_methods() -> dict[str, dict]:
     return {
         name: {"method": recipe.get("method", "script"),
                "command": recipe["command"],
+               "command_version": str(recipe.get("command_version") or ""),
                "source": str(recipe.get("source") or ""),
                "note": str(recipe.get("note") or ""),
                "pinnable": bool(recipe.get("command_version"))}
