@@ -88,6 +88,9 @@ class Settings:
     # Key used to encrypt secrets at rest. Empty = use the key from DATA_DIR/secret.key
     secret_key: str = field(default_factory=lambda: os.environ.get("SYQENZA_SECRET_KEY", "").strip())
     allow_yolo: bool = field(default_factory=lambda: _flag("ALLOW_YOLO", False))
+    # Local engine install runs vendor installer scripts on this host with the
+    # backend's privileges — off by default, restart to change.
+    allow_local_install: bool = field(default_factory=lambda: _flag("ALLOW_LOCAL_INSTALL", False))
     # --- execution ---------------------------------------------------------
     max_concurrent_turns: int = field(default_factory=lambda: _int("MAX_CONCURRENT_TURNS", 3))
     default_turn_timeout_s: float = field(default_factory=lambda: _float("TURN_TIMEOUT_S", 1800))
