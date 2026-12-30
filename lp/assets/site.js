@@ -1,4 +1,4 @@
-// What both pages share: the theme switch and the copy buttons.
+// What both pages share: the theme switch, the copy buttons and the system in the console.
 const root = document.documentElement;
 
 document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
@@ -23,3 +23,17 @@ document.querySelectorAll('[data-copy]').forEach((button) => {
     setTimeout(() => { button.textContent = label; }, 1600);
   });
 });
+
+// The console starts with the reader's own system, or the one they picked before.
+const systems = [...document.querySelectorAll('input[name="os"]')];
+if (systems.length) {
+  const agent = navigator.userAgent;
+  let own = /Windows/.test(agent) ? 'win' : /Mac OS X/.test(agent) ? 'mac' : 'linux';
+  try { own = localStorage.getItem('syqenza_lp_os') || own; } catch { /* the guess will do */ }
+  systems.forEach((input) => {
+    if (input.value === own) input.checked = true;
+    input.addEventListener('change', () => {
+      try { localStorage.setItem('syqenza_lp_os', input.value); } catch { /* lasts for this page */ }
+    });
+  });
+}

@@ -174,7 +174,16 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
 
 - Python 3.11+ (tested on 3.13)
 - git (for worktree isolation)
-- optionally: `claude` and/or `codex` in `PATH`, logged in (`claude login`, `codex login`)
+- optionally: `claude` and/or `codex` in `PATH`, logged in (`claude login`, `codex login`).
+  **Settings → General → Engines** installs them for you when `.env` has `ALLOW_LOCAL_INSTALL=1`;
+  otherwise it shows the command to run
+
+| System | Install git and Python |
+|---|---|
+| Ubuntu, Debian | `sudo apt update && sudo apt install -y git curl python3 python3-venv` |
+| Ubuntu 22.04 | also `sudo apt install -y python3.11 python3.11-venv`, then `PYTHON=python3.11 ./init.sh` |
+| macOS | `brew install git python` (Intel: also `brew install rust pkgconf openssl@3`) |
+| Windows | `wsl --install -d Ubuntu` in PowerShell as administrator, then the Ubuntu line inside it |
 
 ## Start in 3 steps
 

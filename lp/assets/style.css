@@ -364,6 +364,32 @@ h1 em { font-style: normal; color: var(--accent); }
 .code pre { margin: 0; padding: 18px 20px; overflow-x: auto; font-size: .9rem; line-height: 1.75; }
 .code button { position: absolute; right: 8px; top: 8px; min-height: 34px; padding: 0 12px; font: 600 .82rem/1 var(--sans); color: #fafafa; background: #27272a; border: 0; border-radius: 4px; cursor: pointer; }
 .code button:hover { background: #3f3f46; }
+/* one terminal for every system: the choice in its title bar decides which steps it shows */
+.console { margin: 28px 0; color: #fafafa; background: #09090b; border: 1px solid #3f3f46; border-radius: 10px; overflow: hidden; counter-reset: todo; }
+.os { display: flex; margin: 0; padding: 0; min-width: 0; border: 0; background: #18181b; }
+.os legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.os label { display: flex; flex: 1; cursor: pointer; border-right: 1px solid #27272a; } .os label:last-child { border-right: 0; }
+.os input { position: absolute; opacity: 0; }
+.os span { flex: 1; padding: 14px 18px 12px; font-weight: 650; line-height: 1.25; color: #a8a8b1; border-top: 3px solid transparent; }
+.os small { display: block; margin-top: 2px; font-size: .8rem; font-weight: 400; }
+.os label:hover span { color: #fafafa; }
+.os input:checked + span { color: #fafafa; background: #09090b; border-top-color: #3b82f6; }
+.os input:focus-visible + span { outline: 2px solid #3b82f6; outline-offset: -4px; }
+.os-steps { display: none; }
+.console:has([value="linux"]:checked) [data-os="linux"], .console:has([value="mac"]:checked) [data-os="mac"], .console:has([value="win"]:checked) [data-os="win"] { display: block; }
+.console .code, .guide .console .code { margin: 0; padding: 20px 20px 18px; background: none; border: 0; border-bottom: 1px solid #27272a; border-radius: 0; counter-increment: todo; }
+.console > .code { border-bottom: 0; }
+.console .code > b { display: block; padding-right: 96px; font-size: .95rem; }
+.console .code > b::before { content: counter(todo) ". "; }
+.console .code button { top: 14px; right: 14px; }
+.console .code pre { padding: 10px 0 0; }
+.console pre span { display: block; width: max-content; animation: typed .5s steps(28) both; }
+.console pre span::before { content: "$ "; color: #7db0ff; } .console [data-shell="powershell"] pre span::before { content: "PS> "; }
+.console pre span:nth-child(2) { animation-delay: .25s; } .console pre span:nth-child(3) { animation-delay: .5s; } .console pre span:nth-child(4) { animation-delay: .65s; }
+@keyframes typed { from { clip-path: inset(0 100% 0 0); } }
+.finish .console p, .guide article .console p { max-width: 44em; margin: 12px 0 0; font-size: .9rem; line-height: 1.6; color: #a8a8b1; }
+.console p a { color: #7db0ff; } .console p b { color: #fafafa; }
+.console p code, .guide .console p code { padding: 1px 5px; font-size: .92em; color: #fafafa; background: #27272a; border: 0; border-radius: 3px; }
 
 /* ---------- the guide ---------- */
 .guide { background-image: none; }

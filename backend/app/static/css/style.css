@@ -1929,14 +1929,30 @@ details.tool .tools-body {
   display: flex; align-items: center; justify-content: flex-end; gap: 8px;
   margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft);
 }
-.settings-engine-list { display: flex; flex-direction: column; }
-.settings-engine { padding: 12px 0; border-top: 1px solid var(--border-soft); }
-.settings-engine:first-child { padding-top: 0; border-top: 0; }
-.settings-engine:last-child { padding-bottom: 0; }
-.settings-engine-bin { margin-top: 3px; word-break: break-all; }
-.settings-engine-note { margin-top: 5px; }
-.settings-engine-hint { margin-top: 8px; }
-.settings-engine-caps { margin-top: 8px; }
+.engine-group { margin: 18px 0 6px; font-size: var(--fs-1); font-weight: 600; color: var(--text-faint); }
+.engine-list { border: 1px solid var(--border); border-radius: var(--radius); }
+.engine + .engine { border-top: 1px solid var(--border-soft); }
+.engine summary { list-style: none; cursor: pointer; }
+.engine summary::-webkit-details-marker { display: none; }
+.engine > details > summary, .engine-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 12px; }
+.engine > details > summary:hover { background: var(--bg-hover); }
+.engine > details > summary > .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.engine-row .btn, .engine-state, .engine-chev { margin-left: auto; flex: none; }
+.engine-state + .engine-chev { margin-left: 0; }
+.engine-state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-1); }
+.engine-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.engine-state.ok { color: var(--green); }
+.engine-state.warn { color: var(--amber); }
+.engine-chev { display: inline-flex; color: var(--text-faint); transition: transform .15s; }
+.engine > details[open] > summary .engine-chev { transform: rotate(180deg); }
+.engine-more { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 12px; margin: 0; padding: 4px 12px 14px; font-size: var(--fs-1); }
+.engine-more dt { color: var(--text-faint); }
+.engine-more dd { margin: 0; color: var(--text-dim); overflow-wrap: anywhere; line-height: 1.5; }
+.engine-hint { margin: 0; padding: 0 12px 12px; font-size: var(--fs-1); color: var(--amber); line-height: 1.5; }
+.engine-last { padding: 0 12px 12px; font-size: var(--fs-1); color: var(--text-dim); }
+.engine-code { padding: 10px 12px; background: var(--pre-bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.engine-version { display: block; margin: 16px 0 6px; }
+.engine-last summary:hover { color: var(--text); text-decoration: underline; }
 .settings-kv {
   margin: 0; gap: 0;
 }

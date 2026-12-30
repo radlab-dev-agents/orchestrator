@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **The Engines card in Settings is a short list:** what is on this computer, what is not
+  installed, and what is always there. A row opens to show the path and abilities. *Install* shows
+  the exact command first and asks for a version there; a failure says why under the engine. When
+  installing from the app is off, the button gives the command to copy instead of being greyed out.
+- **The Pinned button stands next to Help** in the top bar.
+- **Landing page and guide:** the install commands come in one console with a choice of Linux,
+  macOS or Windows, and the guide shows how to install an engine from the app.
 - **A simpler interface.** The sidebar went from seventeen entries to five sections — Home,
   Chats, Flows, Library, Settings — with their pages as tabs; every old link still works.
   **Home** starts a chat from one box and shows what needs approval and what runs. **Ctrl+K**
@@ -41,6 +48,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- `./run.sh` without options no longer stops with *unbound variable* on the bash that macOS ships,
+  and `./init.sh --insert-demo` no longer waits 20 seconds for a wrong address.
 - **A step inside a loop waits for the one before it even when it also has an arrow from
   outside the loop.** *Plan → review* next to *implement → review* let the review start together
   with the implementation, and then once more after it.

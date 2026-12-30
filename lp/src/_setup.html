@@ -1,0 +1,26 @@
+<div class="console">
+  <fieldset class="os">
+    <legend>{%Your system||Twój system%}</legend>
+    <label><input type="radio" name="os" value="linux" checked><span>Linux<small>Ubuntu, Debian</small></span></label>
+    <label><input type="radio" name="os" value="mac"><span>macOS<small>Homebrew</small></span></label>
+    <label><input type="radio" name="os" value="win"><span>Windows<small>WSL2</small></span></label>
+  </fieldset>
+  <div class="os-steps" data-os="linux">
+    <div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><b>{%Install git and Python||Zainstaluj gita i Pythona%}</b><pre><span>sudo apt update &amp;&amp; sudo apt install -y git curl python3 python3-venv</span></pre>
+    <p>{%Ubuntu 22.04 has an older Python. There, also run <code>sudo apt install -y python3.11 python3.11-venv</code> and put <code>PYTHON=python3.11</code> in front of <code>./init.sh</code>.||Ubuntu 22.04 ma starszego Pythona. Uruchom tam jeszcze <code>sudo apt install -y python3.11 python3.11-venv</code> i dopisz <code>PYTHON=python3.11</code> przed <code>./init.sh</code>.%}</p></div>
+  </div>
+  <div class="os-steps" data-os="mac">
+    <div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><b>{%Install git and Python||Zainstaluj gita i Pythona%}</b><pre><span>brew install git python</span></pre>
+    <p>{%No <code>brew</code> yet? Paste the one line from <a href="https://brew.sh">brew.sh</a> first. On a Mac with an Intel processor also run <code>brew install rust pkgconf openssl@3</code>, because one package has to be built there.||Nie masz <code>brew</code>? Najpierw wklej jedną linię ze strony <a href="https://brew.sh">brew.sh</a>. Na Macu z procesorem Intel uruchom jeszcze <code>brew install rust pkgconf openssl@3</code>, bo jedną paczkę trzeba tam zbudować.%}</p></div>
+  </div>
+  <div class="os-steps" data-os="win">
+    <div class="code" data-shell="powershell"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><b>{%In PowerShell as administrator: add Ubuntu||W PowerShellu jako administrator: dodaj Ubuntu%}</b><pre><span>wsl --install -d Ubuntu</span></pre>
+    <p>{%Restart Windows if it asks, then open <b>Ubuntu</b> from the Start menu. Everything below goes into that window.||Uruchom Windows ponownie, jeśli o to poprosi, i otwórz <b>Ubuntu</b> z menu Start. Wszystko poniżej wklejasz w tamtym oknie.%}</p></div>
+    <div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><b>{%In Ubuntu: install git and Python||W Ubuntu: zainstaluj gita i Pythona%}</b><pre><span>sudo apt update &amp;&amp; sudo apt install -y git curl python3 python3-venv</span></pre></div>
+  </div>
+  <div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><b>{%Download and start Syqenza||Pobierz i uruchom Syqenzę%}</b><pre><span>git clone https://github.com/radlab-dev-group/syqenza.git
+</span><span>cd syqenza
+</span><span>./init.sh --insert-demo
+</span><span>./run.sh</span></pre>
+  <p>{%Then open <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a> in your browser.||Potem otwórz w przeglądarce <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a>.%}</p></div>
+</div>

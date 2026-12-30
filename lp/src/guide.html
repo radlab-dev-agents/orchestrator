@@ -72,6 +72,7 @@
 {%Turn a chat into a flow||Zamienić czat w flow%} => Chat > ⋯ > Make a flow from this chat
 {%Save a chat as a file||Zapisać czat do pliku%} => Chat > ⋯ > Export to Markdown
 {%Give an agent an API key or a variable||Dać agentowi klucz API lub zmienną%} => Settings > Environments > + New set
+{%Install Claude Code, Codex or another engine||Zainstalować Claude Code, Codex lub inny silnik%} => Settings > General > Engines > Install
 {%Use another computer||Użyć innego komputera%} => Settings > Machines > + New machine
 {%Reconnect a machine||Połączyć maszynę ponownie%} => Settings > Machines > Connect again
 {%Let an agent work until the tests pass||Kazać agentowi pracować, aż testy przejdą%} => {%Flow editor||Edytor flow%} > {%agent step||krok agenta%} > Repeat until this command passes
@@ -98,12 +99,9 @@
 
 <section id="install">
 <h2>{%Install||Instalacja%}</h2>
-<p>{%You need <b>Python 3.11 or newer</b> and <b>git</b>, on Linux or macOS. On Windows use WSL2 and run everything inside it. There is no Docker, Redis or build step.||Potrzebujesz <b>Pythona 3.11 lub nowszego</b> i <b>gita</b>, na Linuksie lub macOS. Na Windowsie użyj WSL2 i uruchamiaj wszystko w środku. Nie ma Dockera, Redisa ani kroku budowania.%}</p>
-<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>git clone https://github.com/radlab-dev-group/syqenza.git
-cd syqenza
-./init.sh --insert-demo
-./run.sh</pre></div>
-<p>{%Then open||Potem otwórz%} <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a>. {%Ctrl+C in the terminal stops the app.||Ctrl+C w terminalu zatrzymuje aplikację.%}</p>
+<p>{%Syqenza needs <b>Python 3.11 or newer</b> and <b>git</b>. There is no Docker, Redis or build step. Pick your system and paste the commands one block after another.||Syqenza potrzebuje <b>Pythona 3.11 lub nowszego</b> i <b>gita</b>. Nie ma Dockera, Redisa ani kroku budowania. Wybierz swój system i wklejaj komendy blok po bloku.%}</p>
+<!--include setup-->
+<p>{%Ctrl+C in the terminal stops the app. Next time <code>./run.sh</code> alone is enough.||Ctrl+C w terminalu zatrzymuje aplikację. Następnym razem wystarczy samo <code>./run.sh</code>.%}</p>
 <div class="table-wrap"><table>
 <thead><tr><th>{%Command||Komenda%}</th><th>{%What it does||Co robi%}</th></tr></thead>
 <tbody>
@@ -155,18 +153,44 @@ cd syqenza
 
 <section id="engines">
 <h2>{%Connect an engine||Podłącz silnik%}</h2>
-<p>{%An engine is a command line agent installed on your computer. Syqenza starts it for you, so your subscription or key stays where it is. Install one, sign in once in the terminal, then pick it in the agent form.||Silnik to agent z terminala zainstalowany na Twoim komputerze. Syqenza uruchamia go za Ciebie, więc abonament lub klucz zostaje tam, gdzie jest. Zainstaluj go, zaloguj się raz w terminalu i wybierz go w formularzu agenta.%}</p>
+<p>{%An engine is a command line agent on the computer Syqenza runs on. Syqenza starts it for you, so your subscription or key stays where it is. Install one, sign in once, then pick it in the agent form.||Silnik to agent z terminala na komputerze, na którym działa Syqenza. Syqenza uruchamia go za Ciebie, więc abonament lub klucz zostaje tam, gdzie jest. Zainstaluj go, zaloguj się raz i wybierz go w formularzu agenta.%}</p>
+<h3>{%1. Allow installing from the app||1. Pozwól instalować z aplikacji%}</h3>
+<p>{%The installers run with your rights, so this is off at first. Open the <code>.env</code> file in the Syqenza folder, set this line and start the app again:||Instalatory działają z Twoimi uprawnieniami, więc na początku jest to wyłączone. Otwórz plik <code>.env</code> w folderze Syqenzy, ustaw tę linię i uruchom aplikację ponownie:%}</p>
+<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>ALLOW_LOCAL_INSTALL=1</pre></div>
+<p>{%You can skip this step. Then the button is called <b>How to install</b> and gives you the command to paste into a terminal.||Możesz pominąć ten krok. Przycisk nazywa się wtedy <b>How to install</b> i podaje komendę do wklejenia w terminalu.%}</p>
+<h3>{%2. Pick an engine||2. Wybierz silnik%}</h3>
+<p>{%Open <b>Settings → General → Engines</b>.||Otwórz <b>Settings → General → Engines</b>.%}</p>
+<!--shot engines-->
+{%The Engines card in Settings||Karta Engines w ustawieniach%}
+{%Ready to use. Click the row to see where the program is and what it can do.||Gotowy do użycia. Kliknij wiersz, aby zobaczyć, gdzie jest program i co potrafi.%}
+{%Installed, but probably not signed in yet. The line below says what to run.||Zainstalowany, ale pewnie jeszcze bez logowania. Linia niżej mówi, co uruchomić.%}
+{%Installs this one.||Instaluje ten silnik.%}
+<!--/shot-->
+<h3>{%3. Check the command and install||3. Sprawdź komendę i zainstaluj%}</h3>
+<!--shot engine-install-->
+{%The window that installs an engine||Okno instalacji silnika%}
+{%The exact command of the maker that is going to run.||Dokładna komenda producenta, która się wykona.%}
+{%Empty means the newest version.||Puste pole oznacza najnowszą wersję.%}
+{%Install. The window closes and the output shows under the engine.||Zainstaluj. Okno się zamknie, a przebieg pojawi się pod silnikiem.%}
+<!--/shot-->
+<!--shot engine-progress-->
+{%An engine being installed||Silnik w trakcie instalacji%}
+{%What the installer says, live. When it ends, the engine moves to the list of ready ones.||To, co wypisuje instalator, na żywo. Po zakończeniu silnik przejdzie na listę gotowych.%}
+<!--/shot-->
+<h3>{%4. Sign in once||4. Zaloguj się raz%}</h3>
+<p>{%Do it in a terminal on the same computer, as the same user. An engine that gets its key from an environment set needs no signing in.||Zrób to w terminalu na tym samym komputerze i jako ten sam użytkownik. Silnik, który dostaje klucz z zestawu zmiennych, nie wymaga logowania.%}</p>
 <div class="table-wrap"><table>
-<thead><tr><th>{%Engine||Silnik%}</th><th>{%Install||Instalacja%}</th></tr></thead>
+<thead><tr><th>{%Engine||Silnik%}</th><th>{%Sign in||Logowanie%}</th><th>{%Install by hand||Instalacja ręczna%}</th></tr></thead>
 <tbody>
-<tr><td>Claude Code</td><td><code>curl -fsSL https://claude.ai/install.sh | bash</code></td></tr>
-<tr><td>Codex</td><td><code>curl -fsSL https://chatgpt.com/codex/install.sh | sh</code></td></tr>
-<tr><td>Copilot CLI</td><td><code>curl -fsSL https://gh.io/copilot-install | bash</code></td></tr>
-<tr><td>Gemini CLI</td><td><code>npm install -g @google/gemini-cli</code></td></tr>
-<tr><td>OpenCode</td><td><code>curl -fsSL https://opencode.ai/v2/install | bash</code></td></tr>
-<tr><td>Qwen Code</td><td>{%See||Zobacz%} <a href="https://github.com/QwenLM/qwen-code">github.com/QwenLM/qwen-code</a></td></tr>
+<tr><td>Claude Code</td><td><code>claude login</code></td><td><code>curl -fsSL https://claude.ai/install.sh | bash</code></td></tr>
+<tr><td>Codex</td><td><code>codex login</code></td><td><code>curl -fsSL https://chatgpt.com/codex/install.sh | sh</code></td></tr>
+<tr><td>Copilot CLI</td><td><code>copilot</code></td><td><code>curl -fsSL https://gh.io/copilot-install | bash</code></td></tr>
+<tr><td>Gemini CLI</td><td><code>gemini</code></td><td><code>npm install -g @google/gemini-cli</code></td></tr>
+<tr><td>OpenCode</td><td><code>opencode auth login</code></td><td><code>curl -fsSL https://opencode.ai/v2/install | bash</code></td></tr>
+<tr><td>Qwen Code</td><td><code>qwen</code></td><td>{%See||Zobacz%} <a href="https://github.com/QwenLM/qwen-code">github.com/QwenLM/qwen-code</a></td></tr>
 </tbody></table></div>
-<p>{%<b>Settings → General → Engines</b> shows which ones were found.||<b>Settings → General → Engines</b> pokazuje, które zostały znalezione.%}</p>
+<p>{%Press <b>Refresh</b> on the Settings page to see the new state.||Naciśnij <b>Refresh</b> na stronie Settings, aby zobaczyć nowy stan.%}</p>
+<div class="note"><p>{%Gemini CLI needs <a href="https://nodejs.org">Node.js</a> with npm. If its installation ends with <code>EACCES</code>, run <code>npm config set prefix ~/.local</code> and try again.||Gemini CLI wymaga <a href="https://nodejs.org">Node.js</a> z npm. Jeśli instalacja kończy się błędem <code>EACCES</code>, uruchom <code>npm config set prefix ~/.local</code> i spróbuj ponownie.%}</p></div>
 <h3>{%Your own command||Własna komenda%}</h3>
 <p>{%Choose <b>Custom CLI</b> as the engine and type any shell command. Syqenza fills in <code>{prompt}</code>, <code>{model}</code>, <code>{session_ref}</code> and <code>{cwd}</code>.||Wybierz silnik <b>Custom CLI</b> i wpisz dowolną komendę powłoki. Syqenza podstawi <code>{prompt}</code>, <code>{model}</code>, <code>{session_ref}</code> i <code>{cwd}</code>.%}</p>
 <div class="code"><pre>my-agent --model {model} {prompt}</pre></div>

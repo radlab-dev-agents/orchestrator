@@ -304,12 +304,34 @@ ok    1 file changed</pre></div>
   <div class="finish-in">
     <div>
       <h2>Twój run się skończył. Uruchom prawdziwy.</h2>
-      <p>Potrzebujesz Pythona 3.11 lub nowszego i gita. Projekt demo zawiera trzech agentów i flow bez żadnego modelu, więc pierwszy run jest za darmo.</p>
+      <p>Wybierz swój system i wklej komendy do terminala. Projekt demo zawiera trzech agentów i flow bez żadnego modelu, więc pierwszy run jest za darmo.</p>
       <div class="actions"><a class="btn ink" href="guide.html#install">Otwórz przewodnik</a><a class="btn line" href="https://github.com/radlab-dev-group/syqenza">Kod na GitHubie</a></div>
-      <div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><pre>git clone https://github.com/radlab-dev-group/syqenza.git
-cd syqenza
-./init.sh --insert-demo
-./run.sh</pre></div>
+      <div class="console">
+  <fieldset class="os">
+    <legend>Twój system</legend>
+    <label><input type="radio" name="os" value="linux" checked><span>Linux<small>Ubuntu, Debian</small></span></label>
+    <label><input type="radio" name="os" value="mac"><span>macOS<small>Homebrew</small></span></label>
+    <label><input type="radio" name="os" value="win"><span>Windows<small>WSL2</small></span></label>
+  </fieldset>
+  <div class="os-steps" data-os="linux">
+    <div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><b>Zainstaluj gita i Pythona</b><pre><span>sudo apt update &amp;&amp; sudo apt install -y git curl python3 python3-venv</span></pre>
+    <p>Ubuntu 22.04 ma starszego Pythona. Uruchom tam jeszcze <code>sudo apt install -y python3.11 python3.11-venv</code> i dopisz <code>PYTHON=python3.11</code> przed <code>./init.sh</code>.</p></div>
+  </div>
+  <div class="os-steps" data-os="mac">
+    <div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><b>Zainstaluj gita i Pythona</b><pre><span>brew install git python</span></pre>
+    <p>Nie masz <code>brew</code>? Najpierw wklej jedną linię ze strony <a href="https://brew.sh">brew.sh</a>. Na Macu z procesorem Intel uruchom jeszcze <code>brew install rust pkgconf openssl@3</code>, bo jedną paczkę trzeba tam zbudować.</p></div>
+  </div>
+  <div class="os-steps" data-os="win">
+    <div class="code" data-shell="powershell"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><b>W PowerShellu jako administrator: dodaj Ubuntu</b><pre><span>wsl --install -d Ubuntu</span></pre>
+    <p>Uruchom Windows ponownie, jeśli o to poprosi, i otwórz <b>Ubuntu</b> z menu Start. Wszystko poniżej wklejasz w tamtym oknie.</p></div>
+    <div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><b>W Ubuntu: zainstaluj gita i Pythona</b><pre><span>sudo apt update &amp;&amp; sudo apt install -y git curl python3 python3-venv</span></pre></div>
+  </div>
+  <div class="code"><button type="button" data-copy data-done="Skopiowano">Kopiuj</button><b>Pobierz i uruchom Syqenzę</b><pre><span>git clone https://github.com/radlab-dev-group/syqenza.git
+</span><span>cd syqenza
+</span><span>./init.sh --insert-demo
+</span><span>./run.sh</span></pre>
+  <p>Potem otwórz w przeglądarce <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a>.</p></div>
+</div>
     </div>
     <div>
     <dl class="receipt" id="receipt">

@@ -7,7 +7,7 @@ import { inSight } from '../marks.js';
 import { budgetCard, wireBudgetCard } from './settings-budgets.js';
 import { notifyCard, wireNotifyCard } from './settings-notify.js';
 import {
-  localInstallButtonHtml, localInstallMethodsHtml, wireLocalInstall,
+  countEngines, enginesHtml, wireLocalInstall,
 } from '../local-install.js';
 
 // [API field, lowest value, label, hint] — see services/limits.py
@@ -493,7 +493,7 @@ export async function settingsView(_args, ctx) {
   const [info, engines, audit, copilotInfo, providers, onboardingInfo, notifyInfo, budgetInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];
-  const installedCount = engineList.filter((e) => e.installed).length;
+  const [installedCount, engineCount] = countEngines(engineList);
   // Local install (docs/local-engine-install-contract.md §3): all four
   // fields are always present on a contract backend; absent on older ones,
   // in which case no install controls are offered at all.
@@ -512,37 +512,10 @@ export async function settingsView(_args, ctx) {
           <div class="card settings-card" data-settings-card="engines"
               data-icon="prompt" data-subtitle="The programs your agents run on">
             <b>Engines</b>
-            <span class="settings-summary-src" hidden><span class="badge dot ${installedCount ? 'ok' : 'warn'}">${installedCount} / ${engineList.length} installed</span></span>
-            <p class="tiny faint settings-card-intro">Found on this computer. An agent needs its engine installed and logged in.</p>
-            ${localInstallState.installMethods && Object.keys(localInstallState.installMethods).length
-              ? (localInstallState.allowLocalInstall
-                  ? ''
-                  : `<div class="notice warn tiny settings-engine-hint">Local installs are disabled — set <span class="mono">ALLOW_LOCAL_INSTALL=1</span> in <span class="mono">.env</span> and restart the backend.</div>`)
-              : ''}
-            <div class="settings-engine-list">
-              ${engineList.map((engine) => `
-                <div class="settings-engine">
-                  <div class="row">
-                    <b>${esc(engine.label)}</b>
-                    ${engine.installed
-                      ? '<span class="badge ok dot">installed</span>'
-                      : '<span class="badge err dot">missing</span>'}
-                    <span class="tiny faint mono right">${esc(engine.version || '')}</span>
-                  </div>
-                  ${engine.binary ? `<div class="tiny mono faint settings-engine-bin">${esc(engine.binary)}</div>` : ''}
-                  ${engine.notes.map((note) => `<div class="tiny faint settings-engine-note">• ${esc(note)}</div>`).join('')}
-                  ${engine.auth_hint ? `<div class="notice warn tiny settings-engine-hint">${esc(engine.auth_hint)}</div>` : ''}
-                  ${Object.entries(engine.caps || {}).some(([, value]) => value)
-                    ? `<div class="row wrap card-tags settings-engine-caps">
-                        ${Object.entries(engine.caps || {}).filter(([, value]) => value)
-                          .map(([cap]) => `<span class="chip">${esc(cap)}</span>`).join('')}
-                      </div>` : ''}
-                  ${localInstallButtonHtml(engine, localInstallState)
-                    ? `<div class="row mt-8">${localInstallButtonHtml(engine, localInstallState)}</div>` : ''}
-                  <div data-local-install-status="${esc(engine.name)}"></div>
-                </div>`).join('')}
-            </div>
-            ${localInstallMethodsHtml(localInstallState.installMethods)}
+            <span class="settings-summary-src" hidden><span class="badge dot ${installedCount ? 'ok' : 'warn'}">${installedCount} of ${engineCount} installed</span></span>
+            <p class="faint settings-card-intro">An agent works through one of these programs. Install one,
+              then sign in to it once in a terminal.</p>
+            ${enginesHtml(engineList, localInstallState)}
             <div id="local-install-status"></div>
           </div>
 

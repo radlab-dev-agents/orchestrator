@@ -89,7 +89,7 @@ if [ "$INSERT_DEMO" = 1 ]; then
   ( cd backend && exec "$PY" run.py ) >/tmp/orchestrator-init.log 2>&1 &
   SEED_SERVER_PID=$!
   for _ in $(seq 1 40); do
-    if curl -fsS "http://127.0.0.1${APP_PORT:-8080}/healthz" >/dev/null 2>&1; then break; fi
+    if curl -fsS "http://127.0.0.1:${APP_PORT:-8080}/healthz" >/dev/null 2>&1; then break; fi
     sleep 0.5
   done
   "$PY" scripts/seed_demo.py || echo "! seeding failed (did the server start?) — see /tmp/orchestrator-init.log"
