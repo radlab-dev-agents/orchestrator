@@ -98,7 +98,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
                                    onRunChain = null, singleChain = false,
                                    onNewPlan = null, onAgentFiles = null, onStepFiles = null,
                                    onOpenFlow = null, flowId = null, flowName = '', flowDescription = '',
-                                   runners = [] }) {
+                                   runners = [], readonly = false }) {
+  // Read-only: the drawing is a preview — selection, zoom and pan stay, every
+  // edit entry point below refuses. The host owns saving; this owns the canvas.
+  const isReadonly = () => !!readonly;
+  const refuseEdit = () => { toast('This flow is read-only — unlock it to edit', 'err'); return true; };
   const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
   const commandsById = Object.fromEntries((commands || []).map((c) => [c.id, c]));
   const flowsById = Object.fromEntries((flows || []).map((f) => [f.id, f]));
@@ -739,6 +743,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       el.querySelectorAll('.fc-port').forEach((port) => {
         port.addEventListener('pointerdown', (event) => {
           event.stopPropagation();
+          if (isReadonly()) return;
           if (event.button !== 0) return;
           const arriving = arrowHeadAt(node.key, port.dataset.port);
           if (arriving === null) startLinking(event, node, port.dataset.port);
@@ -759,6 +764,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }
     if (!selNodes.has(node.key)) select({ type: 'node', key: node.key }, { keepInspector: true });
     else selected = { type: 'node', key: node.key };
+    if (isReadonly()) return;   // a click selects (the inspector previews); a drag does not move
 
     // What travels with the grabbed node: the whole selection when it is part of one,
     // otherwise its group (so a frame never tears away from its nodes).
@@ -1553,6 +1559,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function toggleCollapse(id) {
+    if (isReadonly()) return;
     const group = graph.groups.find((g) => g.id === id);
     if (!group) return;
     group.collapsed = !group.collapsed;
@@ -1602,6 +1609,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   function startGroupDrag(event, id) {
     if (event.button !== 0) return;
+    if (isReadonly()) { const g = graph.groups.find((x) => x.id === id); if (g) selectGroup(g); return; }
     event.stopPropagation();
     const group = graph.groups.find((g) => g.id === id);
     if (!group) return;
@@ -1653,6 +1661,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   /** "Group these nodes" — asks for the name, then draws the frame. */
   function groupSelectionInteractive() {
+    if (isReadonly()) return refuseEdit();
     const keys = [...selectionKeys()];
     if (!keys.length) {
       toast('Select the nodes to group first', 'err');
@@ -1677,6 +1686,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function dissolveGroup(id, { withNodes = false } = {}) {
+    if (isReadonly()) return;
     const index = graph.groups.findIndex((g) => g.id === id);
     if (index < 0) return;
     const group = graph.groups[index];
@@ -1692,6 +1702,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function removeFromGroup(group, keys) {
+    if (isReadonly()) return;
     const drop = new Set(keys);
     group.nodes = (group.nodes || []).filter((k) => !drop.has(k));
     graph.groups = graph.groups.filter((g) => g.nodes.length);
@@ -1700,6 +1711,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   async function renameGroup(group) {
+    if (isReadonly()) return;
     const name = await promptText({ title: 'Rename group', label: 'Group name',
                                     value: group.name, okLabel: 'Rename' });
     if (!name || name === group.name) return;
@@ -1734,6 +1746,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
    * and the prompts kept, the groups inside it recreated as frames.
    */
   function pastePayload(payload, at = null, { asGroup = null } = {}) {
+    if (isReadonly()) return [];
     if (!payload?.nodes?.length) return [];
     const keyMap = {};
     payload.nodes.forEach((node) => { keyMap[node.key] = uniqueKey(node.label || node.key); });
@@ -1822,6 +1835,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
    * through to its 400 and gets the same warning before a retry.
    */
   async function saveNodesAsGroup({ name, nodes, edges }, { global: shareGlobally = false } = {}) {
+    if (isReadonly()) return refuseEdit();
     if (!onSaveGroup) { toast('The group library is not available here', 'err'); return null; }
     let makeGlobal = false;
     if (shareGlobally) {
@@ -4047,6 +4061,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   stage.addEventListener('drop', (event) => {
     event.preventDefault();
     stage.classList.remove('drop-target');
+    if (isReadonly()) return;   // drops add nodes; addNode/dropFlow guard too
     const raw = event.dataTransfer.getData('text/plain') || '';
     const [kindTag, value] = raw.split(':');
     // looked up before the arrows go back to their narrow hit target
@@ -4199,6 +4214,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
    * all. `typing` is the text field the change comes from, when it is being typed.
    */
   const chainChange = (typing = null) => {
+    if (isReadonly()) return;
     if (plannedMode) markBar();
     onChange?.();
     record(typing);
@@ -4238,8 +4254,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function paintHistory() {
-    host.querySelector('[data-history="undo"]').disabled = !undoStack.canUndo();
-    host.querySelector('[data-history="redo"]').disabled = !undoStack.canRedo();
+    host.querySelector('[data-history="undo"]').disabled = isReadonly() || !undoStack.canUndo();
+    host.querySelector('[data-history="redo"]').disabled = isReadonly() || !undoStack.canRedo();
   }
 
   /**
@@ -4285,6 +4301,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   /** One step back (-1) or forward (1). */
   function travel(step) {
+    if (isReadonly()) return;
     if (!host.isConnected || pointerHeld) return;
     closeMenu();
     // What is being typed is an edit too: commit it first, then it can be taken back.
@@ -4419,6 +4436,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function dropFlow(flowId, point) {
+    if (isReadonly()) return;
     const hit = nodeAt(point);
     if (hit?.flow_id && hit.flow_id !== flowId) {
       const targetChain = chainOfNode(hit.key);
@@ -4602,6 +4620,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function addNode(kind, agentId = null, x = null, y = null, commandId = null) {
+    if (isReadonly()) return null;
     const node = newNode(kind, agentId, x, y, commandId);
     chainChange?.();
     render();
@@ -4789,6 +4808,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   /** Flow editor: `A → B` becomes `A → new → B`; the new card takes a group both were in. */
   function insertStep(index, tag, value) {
+    if (isReadonly()) return;
     const edge = graph.edges[index];
     const [from, to] = [boxOf(edge.from), boxOf(edge.to)];
     const node = tag === 'agent' ? newNode('agent', value, from.x, from.y)
@@ -4968,6 +4988,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
 
   /** Delete everything selected: the marked edges and the marked nodes with their edges. */
   function deleteSelection() {
+    if (isReadonly()) return;
     const keys = new Set(selNodes);
     const deadEdges = new Set([...selEdges].map((index) => graph.edges[index]).filter(Boolean));
     if (!keys.size && !deadEdges.size) return;
@@ -5187,6 +5208,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   };
 
   async function applyLayout(mode) {
+    if (isReadonly()) return refuseEdit();
     const spec = LAYOUT_MODES[mode] || LAYOUT_MODES.wrapped;
     if (!await confirmAction(
       `Arrange the nodes with the "${spec.label}" layout? Their current positions will be replaced.`,
@@ -6456,6 +6478,19 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     }
     inspector.querySelector('#fc-del-node').onclick = deleteSelected;
   }
+
+  /** Read-only inspector: values stay visible, every control goes disabled. */
+  function lockInspector() {
+    if (!inspector.querySelector('[data-readonly-notice]')) {
+      inspector.insertAdjacentHTML('afterbegin',
+        '<div class="notice warn mb-12" data-readonly-notice>🔒 Read-only — unlock this flow to edit its steps.</div>');
+    }
+    inspector.querySelectorAll('input, select, textarea, button').forEach((el) => {
+      if (!el.matches('[data-open-flow]')) el.disabled = true;
+    });
+  }
+  const renderInspectorView = renderInspector;
+  renderInspector = () => { renderInspectorView(); if (isReadonly()) lockInspector(); };
 
   // ------------------------------------------------------------------ keyboard
   /**

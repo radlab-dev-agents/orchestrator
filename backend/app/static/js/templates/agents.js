@@ -7,7 +7,7 @@
 import { esc, icon, emptyState, listBar, moreOptions } from '../ui.js';
 import { scopeChip } from '../context.js';
 import { renderTags } from '../tags.js';
-import { inSight, thingMenu } from '../marks.js';
+import { inSight, readonlyBadge, thingMenu } from '../marks.js';
 import { effortSelect } from '../views/effort.js';
 import { attachedFilesHtml } from '../attached-files.js';
 import { emojiFieldHtml, emojiPanelHtml } from '../emoji.js';
@@ -36,7 +36,7 @@ function agentBadges(agent, { engines, projects, runners }) {
   const engine = engines[agent.engine] || {};
   const runner = agent.runner_id ? (runners.find((r) => r.id === agent.runner_id) || { name: 'remote' }) : null;
   const filesOff = (agent.files || []).length && !agent.capabilities?.ingest;
-  return `${engine.installed ? '' : `<span class="badge err dot" title="Its command line tool is not installed — see Settings">${esc(engine.label || agent.engine)} not installed</span>`}
+  return `${readonlyBadge(agent)}${engine.installed ? '' : `<span class="badge err dot" title="Its command line tool is not installed — see Settings">${esc(engine.label || agent.engine)} not installed</span>`}
     ${scopeChip(agent.project_id, { projects })}
     ${agent.permission_preset === 'autonomous' ? `<span class="badge warn">${icon('warning', 11)} ${esc(PRESets.autonomous.label)}</span>` : ''}
     ${runner ? `<span class="badge ${runner.online ? 'ok' : 'warn'} dot">${icon('machine', 11)} ${esc(runner.name)}</span>` : ''}

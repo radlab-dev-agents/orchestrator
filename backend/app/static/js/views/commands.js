@@ -5,7 +5,7 @@ import {
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
-import { inSight, pinnedFirst, thingMenu } from '../marks.js';
+import { inSight, lockModalForm, pinnedFirst, readonlyBadge, thingMenu } from '../marks.js';
 
 let commandTagFilter = [];
 
@@ -47,7 +47,7 @@ const commandMenu = (cmd) => thingMenu('command', cmd, [
   { label: 'Delete', attrs: 'data-act="delete"', icon: 'x', danger: true },
 ]);
 
-const commandChips = (cmd, runners, projects) => `${machineBadge(cmd, runners)}
+const commandChips = (cmd, runners, projects) => `${readonlyBadge(cmd)}${machineBadge(cmd, runners)}
   ${scopeChip(cmd.project_id, { projects })}
   <span class="card-meta">used in ${cmd.flows} ${cmd.flows === 1 ? 'step' : 'steps'}</span>
   ${cmd.tags?.length ? renderTags(cmd.tags) : ''}`;
@@ -96,8 +96,11 @@ export async function commandsView(_args, ctx) {
 
   ctx.view.querySelectorAll('[data-command]').forEach((card) => {
     const cmd = commands.find((c) => c.id === card.dataset.command);
+    // Read-only: Edit opens a locked preview; Delete is a definition edit.
+    if (cmd.readonly) card.querySelector('[data-act="delete"]').disabled = true;
     card.querySelector('[data-act="edit"]').onclick = () => openCommandForm(cmd, ctx, runners, projects);
     card.querySelector('[data-act="delete"]').onclick = async () => {
+      if (cmd.readonly) { toast('This command is read-only — unlock it to edit', 'err'); return; }
       if (!await confirmAction(
         cmd.flows
           ? `This command is used by ${cmd.flows} flow node(s) — deleting it will be refused until you detach it. Delete anyway?`
@@ -157,6 +160,7 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
         label: cmd ? 'Save' : 'Create',
         kind: 'primary',
         onClick: async (overlay) => {
+          if (cmd?.readonly) throw new Error('This command is read-only — unlock it to edit');
           const name = overlay.querySelector('#c-name').value.trim();
           const command = overlay.querySelector('#c-command').value;
           if (!name) throw new Error('Name is required');
@@ -183,7 +187,8 @@ export function openCommandForm(cmd, ctx, runners, projects = []) {
     onMount: (overlay) => {
       const host = overlay.querySelector('#c-tags');
       if (host) tagPicker = mountTagPicker(host, { initial: cmd?.tags || [] });
-      overlay.querySelector('#c-name').focus();
+      if (cmd?.readonly) lockModalForm(overlay, 'This command');
+      else overlay.querySelector('#c-name').focus();
     },
     onClose: () => tagPicker?.destroy(),
   });

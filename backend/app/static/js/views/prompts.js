@@ -5,7 +5,7 @@ import {
 } from '../ui.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
-import { pinnedFirst, thingMenu } from '../marks.js';
+import { lockModalForm, pinnedFirst, readonlyBadge, thingMenu } from '../marks.js';
 
 let promptTagFilter = [];
 
@@ -37,7 +37,7 @@ function promptCard(prompt, projects) {
     </div>
     <div class="tiny faint prompt-body">${esc(bodyPreview(prompt.body))}</div>
     <div class="row wrap card-foot card-tags">
-      ${scopeChip(prompt.project_id, { projects })}
+      ${readonlyBadge(prompt)}${scopeChip(prompt.project_id, { projects })}
       ${prompt.tags?.length ? renderTags(prompt.tags) : ''}
     </div>
   </div>`;
@@ -66,7 +66,7 @@ export async function promptsView(_args, ctx) {
     <td><b>${esc(p.name)}</b>
       <div class="card-meta truncate maxw-240">${esc(p.description || '')}</div></td>
     <td class="tiny faint maxw-340 truncate" title="${esc(bodyPreview(p.body))}">${esc(bodyPreview(p.body))}</td>
-    <td><span class="row wrap card-tags">${scopeChip(p.project_id, { projects })}${p.tags?.length ? renderTags(p.tags) : ''}</span></td>
+    <td><span class="row wrap card-tags">${readonlyBadge(p)}${scopeChip(p.project_id, { projects })}${p.tags?.length ? renderTags(p.tags) : ''}</span></td>
     <td class="right nowrap">${promptMenu(p)}</td>
   </tr>`).join('');
 
@@ -109,8 +109,11 @@ export async function promptsView(_args, ctx) {
 
   ctx.view.querySelectorAll('[data-prompt]').forEach((card) => {
     const prompt = prompts.find((p) => p.id === card.dataset.prompt);
+    // Read-only: Edit opens a locked preview; Delete is a definition edit.
+    if (prompt.readonly) card.querySelector('[data-act="delete"]').disabled = true;
     card.querySelector('[data-act="edit"]').onclick = () => openPromptForm(prompt, ctx, projects);
     card.querySelector('[data-act="delete"]').onclick = async () => {
+      if (prompt.readonly) { toast('This prompt is read-only — unlock it to edit', 'err'); return; }
       if (!await confirmAction(`Delete the prompt "${prompt.name}"?`, 'Delete')) return;
       try {
         await api.del(`/api/chat-prompts/${prompt.id}`);
@@ -154,6 +157,7 @@ export function openPromptForm(prompt, ctx, projects = []) {
         label: prompt ? 'Save' : 'Create',
         kind: 'primary',
         onClick: async (overlay) => {
+          if (prompt?.readonly) throw new Error('This prompt is read-only — unlock it to edit');
           const name = overlay.querySelector('#p-name').value.trim();
           const body = overlay.querySelector('#p-body').value;
           if (!name) throw new Error('Name is required');
@@ -178,7 +182,8 @@ export function openPromptForm(prompt, ctx, projects = []) {
     onMount: (overlay) => {
       const host = overlay.querySelector('#p-tags');
       if (host) tagPicker = mountTagPicker(host, { initial: prompt?.tags || [] });
-      overlay.querySelector('#p-name').focus();
+      if (prompt?.readonly) lockModalForm(overlay, 'This prompt');
+      else overlay.querySelector('#p-name').focus();
     },
     onClose: () => tagPicker?.destroy(),
   });
