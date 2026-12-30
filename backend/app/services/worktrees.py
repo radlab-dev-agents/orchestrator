@@ -209,11 +209,11 @@ async def diff_patch(worktree: str, base_ref: str = "HEAD", limit_bytes: int = 2
         path = Path(worktree) / name
         try:
             if path.stat().st_size > 200_000:
-                chunks.append(f"--- new file (large, skipped): {name}")
+                chunks.append(f"--- new file (large, skipped): {name}\n")
                 continue
             body = path.read_text(encoding="utf-8", errors="replace")
             chunks.append(f"--- /dev/null\n+++ b/{name}\n" +
-                          "\n".join("+" + line for line in body.splitlines()))
+                          "".join(f"+{line}\n" for line in body.splitlines()))
         except OSError:
             continue
     return "".join(chunks)[:limit_bytes]

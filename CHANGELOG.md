@@ -11,6 +11,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Diffs are coloured like in a code review tool.** The changes of a run, a chat turn, a plan and
+  a step done by several agents show one block per file with line numbers, green and red lines and
+  the changed words marked. The summary after a merge is coloured too.
 - **Autolayout makes a drafted flow readable.** A new arrangement, used by the preview in chat,
   stored when the draft is saved as a flow, and offered as *Autolayout* in the menus of the flow
   editor (the former one stays as *Tidy up*). Groups never overlap, parallel ones stand side by
