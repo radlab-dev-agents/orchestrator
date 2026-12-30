@@ -10,8 +10,8 @@ import { nodeEffortLevel } from './effort.js';
 // in the editor: the wheel (with or without Ctrl/Cmd, or a trackpad pinch) zooms, dragging
 // pans.
 
-const NODE_W = 210;
-const NODE_H = 78;                 // the height of `.fd-node` — arrows and frames count on it
+export const NODE_W = 210;
+export const NODE_H = 78;                 // the height of `.fd-node` — arrows and frames count on it
 const GAP_X = 84;
 const GAP_Y = 34;
 // What a frame (a group, a plan) takes around its cards; its name sits in the top strip.
@@ -137,20 +137,22 @@ function depthOf(nodes, edges) {
  * `bands` folds the layers into serpentine bands (0 = one strip from the
  * first step to the last); 'auto' picks the count whose drawing best matches
  * `paneAspect` (pane width/height), so the wrapped layout fills its pane.
+ * `centred` keeps a fork's branches around the step they leave.
  * `spanOf(key)` supplies each node's {main, cross} size along/across the
  * flow axis (a label-based estimate by default). Returns {key: {x, y}}
  * top-left corners.
  */
 export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
                                                paneAspect = 1.6,
+                                               gapMain = 78, gapCross = 26, centred = false,
                                                spanOf = null } = {}) {
   const positions = {};
   if (!nodes?.length) return positions;
   const byKey = Object.fromEntries(nodes.map((n) => [n.key, n]));
   const mainIsX = direction !== 'tb';
   const MARGIN = 40;
-  const GAP_MAIN = 78;       // between layer columns, along the flow
-  const GAP_CROSS = 26;      // between neighbours stacked across it
+  const GAP_MAIN = gapMain;       // between layer columns, along the flow
+  const GAP_CROSS = gapCross;      // between neighbours stacked across it
   const DUMMY_CROSS = 20;    // the lane a long edge keeps inside a layer it crosses
   const BAND_GAP = 96;       // between wrapped bands
 
@@ -191,7 +193,7 @@ export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
   const link = (a, b) => { a.succs.push(b); b.preds.push(a); };
   for (const e of flowEdges) {
     let prev = itemOf[e.from];
-    for (let l = (levelOf[e.from] || 0) + 1; l <= (levelOf[e.to] || 0); l++) {
+    for (let l = (levelOf[e.from] || 0) + 1; l < (levelOf[e.to] || 0); l++) {
       const dummy = newItem(null);
       layers[l].push(dummy);
       link(prev, dummy);
@@ -301,6 +303,10 @@ export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
           center.set(it, c);
           bottom = c + it.cross / 2;
         });
+        // Stacking only ever pushes one way: take the average push back.
+        const push = centred ? layer.reduce((sum, it, i) => sum + center.get(it) - desired[i], 0)
+          / Math.max(1, layer.length) : 0;
+        if (push) layer.forEach((it) => center.set(it, center.get(it) - push));
       }
     }
     let minEdge = Infinity;
@@ -370,7 +376,7 @@ export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
 }
 
 /**
- * The organic layout — "Autolayout": nodes are taken in flow order (a
+ * The organic layout — "Tidy up": nodes are taken in flow order (a
  * depth-first walk, so branches stay neighbours and a repair loop's back
  * edge simply joins the walk), seeded several ways — serpentine grids
  * matched to the pane and the layered layout — then each seed is relaxed
@@ -380,7 +386,7 @@ export function layoutFlowGraph(nodes, edges, { direction = 'lr', bands = 0,
  * hand-arranged look, without arranging by hand. Returns {key: {x, y}}
  * top-left corners inside a paneW×paneH area.
  */
-export function autolayoutGraph(nodes, edges, { paneW = 1200, paneH = 800,
+export function organicLayoutGraph(nodes, edges, { paneW = 1200, paneH = 800,
                                                 spanOf = null } = {}) {
   const positions = {};
   if (!nodes?.length) return positions;
@@ -819,21 +825,84 @@ function planArrow(edge, chains, positions) {
 // edge saved without them leaves through the side that faces the other card.
 const SIDE_VEC = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
 
-function sidePoint(point, side) {
+function sidePoint(point, side, off = 0) {
   switch (side) {
-    case 'top': return { x: point.x + NODE_W / 2, y: point.y };
-    case 'bottom': return { x: point.x + NODE_W / 2, y: point.y + NODE_H };
-    case 'left': return { x: point.x, y: point.y + NODE_H / 2 };
-    default: return { x: point.x + NODE_W, y: point.y + NODE_H / 2 };
+    case 'top': return { x: point.x + NODE_W / 2 + off, y: point.y };
+    case 'bottom': return { x: point.x + NODE_W / 2 + off, y: point.y + NODE_H };
+    case 'left': return { x: point.x, y: point.y + NODE_H / 2 + off };
+    default: return { x: point.x + NODE_W, y: point.y + NODE_H / 2 + off };
   }
 }
 
-/** A cubic curve that leaves `a` through its side and enters `b` through its own. */
-function pathBetween(a, sideA, b, sideB) {
+/**
+ * The cubic curve of an arrow that leaves `a` through its side and enters `b` through its
+ * own, as four points. The editor and this picture share it, so both draw the same arrow.
+ */
+export function curveBetween(a, sideA, b, sideB) {
   const [ax, ay] = SIDE_VEC[sideA] || SIDE_VEC.right;
   const [bx, by] = SIDE_VEC[sideB] || SIDE_VEC.left;
-  const k = Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) * 0.4);
-  return `M ${a.x} ${a.y} C ${a.x + ax * k} ${a.y + ay * k}, ${b.x + bx * k} ${b.y + by * k}, ${b.x} ${b.y}`;
+  // Handles long enough for a gentle S, short enough that a long edge
+  // never loops far out of its corridor.
+  const k = Math.min(90, Math.max(36, Math.hypot(b.x - a.x, b.y - a.y) * 0.35));
+  return [a, { x: a.x + ax * k, y: a.y + ay * k }, { x: b.x + bx * k, y: b.y + by * k }, b];
+}
+
+/** The point at `t` (0 = the start, 1 = the end) of a curve. */
+export function curvePoint([a, c, d, b], t) {
+  const u = 1 - t;
+  const at = (axis) => u * u * u * a[axis] + 3 * u * u * t * c[axis]
+    + 3 * u * t * t * d[axis] + t * t * t * b[axis];
+  return { x: at('x'), y: at('y') };
+}
+
+/**
+ * The steps so many arrows run into (an "escalate" step every failure leads to) that
+ * these arrows would drown the rest of the picture — they are drawn fainter.
+ */
+export function crowdedSteps(edges) {
+  const count = new Map();
+  edges.forEach((edge) => count.set(edge.to, (count.get(edge.to) || 0) + 1));
+  return new Set([...count].filter(([, arrows]) => arrows >= 6).map(([key]) => key));
+}
+
+/** A curve as the `d` of an SVG path. */
+export const curvePath = ([a, c, d, b]) => (
+  `M ${a.x} ${a.y} C ${c.x} ${c.y}, ${d.x} ${d.y}, ${b.x} ${b.y}`);
+
+/**
+ * Arrows sharing a side of a card fan out along it, ordered by where their other ends
+ * stand, so they draw as fingers and not as a knot. `ends` lists what each arrow does
+ * (null = not drawn): `{ from, to, sideA, sideB }`; `boxOf(key)` gives a card's
+ * `{ x, y, w, h }`. Returns `${index}:from|to` → offset along the side.
+ */
+export function fanOut(ends, boxOf) {
+  const sides = new Map();
+  const add = (key, side, other, tag) => {
+    const id = `${side}|${key}`;
+    if (!sides.has(id)) sides.set(id, { key, vertical: side === 'left' || side === 'right', list: [] });
+    sides.get(id).list.push({ tag, other });
+  };
+  ends.forEach((end, index) => {
+    if (!end) return;
+    add(end.from, end.sideA, end.to, `${index}:from`);
+    add(end.to, end.sideB, end.from, `${index}:to`);
+  });
+  const offsets = new Map();
+  for (const { key, vertical, list } of sides.values()) {
+    if (list.length < 2) continue;
+    const box = boxOf(key);
+    const limit = Math.max(0, (vertical ? box.h : box.w) / 2 - 14);
+    const middle = ({ other }) => {
+      const o = boxOf(other);
+      return vertical ? o.y + o.h / 2 : o.x + o.w / 2;
+    };
+    list.sort((a, b) => middle(a) - middle(b));
+    list.forEach(({ tag }, i) => {
+      const off = (i - (list.length - 1) / 2) * 16;
+      offsets.set(tag, Math.max(-limit, Math.min(limit, off)));
+    });
+  }
+  return offsets;
 }
 
 // `steps`     — node key -> step number (the order the run executes them in);
@@ -844,13 +913,15 @@ function pathBetween(a, sideA, b, sideB) {
 // `staleAgents` — a Set of agent ids whose definition changed since the run launched;
 // `onDoublePick` — when given, a double-click on a node reports its key here (the two
 //               single clicks still pick as usual; only a genuine double-click fires it);
+// `readable`  — the smallest zoom the picture opens at: a flow too large for it opens at its
+//               start and is panned; the "fit" button still shows all of it;
 // `view`      — what `view()` of the previous mount returned, so a live refresh keeps the
 //               zoom, the scroll position and the picked node.
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
                                         steps = {}, onRerun = null, over = false,
                                         onDoublePick = null, view = null,
                                         onRefreshAgent = null, staleAgents = new Set(),
-                                        fill = false }) {
+                                        fill = false, readable = 0 }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -902,19 +973,35 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     maxX = Math.max(maxX, p.x + NODE_W);
     maxY = Math.max(maxY, p.y + NODE_H);
   });
-  const width = maxX + 20;
-  const height = maxY + 20;
+  let width = maxX + 20;
+  let height = maxY + 20;
 
   const arrows = chains ? edges.map((edge) => planArrow(edge, chains, positions)) : edges;
-  const edgeSvg = arrows.map((edge) => {
+  const ends = arrows.map((edge) => {
     const from = positions[edge.from];
     const to = positions[edge.to];
-    if (!from || !to) return '';
-    const sideA = SIDE_VEC[edge.from_port] ? edge.from_port : facing(from, to);
-    const sideB = SIDE_VEC[edge.to_port] ? edge.to_port : facing(to, from);
-    const a = sidePoint(from, sideA);
-    const b = sidePoint(to, sideB);
-    const d = pathBetween(a, sideA, b, sideB);
+    return from && to ? {
+      from: edge.from, to: edge.to,
+      sideA: SIDE_VEC[edge.from_port] ? edge.from_port : facing(from, to),
+      sideB: SIDE_VEC[edge.to_port] ? edge.to_port : facing(to, from),
+    } : null;
+  });
+  // An arrow of Planned passes through the middle of a side, as on its canvas.
+  const offsets = chains ? new Map()
+    : fanOut(ends, (key) => ({ ...positions[key], w: NODE_W, h: NODE_H }));
+  const crowded = crowdedSteps(transitions);
+  const edgeSvg = arrows.map((edge, index) => {
+    if (!ends[index]) return '';
+    const { sideA, sideB } = ends[index];
+    const curve = curveBetween(
+      sidePoint(positions[edge.from], sideA, offsets.get(`${index}:from`)), sideA,
+      sidePoint(positions[edge.to], sideB, offsets.get(`${index}:to`)), sideB);
+    const d = curvePath(curve);
+    // An arrow going round the outermost card needs room too, with its label.
+    [0.25, 0.5, 0.75].map((t) => curvePoint(curve, t)).forEach((p) => {
+      width = Math.max(width, Math.ceil(p.x) + 50);
+      height = Math.max(height, Math.ceil(p.y) + 16);
+    });
     const fromRun = runsByKey[edge.from];
     const toRun = runsByKey[edge.to];
     // "done" = source already succeeded; "active" = signal is currently flowing into a running target.
@@ -924,13 +1011,13 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     // resolved — so the picture reads the way the schedule does.
     const label = (edge.chain || (edge.condition && edge.condition !== 'always'))
       ? conditionText(edge.condition) : '';
-    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const mid = curvePoint(curve, 0.5);
     if (isLink(edge)) {                        // annotation: dashed, no direction
       return `<g class="fd-edge link">
         <path d="${d}" class="fd-edge-line"/>
       </g>`;
     }
-    const edgeClass = active ? 'active' : (traversed ? 'done' : '');
+    const edgeClass = active ? 'active' : (traversed ? 'done' : (crowded.has(edge.to) ? 'faint' : ''));
     const arrowId = active ? 'fd-arrow-active' : (traversed ? 'fd-arrow-done' : 'fd-arrow');
     return `<g class="fd-edge ${edgeClass}">
       <path d="${d}" class="fd-edge-line" marker-end="url(#${arrowId})"/>
@@ -1018,6 +1105,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     <div class="fd-stage" id="fd-stage">
       <div class="fd-scaler" id="fd-scaler">
         <div class="fd-canvas" id="fd-canvas" style="width:${width}px;height:${height}px">
+          ${frameHtml}
           <svg class="fd-edges" width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <marker id="fd-arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -1035,7 +1123,6 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
             </defs>
             ${edgeSvg}
           </svg>
-          ${frameHtml}
           ${nodeHtml}
         </div>
       </div>
@@ -1059,7 +1146,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   if (fill) host.firstElementChild?.classList.add('fd-fill');
 
   function applyZoom(next) {
-    zoom = Math.min(1.6, Math.max(0.3, Number(next.toFixed(3))));
+    zoom = Math.min(1.6, Math.max(0.15, Number(next.toFixed(3))));
     canvas.style.transform = `scale(${zoom})`;
     canvas.style.transformOrigin = '0 0';
     scaler.style.width = `${width * zoom}px`;
@@ -1090,13 +1177,14 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     touched = true;
   }
 
-  function fit() {
+  function fit(least = 0) {
     const available = (stage.clientWidth || 800) - 12;
-    const scale = Math.min(1, available / width, maxHeight() / height);
+    const scale = Math.max(least, Math.min(1, available / width, maxHeight() / height));
     // The stage height follows the graph — a single row of nodes does not need 380 px of
     // emptiness, and a large graph scrolls anyway.
     tallest = 0;
     applyZoom(scale);
+    stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
     touched = false;
   }
 
@@ -1193,7 +1281,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     };
   });
 
-  fit();
+  fit(readable);
   if (view?.zoom) {
     applyZoom(view.zoom);
     stage.scrollLeft = view.left;
