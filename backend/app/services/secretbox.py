@@ -8,6 +8,7 @@ text, and the user does not have to configure anything for it to work.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import logging
 import os
@@ -43,6 +44,12 @@ def _load_key() -> bytes:
     return key
 
 
+def _file_key() -> bytes | None:
+    """The generated key: values saved before SYQENZA_SECRET_KEY was set were written with it."""
+    key_file = Path(settings.data_dir) / "secret.key"
+    return key_file.read_bytes().strip() if key_file.exists() else None
+
+
 _fernet: Fernet | None = None
 _signing: dict[str, bytes] = {}
 
@@ -71,12 +78,17 @@ def decrypt(stored: str) -> str:
         return ""
     if not stored.startswith(_PREFIX):
         return stored           # value written before encryption was enabled
+    token = stored[len(_PREFIX):].encode("ascii")
     try:
-        return fernet().decrypt(stored[len(_PREFIX):].encode("ascii")).decode("utf-8")
+        return fernet().decrypt(token).decode("utf-8")
     except InvalidToken:
-        log.error("cannot decrypt the secret — the key changed (SYQENZA_SECRET_KEY/"
-                  "secret.key)?")
-        raise ValueError("cannot decrypt the secret (encryption key changed)") from None
+        pass
+    if key := _file_key():
+        with contextlib.suppress(InvalidToken, ValueError):     # another key, or a damaged file
+            return Fernet(key).decrypt(token).decode("utf-8")
+    log.error("cannot decrypt the secret — the key changed (SYQENZA_SECRET_KEY/"
+              "secret.key)?")
+    raise ValueError("cannot decrypt the secret (encryption key changed)")
 
 
 def preview(value: str) -> str:

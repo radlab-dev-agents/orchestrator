@@ -8,7 +8,7 @@ from ...db import session_scope
 from ...models import AgentEnvSet, EnvSet, EnvVar
 from ...services import marks as marks_svc
 from ...services.marks import only_archived, with_marks
-from ...services.secretbox import encrypt, preview
+from ...services.secretbox import decrypt, encrypt, preview
 from .common import _log, _rows
 from .schemas import EnvSetIn, EnvVarIn
 
@@ -32,12 +32,12 @@ def _var_out(var: EnvVar) -> dict:
            "reserved": _is_reserved(var.key),
            "preview": var.preview, "updated_at": var.updated_at.isoformat()
            if var.updated_at else None}
+    try:
+        value, out["readable"] = decrypt(var.value_enc), True
+    except ValueError:                 # saved with another key: agents do not get it
+        value, out["readable"] = "", False
     if not var.is_secret:
-        from ...services.secretbox import decrypt as _dec
-        try:
-            out["value"] = _dec(var.value_enc)
-        except ValueError:
-            out["value"] = ""
+        out["value"] = value
     return out
 
 

@@ -41,6 +41,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Environment variables an agent did not get.** A value that cannot be read, because the
+  encryption key is another one, is marked in Environments and named in the chat; it was left
+  out without a word before. Values saved before `SYQENZA_SECRET_KEY` was set stay readable.
+- Editing a variable that is not a secret shows its value instead of dots. Editing a secret no
+  longer turns it into a plain variable.
 - *Create pull request* and *Merge into* find the repository and the separate copy of a run after
   their folders were moved or renamed, and say what is wrong instead of an internal error.
 - **Create pull request** was missing on runs made by an older version, when the agents had

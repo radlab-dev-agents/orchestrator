@@ -8,7 +8,7 @@ Order (later overrides earlier):
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,10 +35,20 @@ def scrub_base_env(base: dict[str, str]) -> dict[str, str]:
 class EnvResolution:
     values: dict[str, str]
     sources: list[dict]          # for auditing: the set + keys (no values)
+    unreadable: list[str] = field(default_factory=list)   # "KEY (set)", left out of `values`
 
     @property
     def keys(self) -> list[str]:
         return sorted(self.values)
+
+    @property
+    def problem(self) -> str:
+        """What to tell the user when the agent starts without some of its variables."""
+        if not self.unreadable:
+            return ""
+        return (f"The agent runs without {', '.join(self.unreadable)}: saved with another "
+                "encryption key, so it cannot be read. Enter the value again in Settings → "
+                "Environments, or bring back the previous SYQENZA_SECRET_KEY or data/secret.key.")
 
 
 async def resolve_agent_env(db: AsyncSession, agent_id: str,
@@ -46,6 +56,7 @@ async def resolve_agent_env(db: AsyncSession, agent_id: str,
     """Builds the complete set of variables for the agent process."""
     values: dict[str, str] = {}
     sources: list[dict] = []
+    unreadable: list[str] = []
 
     links = (await db.execute(
         sa.select(AgentEnvSet).where(AgentEnvSet.agent_id == agent_id)
@@ -66,14 +77,16 @@ async def resolve_agent_env(db: AsyncSession, agent_id: str,
                 values[variable.key] = decrypt(variable.value_enc)
                 keys.append(variable.key)
             except ValueError:
-                # cannot decrypt — never send garbage to the process
-                continue
+                # cannot decrypt — never send garbage to the process, and say so
+                unreadable.append(f"{variable.key} ({env_set.name})")
         sources.append({"env_set": env_set.name, "keys": keys})
 
     if base:
         for key, value in base.items():
             values[key] = value
-    return EnvResolution(values=values, sources=sources)
+    # a later set, or the caller, may have given the same variable in a readable form
+    unreadable = [name for name in unreadable if name.split(" (", 1)[0] not in values]
+    return EnvResolution(values=values, sources=sources, unreadable=unreadable)
 
 
 async def agent_env_summary(db: AsyncSession, agent_id: str) -> list[dict]:

@@ -18,10 +18,13 @@ function rememberCollapsed(set) {
   try { localStorage.setItem('orch_env_collapsed', JSON.stringify([...set])); } catch { /* ignore */ }
 }
 
+const UNREADABLE = 'Saved with another encryption key, so agents do not get it. Enter the value again.';
+
 function varRow(v, setId) {
   const badges = [
     v.is_secret ? '<span class="chip">secret</span>' : '<span class="chip">plain</span>',
     v.reserved ? `<span class="chip warn" title="Key used by the orchestrator itself — the agent does not need it">${icon('warning', 11)} reserved</span>` : '',
+    v.readable === false ? `<span class="chip warn" title="${UNREADABLE}">${icon('warning', 11)} enter it again</span>` : '',
   ].join(' ');
   const value = v.is_secret
     ? `<span class="mono dim">${esc(v.preview)}</span>`
@@ -55,6 +58,7 @@ function setCard(set, folded) {
           title="${esc(v.key)} — click to change"><span class="mono">${esc(v.key)}</span><span class="mono dim">${
             v.is_secret ? esc(v.preview) : esc(v.value ?? '')}</span></button>
         ${v.reserved ? `<span class="text-amber" title="Syqenza uses this key itself — the agent does not need it">${icon('warning', 12)}</span>` : ''}
+        ${v.readable === false ? `<span class="chip warn" title="${UNREADABLE}">enter it again</span>` : ''}
         <button type="button" class="btn ghost sm ico-only" data-del-var="${v.id}" title="Delete ${esc(v.key)}" aria-label="Delete ${esc(v.key)}">${icon('x', 12)}</button>
       </div>`).join('') : '<p class="tiny faint m-0">Empty — add the first variable.</p>'}</div>
     ${vars.length > TILE_ROWS ? `<button type="button" class="btn small ghost env-all" data-env-all>Show all ${vars.length}</button>` : ''}
@@ -119,7 +123,8 @@ export async function envsView(args, ctx) {
   });
 
   ctx.view.querySelectorAll('[data-edit-var]').forEach((btn) => {
-    btn.onclick = () => openEditVarForm(btn.dataset.setId, btn.dataset.varKey, ctx);
+    btn.onclick = () => openEditVarForm(btn.dataset.setId,
+      sets.flatMap((set) => set.vars || []).find((v) => v.id === btn.dataset.editVar), ctx);
   });
 
   ctx.view.querySelectorAll('[data-del-set]').forEach((btn) => {
@@ -207,6 +212,12 @@ export function openSetForm(ctx, existing = null) {
   });
 }
 
+/** The value is dotted while "Secret" is ticked, and readable when it is not. */
+function dotsOnlyForSecrets(overlay) {
+  const box = overlay.querySelector('#v-secret');
+  box.onchange = () => { overlay.querySelector('#v-value').type = box.checked ? 'password' : 'text'; };
+}
+
 export function openVarForm(setId, ctx) {
   modal({
     title: 'Environment variable',
@@ -242,14 +253,18 @@ export function openVarForm(setId, ctx) {
         },
       },
     ],
-    onMount: (overlay) => overlay.querySelector('#v-key').focus(),
+    onMount: (overlay) => {
+      dotsOnlyForSecrets(overlay);
+      overlay.querySelector('#v-key').focus();
+    },
   });
 }
 
 // Edit an existing variable's value (or flip it to/from secret). The key is
 // read-only here — changing it would silently orphan the old row; delete and
 // re-add for that. An empty value on save keeps the stored one.
-export function openEditVarForm(setId, key, ctx) {
+export function openEditVarForm(setId, variable, ctx) {
+  const { key } = variable;
   modal({
     title: `Edit variable · ${key}`,
     body: `<label class="field"><span class="lbl">Key</span>
@@ -257,11 +272,12 @@ export function openEditVarForm(setId, key, ctx) {
         <span class="hint">The key can't be renamed — delete the variable and add a new one to change it.</span>
       </label>
       <label class="field"><span class="lbl">Value</span>
-        <input type="password" id="v-value" class="mono" placeholder="••••••" autocomplete="new-password">
-        <span class="hint">Leave empty to keep the current value.</span>
+        <input type="${variable.is_secret ? 'password' : 'text'}" id="v-value" class="mono" value="${esc(variable.value ?? '')}"
+          placeholder="${variable.is_secret ? '••••••' : ''}" autocomplete="new-password" spellcheck="false">
+        <span class="hint">${variable.readable === false ? UNREADABLE : variable.is_secret ? 'Leave empty to keep the current value.' : ''}</span>
       </label>
       <label class="field flex gap-8 items-center">
-        <input type="checkbox" id="v-secret" class="w-auto">
+        <input type="checkbox" id="v-secret" class="w-auto" ${variable.is_secret ? 'checked' : ''}>
         <span>Secret (value hidden, never returned by the API)</span>
       </label>`,
     actions: [
@@ -281,6 +297,9 @@ export function openEditVarForm(setId, key, ctx) {
         },
       },
     ],
-    onMount: (overlay) => overlay.querySelector('#v-value').focus(),
+    onMount: (overlay) => {
+      dotsOnlyForSecrets(overlay);
+      overlay.querySelector('#v-value').focus();
+    },
   });
 }
