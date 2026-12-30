@@ -11,6 +11,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Help has a menu.** All topics are listed on the left of every page, the headings of the open
+  one on the right, with the way back above the text and the previous and next topic below it.
+- **A section of the sidebar opens on the page you left it on**, e.g. Library on *Prompts*.
+  Clicking the section you are in goes to its first page.
+- **A backup file is named `syqenza_backup-….json`** (it was `orchestrator-backup-…`).
 - **One order in the top bar on every page.** What is open and how it stands is on the left: the
   name, a pin, *Read-only* (click to unlock) and, for a flow, *Ready to run*, *Not saved yet* or
   its problems. Actions are on the right, and after a line the tools of the app: search, pinned,
@@ -105,6 +110,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **A flow and the chat it was made in lead to each other.** A flow saved from a draft or made
+  with *Make a flow from this chat* shows *From a chat* next to its name; the chat shows its flows
+  at the top. Flows made before this change have no link.
 - **Sharing on your LAN.** `SYQENZA_LAN=1` (default `0`) binds `0.0.0.0` unless an
   explicit `APP_HOST` is set, forces `APP_TOKEN` (generated into `.env` and logged
   when empty), and pairs with `SYQENZA_PUBLIC_URL` — the address links for other
