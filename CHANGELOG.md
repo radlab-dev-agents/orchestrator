@@ -41,6 +41,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **A step inside a loop waits for the one before it even when it also has an arrow from
+  outside the loop.** *Plan → review* next to *implement → review* let the review start together
+  with the implementation, and then once more after it.
+- **A run with a loop no longer goes around twice when nothing asked for it.** When the check
+  passed at the first try, the repair step was skipped, but the moment it was skipped counted as
+  a new result. If the arrow back from it was `always` or an expression, the finished run
+  started its steps again. Now only a step that really started again begins another round. A step
+  that waits for the first of several branches is also not repeated when a slower branch
+  finishes later.
 - **Environment variables an agent did not get.** A value that cannot be read, because the
   encryption key is another one, is marked in Environments and named in the chat; it was left
   out without a word before. Values saved before `SYQENZA_SECRET_KEY` was set stay readable.
