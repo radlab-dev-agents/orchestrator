@@ -1,9 +1,12 @@
 """Application configuration — no external dependencies (os.environ + a tiny .env parser)."""
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
+log = logging.getLogger("syqenza.config")
 
 BASE_DIR = Path(__file__).resolve().parent.parent      # .../syqenza
 REPO_DIR = BASE_DIR.parent
@@ -48,6 +51,31 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def _host_from_env() -> str:
+    """The bind host. An explicit APP_HOST always wins; with SYQENZA_LAN=1
+    and no APP_HOST the server listens on all interfaces, otherwise loopback."""
+    raw = os.environ.get("APP_HOST", "").strip()
+    if raw:
+        return raw
+    return "0.0.0.0" if _flag("SYQENZA_LAN", False) else "127.0.0.1"
+
+
+_lan_public_url_warned = False
+
+
+def _warn_lan_missing_public_url() -> None:
+    """Warn once per process that LAN mode has no SYQENZA_PUBLIC_URL."""
+    global _lan_public_url_warned
+    if _lan_public_url_warned:
+        return
+    _lan_public_url_warned = True
+    log.warning(
+        "SYQENZA_LAN=1 but SYQENZA_PUBLIC_URL is empty — links generated for "
+        "other machines will not be reachable from the LAN. Set "
+        "SYQENZA_PUBLIC_URL to this machine's address (e.g. "
+        "http://192.168.0.10:8080).")
+
+
 def app_version() -> str:
     """The app version — read from the repository's `.version` file (single source).
 
@@ -70,9 +98,12 @@ class Settings:
     # --- server ------------------------------------------------------------
     # --- security ----------------------------------------------------------
     # The app executes CLI agents with filesystem access. By default we bind to
-    # loopback only; exposing the app (APP_HOST=0.0.0.0) REQUIRES an APP_TOKEN —
-    # enforced at startup in main.py (the token is generated into .env if missing).
-    host: str = field(default_factory=lambda: os.environ.get("APP_HOST", "127.0.0.1"))
+    # loopback only; exposing the app (APP_HOST=0.0.0.0, or SYQENZA_LAN=1)
+    # REQUIRES an APP_TOKEN — enforced at startup in main.py (the token is
+    # generated into .env if missing).
+    # Opt-in LAN mode: listen on all interfaces unless APP_HOST says otherwise.
+    lan: bool = field(default_factory=lambda: _flag("SYQENZA_LAN", False))
+    host: str = field(default_factory=_host_from_env)
     port: int = field(default_factory=lambda: _int("APP_PORT", 8080))
     # --- paths -------------------------------------------------------------
     data_dir: Path = field(default_factory=lambda: Path(
@@ -111,11 +142,32 @@ class Settings:
 
     @property
     def base_url(self) -> str:
-        """Address as seen by external processes (worker, MCP bridge)."""
+        """Address as seen by external processes (worker, MCP bridge).
+
+        SYQENZA_PUBLIC_URL wins whenever it is set. In LAN mode an unset
+        public URL no longer silently falls back to 127.0.0.1 — that address
+        reaches nobody else on the network — so the bind host is used as
+        configured and a warning is logged instead.
+        """
         if self.public_url:
             return self.public_url.rstrip("/")
+        if self.lan:
+            _warn_lan_missing_public_url()
+            return f"http://{self.host or '0.0.0.0'}:{self.port}"
         host = "127.0.0.1" if self.host in ("0.0.0.0", "", "::") else self.host
         return f"http://{host}:{self.port}"
+
+    @property
+    def share_base_url(self) -> str:
+        """URL safe to hand to another machine on the LAN (phones, workers).
+
+        In LAN mode this is SYQENZA_PUBLIC_URL — or "" when it is unset,
+        because a loopback or 0.0.0.0 address reaches no other machine.
+        Outside LAN mode it is simply base_url.
+        """
+        if self.lan:
+            return self.public_url.rstrip("/")
+        return self.base_url
 
     @property
     def is_sqlite(self) -> bool:
