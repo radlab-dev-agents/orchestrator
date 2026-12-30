@@ -54,6 +54,27 @@ class UnknownMarkTypeError(ValueError):
     """The entity type cannot be marked (400)."""
 
 
+class ReadOnlyError(ValueError):
+    """A definition edit was attempted on a read-only entity (409)."""
+
+
+# Only definition kinds carry a read-only lock.
+READONLY_TYPES = ("agent", "flow", "prompt", "command")
+_READONLY_LABELS = {"agent": "agent", "flow": "flow", "prompt": "prompt", "command": "command"}
+
+
+async def is_readonly(db: AsyncSession, entity_type: str, entity_id: str) -> bool:
+    mark = await db.get(EntityMark, (entity_type, entity_id))
+    return bool(mark and mark.readonly_at)
+
+
+async def require_writable(db: AsyncSession, entity_type: str, entity_id: str) -> None:
+    """Raise ReadOnlyError when the entity is read-only (definition edits only)."""
+    if await is_readonly(db, entity_type, entity_id):
+        label = _READONLY_LABELS.get(entity_type, entity_type)
+        raise ReadOnlyError(f"this {label} is read-only — unlock it to edit")
+
+
 def _model(entity_type: str) -> type:
     model = MODELS.get(entity_type)
     if model is None:
@@ -79,7 +100,7 @@ def only_archived(stmt, entity_type: str, archived: bool | None):
 
 
 async def with_marks(db: AsyncSession, entity_type: str, rows: list[dict]) -> list[dict]:
-    """Sets `pinned` and `archived` on every row of a response (each has an `id`)."""
+    """Sets `pinned`, `archived` and `readonly` on every row (each has an `id`)."""
     marks = {}
     if rows:
         marks = {mark.entity_id: mark for mark in (await db.execute(sa.select(EntityMark).where(
@@ -90,6 +111,8 @@ async def with_marks(db: AsyncSession, entity_type: str, rows: list[dict]) -> li
         row["pinned"] = bool(mark and mark.pinned_at)
         row["archived"] = (bool(row.get("is_archived")) if entity_type == "agent"
                            else bool(mark and mark.archived_at))
+        row["readonly"] = bool(mark and mark.readonly_at)
+        row["read_only"] = row["readonly"]
     return rows
 
 
@@ -216,12 +239,18 @@ async def _busy(db: AsyncSession, entity_type: str, row) -> str | None:
 
 
 async def set_marks(db: AsyncSession, entity_type: str, ids: list[str], *,
-                    pinned: bool | None = None, archived: bool | None = None) -> dict:
-    """Pin/unpin and archive/unarchive. One refused thing never stops the others:
-    `{"updated": [ids], "refused": [{"id", "reason"}]}`."""
+                    pinned: bool | None = None, archived: bool | None = None,
+                    readonly: bool | None = None, read_only: bool | None = None) -> dict:
+    """Pin/unpin, archive/unarchive and lock/unlock read-only. One refused thing
+    never stops the others: `{"updated": [ids], "refused": [{"id", "reason"}]}`."""
+    if readonly is None:
+        readonly = read_only
     model = _model(entity_type)
     if archived is not None and entity_type in MESSAGE_TYPES:
         raise UnknownMarkTypeError("a message can be pinned, not archived")
+    if readonly is not None and entity_type not in READONLY_TYPES:
+        raise UnknownMarkTypeError(
+            f"only {', '.join(READONLY_TYPES)} can be read-only, not {entity_type!r}")
     updated: list[str] = []
     refused: list[dict] = []
     for entity_id in dict.fromkeys(ids):
@@ -246,7 +275,9 @@ async def set_marks(db: AsyncSession, entity_type: str, ids: list[str], *,
             mark.pinned_at = (mark.pinned_at or utcnow()) if pinned else None
         if archived is not None:
             mark.archived_at = (mark.archived_at or utcnow()) if archived else None
-        if mark.pinned_at is None and mark.archived_at is None:
+        if readonly is not None:
+            mark.readonly_at = (mark.readonly_at or utcnow()) if readonly else None
+        if mark.pinned_at is None and mark.archived_at is None and mark.readonly_at is None:
             await db.flush()
             await db.delete(mark)
     await db.flush()

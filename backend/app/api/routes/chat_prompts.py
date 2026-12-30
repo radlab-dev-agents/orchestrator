@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ...db import session_scope
 from ...models import ChatPrompt, Project
 from ...services.marks import only_archived, with_marks
-from .common import _log, _rows
+from .common import _log, _rows, require_writable
 from .schemas import BulkDeleteIn, ChatPromptIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
@@ -79,7 +79,8 @@ async def create_chat_prompt(body: ChatPromptIn):
         await db.flush()
         if body.tag_ids is not None:
             await set_entity_tags(db, "prompt", row.id, body.tag_ids)
-        return await embed_tags(db, _rows(row), "prompt", row.id)
+        return (await with_marks(db, "prompt", [await embed_tags(
+            db, _rows(row), "prompt", row.id)]))[0]
 
 
 @router.get("/chat-prompts/{prompt_id}")
@@ -88,7 +89,8 @@ async def get_chat_prompt(prompt_id: str):
         row = await db.get(ChatPrompt, prompt_id)
         if not row:
             raise HTTPException(404, "prompt does not exist")
-        return await embed_tags(db, _rows(row), "prompt", row.id)
+        return (await with_marks(db, "prompt", [await embed_tags(
+            db, _rows(row), "prompt", row.id)]))[0]
 
 
 @router.patch("/chat-prompts/{prompt_id}")
@@ -97,6 +99,7 @@ async def update_chat_prompt(prompt_id: str, body: ChatPromptIn):
         row = await db.get(ChatPrompt, prompt_id)
         if not row:
             raise HTTPException(404, "prompt does not exist")
+        await require_writable(db, "prompt", prompt_id)
         if body.tag_ids is not None:
             await require_tag_ids(db, body.tag_ids)
         # `project_id` only when the client sent it — a partial PATCH must not
@@ -112,7 +115,8 @@ async def update_chat_prompt(prompt_id: str, body: ChatPromptIn):
             await set_entity_tags(db, "prompt", row.id, body.tag_ids)
         _log(db, "prompt.updated", "chat_prompt", row.id, {"name": row.name})
         await db.flush()
-        return await embed_tags(db, _rows(row), "prompt", row.id)
+        return (await with_marks(db, "prompt", [await embed_tags(
+            db, _rows(row), "prompt", row.id)]))[0]
 
 
 @router.post("/chat-prompts/bulk-delete")
@@ -123,14 +127,28 @@ async def bulk_delete_chat_prompts(body: BulkDeleteIn):
     async with session_scope() as db:
         rows = (await db.execute(
             sa.select(ChatPrompt).where(ChatPrompt.id.in_(ids)))).scalars().all()
+        from ...services.marks import is_readonly
+        refused: list[dict] = []
+        kept: list[ChatPrompt] = []
         for row in rows:
+            if await is_readonly(db, "prompt", row.id):
+                refused.append({"id": row.id,
+                                "reason": "this prompt is read-only — unlock it to edit"})
+            else:
+                kept.append(row)
+        for row in kept:
             await purge_entity_tags(db, "prompt", row.id)
             await db.delete(row)
-        if rows:
+        if kept:
             _log(db, "prompt.bulk_deleted", "chat_prompt", "",
-                 {"count": len(rows)})
+                 {"count": len(kept)})
         await db.flush()
-    return {"ok": True, "deleted": len(rows)}
+    result = {"ok": True, "deleted": len(kept)}
+    if refused:
+        result["deleted_ids"] = [r.id for r in kept]
+        result["refused"] = refused
+        result["refused_ids"] = [r["id"] for r in refused]
+    return result
 
 
 @router.delete("/chat-prompts/{prompt_id}")
@@ -139,6 +157,7 @@ async def delete_chat_prompt(prompt_id: str):
         row = await db.get(ChatPrompt, prompt_id)
         if not row:
             raise HTTPException(404, "prompt does not exist")
+        await require_writable(db, "prompt", prompt_id)
         await purge_entity_tags(db, "prompt", prompt_id)
         _log(db, "prompt.deleted", "chat_prompt", row.id, {"name": row.name})
         await db.delete(row)

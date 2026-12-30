@@ -18,7 +18,7 @@ from ...db import session_scope
 from ...models import CommandDef, Flow, Project, Runner
 from ...runners.hub import hub
 from ...services.marks import only_archived, with_marks
-from .common import _log, _rows
+from .common import _log, _rows, require_writable
 from .schemas import CommandIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
@@ -105,7 +105,8 @@ async def create_command(body: CommandIn):
         await db.flush()
         if body.tag_ids is not None:
             await set_entity_tags(db, "command", row.id, body.tag_ids)
-        return await embed_tags(db, _rows(row), "command", row.id)
+        return (await with_marks(db, "command", [await embed_tags(
+            db, _rows(row), "command", row.id)]))[0]
 
 
 @router.get("/commands/{command_id}")
@@ -116,7 +117,8 @@ async def get_command(command_id: str):
             raise HTTPException(404, "command does not exist")
         item = _rows(row)
         item["flows"] = (await _usage(db)).get(row.id, 0)
-        return await embed_tags(db, item, "command", row.id)
+        return (await with_marks(db, "command", [await embed_tags(
+            db, item, "command", row.id)]))[0]
 
 
 @router.patch("/commands/{command_id}")
@@ -125,6 +127,7 @@ async def update_command(command_id: str, body: CommandIn):
         row = await db.get(CommandDef, command_id)
         if not row:
             raise HTTPException(404, "command does not exist")
+        await require_writable(db, "command", command_id)
         if body.runner_id and await db.get(Runner, body.runner_id) is None:
             raise HTTPException(400, "the selected machine does not exist")
         if body.tag_ids is not None:
@@ -145,7 +148,8 @@ async def update_command(command_id: str, body: CommandIn):
             await set_entity_tags(db, "command", row.id, body.tag_ids)
         _log(db, "command.updated", "command", row.id, {"runner_id": row.runner_id})
         await db.flush()
-        return await embed_tags(db, _rows(row), "command", row.id)
+        return (await with_marks(db, "command", [await embed_tags(
+            db, _rows(row), "command", row.id)]))[0]
 
 
 @router.delete("/commands/{command_id}")
@@ -159,6 +163,7 @@ async def delete_command(command_id: str):
         row = await db.get(CommandDef, command_id)
         if not row:
             raise HTTPException(404, "command does not exist")
+        await require_writable(db, "command", command_id)
         used_by = await _usage(db)
         if used_by.get(command_id):
             raise HTTPException(
