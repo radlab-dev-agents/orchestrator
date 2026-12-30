@@ -632,6 +632,7 @@ export async function chatView(args, ctx) {
     await loadApprovals();
     if (ctx.stale) return;
     state.session = data.session;
+    state.flows = data.flows || [];
     state.agent = data.agent || {};
     state.turns = data.turns || [];
     state.turns.forEach((t) => {
@@ -687,6 +688,7 @@ export async function chatView(args, ctx) {
         <span class="row gap-6">
           <span class="row gap-6" ${state.branches.length > 1 ? '' : 'hidden'}><label class="tiny faint" for="branch-switch">Version</label>
             <select id="branch-switch" title="Each version is another way this chat went">${branchOptionsHtml()}</select></span>
+          <span id="made-flows">${madeFlowsHtml()}</span>
           <button class="btn small ghost" id="btn-pins" title="Pinned messages" hidden></button>
           <button class="btn small ghost ico-only${state.showTools ? ' on' : ''}" id="btn-find" title="Search in this chat" aria-label="Search in this chat">${icon('search', 14)}</button>
           ${thingMenu('session', session, [
@@ -1698,6 +1700,23 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     };
   }
 
+  /** The flows made in this chat: one opens at once, more of them open a list. */
+  function madeFlowsHtml() {
+    const flows = state.flows || [];
+    if (!flows.length) return '';
+    if (flows.length === 1) {
+      return `<a class="btn small ghost made-flow" href="#/flows/${esc(flows[0].id)}" title="Made in this chat: ${esc(flows[0].name)}">${icon('flow', 13)} <span>${esc(flows[0].name)}</span></a>`;
+    }
+    return moreMenu(flows.map((f) => ({ label: f.name, href: `#/flows/${f.id}`, icon: 'flow' })),
+      { label: 'Flows made in this chat', ico: 'flow', text: `${flows.length} flows` });
+  }
+
+  function addMadeFlow(flow) {
+    state.flows = [{ id: flow.id, name: flow.name }, ...(state.flows || [])];
+    const box = paneEl.querySelector('#made-flows');
+    if (box) box.innerHTML = madeFlowsHtml();
+  }
+
   // Save a helper-drafted flow through the same apply path as draft cards —
   // always `apply` (even without definitions), so the draft gets the same
   // server validation either way, and the layout the card would preview.
@@ -1730,7 +1749,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       definitions: { agents: defs.agents || [], commands: defs.commands || [],
                      maps: defs.maps || [] },
       draft_quality: draftQuality(layout, 0),
+      session_id: sessionId,
     });
+    addMadeFlow(result.flow);
     return result.flow;
   }
 
@@ -3499,8 +3520,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               },
               definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
               draft_quality: draftQuality(layout, state.draftRepairRounds.get(btn.dataset.draft) || 0),
+              session_id: sessionId,
             });
             const flow = result.flow;
+            addMadeFlow(flow);
             state.appliedDrafts.set(btn.dataset.draft,
               { ...(result.created || {}), warnings: result.warnings || [],
                 dropped: result.dropped || [] });

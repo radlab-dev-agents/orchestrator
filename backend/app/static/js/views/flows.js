@@ -698,6 +698,7 @@ async function editor(flowId, ctx) {
     infoButton(`Drag steps from the left and join them by pulling an arrow from one step to another; click a step or an
       arrow to change it. Drop something <b>on an arrow</b> to put it in between. Right-click anything for more, Ctrl+Z undoes.`),
     `${pinToggle('flow', flow)}${readonly ? `<button type="button" class="state-btn" id="btn-unlock" title="It cannot be changed — click to make it editable"><span class="badge">${icon('lock', 11)} Read-only</span></button>` : ''}
+    ${flow.source_chat ? `<a class="badge source-chat" href="#/sessions/${esc(flow.source_chat.id)}" title="This flow was made in the chat “${esc(flow.source_chat.title || 'Chat')}” — click to open it">${icon('chat', 11)} From a chat</a>` : ''}
     <button type="button" class="state-btn" id="flow-state" title="Is this flow ready to run?"></button>`);
 
   const usedIn = [
