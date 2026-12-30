@@ -7,7 +7,7 @@
 // warnings never do. Database-backed reference checks stay on the server
 // (POST /flow-draft/validate, POST /flow-draft/apply).
 
-import { layoutFlowGraph, autolayoutGraph } from './flow-diagram.js';
+import { autolayoutGraph } from './flow-layout.js';
 
 export const KNOWN_KINDS = new Set(
   ['agent', 'script', 'approval', 'subflow', 'decision', 'foreach', 'pull_request', 'note']);
@@ -405,33 +405,6 @@ export function draftExecutionOrder(draft) {
   return { order, level, edges, hasCycle };
 }
 
-function layerStats(nodes, edges) {
-  const { level } = draftExecutionOrder({ nodes, edges });
-  const byLevel = new Map();
-  for (const [key, lv] of level) byLevel.set(lv, (byLevel.get(lv) || 0) + 1);
-  return {
-    depth: level.size ? Math.max(...level.values()) + 1 : 0,
-    widest: level.size ? Math.max(...byLevel.values()) : 0,
-  };
-}
-
-/** The layout strategy for a shape, per §4.1 — visible and switchable. */
-export function chooseLayoutStrategy(nodes, edges, { paneAspect = 1.6 } = {}) {
-  const list = Array.isArray(nodes) ? nodes : [];
-  const { depth, widest } = layerStats(list, edges);
-  const cyclic = cycleGroups(list, edges).length > 0;
-  if (cyclic || widest >= 4) {
-    return { strategy: 'autolayout', direction: 'lr', bands: 0, paneAspect,
-             label: cyclic ? 'autolayout (loop)' : 'autolayout (wide branching)' };
-  }
-  if (depth > 8) {
-    return { strategy: 'layered', direction: 'lr', bands: 'auto', paneAspect,
-             label: 'layered, serpentine bands (auto)' };
-  }
-  return { strategy: 'layered', direction: 'lr', bands: 0, paneAspect,
-           label: 'layered, left-to-right' };
-}
-
 function segmentCrosses(a, b, c, d) {
   const den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
   if (Math.abs(den) < 1e-9) return false;
@@ -513,39 +486,20 @@ export function layoutMetrics(nodes, edges, positions, { paneW = 1200, paneH = 8
   };
 }
 
-function scoreMetrics(m) {
-  return m.overlaps * 100000 + m.crossings * 10000 + m.unconditionalBackEdges * 5000
-    + m.avgEdgeLength;
-}
-
 /**
- * The one layout entry point for drafts: pick the strategy, place, measure,
- * and when the shape calls for it try the organic candidate too and keep the
- * better drawing. The card preview and the save both go through this, so
- * what the user accepts is what gets stored.
+ * The one layout entry point for drafts: Autolayout, measured. The card preview and the
+ * save both go through this, so what the user accepts is what gets stored — `positions`
+ * per step and `ports` (the sides an arrow leaves and enters by) per edge.
  */
-export function applyLayout(nodes, edges, { paneW = 1200, paneH = 800, force = null } = {}) {
+export function applyLayout(nodes, edges, { groups = [], paneW = 1200, paneH = 800 } = {}) {
   const list = Array.isArray(nodes) ? nodes : [];
-  if (!list.length) return { positions: {}, strategy: null, metrics: null };
-  const paneAspect = paneW / Math.max(1, paneH);
-  const strategy = force || chooseLayoutStrategy(list, edges, { paneAspect });
-  const place = (kind, opts) => kind === 'autolayout'
-    ? autolayoutGraph(list, edges, { paneW, paneH })
-    : layoutFlowGraph(list, edges, { direction: opts.direction, bands: opts.bands, paneAspect });
-  let positions = place(strategy.strategy, strategy);
-  let metrics = layoutMetrics(list, edges, positions, { paneW, paneH });
-  const { widest, depth } = layerStats(list, edges);
-  const cyclic = cycleGroups(list, edges).length > 0;
-  const tryAutolayout = strategy.strategy !== 'autolayout' && list.length <= 30
-    && (cyclic || widest >= 4);
-  if (tryAutolayout) {
-    const alt = autolayoutGraph(list, edges, { paneW, paneH });
-    const altMetrics = layoutMetrics(list, edges, alt, { paneW, paneH });
-    if (scoreMetrics(altMetrics) < scoreMetrics(metrics)) {
-      positions = alt;
-      metrics = altMetrics;
-      strategy = { ...strategy, strategy: 'autolayout', label: 'autolayout (better than layered)' };
-    }
-  }
-  return { positions, strategy, metrics, depth, widest };
+  if (!list.length) return { positions: {}, ports: [], strategy: null, metrics: null };
+  const { positions, ports, crossings, direction } = autolayoutGraph(list, edges || [],
+    { groups: Array.isArray(groups) ? groups : [], paneW, paneH });
+  return {
+    positions, ports,
+    strategy: { strategy: 'autolayout', direction, label: 'Autolayout' },
+    // The arrows are routed round the cards, so count the crossings of the drawn curves.
+    metrics: { ...layoutMetrics(list, edges, positions, { paneW, paneH }), crossings },
+  };
 }
