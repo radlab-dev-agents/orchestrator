@@ -539,6 +539,7 @@ export async function settingsView(_args, ctx) {
                       </div>` : ''}
                   ${localInstallButtonHtml(engine, localInstallState)
                     ? `<div class="row mt-8">${localInstallButtonHtml(engine, localInstallState)}</div>` : ''}
+                  <div data-local-install-status="${esc(engine.name)}"></div>
                 </div>`).join('')}
             </div>
             ${localInstallMethodsHtml(localInstallState.installMethods)}
