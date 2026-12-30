@@ -1,6 +1,8 @@
 """System endpoints: directory browser, environment info, audit log."""
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -10,14 +12,28 @@ from fastapi import APIRouter, HTTPException
 
 from ...config import app_version, settings
 from ...db import session_scope
-from ...engines.registry import discover, engine_names, get_engine, presets
+from ...engines.local_install import LOCAL_RUNNER_ID, run_local_install_job
+from ...engines.registry import (
+    INSTALL_TIMEOUT_DEFAULT,
+    check_version,
+    discover,
+    engine_names,
+    get_engine,
+    install_methods,
+    install_recipe,
+    installable_names,
+    presets,
+    resolve_install_spec,
+)
 from ...models import AppSetting, AuditLog
+from ...runners.installs import install_jobs
 from ...services import budgets, notifications
 from ...services.limits import get_limits, set_limits
 from ...services.model_providers import get_default_timeout, set_default_timeout
 from .common import _log, _rows
 from .schemas import (
     BudgetsIn,
+    EngineInstallIn,
     LimitsIn,
     NotificationsIn,
     OnboardingIn,
@@ -25,7 +41,12 @@ from .schemas import (
     ThinkingSettingsIn,
 )
 
+log = logging.getLogger("syqenza.system")
+
 router = APIRouter()
+
+# Background tasks of local install jobs — referenced so the GC cannot drop one.
+_local_install_tasks: set[asyncio.Task] = set()
 
 
 # --------------------------------------------------------------------------- #
@@ -278,7 +299,67 @@ async def system_info():
 
 @router.get("/system/engines")
 async def system_engines():
-    return {"engines": [s.__dict__ for s in await discover()]}
+    running = install_jobs.progress_for(LOCAL_RUNNER_ID)
+    last = install_jobs.last_for(LOCAL_RUNNER_ID)
+    return {
+        "engines": [s.__dict__ for s in await discover()],
+        "install_methods": install_methods(),
+        "install_in_progress": (
+            {"job_id": running.job_id, "engines": list(running.engines),
+             "started_at": running.started_at} if running is not None else None),
+        "install_last": last.last_out() if last is not None else None,
+        "allow_local_install": settings.allow_local_install,
+    }
+
+
+@router.post("/system/engines/install", status_code=202)
+async def install_local_engines(body: EngineInstallIn):
+    """Install engine CLIs on the machine running this backend (allowlist only,
+    resolved here — the executor runs the resolved command itself, locally)."""
+    if not settings.allow_local_install:
+        raise HTTPException(
+            403, "local engine installation is disabled — set ALLOW_LOCAL_INSTALL=1 "
+                 "and restart the backend")
+    requested = [str(name).strip() for name in body.engines]
+    unknown = [name for name in dict.fromkeys(requested) if install_recipe(name) is None]
+    if unknown:
+        raise HTTPException(400, f"unknown engine(s): {', '.join(unknown)} "
+                                 f"(installable: {', '.join(installable_names())})")
+    if len(set(requested)) != len(requested):
+        raise HTTPException(400, f"duplicate engine(s): "
+                                 f"{', '.join(n for n in dict.fromkeys(requested) if requested.count(n) > 1)}")
+    try:
+        version = check_version(body.version or "")
+    except ValueError as exc:                          # it goes into a shell line
+        raise HTTPException(400, str(exc)) from None
+    if install_jobs.progress_for(LOCAL_RUNNER_ID) is not None:
+        raise HTTPException(409, "an install job is already running on this machine")
+    timeout_s = float(body.timeout_s if body.timeout_s is not None
+                      else INSTALL_TIMEOUT_DEFAULT)
+    specs = [resolve_install_spec(name, version) for name in requested]
+    job = install_jobs.new(LOCAL_RUNNER_ID, requested, version or None, timeout_s,
+                           specs=[spec for spec in specs if spec])
+    async with session_scope() as db:
+        _log(db, "local.engine_install", "system", LOCAL_RUNNER_ID,
+             {"job_id": job.job_id, "engines": job.engines, "version": job.version,
+              "timeout_s": job.timeout_s,
+              "commands": [spec.get("command", "") for spec in job.specs]})
+    task = asyncio.get_running_loop().create_task(run_local_install_job(job))
+    _local_install_tasks.add(task)
+    task.add_done_callback(_local_install_tasks.discard)
+    return {"job_id": job.job_id, "runner_id": LOCAL_RUNNER_ID, "status": "dispatched",
+            "engines": list(job.engines), "version": job.version,
+            "timeout_s": job.timeout_s,
+            "specs": [dict(spec) for spec in job.specs]}
+
+
+@router.get("/system/engines/install/{job_id}")
+async def get_local_install_job(job_id: str):
+    """Polls a local install job (in-memory; 404 once it is forgotten)."""
+    job = install_jobs.get(LOCAL_RUNNER_ID, job_id)
+    if job is None:
+        raise HTTPException(404, "unknown install job")
+    return job.out()
 
 
 @router.get("/system/audit")
