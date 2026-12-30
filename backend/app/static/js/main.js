@@ -147,13 +147,32 @@ function renderNav() {
       <span class="count" data-nav-count="${section.key}"></span></a>`).join('');
 }
 
+// A section opens on the page it was left on. Clicking the section you are already in
+// goes to its first page (from a detail page: back to the list).
+const PAGES_KEY = 'orch_section_pages';
+
+function rememberPage(section, route) {
+  let last = {};
+  try { last = JSON.parse(localStorage.getItem(PAGES_KEY)) || {}; } catch { /* unreadable: start over */ }
+  if (section && last[section.key] !== route) {
+    last[section.key] = route;
+    try { localStorage.setItem(PAGES_KEY, JSON.stringify(last)); } catch { /* private mode */ }
+  }
+  return last;
+}
+
 function paintNav(name, args) {
   const pinnedBtn = document.getElementById('pinned-btn');
   if (pinnedBtn) pinnedBtn.classList.toggle('on', name === 'pinned');
   const section = sectionOf(name);
+  const page = section?.pages.find((p) => p.route === name)?.route || section?.pages[0].route;
+  const last = rememberPage(section, page);
   document.querySelectorAll('#nav a').forEach((a) => {
     const on = a.dataset.section === section?.key;
     a.classList.toggle('active', on);
+    const { pages } = NAV.find((s) => s.key === a.dataset.section);
+    const target = on ? (args.length ? page : pages[0].route) : last[a.dataset.section];
+    a.href = `#/${pages.some((p) => p.route === target) ? target : pages[0].route}`;
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   // The tabs belong to the lists of a section; a detail page gets a way back instead.
