@@ -267,7 +267,7 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 :root[data-sidebar="collapsed"] .nav .nav-lbl,
 :root[data-sidebar="collapsed"] .nav .count { display: none; }
 :root[data-sidebar="collapsed"] .sidebar-foot {
-  padding: 13px 0; display: flex; align-items: center; justify-content: center;
+  padding: 13px 0 7px; display: flex; flex-direction: column; align-items: center; gap: 8px;
 }
 :root[data-sidebar="collapsed"] .sys-status { gap: 0; justify-content: center; }
 :root[data-sidebar="collapsed"] .sys-label,
@@ -280,7 +280,7 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 .sidebar-toggle:hover { color: var(--text); }
 
 .sidebar-foot {
-  margin-top: auto; padding: 11px 14px; border-top: 1px solid var(--border);
+  position: relative; margin-top: auto; padding: 11px 14px; border-top: 1px solid var(--border);
   font-size: var(--fs-1); color: var(--text-faint); background: var(--bg-soft);
 }
 .sys-status { display: flex; align-items: center; gap: 7px; color: var(--text-dim); font-weight: 500; }
@@ -415,7 +415,21 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 .topbar h1 { flex-shrink: 0; }
 #topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   justify-content: flex-end; min-width: 0; }
+/* One height for everything in the bar, whatever size a page gave its button. */
+.topbar .btn { min-height: 32px; padding: 0 12px; font-size: var(--fs-2); border-radius: var(--r-2); }
+.topbar .btn.ico-only { width: 32px; padding: 0; }
+.topbar h1 + #view-info { margin-left: -6px; }
+#view-state { display: flex; align-items: center; gap: 8px; flex-shrink: 0; margin-left: -8px; }
+#view-state:empty, #topbar-actions:empty { display: none; }
+.pin-toggle:not(.is-pinned) { color: var(--text-faint); }
+.state-btn { padding: 0; border: 0; background: none; cursor: pointer; border-radius: var(--r-1); }
+.state-btn:hover .badge { border-color: var(--border-strong); color: var(--text); }
+.state-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The tools of the whole app: apart from what belongs to the page. */
+.topbar-app { display: flex; align-items: center; gap: 2px; margin-right: -8px; }
+#topbar-actions:not(:empty) + .topbar-app { padding-left: 10px; border-left: 1px solid var(--border); }
 .pinned-btn { position: relative; }
+.pinned-count:empty { display: none; }
 .pinned-count:not(:empty) {
   position: absolute; top: -5px; right: -5px; min-width: 18px; padding: 0 5px;
   border-radius: 999px; text-align: center; line-height: 18px;
@@ -428,9 +442,8 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 .content.flush { padding: 0; overflow: hidden; position: relative; }
 
 /* theme switch */
-.theme-toggle { padding: 5px 9px; font-size: var(--fs-2); line-height: 1; gap: 6px; }
-.theme-toggle .ico { display: inline-flex; align-items: center; }
-.theme-toggle .mode { font-size: var(--fs-1); color: var(--text-dim); font-weight: 500; }
+.theme-toggle { position: absolute; right: 10px; bottom: 7px; }
+:root[data-sidebar="collapsed"] .theme-toggle { position: static; }
 
 /* ---------- components ---------- */
 .btn {
@@ -3245,11 +3258,6 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
   outline: 2px solid var(--accent); outline-offset: -2px;
 }
 .topbar h1 { font-size: var(--fs-4); min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.search-btn { gap: 8px; }
-.search-btn kbd {
-  padding: 1px 5px; border: 1px solid var(--border); border-radius: var(--r-1);
-  background: var(--bg-hover); color: var(--text-faint); font: inherit; font-size: var(--fs-1);
-}
 
 /* ---------- list bar, "⋯", selection ---------- */
 .list-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
@@ -3440,9 +3448,11 @@ a.line-row:hover { background: var(--bg-hover); text-decoration: none; }
 .palette .empty { padding: 24px; }
 
 @media (max-width: 800px) {
-  .search-btn .search-lbl, .search-btn kbd { display: none; }
   .content { padding: 12px; }
   .subnav { padding: 0 12px; }
+  .topbar { padding: 6px 12px; column-gap: 6px; }
+  .topbar h1 { max-width: 26vw; }
+  .topbar-app { margin-left: auto; margin-right: 0; }
 }
 
 

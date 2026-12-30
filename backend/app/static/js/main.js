@@ -42,10 +42,14 @@ function createViewContext() {
   return {
     view: element,
     get stale() { return myEpoch !== epoch; },
-    setChrome(title, actionsHtml = '', infoHtml = '') {
+    /** The top bar, the same on every page: what this is and how it stands on the left
+     *  (`stateHtml`), what can be done with it on the right — refresh, other actions, the
+     *  main one, "⋯". The tools of the whole app come after a line and never change. */
+    setChrome(title, actionsHtml = '', infoHtml = '', stateHtml = '') {
       if (this.stale) return;
       document.getElementById('view-title').textContent = title;
       document.getElementById('view-info').innerHTML = infoHtml;
+      document.getElementById('view-state').innerHTML = stateHtml;
       document.getElementById('topbar-actions').innerHTML = actionsHtml;
     },
     flush(fullscreen) {
@@ -155,7 +159,7 @@ function paintNav(name, args) {
   // The tabs belong to the lists of a section; a detail page gets a way back instead.
   // Chats keep their list next to the open chat, so they need neither.
   const back = document.getElementById('view-back');
-  back.hidden = !args.length || !section || section.key === 'chats';
+  back.hidden = !args.length || section?.key === 'chats' || !(section || name === 'howto');
   back.href = `#/${name}`;
   back.onclick = null;               // a view with unsaved work puts its question here
   const subnav = document.getElementById('subnav');
@@ -278,9 +282,9 @@ renderNav();
 document.getElementById('sidebar-toggle').innerHTML = icon('menu', 16);
 document.getElementById('view-back').innerHTML = icon('arrowLeft', 16);
 document.getElementById('help-link').innerHTML = icon('help', 16);
-document.getElementById('pinned-btn').innerHTML = `${icon('pin', 15)}<span class="pinned-count" data-pinned-count></span>`;
+document.getElementById('pinned-btn').innerHTML = `${icon('pins', 16)}<span class="pinned-count" data-pinned-count></span>`;
 document.getElementById('pinned-btn').onclick = openPinnedMenu;
-document.getElementById('palette-open').innerHTML = `${icon('search', 15)}<span class="search-lbl">Search</span><kbd>Ctrl K</kbd>`;
+document.getElementById('palette-open').innerHTML = icon('search', 16);
 document.getElementById('palette-open').onclick = () => openPalette();
 document.addEventListener('keydown', (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
@@ -290,9 +294,11 @@ document.addEventListener('keydown', (event) => {
 wireSidebarToggle();
 // The buttons of the top bar appear before the data of their view: a click that comes
 // first is kept and carried out once the view has wired the button.
-document.getElementById('topbar-actions').addEventListener('click', (event) => {
-  const btn = event.target.closest('button[id]');
-  if (btn && !btn.onclick) pressWhenReady(`#${btn.id}`);
+['topbar-actions', 'view-state'].forEach((id) => {
+  document.getElementById(id).addEventListener('click', (event) => {
+    const btn = event.target.closest('button[id]');
+    if (btn && !btn.onclick) pressWhenReady(`#${btn.id}`);
+  });
 });
 document.getElementById('theme-toggle').addEventListener('click', () => toggleTheme());
 wireCtxSwitch();
@@ -318,6 +324,7 @@ window.addEventListener('orch:approvals', paintWaiting);
 // Something was pinned or archived: the lists are drawn again where they stand. An open
 // thing stays as it is, and so does the open chat (its list on the left redraws itself).
 window.addEventListener('orch:marks', async (event) => {
+  paintPinnedCount();
   if (event.detail.type === 'project') refreshProjects();
   const [name, ...args] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (['sessions', 'chat'].includes(name) || (args.length && !FILTERED.includes(name))) return;
