@@ -31,8 +31,8 @@ Instead of manually wiring every node and prompt from scratch, start from intent
    with a prose plan and a structured ```` ```flow-draft ```` JSON block using real catalog IDs
    (or explicit `definitions` for new agents/commands it proposes).
 3. **Interactive preview & validation** — the chat card renders the exact layout that will be
-   saved (layered left-to-right, serpentine bands for deep chains, or autolayout for wide or
-   looping shapes), declared `inputs`, execution order, and live validation:
+   saved (**Autolayout**: groups stay whole and side by side, steps follow the order they
+   run in, arrows go round the cards), declared `inputs`, execution order, and live validation:
    - **Blocking errors** (schema, unknown references, unconditional cycles, decision cases,
      condition syntax) disable saving until resolved.
    - **Warnings** (long labels, consumed outputs without `output_schema`, decisions without a
@@ -399,8 +399,8 @@ Tab **Flows → Editor**: a drag-and-drop canvas with no external libraries.
 Turn on **Draft flow** in the chat composer (global or a chosen project):
 the turn carries the catalog for that scope, and the agent answers with a
 `flow-draft` JSON block. The card shows a diagram preview of the exact
-layout that will be saved (layered left-to-right, serpentine bands for
-deep chains, or autolayout for wide/looping shapes), the steps in
+layout that will be saved (**Autolayout** — the same arrangement the
+editor's menu offers), the steps in
 execution order, declared inputs, and validation: blocking problems
 (schema, references, cycles, decision cases, condition syntax) disable
 the save, warnings (long labels, a consumed result without
