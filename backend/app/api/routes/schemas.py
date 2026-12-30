@@ -660,6 +660,7 @@ class DraftApplyIn(BaseModel):
     scope: str = "global"                    # "global" | "project"
     project_id: str | None = None            # target project when scope is "project"
     flow: FlowIn
+    session_id: str | None = None            # the chat the draft was made in
     definitions: DraftDefinitionsIn = Field(default_factory=DraftDefinitionsIn)
     # Quality telemetry (§5.7): layout strategy, L4 metrics, repair rounds —
     # numbers and labels only, never prompt text. Logged, not stored on the flow.

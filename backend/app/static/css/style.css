@@ -424,6 +424,8 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 .pin-toggle:not(.is-pinned) { color: var(--text-faint); }
 .state-btn { padding: 0; border: 0; background: none; cursor: pointer; border-radius: var(--r-1); }
 .state-btn:hover .badge { border-color: var(--border-strong); color: var(--text); }
+a.source-chat:hover { border-color: var(--border-strong); color: var(--text); text-decoration: none; }
+.made-flow > span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .state-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* The tools of the whole app: apart from what belongs to the page. */
 .topbar-app { display: flex; align-items: center; gap: 2px; margin-right: -8px; }
@@ -2084,8 +2086,6 @@ details.tool .tools-body {
 .howto-guides-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
 .howto-single-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .howto-setup-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
-.howto-setup-tabs { margin: 0 0 12px; }
-.howto-setup-tabs .tab { text-decoration: none; }
 .howto-engines-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
 /* Narrow engine cards: let the verdict badge drop below the title instead
    of squeezing it into several lines. */
@@ -2100,6 +2100,42 @@ details.tool .tools-body {
 }
 @media (max-width: 700px) {
   .howto-guides-grid, .howto-setup-grid, .howto-engines-grid { grid-template-columns: 1fr; }
+}
+
+/* The menu of topics on the left, the headings of the open one on the right. */
+.help { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 24px; align-items: start; max-width: 1700px; margin: 0 auto; }
+.help.has-toc { grid-template-columns: 230px minmax(0, 1fr) 210px; max-width: 1460px; }
+.help > .settings-page { width: 100%; margin: 0 auto; }
+.help-menu, .help-toc { position: sticky; top: 0; max-height: calc(100vh - 100px); overflow: auto; font-size: var(--fs-2); }
+.help-menu > summary { display: none; }
+.help-menu-title { padding: 14px 10px 4px; color: var(--text-faint); font-size: var(--fs-1); font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
+.help-toc > .help-menu-title { padding-top: 2px; }
+.help-menu a, .help-toc button {
+  display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--r-1); background: none;
+  color: var(--text-dim); font-size: var(--fs-2); line-height: 1.4; text-align: left; text-decoration: none; cursor: pointer;
+}
+.help-menu a:hover, .help-toc button:hover { background: var(--bg-hover); color: var(--text); }
+.help-menu a.on { background: var(--bg-hover); color: var(--text); font-weight: 600; }
+.help-toc button { border-left: 2px solid var(--border); border-radius: 0; padding: 4px 10px; font-size: var(--fs-1); }
+.help-toc button.on { border-left-color: var(--accent); color: var(--text); }
+.help-menu a:focus-visible, .help-toc button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.help-crumbs { max-width: 980px; margin: 0 auto 10px; color: var(--text-faint); }
+.help-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 980px; margin: 12px auto 0; }
+.help-step { padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--r-2); color: var(--text); text-decoration: none; }
+.help-step:hover { border-color: var(--border-strong); background: var(--bg-hover); text-decoration: none; }
+.help-step small { display: block; color: var(--text-faint); font-size: var(--fs-1); }
+.help-step b { font-size: var(--fs-2); font-weight: 600; }
+.help-step.is-next { text-align: right; }
+.howto-article h3 { scroll-margin-top: 8px; }
+@media (max-width: 1250px) {
+  .help.has-toc { grid-template-columns: 230px minmax(0, 1fr); }
+  .help-toc { display: none; }
+}
+@media (max-width: 900px) {
+  .help, .help.has-toc { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .help-menu { position: static; max-height: none; border: 1px solid var(--border); border-radius: var(--r-2); }
+  .help-menu > summary { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; font-weight: 600; }
+  .help-menu > nav { padding: 0 6px 8px; }
 }
 
 /* ---------- appearance picker (Settings) ---------- */

@@ -68,6 +68,38 @@ def test_messages_become_steps_and_the_flow_runs(app_env, monkeypatch):
     run_app(monkeypatch, scenario)
 
 
+def test_a_flow_and_its_chat_link_to_each_other(app_env, monkeypatch):
+    async def scenario(_queue, _supervisor):
+        chat = await make_chat(app_env, [("Do it", "succeeded")])
+        async with client() as http:
+            made = (await http.post(f"/api/sessions/{chat}/flow", json={
+                "name": "Made", "steps": [{"label": "Do", "prompt": "Do it"}]})).json()
+            node = {"key": "a", "kind": "script", "command": "true"}
+            draft = {"scope": "global", "flow": {"name": "Drafted", "nodes": [node]}}
+            applied = await http.post("/api/flow-draft/apply", json={**draft, "session_id": chat})
+            assert applied.status_code == 200, applied.text
+            drafted = applied.json()["flow"]
+            draft["flow"]["name"] = "Alone"
+            alone = (await http.post("/api/flow-draft/apply", json={
+                **draft, "session_id": "gone"})).json()["flow"]
+
+            shown = (await http.get(f"/api/sessions/{chat}")).json()["flows"]
+            assert {(f["id"], f["name"]) for f in shown} == {
+                (made["id"], "Made"), (drafted["id"], "Drafted")}
+            for flow in (made, drafted):
+                # an edit in the editor keeps the link
+                await http.patch(f"/api/flows/{flow['id']}", json={
+                    "name": flow["name"], "nodes": flow["graph"]["nodes"]})
+                found = (await http.get(f"/api/flows/{flow['id']}")).json()
+                assert found["source_chat"] == {"id": chat, "title": "Login bug"}
+            assert (await http.get(f"/api/flows/{alone['id']}")).json()["source_chat"] is None
+
+            assert (await http.delete(f"/api/sessions/{chat}")).status_code == 200
+            assert (await http.get(f"/api/flows/{made['id']}")).json()["source_chat"] is None
+
+    run_app(monkeypatch, scenario)
+
+
 def test_the_task_of_a_run_can_replace_the_first_message():
     graph = chat_flow.build([{"label": "1. Do", "prompt": "a"}, {"label": "1. Do", "prompt": "b"}],
                             "agent", ask_task=True)

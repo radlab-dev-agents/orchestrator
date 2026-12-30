@@ -319,7 +319,11 @@ async def get_session(session_id: str):
         turns = (await branches.branch_path_turns(db, session_id, branch)
                  if branch is not None else [])
         rows = await _turn_rows(db, turns)
+        flows = (await db.execute(
+            sa.select(Flow.id, Flow.name).where(Flow.source_session_id == session_id)
+            .order_by(Flow.created_at.desc()))).all()
         return {
+            "flows": [{"id": id_, "name": name} for id_, name in flows],   # made in this chat
             "session": await tag_svc.with_tags(db, _rows(session), "session", session.id),
             "session": await embed_tags(db, _rows(session), "session", session.id),
             "agent": _rows(agent) if agent else None,
@@ -947,7 +951,8 @@ async def make_flow_of_chat(session_id: str, body: ChatFlowIn):
                                 check=body.check, ask_task=body.ask_task)
         return await _insert_flow(db, FlowIn(
             name=body.name, description=f"Made from the chat “{session.title or 'Chat'}”.",
-            project_id=session.project_id or agent.project_id, **graph))
+            project_id=session.project_id or agent.project_id, **graph),
+            source_session_id=session.id)
 
 
 @router.get("/sessions/{session_id}/export")

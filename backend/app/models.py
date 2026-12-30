@@ -327,6 +327,9 @@ class Flow(Base, TimestampMixin):
     # The most one run may cost before it asks: NULL = the limit from Settings, 0 = none.
     # Not part of the versions: it is a brake, not what the flow does.
     max_cost_usd: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    # The chat the flow was made in (a saved draft, "Make a flow from this chat"). Only a
+    # link: no foreign key, the chat may be deleted. Not part of the versions or backups.
+    source_session_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
 
 
 # The manual mark a run carries, separate from its execution `status`
