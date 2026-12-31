@@ -116,6 +116,111 @@ def test_edge_drag_is_blocked_when_readonly():
     assert "if (isReadonly()) return;" in canvas[move:move + 200]
 
 
+def _between(src: str, start: str, end: str) -> str:
+    return src[src.index(start):src.index(end, src.index(start))]
+
+
+def _lines_with(segment: str, needle: str) -> list[str]:
+    return [line for line in segment.splitlines() if needle in line]
+
+
+def test_canvas_menu_gates_mutating_entries_on_readonly():
+    segment = _between(_source("views", "flow-canvas.js"),
+                       "function openCanvasMenu", "function openChainCanvasMenu")
+    assert "const ro = isReadonly();" in segment
+    for label in ("Add step by description…", "Add agent", "Add approval",
+                  "Add script", "Add another flow", "Add repeat for each",
+                  "Add pull request", "Add decision", "Add note",
+                  "Arrange the steps"):
+        assert any("disabled: ro" in line for line in _lines_with(segment, label)), label
+    # Entries that already had a condition keep it, gated on `ro` first.
+    assert "disabled: ro || !groups" in segment
+    assert "disabled: ro || !count, onClick: groupSelectionInteractive" in segment
+    assert "disabled: ro || !count, onClick: saveSelectionAsGroup" in segment
+    assert "disabled: ro || !count, onClick: shareSelectionGlobally" in segment
+    assert "disabled: ro || !CLIPBOARD, onClick: () => pasteClipboard(point)" in segment
+    # Selection / navigation stay available in read-only mode.
+    for label in ("'Select all'", "'Show everything'"):
+        assert _lines_with(segment, label) and not any(
+            "disabled" in line for line in _lines_with(segment, label)), label
+
+
+def test_node_menu_gates_mutating_entries_on_readonly():
+    canvas = _source("views", "flow-canvas.js")
+    segment = _between(canvas, "function openNodeMenu", "function reverseEdge")
+    assert "const ro = isReadonly();" in segment
+    for needle in ("Add step by description after this…",
+                   "Add step by description before this…",
+                   "Group this node…", "Save selection as a group…",
+                   "Share selection globally…", "Take out of",
+                   "'Duplicate', hint: 'Ctrl+D', disabled: ro",
+                   "'Disconnect edges', disabled: ro",
+                   "'Disconnect all edges', disabled: ro"):
+        assert any("disabled: ro" in line for line in _lines_with(segment, needle)), needle
+    # Both delete branches (planned and regular) are gated.
+    assert segment.count("disabled: ro, onClick: deleteSelection") == 2
+    # 'Copy' stays enabled.
+    assert _lines_with(segment, "'Copy'") and not any(
+        "disabled" in line for line in _lines_with(segment, "'Copy'"))
+    # moveEntries, shared by both node-menu branches, gates Move earlier/later.
+    moves = _between(canvas, "function moveEntries", "function startLinking")
+    assert "{ label: 'Move earlier', disabled: isReadonly() || at === 0" in moves
+    assert "{ label: 'Move later', disabled: isReadonly() || at === line.length - 1" in moves
+
+
+def test_edge_menu_gates_mutating_entries_on_readonly():
+    segment = _between(_source("views", "flow-canvas.js"),
+                       "function openEdgeMenu", "function openChainArrowMenu")
+    assert "const ro = isReadonly();" in segment
+    for needle in ("Insert step by description here…", "'expression…',",
+                   "'Reverse direction', disabled: ro",
+                   "'Delete transition', danger: true, disabled: ro",
+                   "'Delete the link', danger: true, disabled: ro"):
+        assert any("disabled: ro" in line for line in _lines_with(segment, needle)), needle
+    # Every condition item (decision cases and the always/success/failure set) is gated.
+    assert "icon: mark(l), disabled: ro, onClick: () => setCondition(l)" in segment
+    for label in ("'always'", "'when the previous one succeeded'",
+                  "'when the previous one failed'"):
+        assert any("disabled: ro" in line for line in _lines_with(segment, label)), label
+
+
+def test_group_menu_gates_mutating_entries_on_readonly():
+    segment = _between(_source("views", "flow-canvas.js"),
+                       "function openGroupMenu", "function startMarquee")
+    assert "const ro = isReadonly();" in segment
+    for needle in ("group.collapsed ? 'Expand' : 'Collapse', disabled: ro",
+                   "'Rename…', disabled: ro",
+                   "to the group library`, disabled: ro",
+                   "Remove the frame (keep", "'Delete the group and its nodes'"):
+        assert any("disabled: ro" in line for line in _lines_with(segment, needle)), needle
+    assert "disabled: ro || alreadyGlobal" in segment
+    # Selecting the group's nodes stays available in read-only mode.
+    assert _lines_with(segment, "'Select its nodes'") and not any(
+        "disabled" in line for line in _lines_with(segment, "'Select its nodes'"))
+
+
+def test_readonly_node_click_selects_without_keep_inspector():
+    canvas = _source("views", "flow-canvas.js")
+    segment = _between(canvas, "function startDrag", "function dropPlan")
+    readonly = "if (isReadonly()) { select({ type: 'node', key: node.key }); return; }"
+    assert readonly in segment
+    assert "keepInspector" not in readonly
+    # The read-only branch comes first, so the drag below never starts; the
+    # editable path still keeps the inspector open while dragging.
+    assert segment.index(readonly) < segment.index(
+        "select({ type: 'node', key: node.key }, { keepInspector: true })")
+    # Without keepInspector, select() renders the inspector, which locks it.
+    assert "if (!opts.keepInspector && !inspectorHeld) renderInspector();" in canvas
+    assert "renderInspector = () => { renderInspectorView(); if (isReadonly()) lockInspector(); };" in canvas
+
+
+def test_duplicate_selection_returns_early_when_readonly():
+    segment = _between(_source("views", "flow-canvas.js"),
+                       "function duplicateSelection()", "function insertTemplate")
+    assert segment.splitlines()[1].strip() == "if (isReadonly()) return;"
+    assert segment.index("if (isReadonly()) return;") < segment.index("payloadFromKeys")
+
+
 def test_toggling_readonly_refreshes_the_surface():
     marks_js = _source("marks.js")
     assert "if (which === 'readonly') { location.reload(); return; }" in marks_js
