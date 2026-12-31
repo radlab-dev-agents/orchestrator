@@ -427,6 +427,9 @@ function projectFormModal(project, ctx, onDone = null) {
       website,
       root_path: rootPath,
       default_cwd: overlay.querySelector('#p-cwd').value.trim(),
+      git_user_name: (overlay.querySelector('#p-git-name')?.value || '').trim(),
+      git_user_email: (overlay.querySelector('#p-git-email')?.value || '').trim(),
+      commit_template: overlay.querySelector('#p-commit-template')?.value || '',
       extra_paths: overlay.querySelector('#p-extra').value
         .split('\n').map((s) => s.trim()).filter(Boolean),
       repos: url ? [{ url, path: rootPath, branch }] : (project?.repos || []),
@@ -480,14 +483,65 @@ function projectFormModal(project, ctx, onDone = null) {
       <label class="field"><span class="lbl">Other folders (one per line)</span>
         <textarea id="p-extra" rows="2" class="mono"
                   placeholder="/var/data/fixtures">${esc((project?.extra_paths || []).join('\n'))}</textarea></label>`,
-    [repos.url, repos.branch, project?.default_cwd, (project?.extra_paths || []).length && `${project.extra_paths.length} more folders`])}`,
+    [repos.url, repos.branch, project?.default_cwd, (project?.extra_paths || []).length && `${project.extra_paths.length} more folders`])}
+      ${moreOptions('Git identity and commit messages', `
+      <div class="field"><span class="lbl">Commit author</span>
+        <div class="row gap-8">
+          <label class="field flex1"><span class="lbl">Name</span>
+            <input type="text" id="p-git-name" value="${esc(project?.git_user_name || '')}"
+                   placeholder="from git config"></label>
+          <label class="field flex1"><span class="lbl">Email</span>
+            <input type="text" id="p-git-email" value="${esc(project?.git_user_email || '')}"
+                   placeholder="from git config"></label>
+        </div>
+        <span class="hint" id="p-git-hint"></span>
+        <button type="button" class="btn tiny mt-8" id="p-git-use">Use detected identity</button>
+        <span class="hint">Empty = the git user of this repository. Syqenza &lt;syqenza@local&gt; is always the committer.</span>
+      </div>
+      <label class="field"><span class="lbl">Commit message template (optional)</span>
+        <textarea id="p-commit-template" rows="3" class="mono"
+                  placeholder="{flow}: {node} ({agent})
+
+{summary}">${esc(project?.commit_template || '')}</textarea>
+        <span class="hint">Placeholders: {flow} {node} {agent} {run} {files} {summary}. Syqenza trailers are added automatically.</span>
+      </label>`,
+    [project?.git_user_name, project?.git_user_email, project?.commit_template])}`,
     onMount: (overlay) => {
       const host = overlay.querySelector('#p-tags');
       if (host) tagPicker = mountTagPicker(host, { initial: project?.tags || [] });
       const name = overlay.querySelector('#p-name');
-      wireDirPicker(overlay, overlay.querySelector('#p-path'), (path) => {
+      const pathInput = overlay.querySelector('#p-path');
+      const gitName = overlay.querySelector('#p-git-name');
+      const gitEmail = overlay.querySelector('#p-git-email');
+      const hint = overlay.querySelector('#p-git-hint');
+      let detected = { name: project?.git_detected_name || '', email: project?.git_detected_email || '' };
+      const showDetected = () => {
+        if (hint) hint.textContent = detected.name || detected.email
+          ? `Detected in this repository: ${detected.name} <${detected.email}>. Leave the fields empty to use it.`
+          : 'No git user.name / user.email in this folder — leave empty to let Syqenza use its own.';
+        if (gitName) gitName.placeholder = detected.name || 'from git config';
+        if (gitEmail) gitEmail.placeholder = detected.email || 'from git config';
+      };
+      const detect = async (fill) => {
+        const path = pathInput.value.trim();
+        if (!path) return;
+        try {
+          detected = await api.get(`/api/projects/git-identity?path=${encodeURIComponent(path)}`) || {};
+          showDetected();
+          if (fill && gitName && gitEmail) {
+            gitName.value = detected.name || '';
+            gitEmail.value = detected.email || '';
+          }
+        } catch { /* no git repo (yet): the fields simply stay as they are */ }
+      };
+      wireDirPicker(overlay, pathInput, (path) => {
         if (!name.value.trim()) name.value = path.split('/').filter(Boolean).pop() || '';
+        if (!editing) detect(false);
       });
+      pathInput.addEventListener('change', () => detect(false));
+      const use = overlay.querySelector('#p-git-use');
+      if (use) use.onclick = () => detect(true);
+      showDetected();
     },
     onClose: () => tagPicker?.destroy(),
     actions: [
