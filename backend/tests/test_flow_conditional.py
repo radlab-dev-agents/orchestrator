@@ -510,3 +510,21 @@ def test_a_loop_entered_in_the_middle_does_not_wait_for_itself():
                 for e in edges if e["to"] == k)]:
             went.update(ready)
         assert went == set(nodes), order
+
+
+# --------------------------------------------------------------------------- #
+#  Regression: nothing leads out of a step that never ran
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("condition", ["always", "", "on_success", "on_failure",
+                                       "nodes.a.status != 'x'"])
+def test_no_edge_out_of_a_skipped_step_is_taken(condition):
+    st = states(a={"status": "skipped"})
+    edge = [{"from": "a", "to": "b", "condition": condition}]
+    assert _readiness(edge, st, build_context({}, st, {})) == (False, True, "")
+
+
+@pytest.mark.parametrize("status", ["skipped", "failed"])
+def test_default_is_not_taken_from_a_decision_that_did_not_decide(status):
+    st = states(gate={"kind": "decision", "status": status})
+    edge = [{"from": "gate", "to": "fix", "condition": "default"}]
+    assert _readiness(edge, st, build_context({}, st, {})) == (False, True, "")
