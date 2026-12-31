@@ -217,7 +217,7 @@ def test_readonly_node_click_selects_without_keep_inspector():
 def test_duplicate_selection_returns_early_when_readonly():
     segment = _between(_source("views", "flow-canvas.js"),
                        "function duplicateSelection()", "function insertTemplate")
-    assert segment.splitlines()[1] == "if (isReadonly()) return;"
+    assert segment.splitlines()[1].strip() == "if (isReadonly()) return;"
     assert segment.index("if (isReadonly()) return;") < segment.index("payloadFromKeys")
 
 
