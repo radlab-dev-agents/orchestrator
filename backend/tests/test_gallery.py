@@ -136,22 +136,24 @@ def test_the_page_of_a_file_leads_to_the_file(page, file):
     assert gallery.raw_address(page) == file
 
 
+def _set_lan(monkeypatch, on: bool) -> None:
+    monkeypatch.setitem(settings.__dict__, "lan", on)
+
+
 @pytest.mark.parametrize("address", ["http://example.com/f", "file:///etc/passwd", "https://", "x",
                                      "https://me:pass@example.com/f"])
-def test_only_https_links_are_read(address):
+def test_only_https_links_are_read(address, monkeypatch):
+    _set_lan(monkeypatch, False)
     with pytest.raises(gallery.GalleryError):
         gallery.raw_address(address)
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "10.0.0.1", "192.168.1.1", "169.254.169.254",
                                   "[::1]"])
-def test_a_link_into_the_own_network_is_refused(host):
+def test_a_link_into_the_own_network_is_refused(host, monkeypatch):
+    _set_lan(monkeypatch, False)
     with pytest.raises(gallery.GalleryError, match="private network"):
         gallery._download(f"https://{host}/f.json")
-
-
-def _set_lan(monkeypatch, on: bool) -> None:
-    monkeypatch.setitem(settings.__dict__, "lan", on)
 
 
 class _FakeResponse:
