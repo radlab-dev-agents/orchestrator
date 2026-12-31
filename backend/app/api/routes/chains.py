@@ -26,7 +26,7 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import copilot, merge_conflict, run_check, run_files, worktrees
+from ...services import commit_msg, copilot, merge_conflict, run_check, run_files, worktrees
 from ...services import tags as tag_svc
 from ...services.marks import only_archived, with_marks
 from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
@@ -779,6 +779,7 @@ async def merge_plan_run(plan_run_id: str):
         # Where the plan merges into: the plan's own target, the first step's
         # flow default, and `main` when neither was ever set.
         target = (ctx.get("target_branch") or "").strip()
+        project = None
         if not target:
             first = (await db.execute(sa.select(PlanStepRun).where(
                 PlanStepRun.plan_run_id == plan.id)
@@ -786,19 +787,31 @@ async def merge_plan_run(plan_run_id: str):
             if first and first.flow_id:
                 flow = await db.get(Flow, first.flow_id)
                 target = (flow.target_branch or "").strip() if flow else ""
+                if flow and getattr(flow, "project_id", None):
+                    project = await db.get(Project, flow.project_id)
+        if project is None and ctx.get("project_id"):
+            project = await db.get(Project, ctx["project_id"])
         target = target or "main"
     if not branch or branch == "(detached)" or not base:
         raise HTTPException(400, "this plan has no worktree to merge")
-    message = f"Orchestrator: plan “{plan.chain_name or plan_run_id[:8]}”"
+    async with session_scope() as db:
+        step_text, author = await commit_msg.build_worktree_commit(
+            db, repo=base, project=project, worktree=path or "",
+            flow_name=plan.chain_name or "plan",
+            node_label=f"plan run {plan_run_id[:8]}", node_key="plan",
+            run_id=plan_run_id)
+        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
+    merge_text = commit_msg.merge_message(flow_name=plan.chain_name or "plan",
+                                         run_id=plan_run_id, branch=branch,
+                                         target=target)
     committed = None
     if path and Path(path).is_dir():
-        committed = await worktrees.commit_all(path, message)
-    async with session_scope() as db:
-        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
+        committed = await worktrees.commit_all(path, step_text, author=author)
     try:
-        output = await worktrees.merge_branch(base, branch, message,
+        output = await worktrees.merge_branch(base, branch, merge_text,
                                               target_branch=target, switch=True,
-                                              keep_conflict=resolver_on)
+                                              keep_conflict=resolver_on,
+                                              author=author)
     except worktrees.MergeConflict as exc:
         async with session_scope() as db:
             row = await db.get(PlanRun, plan_run_id)
@@ -880,8 +893,8 @@ async def complete_plan_merge_conflict(plan_run_id: str, body: MergeCompleteIn |
         conflict = await _plan_conflict(db, plan_run_id)
     try:
         message = (body.message.strip() if body else "") or (
-            f"Orchestrator: merge {conflict.get('branch', '')} into "
-            f"{conflict.get('target', '')} (resolved)")
+            commit_msg.merge_message(branch=conflict.get("branch", ""),
+                                     target=conflict.get("target", "")))
         output = await merge_conflict.complete_merge(conflict["base_root"], message)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc

@@ -40,7 +40,7 @@ from ...models import (
 from ...realtime import bus
 from ...runner import runner
 from ...services import chat_branches as branches
-from ...services import chat_flow, flow_draft, worktrees
+from ...services import chat_flow, commit_msg, flow_draft, worktrees
 from ...services import tags as tag_svc
 from ...services.capabilities import (
     IMAGE_TYPES,
@@ -1214,14 +1214,25 @@ async def merge_turn(turn_id: str, body: MergeIn | None = None):
             raise HTTPException(400, "cannot tell which repository to merge into")
         payload = body or MergeIn()
         worktree_path = turn.worktree_path
-    message = payload.message or f"Orchestrator: changes from turn {turn_id[:8]}"
+        session = await db.get(ChatSession, turn.session_id)
+        project = await db.get(Project, session.project_id) if session and \
+            session.project_id else None
+        agent = await db.get(Agent, session.agent_id) if session and session.agent_id else None
+        step_message, author = await commit_msg.build_worktree_commit(
+            db, repo=base_root, project=project, worktree=worktree_path or "",
+            flow_name="chat", node_label="chat turn",
+            node_key=f"turn-{turn_id[:8]}", agent_name=agent.name if agent else "",
+            summary=turn.result_text or "", run_id=turn_id,
+            prompt=turn.prompt or "")
+        merge_text = payload.message.strip() or commit_msg.merge_message(
+            branch=branch, run_id=turn_id, target="main")
     committed = None
     if worktree_path and Path(worktree_path).is_dir():
         # The agent usually leaves changes uncommitted — save them on the branch first.
-        committed = await worktrees.commit_all(worktree_path, message)
+        committed = await worktrees.commit_all(worktree_path, step_message, author=author)
     try:
-        output = await worktrees.merge_branch(base_root, branch, message,
-                                              squash=payload.squash)
+        output = await worktrees.merge_branch(base_root, branch, merge_text,
+                                              squash=payload.squash, author=author)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:

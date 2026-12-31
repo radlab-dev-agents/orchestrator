@@ -47,7 +47,7 @@ from ..models import (
 )
 from ..realtime import bus
 from ..sanitize import clean, clean_text
-from ..services import pull_requests, run_check, run_files, versions, worktrees
+from ..services import commit_msg, pull_requests, run_check, run_files, versions, worktrees
 from ..services.capabilities import prepare_prompt
 from ..services.decide_links import link_for
 from ..services.limits import get_limits
@@ -773,7 +773,11 @@ class FlowSupervisor:
             # Committed on its branch now: the choice is made on what is really there, and
             # the answers that lose stay on their branches after the copies are removed.
             with contextlib.suppress(worktrees.GitError):
-                await worktrees.commit_all(entry["path"], f"flow {flow_run_id[:8]} / {entry['name']}")
+                message, author = await self._step_commit(
+                    flow_run_id, (row.node_key if row else "") or "",
+                    entry["path"], agent_name=entry.get("name") or "",
+                    summary=changes.get("text") or "")
+                await worktrees.commit_all(entry["path"], message, author=author)
                 changes["diff_stat"] = await worktrees.diff_stat(entry["path"], base or "HEAD")
             entry = await self._entry(node_run_id, slot, **changes)
             await bus.publish(f"flow:{flow_run_id}", {"kind": "node.answer", "node_run_id": node_run_id})
@@ -1087,6 +1091,58 @@ class FlowSupervisor:
                               "The changes of this step clash with the run — choose what stays.",
                               f"{settings.base_url}/#/runs/{flow_run_id}")
 
+    async def _step_commit(self, flow_run_id: str, node_key: str,
+                           agent_path: str, agent_name: str = "",
+                           summary: str = "") -> tuple[str, tuple[str, str]]:
+        """(commit message, author) for one agent step's work.
+
+        Template first; the AI subject only when the helper opt-in is on.
+        Never raises — a broken lookup falls back to a plain message.
+        """
+        flow_name, node_label, project, prompt = "", node_key, None, ""
+        try:
+            async with session_scope() as s:
+                flow_run = await s.get(FlowRun, flow_run_id)
+                flow = await s.get(Flow, flow_run.flow_id) if flow_run and flow_run.flow_id else None
+                flow_name = flow.name if flow else ""
+                project = await s.get(Project, flow_run.project_id) if flow_run and flow_run.project_id else None
+                row = (await s.execute(sa.select(NodeRun).where(
+                    NodeRun.flow_run_id == flow_run_id,
+                    NodeRun.node_key == node_key))).scalars().first()
+                turn = await s.get(Turn, row.turn_id) if row is not None and row.turn_id else None
+                if row is not None:
+                    prompt = str((row.outputs or {}).get("prompt")
+                                 or (turn.prompt if turn else ""))[:2000]
+                    if not summary:
+                        summary = str((row.outputs or {}).get("text")
+                                      or (turn.result_text if turn else ""))
+                graph = await versions.graph_for_run(s, flow_run, flow) if flow_run else None
+                for n in (graph or {}).get("nodes") or []:
+                    if n.get("key") == node_key:
+                        node_label = n.get("label") or node_key
+                        break
+                if not agent_name and turn is not None:
+                    session = await s.get(ChatSession, turn.session_id)
+                    if session is not None and session.agent_id:
+                        agent = await s.get(Agent, session.agent_id)
+                        agent_name = agent.name if agent else ""
+                repo = (flow_run.context or {}).get("base_root") or agent_path if flow_run else agent_path
+                author = await worktrees.resolve_author(repo, project)
+                files = await worktrees.changed_files(agent_path)
+                message = await commit_msg.build_step_message(
+                    s, project=project, flow_name=flow_name,
+                    node_label=node_label, node_key=node_key,
+                    agent_name=agent_name, files=files, summary=summary,
+                    run_id=flow_run_id, prompt=prompt)
+                return message, author
+        except Exception as exc:  # noqa: BLE001 — commit must go on
+            log.warning("step commit message fallback: %s", exc)
+        return (commit_msg.step_message(flow_name=flow_name or "flow",
+                                        node_label=node_label, node_key=node_key,
+                                        agent_name=agent_name,
+                                        summary=summary, run_id=flow_run_id),
+                worktrees.SYQENZA_IDENTITY)
+
     async def _integrate_agent(self, flow_run_id: str, node_key: str,
                                agent_path: str, agent_branch: str,
                                run_wt: str, base_root: str | None
@@ -1116,9 +1172,10 @@ class FlowSupervisor:
             # check would skip the integration entirely.
             try:
                 clean, _dirty = await worktrees.is_clean(agent_path)
+                step_message, author = await self._step_commit(
+                    flow_run_id, node_key, agent_path)
                 if not clean:
-                    await worktrees.commit_all(agent_path,
-                                               f"flow {flow_run_id[:8]} / {node_key}")
+                    await worktrees.commit_all(agent_path, step_message, author=author)
             except worktrees.GitError as exc:
                 return "error", str(exc), []
             if await worktrees.branch_is_ancestor(agent_branch, run_wt):
@@ -1126,9 +1183,12 @@ class FlowSupervisor:
                     await worktrees.remove_worktree(base_root or run_wt, agent_path)
                 return "ok", "", []
             try:
+                merge_text = commit_msg.merge_message(
+                    flow_name="", run_id=flow_run_id, branch=agent_branch,
+                    target="run")
                 await worktrees.merge_into_worktree(
-                    run_wt, agent_branch, f"flow {flow_run_id[:8]} / {node_key}",
-                    keep_conflict=True)
+                    run_wt, agent_branch, merge_text,
+                    keep_conflict=True, author=author)
             except worktrees.MergeConflict as exc:
                 return "conflict", str(exc), list(exc.files)
             except worktrees.GitError as exc:
@@ -1791,11 +1851,23 @@ class FlowSupervisor:
                 await record(merge_error=f"target branch '{target}' moved since "
                                          "the run started — merge by hand")
                 return
-            await worktrees.commit_all(wt, f"flow {flow_run_id[:8]}")
+            async with session_scope() as s:
+                _fr = await s.get(FlowRun, flow_run_id)
+                _flow = await s.get(Flow, _fr.flow_id) if _fr and _fr.flow_id else None
+                _project = await s.get(Project, _fr.project_id) if _fr and _fr.project_id else None
+                _flow_name = _flow.name if _flow else ""
+                _step_text, _author = await commit_msg.build_worktree_commit(
+                    s, repo=base_root, project=_project, worktree=wt,
+                    flow_name=_flow_name, node_label=f"run {flow_run_id[:8]}",
+                    node_key="run", run_id=flow_run_id)
+            await worktrees.commit_all(wt, _step_text, author=_author)
             try:
                 await worktrees.merge_branch(
-                    base_root, branch, f"Orchestrator: flow {flow_run_id[:8]}",
-                    target_branch=target)
+                    base_root, branch,
+                    commit_msg.merge_message(flow_name=_flow_name,
+                                             run_id=flow_run_id, branch=branch,
+                                             target=target),
+                    target_branch=target, author=_author)
             except worktrees.GitError as exc:
                 await record(merge_error=str(exc))
                 return
