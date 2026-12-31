@@ -963,8 +963,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       }
     };
     return [
-      { label: 'Move earlier', disabled: at === 0, onClick: move(at - 1) },
-      { label: 'Move later', disabled: at === line.length - 1, onClick: move(at + 1) },
+      { label: 'Move earlier', disabled: isReadonly() || at === 0, onClick: move(at - 1) },
+      { label: 'Move later', disabled: isReadonly() || at === line.length - 1, onClick: move(at + 1) },
       '-',
     ];
   }
@@ -3544,34 +3544,35 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function openCanvasMenu(event) {
+    const ro = isReadonly();
     const point = toCanvas(event.clientX, event.clientY);
     const count = selNodes.size;
     if (plannedMode) return openChainCanvasMenu(event, point);
     const groups = templateEntries(point);
     openMenu(event.clientX, event.clientY, [
       { header: 'Canvas' },
-      ...(copilotFeature('add_step') ? [{ label: 'Add step by description…', icon: icon('sparkles', 14), hint: 'helper', onClick: () => copilotAddStep(point) }] : []),
-      { label: 'Add agent', icon: KINDS.agent.icon, submenu: agentEntries(point) },
-      { label: 'Add approval', icon: KINDS.approval.icon, onClick: () => addNodeAt('approval', point) },
-      { label: 'Add script', icon: KINDS.script.icon, submenu: commandEntries(point) },
-      { label: 'Add another flow', icon: KINDS.subflow.icon, onClick: () => addNodeAt('subflow', point) },
-      { label: 'Add repeat for each', icon: KINDS.foreach.icon, onClick: () => addNodeAt('foreach', point) },
-      { label: 'Add pull request', icon: KINDS.pull_request.icon, onClick: () => addNodeAt('pull_request', point) },
-      { label: 'Add decision', icon: KINDS.decision.icon, onClick: () => addNodeAt('decision', point) },
-      { label: 'Add note', icon: KINDS.note.icon, onClick: () => addNodeAt('note', point) },
+      ...(copilotFeature('add_step') ? [{ label: 'Add step by description…', icon: icon('sparkles', 14), hint: 'helper', disabled: ro, onClick: () => copilotAddStep(point) }] : []),
+      { label: 'Add agent', icon: KINDS.agent.icon, disabled: ro, submenu: agentEntries(point) },
+      { label: 'Add approval', icon: KINDS.approval.icon, disabled: ro, onClick: () => addNodeAt('approval', point) },
+      { label: 'Add script', icon: KINDS.script.icon, disabled: ro, submenu: commandEntries(point) },
+      { label: 'Add another flow', icon: KINDS.subflow.icon, disabled: ro, onClick: () => addNodeAt('subflow', point) },
+      { label: 'Add repeat for each', icon: KINDS.foreach.icon, disabled: ro, onClick: () => addNodeAt('foreach', point) },
+      { label: 'Add pull request', icon: KINDS.pull_request.icon, disabled: ro, onClick: () => addNodeAt('pull_request', point) },
+      { label: 'Add decision', icon: KINDS.decision.icon, disabled: ro, onClick: () => addNodeAt('decision', point) },
+      { label: 'Add note', icon: KINDS.note.icon, disabled: ro, onClick: () => addNodeAt('note', point) },
       '-',
       { label: groups ? 'Insert a group from the library' : 'The group library is empty',
-        icon: icon('flow', 13), submenu: groups || [], disabled: !groups },
+        icon: icon('flow', 13), submenu: groups || [], disabled: ro || !groups },
       '-',
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group selected nodes…',
-        icon: icon('grid', 13), hint: 'Ctrl+G', disabled: !count, onClick: groupSelectionInteractive },
-      { label: 'Save selection as a group…', icon: icon('library', 13), disabled: !count, onClick: saveSelectionAsGroup },
-      { label: 'Share selection globally…', icon: icon('globe', 13), disabled: !count, onClick: shareSelectionGlobally },
+        icon: icon('grid', 13), hint: 'Ctrl+G', disabled: ro || !count, onClick: groupSelectionInteractive },
+      { label: 'Save selection as a group…', icon: icon('library', 13), disabled: ro || !count, onClick: saveSelectionAsGroup },
+      { label: 'Share selection globally…', icon: icon('globe', 13), disabled: ro || !count, onClick: shareSelectionGlobally },
       '-',
-      { label: 'Paste here', icon: icon('copy', 13), hint: 'Ctrl+V', disabled: !CLIPBOARD, onClick: () => pasteClipboard(point) },
+      { label: 'Paste here', icon: icon('copy', 13), hint: 'Ctrl+V', disabled: ro || !CLIPBOARD, onClick: () => pasteClipboard(point) },
       { label: 'Select all', icon: icon('check', 13), hint: 'Ctrl+A', onClick: selectAll },
       '-',
-      { label: 'Arrange the steps', icon: icon('tidy', 13), submenu: [
+      { label: 'Arrange the steps', icon: icon('tidy', 13), disabled: ro, submenu: [
         { label: 'Autolayout', icon: icon('flow', 13), onClick: () => applyLayout('autolayout') },
         { label: 'Tidy up', icon: icon('tidy', 13), onClick: () => applyLayout('tidy') },
         { label: 'Left to right', icon: icon('arrowRight', 13), onClick: () => applyLayout('flow-right') },
@@ -3640,6 +3641,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function openNodeMenu(key, event) {
+    const ro = isReadonly();
     if (!selNodes.has(key)) select({ type: 'node', key }, { fromMenu: true });
     const node = graph.nodes.find((n) => n.key === key);
     if (!node) return;
@@ -3651,10 +3653,10 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         chain ? { label: `Select plan “${chain.name}”`,
                   onClick: () => select({ type: 'chain', id: chain.id }) } : null,
         ...moveEntries(key),
-        { label: 'Disconnect edges', onClick: () => disconnectNode(key) },
+        { label: 'Disconnect edges', disabled: ro, onClick: () => disconnectNode(key) },
         '-',
         { label: count > 1 ? `Delete ${count} blocks` : 'Delete block', hint: 'Del',
-          danger: true, onClick: deleteSelection },
+          danger: true, disabled: ro, onClick: deleteSelection },
       ]);
       return;
     }
@@ -3663,26 +3665,26 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     openMenu(event.clientX, event.clientY, [
       { header: node.label || key },
       ...(copilotFeature('add_step') ? [
-        { label: 'Add step by description after this…', icon: icon('sparkles', 14), hint: 'helper',
+        { label: 'Add step by description after this…', icon: icon('sparkles', 14), hint: 'helper', disabled: ro,
           onClick: () => copilotAddStep(null, { type: 'after_node', node_key: key }) },
-        { label: 'Add step by description before this…', icon: icon('sparkles', 14), hint: 'helper',
+        { label: 'Add step by description before this…', icon: icon('sparkles', 14), hint: 'helper', disabled: ro,
           onClick: () => copilotAddStep(null, { type: 'before_node', node_key: key }) },
         '-',
       ] : []),
       ...moveEntries(key),
       { label: count > 1 ? `Group ${count} selected nodes…` : 'Group this node…',
-        hint: 'Ctrl+G', onClick: groupSelectionInteractive },
-      { label: 'Save selection as a group…', icon: icon('library', 13), onClick: saveSelectionAsGroup },
-      { label: 'Share selection globally…', icon: icon('globe', 13), onClick: shareSelectionGlobally },
-      group ? { label: `Take out of “${group.name}”`,
+        hint: 'Ctrl+G', disabled: ro, onClick: groupSelectionInteractive },
+      { label: 'Save selection as a group…', icon: icon('library', 13), disabled: ro, onClick: saveSelectionAsGroup },
+      { label: 'Share selection globally…', icon: icon('globe', 13), disabled: ro, onClick: shareSelectionGlobally },
+      group ? { label: `Take out of “${group.name}”`, disabled: ro,
                 onClick: () => removeFromGroup(group, [...selNodes]) } : null,
       '-',
-      { label: 'Duplicate', hint: 'Ctrl+D', onClick: duplicateSelection },
+      { label: 'Duplicate', hint: 'Ctrl+D', disabled: ro, onClick: duplicateSelection },
       { label: 'Copy', hint: 'Ctrl+C', onClick: copySelection },
-      { label: 'Disconnect all edges', onClick: () => disconnectNode(key) },
+      { label: 'Disconnect all edges', disabled: ro, onClick: () => disconnectNode(key) },
       '-',
       { label: count > 1 ? `Delete ${count} nodes` : 'Delete node', hint: 'Del',
-        danger: true, onClick: deleteSelection },
+        danger: true, disabled: ro, onClick: deleteSelection },
     ]);
   }
 
@@ -3721,6 +3723,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function openEdgeMenu(index, event) {
+    const ro = isReadonly();
     if (!selEdges.has(index)) select({ type: 'edge', index }, { fromMenu: true });
     const edge = graph.edges[index];
     if (!edge) return;
@@ -3736,7 +3739,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       openMenu(event.clientX, event.clientY, [
         { header: `${labelOf(noteKey)} ↔ ${labelOf(otherKey)}` },
         { label: 'Annotation — a note carries no flow', disabled: true },
-        { label: 'Delete the link', danger: true, onClick: () => {
+        { label: 'Delete the link', danger: true, disabled: ro, onClick: () => {
           selEdges.clear();
           selNodes.clear();
           selEdges.add(index);
@@ -3760,23 +3763,23 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const mark = (value) => (condition === value ? icon('check', 12) : '');
     const condItems = decLabels ? decLabels.map((l) => ({
       label: l === 'default' ? 'default — when no case matches' : `case “${l}”`,
-      icon: mark(l), onClick: () => setCondition(l),
+      icon: mark(l), disabled: ro, onClick: () => setCondition(l),
     })) : [
-      { label: 'always', icon: mark('always'), onClick: () => setCondition('always') },
-      { label: 'when the previous one succeeded', icon: mark('on_success'),
+      { label: 'always', icon: mark('always'), disabled: ro, onClick: () => setCondition('always') },
+      { label: 'when the previous one succeeded', icon: mark('on_success'), disabled: ro,
         onClick: () => setCondition('on_success') },
-      { label: 'when the previous one failed', icon: mark('on_failure'),
+      { label: 'when the previous one failed', icon: mark('on_failure'), disabled: ro,
         onClick: () => setCondition('on_failure') },
     ];
     openMenu(event.clientX, event.clientY, [
       { header: `${edge.from} → ${edge.to}` },
       ...(copilotFeature('add_step') ? [
-        { label: 'Insert step by description here…', icon: icon('sparkles', 14), hint: 'helper',
+        { label: 'Insert step by description here…', icon: icon('sparkles', 14), hint: 'helper', disabled: ro,
           onClick: () => copilotAddStep(null, { type: 'on_edge', edge_index: index, from: edge.from, to: edge.to }) },
         '-',
       ] : []),
       ...condItems,
-      { label: 'expression…', icon: custom ? icon('check', 12) : '',
+      { label: 'expression…', icon: custom ? icon('check', 12) : '', disabled: ro,
         onClick: async () => {
           const expression = await promptText({
             title: 'Transition condition',
@@ -3790,8 +3793,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           if (expression) setCondition(expression);
         } },
       '-',
-      { label: 'Reverse direction', onClick: () => reverseEdge(index) },
-      { label: 'Delete transition', danger: true, onClick: () => {
+      { label: 'Reverse direction', disabled: ro, onClick: () => reverseEdge(index) },
+      { label: 'Delete transition', danger: true, disabled: ro, onClick: () => {
         selEdges.clear();
         selNodes.clear();
         selEdges.add(index);
@@ -3871,6 +3874,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function openGroupMenu(id, x, y) {
+    const ro = isReadonly();
     const group = graph.groups.find((g) => g.id === id);
     if (!group) return;
     const count = (group.nodes || []).length;
@@ -3880,20 +3884,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     openMenu(x, y, [
       { header: `Group: ${group.name}` },
       { label: 'Select its nodes', onClick: () => selectGroup(group) },
-      { label: group.collapsed ? 'Expand' : 'Collapse', onClick: () => toggleCollapse(id) },
-      { label: 'Rename…', onClick: () => renameGroup(group) },
+      { label: group.collapsed ? 'Expand' : 'Collapse', disabled: ro, onClick: () => toggleCollapse(id) },
+      { label: 'Rename…', disabled: ro, onClick: () => renameGroup(group) },
       '-',
       // The group already has a name — it lands in the library under it (the palette
       // menu renames it if another name is wanted).
-      { label: `Save “${group.name}” to the group library`,
+      { label: `Save “${group.name}” to the group library`, disabled: ro,
         onClick: () => saveGroupAsTemplate(group) },
       { label: alreadyGlobal ? 'Already in the global library'
                              : `Share “${group.name}” globally…`,
-        disabled: alreadyGlobal,
+        disabled: ro || alreadyGlobal,
         onClick: () => shareGroupGlobally(group) },
-      { label: `Remove the frame (keep ${count} nodes)`, onClick: () => dissolveGroup(id) },
+      { label: `Remove the frame (keep ${count} nodes)`, disabled: ro, onClick: () => dissolveGroup(id) },
       '-',
-      { label: 'Delete the group and its nodes', danger: true,
+      { label: 'Delete the group and its nodes', danger: true, disabled: ro,
         onClick: () => dissolveGroup(id, { withNodes: true }) },
     ]);
   }
