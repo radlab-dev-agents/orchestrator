@@ -32,6 +32,7 @@ from ...models import (
     Flow,
     FlowRun,
     NodeRun,
+    PlanRun,
     Project,
     RunEvent,
     Turn,
@@ -64,6 +65,7 @@ from ...services.capabilities import (
     validate_image_header,
 )
 from ...services.marks import archived_run_sessions, only_archived, with_marks
+from ...services.run_cleanup import collect_delete_impact, purge_artifacts
 from ...services.search import forget_turns
 from .common import _log, _rows
 from .schemas import (
@@ -356,12 +358,70 @@ async def _wait_until_stopped(turn_ids: list[str], timeout: float = 12.0) -> Non
                 Turn.id.in_(turn_ids), Turn.status.in_(ACTIVE_TURNS)))).scalars().all())
 
 
-async def _delete_sessions(session_ids: list[str]) -> int:
-    """Deletes chats with everything that hangs off them; returns how many existed.
+async def _turns_impact(db, turns) -> dict:
+    """Delete-impact for the given turns, via the shared cleanup helper.
+
+    Adds Artifact file paths (the helper only knows diff patches and logs);
+    `purge_artifacts` still refuses anything outside DATA_DIR.
+    """
+    turns = list(turns)
+    other_flows = (await db.execute(sa.select(FlowRun))).scalars().all()
+    other_plans = (await db.execute(sa.select(PlanRun))).scalars().all()
+    impact = collect_delete_impact(turns=turns, other_flow_runs=other_flows,
+                                   other_plan_runs=other_plans)
+    if turns:
+        arts = (await db.execute(sa.select(Artifact).where(
+            Artifact.turn_id.in_([t.id for t in turns])))).scalars().all()
+        known = {f["path"] for f in impact["files"]}
+        for art in arts:
+            if art.path and art.path not in known:
+                known.add(art.path)
+                impact["files"].append({"path": art.path, "sources": ["artifact"],
+                                        "owners": [art.turn_id],
+                                        "exists": Path(art.path).is_file()})
+    return impact
+
+
+async def _sessions_impact(db, session_ids: list[str]) -> dict:
+    """Delete-impact for existing sessions (found ids only), per turn."""
+    found_set = set((await db.execute(sa.select(ChatSession.id).where(
+        ChatSession.id.in_(session_ids)))).scalars().all())
+    found = [sid for sid in dict.fromkeys(session_ids) if sid in found_set]
+    turns = []
+    if found:
+        turns = (await db.execute(sa.select(Turn).where(
+            Turn.session_id.in_(found)))).scalars().all()
+    impact = await _turns_impact(db, turns)
+    impact["session_ids"] = found
+    impact["turn_ids"] = [t.id for t in turns]
+    return impact
+
+
+@router.get("/sessions/{session_id}/delete-impact")
+async def session_delete_impact(session_id: str):
+    async with session_scope() as db:
+        if not await db.get(ChatSession, session_id):
+            raise HTTPException(404, "session does not exist")
+        return await _sessions_impact(db, [session_id])
+
+
+@router.post("/sessions/delete-impact")
+async def bulk_delete_impact(body: BulkDeleteIn):
+    """Delete-impact for many chats at once. Ids that are already gone are
+    skipped, not an error."""
+    async with session_scope() as db:
+        ids = list(dict.fromkeys(body.ids))
+        return await _sessions_impact(db, ids)
+
+
+async def _delete_sessions_impl(session_ids: list[str], *, purge: bool = False):
+    """Deletes chats with everything that hangs off them; returns (count, report).
 
     Running turns are stopped first — an agent must not keep working for a chat
     that no longer exists. Turns and events follow by foreign key; what has none
     (approvals, artifacts, the search index, staged uploads) is cleared by hand.
+    The impact is collected before the rows go; with `purge` the artefacts are
+    removed only after the delete commits (see services/run_cleanup.py).
     """
     async with session_scope() as db:
         found = list((await db.execute(sa.select(ChatSession.id).where(
@@ -369,12 +429,15 @@ async def _delete_sessions(session_ids: list[str]) -> int:
         active = list((await db.execute(sa.select(Turn.id).where(
             Turn.session_id.in_(found), Turn.status.in_(ACTIVE_TURNS)))).scalars().all())
     if not found:
-        return 0
+        return 0, None
     for turn_id in active:
         with contextlib.suppress(Exception):
             await runner.request_cancel(turn_id)
     await _wait_until_stopped(active)
+    impact = None
     async with session_scope() as db:
+        if purge:
+            impact = await _sessions_impact(db, found)
         turn_ids = list((await db.execute(sa.select(Turn.id).where(
             Turn.session_id.in_(found)))).scalars().all())
         for start in range(0, len(turn_ids), 500):
@@ -390,21 +453,36 @@ async def _delete_sessions(session_ids: list[str]) -> int:
             _log(db, "session.deleted", "session", session_id)
     for session_id in found:
         shutil.rmtree(upload_root() / session_id, ignore_errors=True)
-    return len(found)
+    report = await purge_artifacts(impact) if purge and impact is not None else None
+    return len(found), report
+
+
+async def _delete_sessions(session_ids: list[str], *, purge: bool = False) -> int:
+    count, _report = await _delete_sessions_impl(session_ids, purge=purge)
+    return count
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_session(session_id: str):
-    if not await _delete_sessions([session_id]):
+async def delete_session(session_id: str, purge: bool = False):
+    count, report = await _delete_sessions_impl([session_id], purge=purge)
+    if not count:
         raise HTTPException(404, "session does not exist")
-    return {"ok": True}
+    result: dict = {"ok": True}
+    if purge:
+        result["purge"] = report
+    return result
 
 
 @router.post("/sessions/bulk-delete")
 async def bulk_delete_sessions(body: BulkDeleteIn):
     """Delete many chats at once (the list's multi-select). Ids that are already
-    gone are skipped, not an error."""
-    return {"ok": True, "deleted": await _delete_sessions(list(dict.fromkeys(body.ids)))}
+    gone are skipped, not an error. `purge` also removes per-turn artefacts."""
+    count, report = await _delete_sessions_impl(
+        list(dict.fromkeys(body.ids)), purge=body.purge)
+    result: dict = {"ok": True, "deleted": count}
+    if body.purge:
+        result["purge"] = report
+    return result
 
 
 @router.post("/sessions/{session_id}/uploads")
@@ -802,11 +880,14 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
 
 
 @router.delete("/turns/{turn_id}")
-async def delete_turn(turn_id: str, cascade: bool = False):
+async def delete_turn(turn_id: str, cascade: bool = False, purge: bool = False):
     """Remove a chat turn from the transcript. `cascade` takes every later
     turn on the same branch with it ("rewind to here"); forks of the deleted
     turns keep their own copies and survive. Running turns must be stopped
-    first; flow turns are never deletable from here."""
+    first; flow turns are never deletable from here. `purge` also removes the
+    deleted turns' worktrees, branches, logs and artifacts, after the rows
+    are gone."""
+    impact = None
     async with session_scope() as db:
         turn = await db.get(Turn, turn_id)
         if turn is None:
@@ -823,6 +904,8 @@ async def delete_turn(turn_id: str, cascade: bool = False):
             targets += later
         if any(t.status in ACTIVE_TURNS or t.status == "waiting" for t in targets):
             raise HTTPException(409, "stop the running turn first")
+        if purge:
+            impact = await _turns_impact(db, targets)
         ids = [t.id for t in targets]
         for start in range(0, len(ids), 500):
             chunk = ids[start:start + 500]
@@ -832,8 +915,11 @@ async def delete_turn(turn_id: str, cascade: bool = False):
             await forget_turns(db, chunk)
         await db.execute(sa.delete(Turn).where(Turn.id.in_(ids)))
         _log(db, "turn.deleted", "turn", turn_id,
-             {"count": len(ids), "cascade": cascade})
-    return {"deleted": ids}
+             {"count": len(ids), "cascade": cascade, "purge": purge})
+    result: dict = {"deleted": ids}
+    if purge:
+        result["purge"] = await purge_artifacts(impact)
+    return result
 
 
 @router.post("/turns/{turn_id}/pin")
