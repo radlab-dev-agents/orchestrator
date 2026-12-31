@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -19,6 +20,13 @@ from ..config import settings
 log = logging.getLogger("syqenza.worktrees")
 
 _SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
+
+# Syqenza is the committer of every automated commit; the author is the
+# project's git user (see resolve_author). The address never needs to be
+# routable — it is only an identifier in history.
+SYQENZA_NAME = "Syqenza"
+SYQENZA_EMAIL = "syqenza@local"
+SYQENZA_IDENTITY = (SYQENZA_NAME, SYQENZA_EMAIL)
 
 
 class GitError(RuntimeError):
@@ -37,11 +45,13 @@ class MergeConflict(GitError):
         self.files = files
 
 
-async def _git(*args: str, cwd: str | Path, check: bool = True) -> tuple[int, str, str]:
+async def _git(*args: str, cwd: str | Path, check: bool = True,
+               env: dict[str, str] | None = None) -> tuple[int, str, str]:
     if not Path(cwd).is_dir():
         raise GitError(f"the folder {cwd} is not there any more — was it moved or deleted?")
+    proc_env = {**os.environ, **env} if env else None
     proc = await asyncio.create_subprocess_exec(
-        "git", *args, cwd=str(cwd),
+        "git", *args, cwd=str(cwd), env=proc_env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     out, err = await proc.communicate()
     code = proc.returncode or 0
@@ -225,8 +235,77 @@ async def branch_patch(repo: str, base: str, branch: str, limit_bytes: int = 2_0
     return out if len(out) <= limit_bytes else out[:limit_bytes] + "\n… (cut)"
 
 
-async def commit_all(worktree: str, message: str) -> str | None:
-    """Commits the agent's work in the worktree; returns the SHA, or None when nothing changed."""
+async def git_config_user(repo: str | Path) -> tuple[str, str]:
+    """(user.name, user.email) from the repository's git config, ("", "") when unset."""
+    if not repo or not Path(repo).is_dir():
+        return "", ""
+    _, name, _ = await _git("config", "user.name", cwd=repo, check=False)
+    _, email, _ = await _git("config", "user.email", cwd=repo, check=False)
+    return name.strip(), email.strip()
+
+
+def _project_field(project, key: str) -> str:
+    if project is None:
+        return ""
+    if isinstance(project, dict):
+        return str(project.get(key) or "").strip()
+    return str(getattr(project, key, "") or "").strip()
+
+
+async def resolve_author(repo: str | Path, project=None) -> tuple[str, str]:
+    """Who is the author of automated commits: the project's override, else the
+    repository's git user, else Syqenza itself. The committer is always Syqenza
+    (see commit_all), so history shows who wrote the change and who committed it."""
+    name = _project_field(project, "git_user_name")
+    email = _project_field(project, "git_user_email")
+    if name and email:
+        return name, email
+    cfg_name, cfg_email = await git_config_user(repo)
+    if cfg_name and cfg_email:
+        return cfg_name, cfg_email
+    if name or email:
+        return name or SYQENZA_NAME, email or SYQENZA_EMAIL
+    return SYQENZA_IDENTITY
+
+
+def _identity_env(author: tuple[str, str] | None,
+                  committer: tuple[str, str] | None) -> dict[str, str]:
+    """GIT_AUTHOR_*/GIT_COMMITTER_* for one commit/merge. Defaults: Syqenza for both."""
+    a_name, a_email = author or SYQENZA_IDENTITY
+    c_name, c_email = committer or SYQENZA_IDENTITY
+    return {
+        "GIT_AUTHOR_NAME": a_name, "GIT_AUTHOR_EMAIL": a_email,
+        "GIT_COMMITTER_NAME": c_name, "GIT_COMMITTER_EMAIL": c_email,
+    }
+
+
+async def changed_files(worktree: str) -> list[str]:
+    """Paths changed in the worktree (tracked + untracked), for commit messages."""
+    if not worktree or not Path(worktree).is_absolute() or not Path(worktree).is_dir():
+        return []
+    _, out, _ = await _git("status", "--porcelain", cwd=worktree, check=False)
+    files: list[str] = []
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        path = line[3:].strip()
+        if " -> " in path:  # rename: keep the new name
+            path = path.split(" -> ", 1)[1].strip()
+        path = path.strip('"')
+        if path:
+            files.append(path)
+    return files
+
+
+async def commit_all(worktree: str, message: str,
+                     author: tuple[str, str] | None = None,
+                     committer: tuple[str, str] | None = None) -> str | None:
+    """Commits the agent's work in the worktree; returns the SHA, or None when nothing changed.
+
+    `author` defaults to the project's git user (or Syqenza when the repo has
+    none); callers that know a project override pass it explicitly. `git log`
+    then shows the human as author and Syqenza as committer.
+    """
     if not worktree or not Path(worktree).is_absolute():
         # "" would mean the current directory: the repository of this very app.
         raise GitError(f"not a worktree path: {worktree!r}")
@@ -234,8 +313,10 @@ async def commit_all(worktree: str, message: str) -> str | None:
     if not status.strip():
         return None
     await _git("add", "-A", cwd=worktree, check=False)
-    await _git("-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local",
-               "commit", "-m", message, cwd=worktree, check=False)
+    if author is None:
+        author = await resolve_author(worktree)
+    await _git("commit", "-m", message, cwd=worktree, check=False,
+               env=_identity_env(author, committer))
     _, sha, _ = await _git("rev-parse", "HEAD", cwd=worktree, check=False)
     return sha.strip() or None
 
@@ -300,7 +381,9 @@ async def _merge_failure(cwd: str, out: str, err: str) -> str:
 
 
 async def merge_into_worktree(target_worktree: str, branch: str, message: str,
-                              keep_conflict: bool = False) -> str:
+                              keep_conflict: bool = False,
+                              author: tuple[str, str] | None = None,
+                              committer: tuple[str, str] | None = None) -> str:
     """Merges `branch` into another worktree (e.g. an agent's worktree into the
     run's). The target must be clean; on conflict the merge is aborted and a
     GitError is raised, leaving the target untouched. With `keep_conflict`
@@ -313,9 +396,11 @@ async def merge_into_worktree(target_worktree: str, branch: str, message: str,
                               cwd=target_worktree, check=False)
     if code != 0:
         raise GitError(f"no branch {branch} in the repository: {err.strip()}")
-    identity = ["-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local"]
-    code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
-                                cwd=target_worktree, check=False)
+    if author is None:
+        author = await resolve_author(target_worktree)
+    code, out, err = await _git("merge", "--no-ff", "-m", message, branch,
+                                cwd=target_worktree, check=False,
+                                env=_identity_env(author, committer))
     if code != 0:
         files = await conflicted_files(target_worktree)
         if keep_conflict and files:
@@ -342,7 +427,9 @@ async def merge_branch(repo: str, branch: str, message: str,
                        squash: bool = False,
                        target_branch: str | None = None,
                        switch: bool = False,
-                       keep_conflict: bool = False) -> str:
+                       keep_conflict: bool = False,
+                       author: tuple[str, str] | None = None,
+                       committer: tuple[str, str] | None = None) -> str:
     """Merges the worktree branch into the base repository (fast, with safeguards).
 
     With `target_branch` the merge must land on that branch: merging into
@@ -365,7 +452,7 @@ async def merge_branch(repo: str, branch: str, message: str,
         # aside, merge on a clean tree, and put it back afterwards. The
         # stash entry survives a failed pop, so nothing is ever lost.
         code, _, err = await _git("stash", "push", "-u",
-                                  "-m", "orchestrator: uncommitted changes before merge",
+                                  "-m", "syqenza: uncommitted changes before merge",
                                   cwd=root, check=False)
         if code != 0:
             raise GitError("The repository has uncommitted changes and they "
@@ -392,16 +479,18 @@ async def merge_branch(repo: str, branch: str, message: str,
     code, out, err = await _git("rev-parse", "--verify", branch, cwd=root, check=False)
     if code != 0:
         raise GitError(f"no branch {branch} in the repository: {err.strip()}")
-    identity = ["-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local"]
+    if author is None:
+        author = await resolve_author(root)
+    env = _identity_env(author, committer)
     if squash:
-        code, out, err = await _git(*identity, "merge", "--squash", branch,
-                                    cwd=root, check=False)
+        code, out, err = await _git("merge", "--squash", branch,
+                                    cwd=root, check=False, env=env)
         if code == 0:
             # --squash creates no commit — we make one ourselves so the change is visible in history
-            await _git(*identity, "commit", "-m", message, cwd=root, check=False)
+            await _git("commit", "-m", message, cwd=root, check=False, env=env)
     else:
-        code, out, err = await _git(*identity, "merge", "--no-ff", "-m", message, branch,
-                                    cwd=root, check=False)
+        code, out, err = await _git("merge", "--no-ff", "-m", message, branch,
+                                    cwd=root, check=False, env=env)
     if code != 0:
         files = await conflicted_files(root)
         if keep_conflict and files:
@@ -409,7 +498,7 @@ async def merge_branch(repo: str, branch: str, message: str,
             # the working tree and `MERGE_HEAD` names the incoming branch.
             # The stashed work stays in the stash until the conflict is done.
             note = ("\nUncommitted changes were stashed as "
-                    "'orchestrator: uncommitted changes before merge' — pop them "
+                    "'syqenza: uncommitted changes before merge' — pop them "
                     "after resolving the merge.") if stashed else ""
             raise MergeConflict(await _merge_failure(root, out, err) + note, files)
         message = await _merge_failure(root, out, err)
@@ -423,6 +512,6 @@ async def merge_branch(repo: str, branch: str, message: str,
         if code != 0:
             return (out.strip()
                     + "\nUncommitted changes are still in the stash "
-                      "('orchestrator: uncommitted changes before merge') — "
+                      "('syqenza: uncommitted changes before merge') — "
                       "the pop conflicted; resolve it by hand.")
     return out.strip()
