@@ -74,6 +74,13 @@ class Project(Base, TimestampMixin):
     extra_paths: Mapped[list] = mapped_column(JSONType, default=list)
     # cwd a session inherits in this project's context (falls back to root_path).
     default_cwd: Mapped[str] = mapped_column(sa.String(1024), default="")
+    # Git author of automated commits ("" = auto: the repository's git user,
+    # then Syqenza). Syqenza is always the committer.
+    git_user_name: Mapped[str] = mapped_column(sa.String(200), default="")
+    git_user_email: Mapped[str] = mapped_column(sa.String(320), default="")
+    # Optional commit-message template override ("" = built-in template).
+    # Placeholders: {flow} {node} {agent} {run} {files} {summary}
+    commit_template: Mapped[str] = mapped_column(sa.Text, default="")
 
 
 class Workspace(Base, TimestampMixin):

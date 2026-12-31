@@ -56,6 +56,9 @@ class ProjectIn(BaseModel):
     repos: list[dict] = Field(default_factory=list)
     extra_paths: list[str] = Field(default_factory=list)
     default_cwd: str = ""
+    git_user_name: str = Field(default="", max_length=200)
+    git_user_email: str = Field(default="", max_length=320)
+    commit_template: str = ""
     tag_ids: list[str] | None = None
 
     @field_validator("website")
@@ -72,6 +75,9 @@ class ProjectPatchIn(BaseModel):
     repos: list[dict] | None = None
     extra_paths: list[str] | None = None
     default_cwd: str | None = None
+    git_user_name: str | None = Field(default=None, max_length=200)
+    git_user_email: str | None = Field(default=None, max_length=320)
+    commit_template: str | None = None
     tag_ids: list[str] | None = None
 
     @field_validator("website")
@@ -442,6 +448,8 @@ class CopilotSettingsIn(BaseModel):
     node_review: bool | None = None
     names: bool | None = None
     description: bool | None = None
+    # Opt-in (one model call per automated commit); absent = off.
+    commit_messages: bool | None = None
 
 
 class CopilotCompleteIn(BaseModel):
