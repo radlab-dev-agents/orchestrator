@@ -5,6 +5,7 @@ import {
   emptyState, viewMode, wireViewToggle, wireFilter, closeModal, infoButton, wireBulkBar,
   bulkReport, listBar, moreOptions, copyText,
 } from '../ui.js';
+import { confirmDeleteWithImpact, fetchBulkDeleteImpact, purgeQuery } from '../delete-impact.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
@@ -160,9 +161,13 @@ export async function flowsView(args, ctx) {
   wireBulkBar(ctx.view, {
     selected: new Set(), projects,
     onDelete: async (ids) => {
-      if (!await confirmAction(`Delete ${ids.length} flow(s) together with their run history?`, 'Delete')) return;
+      const { confirmed, purge } = await confirmDeleteWithImpact({
+        message: `Delete ${ids.length} flow(s) together with their run history?`,
+        fetchImpact: () => fetchBulkDeleteImpact((id) => `/api/flows/${id}/delete-impact`, ids),
+      });
+      if (!confirmed) return;
       bulkReport(await Promise.allSettled(
-        ids.map((id) => api.del(`/api/flows/${id}`))), 'flow', () => flowsView(args, ctx));
+        ids.map((id) => api.del(`/api/flows/${id}${purgeQuery(purge)}`))), 'flow', () => flowsView(args, ctx));
     },
     onMove: async (ids, projectId) => {
       bulkReport(await Promise.allSettled(
@@ -229,8 +234,12 @@ export async function flowsView(args, ctx) {
   ctx.view.querySelectorAll('[data-del]').forEach((b) => {
     b.onclick = async () => {
       if (flowById[b.dataset.del]?.readonly) { toast('This flow is read-only — unlock it to edit', 'err'); return; }
-      if (!await confirmAction('Delete this flow together with its run history?', 'Delete')) return;
-      await api.del(`/api/flows/${b.dataset.del}`);
+      const { confirmed, purge } = await confirmDeleteWithImpact({
+        message: 'Delete this flow together with its run history?',
+        fetchImpact: () => api.get(`/api/flows/${b.dataset.del}/delete-impact`),
+      });
+      if (!confirmed) return;
+      await api.del(`/api/flows/${b.dataset.del}${purgeQuery(purge)}`);
       toast('Flow deleted', 'ok');
       flowsView([], ctx);
     };

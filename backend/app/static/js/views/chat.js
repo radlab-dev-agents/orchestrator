@@ -13,6 +13,7 @@ import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream,
 import { mountFlowDiagram } from './flow-diagram.js';
 import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
 import { mountTagPicker, renderTags, sameIdSet } from '../tags.js';
+import { confirmDeleteWithImpact, purgeQuery } from '../delete-impact.js';
 import { mountChatList, savedKind } from './chat-list.js';
 import { inSight, setMarks, thingMenu } from '../marks.js';
 
@@ -3082,8 +3083,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       }
     };
     paneEl.querySelector('#del-session').onclick = async () => {
-      if (!await confirmAction('Delete this chat together with its transcript?')) return;
-      await api.del(`/api/sessions/${sessionId}`);
+      const { confirmed, purge } = await confirmDeleteWithImpact({
+        message: 'Delete this chat together with its transcript?',
+        fetchImpact: () => api.get(`/api/sessions/${sessionId}/delete-impact`),
+      });
+      if (!confirmed) return;
+      await api.del(`/api/sessions/${sessionId}${purgeQuery(purge)}`);
       toast('Chat deleted', 'ok');
       ctx.navigate('#/sessions');
     };
