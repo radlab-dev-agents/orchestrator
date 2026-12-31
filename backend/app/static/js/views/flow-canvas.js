@@ -763,9 +763,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       toggleSelect({ type: 'node', key: node.key });
       return;
     }
+    if (isReadonly()) { select({ type: 'node', key: node.key }); return; }   // a click selects and opens the locked inspector; a drag does not move
     if (!selNodes.has(node.key)) select({ type: 'node', key: node.key }, { keepInspector: true });
     else selected = { type: 'node', key: node.key };
-    if (isReadonly()) return;   // a click selects (the inspector previews); a drag does not move
 
     // What travels with the grabbed node: the whole selection when it is part of one,
     // otherwise its group (so a frame never tears away from its nodes).
@@ -1803,6 +1803,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   }
 
   function duplicateSelection() {
+    if (isReadonly()) return;
     const payload = payloadFromKeys(selectionKeys());
     if (!payload.nodes.length) return;
     const xs = payload.nodes.map((n) => pos(n).x);
