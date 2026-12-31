@@ -316,6 +316,9 @@ class TurnIn(BaseModel):
 
 class BulkDeleteIn(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=1000)
+    # Opt-in: also remove the per-turn worktrees/branches/logs/artifacts
+    # (see services/run_cleanup.py). Default off — the rows go, artefacts stay.
+    purge: bool = False
 
 
 class SessionVarsIn(BaseModel):
