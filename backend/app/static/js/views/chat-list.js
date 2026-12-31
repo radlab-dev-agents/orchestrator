@@ -2,7 +2,8 @@ import { api } from '../api.js';
 import { currentProjectId, getProjects, listQuery } from '../context.js';
 import { markButton, markHref, setMarks } from '../marks.js';
 import { renderTags, tagFilterQuery, wireTagFilterBar } from '../tags.js';
-import { confirmAction, esc, filterBox, fmtTime, icon, makeResizable, statusBadge, toast, wireFilter } from '../ui.js';
+import { confirmDeleteWithImpact } from '../delete-impact.js';
+import { esc, filterBox, fmtTime, icon, makeResizable, statusBadge, toast, wireFilter } from '../ui.js';
 
 // The left column of Chats: every conversation in one list, newest first — with an agent
 // or straight with a model — plus the ones flow runs open, behind their own filter. One
@@ -332,13 +333,25 @@ export async function mountChatList(listEl, list) {
   deleteBtn.onclick = async () => {
     const ids = [...picked];
     const unseen = items().filter((row) => row.hidden && picked.has(row.dataset.row)).length;
-    if (!await confirmAction(`Delete ${ids.length} ${ids.length === 1 ? 'chat' : 'chats'} for good? `
-      + (unseen ? `${unseen} of them ${unseen === 1 ? 'is' : 'are'} hidden by the search. ` : '')
-      + 'Answers still being written are stopped.', 'Delete')) return;
     const of = (type) => ids.filter((id) => byId[id]?.type === type);
-    const jobs = [['/api/sessions/bulk-delete', of('session')], ['/api/provider-chats/bulk-delete', of('pchat')]]
-      .filter(([, list]) => list.length);
-    const results = await Promise.allSettled(jobs.map(([url, list]) => api.post(url, { ids: list })));
+    // Only agent chats (sessions) carry disk artefacts; model chats have no
+    // impact endpoint, so the aggregated dialog covers the session ids only.
+    const sessionIds = of('session');
+    const { confirmed, purge } = await confirmDeleteWithImpact({
+      message: `Delete ${ids.length} ${ids.length === 1 ? 'chat' : 'chats'} for good? `
+        + (unseen ? `${unseen} of them ${unseen === 1 ? 'is' : 'are'} hidden by the search. ` : '')
+        + 'Answers still being written are stopped.',
+      fetchImpact: () => sessionIds.length
+        ? api.post('/api/sessions/delete-impact', { ids: sessionIds })
+        : Promise.resolve(null),
+    });
+    if (!confirmed) return;
+    const jobs = [
+      ['/api/sessions/bulk-delete', sessionIds, purge ? { purge: true } : {}],
+      ['/api/provider-chats/bulk-delete', of('pchat'), {}],
+    ].filter(([, list]) => list.length);
+    const results = await Promise.allSettled(
+      jobs.map(([url, list, extra]) => api.post(url, { ids: list, ...extra })));
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) toast(failed.reason?.message || 'Could not delete the chats', 'err');
     else toast(`Deleted ${ids.length} ${ids.length === 1 ? 'chat' : 'chats'}`, 'ok');
