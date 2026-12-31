@@ -7,6 +7,7 @@ import {
   confirmAction, money, viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport,
   listBar, makeResizable, moreMenu, refreshButton,
 } from '../ui.js';
+import { confirmDeleteWithImpact, fetchBulkDeleteImpact, purgeQuery } from '../delete-impact.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { md } from '../md.js';
 import { diffHtml, statHtml } from '../diff-view.js';
@@ -356,11 +357,13 @@ export async function runsView(args, ctx) {
   wireBulkBar(ctx.view, {
     selected: new Set(), projects,
     onDelete: async (ids) => {
-      if (!await confirmAction(
-        `Delete ${ids.length} run(s)? Their steps and chats go with them.`,
-        'Delete')) return;
+      const { confirmed, purge } = await confirmDeleteWithImpact({
+        message: `Delete ${ids.length} run(s)? Their steps and chats go with them.`,
+        fetchImpact: () => fetchBulkDeleteImpact((id) => `/api/flow-runs/${id}/delete-impact`, ids),
+      });
+      if (!confirmed) return;
       bulkReport(await Promise.allSettled(
-        ids.map((id) => api.del(`/api/flow-runs/${id}`))), 'run', () => runsView([], ctx));
+        ids.map((id) => api.del(`/api/flow-runs/${id}${purgeQuery(purge)}`))), 'run', () => runsView([], ctx));
     },
     onMove: async (ids, projectId) => {
       bulkReport(await Promise.allSettled(
@@ -389,9 +392,13 @@ export async function runsView(args, ctx) {
   ctx.view.querySelectorAll('[data-del]').forEach((btn) => {
     btn.onclick = async (event) => {
       event.stopPropagation();                     // delete, not navigate
-      if (!await confirmAction('Delete this run? Its steps and chats go with it.', 'Delete')) return;
+      const { confirmed, purge } = await confirmDeleteWithImpact({
+        message: 'Delete this run? Its steps and chats go with it.',
+        fetchImpact: () => api.get(`/api/flow-runs/${btn.dataset.del}/delete-impact`),
+      });
+      if (!confirmed) return;
       try {
-        await api.del(`/api/flow-runs/${btn.dataset.del}`);
+        await api.del(`/api/flow-runs/${btn.dataset.del}${purgeQuery(purge)}`);
         toast('Run deleted', 'ok');
         runsView([], ctx);
       } catch (err) {
@@ -1085,9 +1092,13 @@ async function detail(runId, ctx) {
     };
     const deleteBtn = document.getElementById('delete-run');
     if (deleteBtn) deleteBtn.onclick = async () => {
-      if (!await confirmAction('Delete this run? Its steps and chats go with it.', 'Delete')) return;
+      const { confirmed, purge } = await confirmDeleteWithImpact({
+        message: 'Delete this run? Its steps and chats go with it.',
+        fetchImpact: () => api.get(`/api/flow-runs/${runId}/delete-impact`),
+      });
+      if (!confirmed) return;
       try {
-        await api.del(`/api/flow-runs/${runId}`);
+        await api.del(`/api/flow-runs/${runId}${purgeQuery(purge)}`);
         socket?.close();
         socket = null;
         toast('Run deleted', 'ok');

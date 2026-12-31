@@ -71,6 +71,7 @@ from ...services import (
     flow_draft,
     merge_conflict,
     pull_requests,
+    run_cleanup,
     run_check,
     run_files,
     versions,
@@ -878,17 +879,207 @@ async def move_flow(flow_id: str, body: ProjectMoveIn):
             db, _rows(flow), "flow", flow.id)]))[0]
 
 
+# --------------------------------------------------------------------------- #
+#  Delete impact / purge (shared helper: services/run_cleanup.py)
+# --------------------------------------------------------------------------- #
+async def _subtree_run_ids(db, root_id: str) -> list[str]:
+    """A run plus every descendant spawned via `parent_run_id` (sub-flows)."""
+    seen: list[str] = []
+    frontier = [root_id]
+    while frontier:
+        nxt = (await db.execute(sa.select(FlowRun.id).where(
+            FlowRun.parent_run_id.in_(frontier)))).scalars().all()
+        frontier = [r for r in nxt if r not in seen and r not in frontier]
+        seen.extend(frontier)
+    return [root_id, *seen]
+
+
+async def _flow_run_ids(db, flow_id: str) -> list[str]:
+    """Every run of a flow, with the sub-flow runs its runs spawned."""
+    roots = (await db.execute(sa.select(FlowRun.id).where(
+        FlowRun.flow_id == flow_id))).scalars().all()
+    ids: list[str] = []
+    for root in roots:
+        for rid in await _subtree_run_ids(db, root):
+            if rid not in ids:
+                ids.append(rid)
+    return ids
+
+
+async def _db_counts(db, run_ids: list[str]) -> dict:
+    if not run_ids:
+        return {"flow_runs": 0, "node_runs": 0, "turns": 0, "sessions": 0}
+    nodes = (await db.execute(sa.select(NodeRun).where(
+        NodeRun.flow_run_id.in_(run_ids)))).scalars().all()
+    node_ids = [n.id for n in nodes]
+    turns = (await db.execute(sa.select(Turn).where(
+        Turn.node_run_id.in_(node_ids)))).scalars().all() if node_ids else []
+    sessions = {n.session_id for n in nodes if n.session_id}
+    sessions |= {t.session_id for t in turns if t.session_id}
+    return {"flow_runs": len(run_ids), "node_runs": len(nodes),
+            "turns": len(turns), "sessions": len(sessions)}
+
+
+def _merge_impacts(impacts: list[dict]) -> dict:
+    merged: dict = {"worktrees": [], "branches": [], "files": [],
+                    "merge_conflicts": [], "shared_with": [], "warnings": [],
+                    "skipped": []}
+    by_path, by_name = {}, {}
+    for impact in impacts:
+        for entry in impact.get("worktrees") or []:
+            cur = by_path.setdefault(entry["path"], dict(entry))
+            if entry.get("skipped"):
+                cur["skipped"] = True
+            for key in ("sources", "owners", "shared_with"):
+                for value in entry.get(key) or []:
+                    if value not in cur[key]:
+                        cur[key].append(value)
+        for entry in impact.get("branches") or []:
+            cur = by_name.setdefault(entry["name"], dict(entry))
+            if entry.get("skipped"):
+                cur["skipped"] = True
+            for key in ("sources", "owners", "shared_with"):
+                for value in entry.get(key) or []:
+                    if value not in cur[key]:
+                        cur[key].append(value)
+        for entry in impact.get("files") or []:
+            if entry["path"] not in {f["path"] for f in merged["files"]}:
+                merged["files"].append(dict(entry))
+        for conflict in impact.get("merge_conflicts") or []:
+            if conflict not in merged["merge_conflicts"]:
+                merged["merge_conflicts"].append(conflict)
+        for value in impact.get("shared_with") or []:
+            if value not in merged["shared_with"]:
+                merged["shared_with"].append(value)
+        for warning in impact.get("warnings") or []:
+            if warning not in merged["warnings"]:
+                merged["warnings"].append(warning)
+    merged["worktrees"] = list(by_path.values())
+    merged["branches"] = list(by_name.values())
+    for entry in merged["worktrees"]:
+        if entry["skipped"] and not any(s.get("path") == entry["path"]
+                                        for s in merged["skipped"]):
+            merged["skipped"].append({"kind": "worktree", "path": entry["path"],
+                                      "reason": "shared-with-live-run",
+                                      "shared_with": list(entry["shared_with"])})
+    for entry in merged["branches"]:
+        if entry["skipped"] and not any(s.get("name") == entry["name"]
+                                        for s in merged["skipped"]):
+            merged["skipped"].append({"kind": "branch", "name": entry["name"],
+                                      "reason": "shared-with-live-run",
+                                      "shared_with": list(entry["shared_with"])})
+    return merged
+
+
+async def _mark_plan_shared(db, impact: dict, run_ids: list[str]) -> dict:
+    """Worktrees/branches a plan owns stay put when one of its steps is deleted.
+
+    The helper only blocks *live* sharers; a finished plan's other steps still
+    point at the same worktree, so a plan-referenced path/branch is always
+    skipped here, with a warning.
+    """
+    plans: dict[str, dict] = {}
+    for run_id in run_ids:
+        run = await db.get(FlowRun, run_id)
+        plan_id = ((run.context or {}).get("plan_run_id") if run else None)
+        if plan_id and plan_id not in plans:
+            plan = await db.get(PlanRun, plan_id)
+            if plan:
+                plans[plan_id] = plan.context or {}
+    for plan_id, ctx in plans.items():
+        for entry in impact.get("worktrees") or []:
+            if ctx.get("worktree_path") and entry["path"] == ctx["worktree_path"] \
+                    and not entry.get("skipped"):
+                entry["skipped"] = True
+                if plan_id not in entry["shared_with"]:
+                    entry["shared_with"].append(plan_id)
+                impact["skipped"].append({"kind": "worktree", "path": entry["path"],
+                                          "reason": "plan-shared",
+                                          "shared_with": [plan_id]})
+                impact["warnings"].append(
+                    f"worktree {entry['path']} is shared with plan run "
+                    f"{plan_id} — skipped")
+        for entry in impact.get("branches") or []:
+            if ctx.get("worktree_branch") and entry["name"] == ctx["worktree_branch"] \
+                    and not entry.get("skipped"):
+                entry["skipped"] = True
+                if plan_id not in entry["shared_with"]:
+                    entry["shared_with"].append(plan_id)
+                impact["skipped"].append({"kind": "branch", "name": entry["name"],
+                                          "reason": "plan-shared",
+                                          "shared_with": [plan_id]})
+                impact["warnings"].append(
+                    f"branch {entry['name']} is shared with plan run "
+                    f"{plan_id} — skipped")
+    return impact
+
+
+async def _collect_impact(db, run_ids: list[str]) -> dict:
+    impacts = [await run_cleanup.collect_delete_impact_async(db, flow_run_id=rid)
+               for rid in run_ids]
+    return await _mark_plan_shared(db, _merge_impacts(impacts), run_ids)
+
+
+async def _purge_after_commit(impact: dict, message: str) -> dict:
+    """Commit uncommitted work in each worktree, then purge the disk artefacts.
+
+    Called only after the DB delete has committed (session_scope exit).
+    """
+    for entry in impact.get("worktrees") or []:
+        if entry.get("skipped") or not Path(entry.get("path") or "").is_dir():
+            continue
+        with contextlib.suppress(Exception):
+            await worktrees.commit_all(entry["path"], message)
+    return await run_cleanup.purge_artifacts(impact)
+
+
+@router.get("/flows/{flow_id}/delete-impact")
+async def flow_delete_impact(flow_id: str):
+    async with session_scope() as db:
+        if await db.get(Flow, flow_id) is None:
+            raise HTTPException(404, "flow does not exist")
+        run_ids = await _flow_run_ids(db, flow_id)
+        impact = await _collect_impact(db, run_ids)
+        counts = await _db_counts(db, run_ids)
+    return {"kind": "flow", "id": flow_id, "run_ids": run_ids, "db": counts, **impact}
+
+
 @router.delete("/flows/{flow_id}")
-async def delete_flow(flow_id: str):
+async def delete_flow(flow_id: str, purge: bool = False):
     async with session_scope() as db:
         flow = await db.get(Flow, flow_id)
         if not flow:
             raise HTTPException(404, "flow does not exist")
         await require_writable(db, "flow", flow_id)
+        run_ids = await _flow_run_ids(db, flow_id)
+        impact = await _collect_impact(db, run_ids) if purge else None
+        # The node sessions/turns of its runs go with the flow (the run rows
+        # cascade from Flow, but sessions/turns have no such cascade).
+        nodes = (await db.execute(sa.select(NodeRun).where(
+            NodeRun.flow_run_id.in_(run_ids)))).scalars().all() if run_ids else []
+        node_ids = [n.id for n in nodes]
+        session_ids = sorted({n.session_id for n in nodes if n.session_id} | set(
+            (await db.execute(sa.select(Turn.session_id).where(
+                Turn.node_run_id.in_(node_ids)))).scalars()) if node_ids else [])
+        for session_id in session_ids:
+            session = await db.get(ChatSession, session_id)
+            if session:
+                await purge_entity_tags(db, "session", session_id)
+                await db.delete(session)
+        if node_ids:
+            for turn in (await db.execute(sa.select(Turn).where(
+                    Turn.node_run_id.in_(node_ids)))).scalars().all():
+                await db.delete(turn)
+            for node_run in (await db.execute(sa.select(NodeRun).where(
+                    NodeRun.id.in_(node_ids)))).scalars().all():
+                await db.delete(node_run)
         await tag_svc.delete_entity_tags(db, "flow", flow.id)
         await purge_entity_tags(db, "flow", flow_id)
         await db.delete(flow)
-        return {"ok": True}
+    if purge:
+        return {"ok": True, "purged": True,
+                "purge": await _purge_after_commit(impact, f"Orchestrator: flow {flow_id[:8]}")}
+    return {"ok": True}
 
 
 @router.post("/flows/{flow_id}/duplicate")
@@ -1428,30 +1619,47 @@ async def set_run_mark_status(flow_run_id: str, body: RunMarkStatusIn):
         return await embed_tags(db, _run_row(run), "run", run.id)
 
 
+@router.get("/flow-runs/{flow_run_id}/delete-impact")
+async def flow_run_delete_impact(flow_run_id: str):
+    async with session_scope() as db:
+        if await db.get(FlowRun, flow_run_id) is None:
+            raise HTTPException(404, "run does not exist")
+        run_ids = await _subtree_run_ids(db, flow_run_id)
+        impact = await _collect_impact(db, run_ids)
+        counts = await _db_counts(db, run_ids)
+    return {"kind": "flow_run", "id": flow_run_id, "run_ids": run_ids,
+            "db": counts, **impact}
+
+
 @router.delete("/flow-runs/{flow_run_id}")
-async def delete_flow_run(flow_run_id: str):
+async def delete_flow_run(flow_run_id: str, purge: bool = False):
     """Delete a run with everything it produced: node runs, the chat sessions the engine
     created for the agent nodes, and their turns/events (FK cascades carry those along;
-    turns that belong to the run but have no session are collected by `node_run_id`)."""
+    turns that belong to the run but have no session are collected by `node_run_id`).
+    Child sub-flow runs (`parent_run_id`) go recursively. With `purge=true` the
+    worktrees/branches/files are removed too, after the DB delete commits."""
     async with session_scope() as db:
         flow_run = await db.get(FlowRun, flow_run_id)
         if not flow_run:
             raise HTTPException(404, "run does not exist")
+        run_ids = await _subtree_run_ids(db, flow_run_id)
+        impact = await _collect_impact(db, run_ids) if purge else None
         node_runs = (await db.execute(sa.select(NodeRun)
-                                      .where(NodeRun.flow_run_id == flow_run_id))).scalars().all()
+                                      .where(NodeRun.flow_run_id.in_(run_ids)))).scalars().all()
         node_ids = [n.id for n in node_runs]
         # The chats of agents that lost a duel belong to the run too.
         session_ids = sorted({n.session_id for n in node_runs if n.session_id} | set(
             (await db.execute(sa.select(Turn.session_id).where(
-                Turn.node_run_id.in_(node_ids)))).scalars()))
+                Turn.node_run_id.in_(node_ids)))).scalars())) if node_ids else []
         running = (await db.execute(sa.select(Turn).join(
             NodeRun, NodeRun.id == Turn.node_run_id).where(
-            NodeRun.flow_run_id == flow_run_id,
+            NodeRun.flow_run_id.in_(run_ids),
             Turn.status.in_(("queued", "running", "waiting_approval"))))).scalars().all()
         active_ids = [t.id for t in running]
     for turn_id in active_ids:                    # stop the engines before deleting underneath them
         with contextlib.suppress(Exception):
             await runner.request_cancel(turn_id)
+    batches: list[str] = []
     async with session_scope() as db:
         for session_id in session_ids:
             session = await db.get(ChatSession, session_id)
@@ -1463,22 +1671,30 @@ async def delete_flow_run(flow_run_id: str):
                                         .where(Turn.node_run_id.in_(node_ids)))).scalars().all()
             for turn in orphans:
                 await db.delete(turn)
-        run = await db.get(FlowRun, flow_run_id)
-        batch = ""
-        if run:
-            batch = ((run.context or {}).get("files") or {}).get("batch") or ""
-            await purge_entity_tags(db, "run", flow_run_id)
-            await db.delete(run)
-            _log(db, "flow_run.deleted", "flow_run", flow_run_id,
-                 {"nodes": len(node_ids), "sessions": len(session_ids)})
-            await db.flush()
-            if batch and await run_files.in_use(db, batch):
-                batch = ""
-    if batch:
-        run_files.discard(batch)
+            for node_run in (await db.execute(sa.select(NodeRun).where(
+                    NodeRun.id.in_(node_ids)))).scalars().all():
+                await db.delete(node_run)
+        for rid in reversed(run_ids):   # children before their parent
+            run = await db.get(FlowRun, rid)
+            if run:
+                batch = ((run.context or {}).get("files") or {}).get("batch") or ""
+                if batch:
+                    batches.append(batch)
+                await purge_entity_tags(db, "run", rid)
+                await db.delete(run)
+                _log(db, "flow_run.deleted", "flow_run", rid,
+                     {"nodes": len(node_ids), "sessions": len(session_ids)})
+    for batch in dict.fromkeys(batches):
+        async with session_scope() as db:
+            if not await run_files.in_use(db, batch):
+                run_files.discard(batch)
     # the empty directory a run without a project worked in (see the flow engine)
-    shutil.rmtree(settings.data_dir / "scratch" / flow_run_id, ignore_errors=True)
+    for rid in run_ids:
+        shutil.rmtree(settings.data_dir / "scratch" / rid, ignore_errors=True)
     await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.deleted"})
+    if purge:
+        return {"ok": True, "purged": True,
+                "purge": await _purge_after_commit(impact, f"Orchestrator: flow {flow_run_id[:8]}")}
     return {"ok": True}
 
 
