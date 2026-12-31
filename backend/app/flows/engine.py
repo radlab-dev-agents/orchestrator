@@ -2040,12 +2040,14 @@ def _cycle_entries(nodes: dict[str, dict], edges: list[dict],
 def _cycle_ignore(key: str, states: dict[str, dict],
                   entries: dict[str, frozenset[str]]) -> frozenset[str]:
     """The way back into a cycle must not hold the FIRST execution of its entry.
-    Once the node has run (attempt >= 1), every predecessor counts again."""
+    Once the node has run (attempt >= 1), every predecessor counts again.
+    A way back that was skipped never ran either: an entry passed over together with
+    its loop must still get in when the step before the loop succeeds later."""
     if int((states.get(key) or {}).get("attempt") or 0) > 0:
         return frozenset()
     return frozenset(
         source for source in entries.get(key, ())
-        if (states.get(source) or {}).get("status") == "pending"
+        if (states.get(source) or {}).get("status") in ("pending", "skipped")
         and int((states.get(source) or {}).get("attempt") or 0) == 0)
 
 
