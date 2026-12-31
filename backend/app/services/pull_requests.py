@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 import sqlalchemy as sa
 
 from ..models import Flow, FlowRun, NodeRun, Project, utcnow
-from . import versions, worktrees
+from . import commit_msg, versions, worktrees
 from .costs import run_cost
 from .worktrees import GitError, _git
 
@@ -185,6 +185,9 @@ async def propose(db, run: FlowRun) -> dict:
 
 async def create(db_scope, flow_run_id: str, *, title: str = "", body: str = "",
                  base: str = "", draft: bool = False) -> dict:
+    # A title typed by the human is their commit message — used verbatim.
+    # Without one, the leftover work gets the normal step template.
+    explicit_title = " ".join(title.split())[:250]
     """Commit what the run left, push its branch, open the request. Run again, it only
     pushes: the request that is already there picks the new commits up by itself."""
     async with db_scope() as db:
@@ -193,14 +196,28 @@ async def create(db_scope, flow_run_id: str, *, title: str = "", body: str = "",
             raise GitError("run does not exist")
         plan = await propose(db, run)
         repo, tree = await _places(db, run)
+        flow = await db.get(Flow, run.flow_id) if run.flow_id else None
+        project = await db.get(Project, run.project_id) if run.project_id else None
         ctx = dict(run.context or {})
+        overrides = {k: str(getattr(project, k, "") or "") for k in
+                     ("git_user_name", "git_user_email", "commit_template")} \
+            if project else {}
+        if explicit_title:
+            step_text = explicit_title
+            author = await worktrees.resolve_author(repo, overrides or None)
+        else:
+            step_text, author = await commit_msg.build_worktree_commit(
+                db, repo=repo, project=overrides or None, worktree=tree,
+                flow_name=flow.name if flow else "flow",
+                node_label=f"run {flow_run_id[:8]}", node_key="run",
+                run_id=flow_run_id)
     title = " ".join((title or plan["title"]).split())[:250]
     body, base = body or plan["body"], (base or plan["base"]).strip()
     if base.startswith("-") or (await _git("check-ref-format", "--branch", base,
                                            cwd=repo, check=False))[0]:
         raise GitError(f"invalid branch name: {base!r}")
     if tree:
-        await worktrees.commit_all(tree, title)
+        await worktrees.commit_all(tree, step_text, author=author)
     head, remote = plan["branch"], plan["remote"]
     code, _, err = await _exec(
         ["git", "push", remote, f"refs/heads/{ctx['worktree_branch']}:refs/heads/{head}"],

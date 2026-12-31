@@ -130,7 +130,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     for (const store of [S.picks, S.manual, S.undo, S.redo]) {
       for (const path of Object.keys(store)) if (!conflicted.has(path)) delete store[path];
     }
-    if (!S.message) S.message = `Orchestrator: merge ${S.branch} into ${S.target} (resolved)`;
+    if (!S.message) S.message = `Merge branch '${S.branch}' into ${S.target || 'main'}`;
     if (!S.entries.some((e) => e.path === S.selected)) {
       const pick = S.entries.find(isTextConflict)
         || S.entries.find((e) => e.status === 'conflict')

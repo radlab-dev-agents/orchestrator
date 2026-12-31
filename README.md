@@ -633,6 +633,45 @@ GET  /api/flow-runs/{id}/pull-request          what would be sent (changes nothi
 POST /api/flow-runs/{id}/pull-request          {title, body, base, draft}; empty = as proposed
 ```
 
+### Commits made by Syqenza
+
+Every commit the app makes on your behalf is a **normal commit**, not `flow 3834d963 /
+repair_tests`. An agent step gets a subject built from the flow, the step label and the agent
+(`Ship it: Repair tests (Solo)`), a body with the changed files and the first line of the
+agent's answer, and trailers so history stays greppable:
+
+```
+Ship it: Repair tests (Solo)
+
+Files: backend/app/x.py, tests/test_x.py
+The failing assertion is fixed.
+Syqenza-Agent: Solo
+Syqenza-Flow: Ship it
+Syqenza-Node: repair_tests
+Syqenza-Run: 3834d963
+Co-authored-by: Syqenza (Solo) <syqenza@local>
+```
+
+Merge commits are deliberately different — a standard `Merge branch '…' into main (Ship it)`
+with `Syqenza-Flow` / `Syqenza-Run`, never a step description. The **author** is the git user
+of the repository (`git config user.name` / `user.email`), which the project form shows and
+prefills; you can override it in **Projects → Edit → Git identity and commit messages**.
+The **committer** is always `Syqenza <syqenza@local>`, and an agent step adds a
+`Co-authored-by` trailer for the agent. There is no `orchestrator@local` identity.
+
+The same folded section of the project form holds an optional **commit message template**
+with `{flow} {node} {agent} {run} {files} {summary}`; the trailers are always added.
+Commit subjects are otherwise deterministic. If you want the model to word them, configure a
+provider and model in **Settings → Helper model** and turn on **Write commit messages with
+the helper** (off by default). That is one short helper call per step, cut off after 10 s;
+an unconfigured helper, an error, a timeout or an empty reply falls back to the template,
+so a commit never fails because of the model. When you type a title for a pull request,
+that title is used verbatim for the commit.
+
+```
+GET  /api/projects/git-identity?path=/home/you/repo    {name, email} from git config
+```
+
 ### Files for a run
 
 The Run window of a flow and of a plan shows the files saved with the flow (**From the

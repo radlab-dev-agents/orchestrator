@@ -196,6 +196,14 @@ INSTRUCTIONS = {
         '"command_id":str|null,"flow_id":str|null,"why":str}], '
         '"create_reason": str|null, "warnings": [str]}. '
         "Fill only the fields your kind needs; null the rest."),
+    "commit_message": (
+        "Write ONE git commit message for the change described below. "
+        "Output ONLY the message: a subject line (at most 72 characters, "
+        "imperative mood, no trailing period) then a blank line and a short "
+        "body (what changed and why, at most 5 lines). No code fences, no "
+        "preamble, no trailers — Syqenza adds its own trailers. Use the "
+        "flow and step names when they help, but the subject must read "
+        "like a normal human commit."),
 }
 
 
@@ -738,6 +746,7 @@ FEATURE_KEYS = (
     "draft_flow", "add_step", "node_prompt", "node_review",
     "names", "description",
     "merge_resolver", "merge_helper",
+    "commit_messages",
 )
 
 
@@ -753,7 +762,10 @@ async def get_settings(db) -> dict:
         "effort": v.get("effort") or "",
     }
     for key in FEATURE_KEYS:
-        settings[key] = v.get(key) is not False
+        # Commit messages are opt-in (they cost a model call per step);
+        # every other helper feature defaults to on.
+        settings[key] = (v.get(key) is True) if key == "commit_messages" \
+            else (v.get(key) is not False)
     return settings
 
 
@@ -841,6 +853,18 @@ def _user_text(kind: str, data: dict) -> str:
     if kind in ("name", "description"):
         _need(data, "text")
         return str(data["text"])
+    if kind == "commit_message":
+        _need(data, "prompt")
+        parts = [f"Step prompt:\n{str(data['prompt'])[:2000]}"]
+        if data.get("answer"):
+            parts.append(f"\nAgent answer (excerpt):\n{str(data['answer'])[:3000]}")
+        if data.get("files"):
+            parts.append(f"\nChanged files:\n{str(data['files'])[:2000]}")
+        if data.get("flow"):
+            parts.append(f"\nFlow: {data['flow']}")
+        if data.get("node"):
+            parts.append(f"Step: {data['node']}")
+        return "\n".join(parts)
     raise CopilotBadRequest(f"unknown helper kind: {kind!r}")
 
 

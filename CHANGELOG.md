@@ -11,6 +11,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Agent commits read like normal commits.** A step gets `flow: step (agent)` with the changed
+  files, the first line of the answer and `Syqenza-Agent/Flow/Node/Run` trailers plus
+  `Co-authored-by: Syqenza (<agent>) <syqenza@local>`; merges get a standard `Merge branch
+  '…' into <target>` message. The author is the project's git-user override or the
+  repository's `git config user.*` (read live, shown and prefilled in the project form), the
+  committer is always `Syqenza <syqenza@local>` — no more `orchestrator@local`.
+- **Optional helper-written commit subjects.** Settings → Helper model has an opt-in *Write
+  commit messages with the helper* toggle; it only does anything with a provider and model
+  configured, has a 10 s timeout and always falls back to the deterministic template.
+  Projects also accept a `{flow} {node} {agent} {run} {files} {summary}` message template.
+
 - **Help has a menu.** All topics are listed on the left of every page, the headings of the open
   one on the right, with the way back above the text and the previous and next topic below it.
 - **A section of the sidebar opens on the page you left it on**, e.g. Library on *Prompts*.

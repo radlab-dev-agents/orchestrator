@@ -18,7 +18,7 @@ from .worktrees import GitError, _git
 
 # Files the human has resolved in this merge, kept under the git directory so
 # the list survives closing the window. Cleared when the merge ends.
-RESOLVED_MARK = "orchestrator-merge-resolved"
+RESOLVED_MARK = "syqenza-merge-resolved"
 
 # Commits of the incoming branch shown per file (newest first).
 COMMITS_PER_FILE = 25
@@ -285,14 +285,21 @@ async def resolve_side(base_root: str, path: str, side: str) -> list[str]:
     return await worktrees.conflicted_files(base_root)
 
 
-async def complete_merge(base_root: str, message: str) -> str:
-    """Commit the open merge once every conflicted file is staged."""
+async def complete_merge(base_root: str, message: str,
+                         author: tuple[str, str] | None = None) -> str:
+    """Commit the open merge once every conflicted file is staged.
+
+    The human who resolved it is the author (project override, else the
+    repository's git user); Syqenza stays the committer.
+    """
     remaining = await worktrees.conflicted_files(base_root)
     if remaining:
         raise GitError("unresolved conflicts remain: " + ", ".join(remaining))
-    identity = ["-c", "user.name=orchestrator", "-c", "user.email=orchestrator@local"]
-    code, out, err = await _git(*identity, "commit", "-m", message,
-                                cwd=base_root, check=False)
+    if author is None:
+        author = await worktrees.resolve_author(base_root)
+    code, out, err = await _git("commit", "-m", message,
+                                cwd=base_root, check=False,
+                                env=worktrees._identity_env(author, None))
     if code != 0:
         raise GitError(f"git commit failed: {err.strip()[:600]}")
     await _clear_marks(base_root)

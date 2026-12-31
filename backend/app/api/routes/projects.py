@@ -75,7 +75,20 @@ async def _enrich(item: dict) -> dict:
     item["is_git"] = await worktrees.is_git_repo(item["root_path"])
     item["exists"] = path.is_dir()
     item["counts"] = await _counts(item["id"])
+    # Effective git author: stored override, else the repo's git user.
+    det_name, det_email = await worktrees.git_config_user(item["root_path"])
+    item["git_detected_name"] = det_name
+    item["git_detected_email"] = det_email
+    item["git_author_name"] = (item.get("git_user_name") or "").strip() or det_name
+    item["git_author_email"] = (item.get("git_user_email") or "").strip() or det_email
     return item
+
+
+@router.get("/projects/git-identity")
+async def git_identity(path: str = ""):
+    """What `git config user.*` says in a folder — used to prefill the project form."""
+    name, email = await worktrees.git_config_user(Path(path).expanduser()) if path else ("", "")
+    return {"name": name, "email": email}
 
 
 # --------------------------------------------------------------------------- #
@@ -122,6 +135,9 @@ async def create_project(body: ProjectIn):
             website=body.website or "",
             repos=body.repos or [], extra_paths=body.extra_paths or [],
             default_cwd=body.default_cwd or "",
+            git_user_name=(body.git_user_name or "").strip(),
+            git_user_email=(body.git_user_email or "").strip(),
+            commit_template=body.commit_template or "",
         )
         db.add(project)
         _log(db, "project.created", "project", project.id, {"path": str(path)})

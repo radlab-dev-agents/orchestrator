@@ -67,6 +67,7 @@ from ...runner import runner
 from ...services import (
     agent_files,
     budgets,
+    commit_msg,
     copilot,
     flow_draft,
     merge_conflict,
@@ -1029,7 +1030,8 @@ async def _purge_after_commit(impact: dict, message: str) -> dict:
         if entry.get("skipped") or not Path(entry.get("path") or "").is_dir():
             continue
         with contextlib.suppress(Exception):
-            await worktrees.commit_all(entry["path"], message)
+            author = await worktrees.resolve_author(entry["path"])
+            await worktrees.commit_all(entry["path"], message, author=author)
     return await run_cleanup.purge_artifacts(impact)
 
 
@@ -1078,7 +1080,9 @@ async def delete_flow(flow_id: str, purge: bool = False):
         await db.delete(flow)
     if purge:
         return {"ok": True, "purged": True,
-                "purge": await _purge_after_commit(impact, f"Orchestrator: flow {flow_id[:8]}")}
+                "purge": await _purge_after_commit(impact, commit_msg.step_message(
+                    flow_name="flow", node_label="save work before deleting flow",
+                    node_key="cleanup", run_id=flow_id))}
     return {"ok": True}
 
 
@@ -1694,7 +1698,9 @@ async def delete_flow_run(flow_run_id: str, purge: bool = False):
     await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.deleted"})
     if purge:
         return {"ok": True, "purged": True,
-                "purge": await _purge_after_commit(impact, f"Orchestrator: flow {flow_run_id[:8]}")}
+                "purge": await _purge_after_commit(impact, commit_msg.step_message(
+                    flow_name="flow", node_label="save work before deleting run",
+                    node_key="cleanup", run_id=flow_run_id))}
     return {"ok": True}
 
 
@@ -1851,17 +1857,25 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
                 ctx, project.root_path if project else "")
         except worktrees.GitError as exc:
             raise HTTPException(400, str(exc)) from exc
-    message = payload.message or f"Orchestrator: flow {flow_run_id[:8]}"
+        flow = await db.get(Flow, run.flow_id) if run.flow_id else None
+        flow_name = flow.name if flow else "flow"
+        step_text, author = await commit_msg.build_worktree_commit(
+            db, repo=base_root, project=project,
+            worktree=worktree_path or "", flow_name=flow_name,
+            node_label=f"run {flow_run_id[:8]}", node_key="run",
+            run_id=flow_run_id)
+        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
+    merge_text = payload.message.strip() or commit_msg.merge_message(
+        flow_name=flow_name, run_id=flow_run_id, branch=branch, target=target)
     committed = None
     if worktree_path:
-        committed = await worktrees.commit_all(worktree_path, message)
-    async with session_scope() as db:
-        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
+        committed = await worktrees.commit_all(worktree_path, step_text, author=author)
     try:
-        output = await worktrees.merge_branch(base_root, branch, message,
+        output = await worktrees.merge_branch(base_root, branch, merge_text,
                                               squash=payload.squash,
                                               target_branch=target, switch=True,
-                                              keep_conflict=resolver_on)
+                                              keep_conflict=resolver_on,
+                                              author=author)
     except worktrees.MergeConflict as exc:
         # The merge stays in progress for the resolver; record where it is.
         async with session_scope() as db:
@@ -1986,11 +2000,20 @@ async def resolve_flow_merge_conflict_side(flow_run_id: str, body: MergeSideIn):
 async def complete_merge_conflict(flow_run_id: str, body: MergeCompleteIn | None = None):
     async with session_scope() as db:
         conflict = await _run_conflict(db, flow_run_id)
+        run = await db.get(FlowRun, flow_run_id)
+        project = await db.get(Project, run.project_id) if run and run.project_id else None
+        author = await worktrees.resolve_author(conflict["base_root"], project)
+        override = bool(project and ((project.git_user_name or "").strip()
+                                     or (project.git_user_email or "").strip()))
     try:
         message = (body.message.strip() if body else "") or (
-            f"Orchestrator: merge {conflict.get('branch', '')} into "
-            f"{conflict.get('target', '')} (resolved)")
-        output = await merge_conflict.complete_merge(conflict["base_root"], message)
+            commit_msg.merge_message(branch=conflict.get("branch", ""),
+                                     target=conflict.get("target", "")))
+        # complete_merge resolves the repo's git user itself; pass the author
+        # only when the project actually overrides it (keeps old callers working).
+        kwargs = {"author": author} if override else {}
+        output = await merge_conflict.complete_merge(conflict["base_root"], message,
+                                                     **kwargs)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     async with session_scope() as db:
@@ -2154,11 +2177,18 @@ async def complete_node_merge_conflict(flow_run_id: str, node_run_id: str,
                                        body: MergeCompleteIn | None = None):
     async with session_scope() as db:
         conflict = await _node_conflict(db, flow_run_id, node_run_id)
+        run = await db.get(FlowRun, flow_run_id)
+        project = await db.get(Project, run.project_id) if run and run.project_id else None
+        author = await worktrees.resolve_author(conflict["base_root"], project)
+        override = bool(project and ((project.git_user_name or "").strip()
+                                     or (project.git_user_email or "").strip()))
     try:
         message = (body.message.strip() if body else "") or (
-            f"Orchestrator: merge {conflict.get('agent_branch', '')} into "
-            f"run worktree (resolved)")
-        output = await merge_conflict.complete_merge(conflict["base_root"], message)
+            commit_msg.merge_message(branch=conflict.get("agent_branch", ""),
+                                     target="run worktree"))
+        kwargs = {"author": author} if override else {}
+        output = await merge_conflict.complete_merge(conflict["base_root"], message,
+                                                     **kwargs)
     except worktrees.GitError as exc:
         raise HTTPException(400, str(exc)) from exc
     # The agent's branch is now merged into the hub: the node counts as

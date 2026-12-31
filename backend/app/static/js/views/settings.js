@@ -205,7 +205,9 @@ function copilotCard(copilot, providers) {
       while you work: rewriting and expanding instructions, translations, explaining turns,
       summaries, next-step ideas, flow-node prompts and flow drafts. Pick a provider and a
       model; with neither picked, no helper buttons appear anywhere. The toggles only gate
-      the automatic bits — everything is also available on demand.</p>
+      the automatic bits — everything is also available on demand. Commit messages use a
+      deterministic template by default; turn on "Write commit messages with the helper"
+      for one model call per step (falls back to the template on any error).</p>
     <div class="two">
       ${formRow({ label: 'Provider', control: `<select id="copilot-provider">
           <option value="">— none (helper off) —</option>
@@ -257,6 +259,9 @@ function copilotCard(copilot, providers) {
       ${featGroup('Merges', [
         ['merge_resolver', 'Merge conflict resolver window'],
         ['merge_helper', 'Helper proposals inside the resolver'],
+      ])}
+      ${featGroup('Commits (opt-in)', [
+        ['commit_messages', 'Write commit messages with the helper'],
       ])}
     </div>
     <div class="settings-card-foot">
