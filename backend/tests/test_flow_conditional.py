@@ -510,3 +510,62 @@ def test_a_loop_entered_in_the_middle_does_not_wait_for_itself():
                 for e in edges if e["to"] == k)]:
             went.update(ready)
         assert went == set(nodes), order
+
+
+# --------------------------------------------------------------------------- #
+#  Regression: nothing leads out of a step that never ran
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("condition", ["always", "", "on_success", "on_failure",
+                                       "nodes.a.status != 'x'"])
+def test_no_edge_out_of_a_skipped_step_is_taken(condition):
+    st = states(a={"status": "skipped"})
+    edge = [{"from": "a", "to": "b", "condition": condition}]
+    assert _readiness(edge, st, build_context({}, st, {})) == (False, True, "")
+
+
+@pytest.mark.parametrize("status", ["skipped", "failed"])
+def test_default_is_not_taken_from_a_decision_that_did_not_decide(status):
+    st = states(gate={"kind": "decision", "status": status})
+    edge = [{"from": "gate", "to": "fix", "condition": "default"}]
+    assert _readiness(edge, st, build_context({}, st, {})) == (False, True, "")
+
+
+@pytest.mark.parametrize("out_of_verify", ["always", "on_success"])
+def test_a_failed_check_repairs_only_its_own_loop_and_then_goes_on(
+        temp_db, monkeypatch, out_of_verify):
+    """The second loop is passed over while the first one repairs, then runs as usual."""
+    seen = []
+
+    async def fake(node):
+        key = node["key"]
+        seen.append(key)
+        status = "failed" if key == "tests" and seen.count(key) == 1 else "succeeded"
+        await engine_mod.supervisor._set_node(
+            node["_node_run_id"], node["_flow_run_id"], status,
+            outputs={"structured": {"issues": []}})
+
+    monkeypatch.setattr(engine_mod.supervisor, "_run_script_node", fake)
+    graph = {
+        "nodes": [*({"key": k, "kind": "script"} for k in
+                    ("tests", "fix_tests", "verify", "fix_rest", "full", "commit")),
+                  {"key": "gate", "kind": "decision",
+                   "cases": [{"label": "clean", "when": "len(nodes.verify.output.issues) == 0"}]}],
+        "edges": [{"from": a, "to": b, "condition": c} for a, b, c in (
+            ("tests", "fix_tests", "on_failure"), ("fix_tests", "tests", "on_success"),
+            ("tests", "verify", "on_success"), ("tests", "full", "on_success"),
+            ("verify", "gate", out_of_verify), ("gate", "fix_rest", "default"),
+            ("full", "fix_rest", "on_failure"), ("fix_rest", "verify", "on_success"),
+            ("fix_rest", "full", "on_success"), ("gate", "commit", "clean"),
+            ("full", "commit", "on_success"))]}
+    run_id = asyncio.run(_seed(temp_db, graph))
+
+    async def go():
+        await asyncio.wait_for(engine_mod.supervisor._run(run_id), timeout=60)
+
+    asyncio.run(go())
+    rows, status = asyncio.run(_rows(temp_db, run_id))
+    assert status == "succeeded"
+    assert seen[:3] == ["tests", "fix_tests", "tests"]
+    assert sorted(seen[3:5]) == ["full", "verify"]
+    assert seen[5:] == ["commit"]
+    assert rows["fix_rest"].status == "skipped"

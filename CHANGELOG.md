@@ -67,6 +67,12 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **A failed step no longer starts the repair of a later loop.** An *always* arrow led out of a
+  step that was skipped, and a decision that was skipped or failed took its `default` arrow as if
+  no case had matched. Nothing leads out of a skipped step now, and `default` needs a decision
+  that finished.
+- **A loop passed over while an earlier one repairs runs afterwards.** When the tests passed after
+  the repair, the steps behind them stayed skipped and the run ended as *succeeded* without them.
 - `./run.sh` without options no longer stops with *unbound variable* on the bash that macOS ships,
   and `./init.sh --insert-demo` no longer waits 20 seconds for a wrong address.
 - **A step inside a loop waits for the one before it even when it also has an arrow from

@@ -1619,9 +1619,8 @@ class FlowSupervisor:
                 # is actually taken now — an older taken edge (the cycle entry)
                 # must not re-trigger the node once the loop has exited.
                 # What counts is when the predecessor started: a skipped one never
-                # did (its `finished_at` is only the moment it was passed over, and
-                # an `always` arrow out of it still reads as taken), and one that
-                # merely ended late belongs to the round this node already had.
+                # did (its `finished_at` is only the moment it was passed over), and
+                # one that merely ended late belongs to the round this node already had.
                 # Started together (the same stamp) means this node had to go
                 # ahead without that result, so it does count.
                 ran = int(state.get("attempt") or 0) > 0
@@ -2041,19 +2040,30 @@ def _cycle_entries(nodes: dict[str, dict], edges: list[dict],
 def _cycle_ignore(key: str, states: dict[str, dict],
                   entries: dict[str, frozenset[str]]) -> frozenset[str]:
     """The way back into a cycle must not hold the FIRST execution of its entry.
-    Once the node has run (attempt >= 1), every predecessor counts again."""
+    Once the node has run (attempt >= 1), every predecessor counts again.
+    A way back that was skipped never ran either: an entry passed over together with
+    its loop must still get in when the step before the loop succeeds later."""
     if int((states.get(key) or {}).get("attempt") or 0) > 0:
         return frozenset()
     return frozenset(
         source for source in entries.get(key, ())
-        if (states.get(source) or {}).get("status") == "pending"
+        if (states.get(source) or {}).get("status") in ("pending", "skipped")
         and int((states.get(source) or {}).get("attempt") or 0) == 0)
 
 
 def _edge_taken(edge: dict, src: dict, context: dict) -> bool:
-    """Is this (settled) predecessor's edge selected for the next node?"""
+    """Is this (settled) predecessor's edge selected for the next node?
+
+    A skipped step never ran, so nothing leads out of it, not even `always`. A
+    decision that failed has no verdict; that is not the same as "no case matched",
+    so its `default` edge is not taken either.
+    """
+    if src.get("status") == "skipped":
+        return False
     condition = (edge.get("condition") or "always").strip()
     if src.get("kind") == "decision":
+        if src.get("status") != "succeeded":
+            return False
         verdict = (src.get("outputs") or {}).get("verdict")
         return verdict == condition or (condition == "default" and verdict is None)
     if condition == "on_success":
