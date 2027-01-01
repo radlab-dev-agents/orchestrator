@@ -18,7 +18,8 @@ from ..models import AppSetting, ModelProvider
 from . import flow_draft, secretbox
 from .model_providers import EFFORTS, stream_chat_events
 
-KEY = "copilot"
+KEY = "helper"
+LEGACY_KEY = "copilot"   # the helper's settings key before the rename
 
 _BASE = ("You are Helper, a built-in helper inside Syqenza. "
          "Be concise and concrete. Answer in the language of the user's "
@@ -216,7 +217,7 @@ INSTRUCTIONS = {
 #  IDs, per-kind shells for empty fields, and warnings instead of the old
 #  silent fallbacks (first agent / demo engine / `git status`). It is pure —
 #  no DB — so the transactional apply endpoint re-runs it against the real
-#  catalog and the route for `/copilot/complete` can shape replies with it.
+#  catalog and the route for `/helper/complete` can shape replies with it.
 STEP_KINDS = ("agent", "script", "decision", "approval", "note", "subflow",
               "foreach", "pull_request")
 
@@ -729,11 +730,11 @@ def normalize_step_proposal(raw: object, *, catalog: dict | None = None,
     return step
 
 
-class CopilotNotConfigured(Exception):
+class HelperNotConfigured(Exception):
     """No usable helper provider/model in Settings (route answers 409)."""
 
 
-class CopilotBadRequest(Exception):
+class HelperBadRequest(Exception):
     """Unknown kind or missing input for a kind (route answers 400)."""
 
 
@@ -752,8 +753,10 @@ FEATURE_KEYS = (
 
 async def get_settings(db) -> dict:
     """The saved helper choices, normalized: every feature toggle defaults
-    to on once a provider+model is picked (keys absent = on)."""
-    row = await db.get(AppSetting, KEY)
+    to on once a provider+model is picked (keys absent = on). Settings
+    saved before the helper was renamed still live under the legacy key
+    and are read (and migrated on the next save) from there."""
+    row = await db.get(AppSetting, KEY) or await db.get(AppSetting, LEGACY_KEY)
     v = (row.value or {}) if row else {}
     settings = {
         "provider_id": v.get("provider_id") or None,
@@ -775,28 +778,31 @@ async def set_settings(db, values: dict) -> dict:
         row = AppSetting(key=KEY, value={})
         db.add(row)
     row.value = dict(values)
+    legacy = await db.get(AppSetting, LEGACY_KEY)
+    if legacy is not None:
+        await db.delete(legacy)   # the migrated settings live under KEY now
     await db.flush()
     return await get_settings(db)
 
 
 def validate_effort(effort: str) -> None:
     if effort and effort not in EFFORTS:
-        raise CopilotBadRequest(f"unknown effort level: {effort!r}")
+        raise HelperBadRequest(f"unknown effort level: {effort!r}")
 
 
 async def _resolve(db, settings: dict):
-    """(detached provider view, model) or CopilotNotConfigured."""
+    """(detached provider view, model) or HelperNotConfigured."""
     if not settings["provider_id"]:
-        raise CopilotNotConfigured(
+        raise HelperNotConfigured(
             "Helper is not configured — pick a provider and model in "
             "Settings → Helper model first")
     provider = await db.get(ModelProvider, settings["provider_id"])
     if provider is None:
-        raise CopilotNotConfigured(
+        raise HelperNotConfigured(
             "The helper provider no longer exists — pick another in "
             "Settings → Helper model")
     if not settings["model"]:
-        raise CopilotNotConfigured(
+        raise HelperNotConfigured(
             "Helper has no model — choose one in Settings → Helper model")
     view = SimpleNamespace(
         id=provider.id, kind=provider.kind, name=provider.name,
@@ -809,7 +815,7 @@ async def _resolve(db, settings: dict):
 def _need(data: dict, *fields: str) -> None:
     for field in fields:
         if not str(data.get(field) or "").strip():
-            raise CopilotBadRequest(f"missing required input: {field}")
+            raise HelperBadRequest(f"missing required input: {field}")
 
 
 def _user_text(kind: str, data: dict) -> str:
@@ -866,12 +872,12 @@ def _user_text(kind: str, data: dict) -> str:
         if data.get("node"):
             parts.append(f"Step: {data['node']}")
         return "\n".join(parts)
-    raise CopilotBadRequest(f"unknown helper kind: {kind!r}")
+    raise HelperBadRequest(f"unknown helper kind: {kind!r}")
 
 
 async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict]:
     if kind not in INSTRUCTIONS:
-        raise CopilotBadRequest(f"unknown helper kind: {kind!r}")
+        raise HelperBadRequest(f"unknown helper kind: {kind!r}")
     system = _BASE
     if settings["system_prompt"].strip():
         system += f"\n\n{settings['system_prompt'].strip()}"
@@ -880,19 +886,19 @@ async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict
         _need(data, "goal" if kind == "draft_flow" else "text")
         scope = data.get("scope") or "global"
         if scope not in ("global", "project"):
-            raise CopilotBadRequest("scope must be 'project' or 'global'")
+            raise HelperBadRequest("scope must be 'project' or 'global'")
         project_id = data.get("project_id") or None
         if scope == "project" and not project_id:
-            raise CopilotBadRequest("project_id is required for a project draft")
+            raise HelperBadRequest("project_id is required for a project draft")
         cat = await flow_draft.catalog(db, scope=scope, project_id=project_id)
         if kind == "add_step":
             hint = _s(data.get("kind_hint")).lower()
             if hint and hint != "auto" and hint not in STEP_KINDS:
-                raise CopilotBadRequest(
+                raise HelperBadRequest(
                     "kind_hint must be a step kind or 'auto'")
             pref = _s(data.get("preference")).lower()
             if pref and pref not in ("auto", "existing", "new"):
-                raise CopilotBadRequest(
+                raise HelperBadRequest(
                     "preference must be 'auto', 'existing' or 'new'")
             pref = pref or "auto"
             agents = [{"id": a["id"], "name": a["name"],

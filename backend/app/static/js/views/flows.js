@@ -13,7 +13,7 @@ import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '..
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
 import { FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
-import { loadCopilot, copilotFeature, copilotComplete } from '../copilot.js';
+import { loadHelper, helperFeature, helperComplete } from '../helper.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
@@ -63,7 +63,7 @@ export async function flowsView(args, ctx) {
     api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs?latest=true${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`), api.get('/api/projects'),
     // everything still waiting on a human — grouped per flow for the chip
     api.get(`/api/approvals/pending${qs}`),
-    loadCopilot(),
+    loadHelper(),
     // LAN mode gates the Share entry (a loopback link helps nobody else);
     // a failed probe just hides it, never the list.
     api.get('/api/system').catch(() => null),
@@ -658,7 +658,7 @@ async function triggersModal(flowId, ctx, { readonly = false } = {}) {
 async function editor(flowId, ctx) {
   const flow = await api.get(`/api/flows/${flowId}`);
   const readonly = !!flow.readonly;   // view-only: no saving, no canvas or settings edits
-  await loadCopilot();   // the name sparkle + inspector buttons read it
+  await loadHelper();   // the name sparkle + inspector buttons read it
   // The palette shows this project's library plus the global one — agents and
   // commands bound to another project never appear here (same rule as groups).
   // A global flow offers the global library (and keeps what its nodes already use).
@@ -736,7 +736,7 @@ async function editor(flowId, ctx) {
         <button type="button" class="btn small ghost ico-only" id="fc-details-close" title="Close (Esc)" aria-label="Close">${icon('x', 15)}</button></header>
     <div class="fc-meta">
       <label class="field"><span class="lbl">Name</span>
-        <span class="row gap-6"><input type="text" id="f-name" value="${esc(flow.name)}" class="flex1">${copilotFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Helper: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row gap-6"><input type="text" id="f-name" value="${esc(flow.name)}" class="flex1">${helperFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="f-name-ai" title="Helper: name this flow from its steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <label class="field"><span class="lbl">Project</span>
         <select id="f-project">
           <option value="" ${flow.project_id ? '' : 'selected'}>Every project</option>
@@ -749,7 +749,7 @@ async function editor(flowId, ctx) {
         <input type="number" id="f-max-cost" min="0" step="any" value="${flow.max_cost_usd ?? ''}" placeholder="as in Settings" class="flex1">
         <span class="hint">At the limit the run waits and asks you. 0 = no limit.</span></label>
       <label class="field fc-desc"><span class="lbl">Description</span>
-        <span class="row gap-6 items-start"><textarea id="f-desc" rows="4" placeholder="What this flow does" class="flex1">${esc(flow.description || '')}</textarea>${copilotFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
+        <span class="row gap-6 items-start"><textarea id="f-desc" rows="4" placeholder="What this flow does" class="flex1">${esc(flow.description || '')}</textarea>${helperFeature('description') ? `<button type="button" class="btn small ghost ico-only" id="f-desc-ai" title="Helper: write a description from the flow name and steps">${icon('sparkles', 12)}</button>` : ''}</span></label>
       <div class="field"><span class="lbl">Tags</span>
         <div id="f-tags"></div></div>
       <div class="field fc-files"><span class="lbl">Files</span>
@@ -861,12 +861,12 @@ async function editor(flowId, ctx) {
   const setMetaBtnBusy = (btn, on) => {
     if (!btn) return;
     if (on) {
-      btn.dataset.copilotOrig = btn.innerHTML;
+      btn.dataset.helperOrig = btn.innerHTML;
       btn.disabled = true;
       btn.innerHTML = '<span class="spinner"></span>';
     } else {
       btn.disabled = false;
-      if (btn.dataset.copilotOrig) btn.innerHTML = btn.dataset.copilotOrig;
+      if (btn.dataset.helperOrig) btn.innerHTML = btn.dataset.helperOrig;
     }
   };
   const nameAiBtn = ctx.view.querySelector('#f-name-ai');
@@ -877,7 +877,7 @@ async function editor(flowId, ctx) {
     ].filter(Boolean).join('\n');
     setMetaBtnBusy(nameAiBtn, true);
     try {
-      const res = await copilotComplete('name', { text });
+      const res = await helperComplete('name', { text });
       const nameEl = ctx.view.querySelector('#f-name');
       if (res.name) {
         nameEl.value = res.name;
@@ -896,7 +896,7 @@ async function editor(flowId, ctx) {
     if (!text.trim()) { toast('Name the flow or add steps first', 'err'); return; }
     setMetaBtnBusy(descAiBtn, true);
     try {
-      const res = await copilotComplete('description', { text });
+      const res = await helperComplete('description', { text });
       const descEl = ctx.view.querySelector('#f-desc');
       const description = (res.description || res.text || '').trim();
       if (description && descEl) {

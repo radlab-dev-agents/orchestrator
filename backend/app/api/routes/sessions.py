@@ -641,11 +641,15 @@ async def create_turn(session_id: str, body: TurnIn):
         # the branch's own CLI session instead).
         branch_id = session.active_branch_id or branches.MAIN
         branch = await branches.get_branch(db, session_id, branch_id)
+        # An engine that can fork gets the parent's CLI session instead of a
+        # text seed; the runner turns the armed fork into the engine's flag.
+        cli_fork = bool(branches.fork_ref_of(branch)
+                        and branches.engine_can_fork(agent.engine if agent else None))
         parent_id = None
         if branch is not None:
             parent_turn = await branches.next_parent(db, session_id, branch)
             parent_id = parent_turn.id if parent_turn else None
-            if parent_turn is not None and not await branches.leaf_turn(
+            if parent_turn is not None and not cli_fork and not await branches.leaf_turn(
                     db, session_id, branch_id):
                 prompt = branches.with_context_prefix(
                     prompt, await branches.turn_path(db, parent_turn))
@@ -691,18 +695,41 @@ async def create_turn(session_id: str, body: TurnIn):
         if body.flow_builder:
             if body.draft_scope not in ("project", "global"):
                 raise HTTPException(400, "draft_scope must be 'project' or 'global'")
-            try:
-                section = await flow_draft.section_for_session(
-                    db, session, body.draft_scope, body.draft_project_id)
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from None
-            prompt = prompt.rstrip() + "\n\n" + section
-            if body.draft_repair_problems:
-                # Repair round: the structured problems from the card go back
-                # as their own section (round clamped to the 3-round cap).
+            phase = body.draft_phase or "full"
+            if phase not in flow_draft.DRAFT_PHASES:
+                raise HTTPException(400, "draft_phase must be 'full', 'skeleton' or 'fill'")
+            if phase == "fill" and body.draft_skeleton:
+                # Phase 2 only fills a skeleton the server has validated.
+                skeleton_problems = flow_draft.validate_skeleton(body.draft_skeleton)
+                if skeleton_problems:
+                    raise HTTPException(400, "; ".join(skeleton_problems))
+            # Repair turns with history need only the problems: the model
+            # already has the catalog (and the draft) in the conversation,
+            # so resending it would just burn context. A repair turn with
+            # no history falls back to the full catalog.
+            has_history = (await db.execute(
+                sa.select(sa.func.count()).select_from(Turn)
+                .where(Turn.session_id == session_id))).scalar() > 0
+            if body.draft_repair_problems and has_history:
                 round_no = max(1, min(3, body.draft_repair_round or 1))
                 prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
                     body.draft_repair_problems, round_no=round_no)
+            else:
+                try:
+                    section = await flow_draft.section_for_session(
+                        db, session, body.draft_scope, body.draft_project_id,
+                        phase=phase,
+                        skeleton=body.draft_skeleton if phase == "fill" else None)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+                prompt = prompt.rstrip() + "\n\n" + section
+                if body.draft_repair_problems:
+                    # Repair round: the structured problems from the card go
+                    # back as their own section (round clamped to the
+                    # 3-round cap).
+                    round_no = max(1, min(3, body.draft_repair_round or 1))
+                    prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
+                        body.draft_repair_problems, round_no=round_no)
 
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
@@ -765,15 +792,18 @@ async def create_session_branch(session_id: str, body: BranchIn):
             raise HTTPException(404, "turn does not exist")
         if turn.node_run_id:
             raise HTTPException(409, "only chat turns can be forked")
+        agent = await db.get(Agent, session.agent_id) if session.agent_id else None
+        fork_ref = await branches.forkable_session(db, session, agent, turn)
         branch_id = str(uuid4())
         db.add(ChatBranch(
             session_id=session_id, branch_id=branch_id,
             name=await branches.unique_branch_name(
                 db, session_id, body.name.strip() or f"from #{turn.seq}"),
-            forked_from_turn_id=turn.id))
+            forked_from_turn_id=turn.id,
+            fork_from_engine_session_id=fork_ref))
         session.active_branch_id = branch_id
         _log(db, "branch.created", "session", session_id,
-             {"branch": branch_id, "from_turn": turn.id})
+             {"branch": branch_id, "from_turn": turn.id, "cli_fork": bool(fork_ref)})
         await db.flush()
         return await branches.branch_summaries(db, session)
 
@@ -835,19 +865,24 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
                     raise HTTPException(400, "draft_scope must be 'project' or 'global'")
                 try:
                     section = await flow_draft.section_for_session(
-                        db, session, body.draft_scope, body.draft_project_id)
+                        db, session, body.draft_scope, body.draft_project_id,
+                        phase=body.draft_phase or "full",
+                        skeleton=body.draft_skeleton if body.draft_phase == "fill" else None)
                 except ValueError as exc:
                     raise HTTPException(400, str(exc)) from None
                 prompt = prompt.rstrip() + "\n\n" + section
         else:
             prompt, role = branches.strip_branch_context(turn.prompt), turn.role_prompts
-        prompt = branches.with_context_prefix(prompt, ancestors)
+        fork_ref = await branches.forkable_session(db, session, agent, turn)
+        if not fork_ref:
+            prompt = branches.with_context_prefix(prompt, ancestors)
 
         branch_id = str(uuid4())
         db.add(ChatBranch(session_id=session.id, branch_id=branch_id,
                           name=await branches.unique_branch_name(
                               db, session.id, f"from #{turn.seq}"),
-                          forked_from_turn_id=turn.id))
+                          forked_from_turn_id=turn.id,
+                          fork_from_engine_session_id=fork_ref))
         last = (await db.execute(sa.select(Turn.seq)
                                  .where(Turn.session_id == session.id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
@@ -868,7 +903,7 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
                             meta=art.meta))
         session.active_branch_id = branch_id
         _log(db, "turn.regenerated", "turn", new_turn.id,
-             {"from_turn": turn.id, "branch": branch_id})
+             {"from_turn": turn.id, "branch": branch_id, "cli_fork": bool(fork_ref)})
         await db.flush()
         row = _rows(new_turn)
         session_id = session.id

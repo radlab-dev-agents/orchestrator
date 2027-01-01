@@ -26,7 +26,7 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import commit_msg, copilot, merge_conflict, run_check, run_files, worktrees
+from ...services import commit_msg, helper, merge_conflict, run_check, run_files, worktrees
 from ...services import tags as tag_svc
 from ...services.marks import only_archived, with_marks
 from ...services.triggers import OUTCOMES, CronError, new_secret, normalize_zone, parse_cron
@@ -814,7 +814,7 @@ async def merge_plan_run(plan_run_id: str):
             flow_name=plan.chain_name or "plan",
             node_label=f"plan run {plan_run_id[:8]}", node_key="plan",
             run_id=plan_run_id)
-        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
+        resolver_on = (await helper.get_settings(db)).get("merge_resolver") is not False
     merge_text = commit_msg.merge_message(flow_name=plan.chain_name or "plan",
                                          run_id=plan_run_id, branch=branch,
                                          target=target)
@@ -939,7 +939,7 @@ async def abort_plan_merge_conflict(plan_run_id: str):
 async def propose_plan_merge_conflict(plan_run_id: str, body: MergeProposeIn):
     async with session_scope() as db:
         conflict = await _plan_conflict(db, plan_run_id)
-        settings = await copilot.get_settings(db)
+        settings = await helper.get_settings(db)
         if settings.get("merge_helper") is False:
             raise HTTPException(409, "the merge helper is disabled in Settings")
         try:
@@ -951,10 +951,10 @@ async def propose_plan_merge_conflict(plan_run_id: str, body: MergeProposeIn):
         if body.instruction.strip():
             data["instruction"] = body.instruction.strip()
         try:
-            proposal = await copilot.complete_text(db, "merge_resolve", data)
-        except copilot.CopilotNotConfigured as exc:
+            proposal = await helper.complete_text(db, "merge_resolve", data)
+        except helper.HelperNotConfigured as exc:
             raise HTTPException(409, str(exc)) from exc
-        except copilot.CopilotBadRequest as exc:
+        except helper.HelperBadRequest as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(502, str(exc)) from exc
@@ -972,7 +972,7 @@ async def propose_plan_merge_conflict_stream(plan_run_id: str, body: MergePropos
         try:
             async with session_scope() as db:
                 conflict = await _plan_conflict(db, plan_run_id)
-                settings = await copilot.get_settings(db)
+                settings = await helper.get_settings(db)
                 if settings.get("merge_helper") is False:
                     yield _sse({"type": "error",
                                 "message": "the merge helper is disabled in Settings"})
@@ -983,7 +983,7 @@ async def propose_plan_merge_conflict_stream(plan_run_id: str, body: MergePropos
                         "ours": versions["ours"], "theirs": versions["theirs"]}
                 if body.instruction.strip():
                     data["instruction"] = body.instruction.strip()
-                async for event in copilot.stream_events(db, "merge_resolve", data):
+                async for event in helper.stream_events(db, "merge_resolve", data):
                     yield _sse(event)
         except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
             yield _sse({"type": "error", "message": str(exc)})

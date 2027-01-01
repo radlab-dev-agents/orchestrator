@@ -35,6 +35,7 @@ from ...flows.templates import build_context, referenced_nodes, render
 from ...flows.validate import (
     dropped_items,
     item_limit_problems,
+    layout_problems,
     lint_graph,
     validate_draft,
     validate_graph_structure,
@@ -68,7 +69,7 @@ from ...services import (
     agent_files,
     budgets,
     commit_msg,
-    copilot,
+    helper,
     flow_draft,
     merge_conflict,
     pull_requests,
@@ -728,6 +729,9 @@ async def flow_draft_apply(body: DraftApplyIn):
         # kinds, cycles, decision cases, max_iterations — shared with the
         # read-only validate endpoint and mirrored in the JS draft card.
         problems.extend(validate_graph_structure(graph))
+        # Explicit geometry: a degenerate or overlapping layout is refused
+        # here, not stored (unplaced drafts are laid out by the editor).
+        problems.extend(layout_problems(body.flow.nodes, body.flow.edges))
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
@@ -1864,7 +1868,7 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
             worktree=worktree_path or "", flow_name=flow_name,
             node_label=f"run {flow_run_id[:8]}", node_key="run",
             run_id=flow_run_id)
-        resolver_on = (await copilot.get_settings(db)).get("merge_resolver") is not False
+        resolver_on = (await helper.get_settings(db)).get("merge_resolver") is not False
     merge_text = payload.message.strip() or commit_msg.merge_message(
         flow_name=flow_name, run_id=flow_run_id, branch=branch, target=target)
     committed = None
@@ -2044,7 +2048,7 @@ async def abort_merge_conflict(flow_run_id: str):
 async def propose_merge_conflict(flow_run_id: str, body: MergeProposeIn):
     async with session_scope() as db:
         conflict = await _run_conflict(db, flow_run_id)
-        settings = await copilot.get_settings(db)
+        settings = await helper.get_settings(db)
         if settings.get("merge_helper") is False:
             raise HTTPException(409, "the merge helper is disabled in Settings")
         try:
@@ -2056,10 +2060,10 @@ async def propose_merge_conflict(flow_run_id: str, body: MergeProposeIn):
         if body.instruction.strip():
             data["instruction"] = body.instruction.strip()
         try:
-            proposal = await copilot.complete_text(db, "merge_resolve", data)
-        except copilot.CopilotNotConfigured as exc:
+            proposal = await helper.complete_text(db, "merge_resolve", data)
+        except helper.HelperNotConfigured as exc:
             raise HTTPException(409, str(exc)) from exc
-        except copilot.CopilotBadRequest as exc:
+        except helper.HelperBadRequest as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(502, str(exc)) from exc
@@ -2077,7 +2081,7 @@ async def propose_merge_conflict_stream(flow_run_id: str, body: MergeProposeIn):
         try:
             async with session_scope() as db:
                 conflict = await _run_conflict(db, flow_run_id)
-                settings = await copilot.get_settings(db)
+                settings = await helper.get_settings(db)
                 if settings.get("merge_helper") is False:
                     yield _sse({"type": "error",
                                 "message": "the merge helper is disabled in Settings"})
@@ -2088,7 +2092,7 @@ async def propose_merge_conflict_stream(flow_run_id: str, body: MergeProposeIn):
                         "ours": versions["ours"], "theirs": versions["theirs"]}
                 if body.instruction.strip():
                     data["instruction"] = body.instruction.strip()
-                async for event in copilot.stream_events(db, "merge_resolve", data):
+                async for event in helper.stream_events(db, "merge_resolve", data):
                     yield _sse(event)
         except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
             yield _sse({"type": "error", "message": str(exc)})
@@ -2241,7 +2245,7 @@ async def propose_node_merge_conflict(flow_run_id: str, node_run_id: str,
                                       body: MergeProposeIn):
     async with session_scope() as db:
         conflict = await _node_conflict(db, flow_run_id, node_run_id)
-        settings = await copilot.get_settings(db)
+        settings = await helper.get_settings(db)
         if settings.get("merge_helper") is False:
             raise HTTPException(409, "the merge helper is disabled in Settings")
         try:
@@ -2253,10 +2257,10 @@ async def propose_node_merge_conflict(flow_run_id: str, node_run_id: str,
         if body.instruction.strip():
             data["instruction"] = body.instruction.strip()
         try:
-            proposal = await copilot.complete_text(db, "merge_resolve", data)
-        except copilot.CopilotNotConfigured as exc:
+            proposal = await helper.complete_text(db, "merge_resolve", data)
+        except helper.HelperNotConfigured as exc:
             raise HTTPException(409, str(exc)) from exc
-        except copilot.CopilotBadRequest as exc:
+        except helper.HelperBadRequest as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(502, str(exc)) from exc
@@ -2275,7 +2279,7 @@ async def propose_node_merge_conflict_stream(flow_run_id: str, node_run_id: str,
         try:
             async with session_scope() as db:
                 conflict = await _node_conflict(db, flow_run_id, node_run_id)
-                settings = await copilot.get_settings(db)
+                settings = await helper.get_settings(db)
                 if settings.get("merge_helper") is False:
                     yield _sse({"type": "error",
                                 "message": "the merge helper is disabled in Settings"})
@@ -2286,7 +2290,7 @@ async def propose_node_merge_conflict_stream(flow_run_id: str, node_run_id: str,
                         "ours": versions["ours"], "theirs": versions["theirs"]}
                 if body.instruction.strip():
                     data["instruction"] = body.instruction.strip()
-                async for event in copilot.stream_events(db, "merge_resolve", data):
+                async for event in helper.stream_events(db, "merge_resolve", data):
                     yield _sse(event)
         except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
             yield _sse({"type": "error", "message": str(exc)})

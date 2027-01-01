@@ -101,16 +101,15 @@ A queued turn's prompt can be edited (`PATCH /api/turns/{id}`); a finished one c
 `resume`) was built around the original input, so a changed prompt would make the CLI's
 memory and the database disagree. The working answer is already there:
 `POST /api/turns/{id}/regenerate` accepts an edited `prompt` and starts a **new chat
-branch** with the ancestors replayed as a context prefix (`with_context_prefix`), keeping
-the old answer on its branch. Forking the engine session at edit time is still open (point
-9 of the closed-items list below explains the related capability gap).
+branch**, keeping the old answer on its branch. On an engine with `caps["fork"]` that
+branch copies the parent's CLI session (`fork_from_engine_session_id` on `ChatBranch`,
+turned into `--fork-session` / `codex exec fork` / `opencode --fork` by the runner), so no
+text seed is needed; every other engine uses `with_context_prefix`. A fork is armed only
+at the leaf of a branch — a CLI copy cannot truncate history — and the branch's own
+`engine_session_id` takes over after its first turn.
 
-## 9. Optional engine-session forking
-
-`caps["fork"]` is advertised for Claude/Codex/OpenCode but only the Claude adapter passes
-`--fork-session`; `regenerate`/`create_session_branch` do not revive an engine session, and
-`ChatBranch` has no `engine_session_id`. A generic fallback through `with_context_prefix`
-is available, but an explicit fork path is not wired.
+Still open: editing a finished turn *without* creating a branch (a structural limit of
+`--resume` / `resume` based transcripts, not a missing endpoint).
 
 ## Closed since the last rewrite
 
@@ -123,4 +122,7 @@ is available, but an explicit fork path is not wired.
   `SYQENZA_SECRET_KEY` or `DATA_DIR/secret.key`, plaintext fallback for old rows); the API
   returns only a masked preview, and backups carry the key only with secret values on.
 - **Cron triggers carry their own timezone** (see 7).
+- **Engine-session forking on branches** (`caps["fork"]` wired through regenerate,
+  "branch from here", the local/remote runner and the three adapters, with the
+  `with_context_prefix` fallback).
 - **The fan-out item cap and conditional-loop `max_iterations`** (see 5).

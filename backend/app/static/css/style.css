@@ -314,41 +314,41 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
   0%, 100% { transform: scale(1); opacity: 1; }
   50% { transform: scale(1.45); opacity: .55; }
 }
-/* Copilot: failed-turn help card, next-step chips, rewrite undo row and the
+/* Helper: failed-turn help card, next-step chips, rewrite undo row and the
    streaming modal body (summaries, explanations, drafts). */
-.copilot-card { margin-top: 8px; border: 1px solid var(--border);
+.helper-card { margin-top: 8px; border: 1px solid var(--border);
   border-left: 3px solid var(--accent); border-radius: var(--radius);
   background: var(--bg-card); padding: 8px 10px; font-size: var(--fs-2); }
-.copilot-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.copilot-undo { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.copilot-card[hidden], .copilot-chips[hidden], .copilot-undo[hidden] { display: none; }
-.copilot-stream { white-space: pre-wrap; word-break: break-word; max-height: 52vh;
+.helper-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.helper-undo { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.helper-card[hidden], .helper-chips[hidden], .helper-undo[hidden] { display: none; }
+.helper-stream { white-space: pre-wrap; word-break: break-word; max-height: 52vh;
   overflow: auto; font-family: var(--mono); font-size: var(--fs-2); line-height: 1.55;
   margin: 0; }
 .spinner { display: inline-block; width: 12px; height: 12px; flex: none;
   border: 2px solid var(--border); border-top-color: var(--accent);
-  border-radius: 50%; animation: copilot-spin 0.7s linear infinite;
+  border-radius: 50%; animation: helper-spin 0.7s linear infinite;
   vertical-align: -2px; }
-@keyframes copilot-spin { to { transform: rotate(360deg); } }
-.copilot-busy { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.copilot-busy[hidden] { display: none; }
-.copilot-progress { height: 4px; border-radius: var(--r-1); background: var(--border);
+@keyframes helper-spin { to { transform: rotate(360deg); } }
+.helper-busy { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.helper-busy[hidden] { display: none; }
+.helper-progress { height: 4px; border-radius: var(--r-1); background: var(--border);
   overflow: hidden; margin-bottom: 10px; position: relative; }
-.copilot-progress[hidden] { display: none; }
-.copilot-progress > span { position: absolute; top: 0; bottom: 0; width: 40%;
+.helper-progress[hidden] { display: none; }
+.helper-progress > span { position: absolute; top: 0; bottom: 0; width: 40%;
   background: var(--accent); border-radius: var(--r-1);
-  animation: copilot-slide 1.15s ease-in-out infinite; }
-@keyframes copilot-slide { 0% { left: -40%; } 100% { left: 100%; } }
-.copilot-formatted { max-height: 52vh; overflow: auto; font-size: var(--fs-3);
+  animation: helper-slide 1.15s ease-in-out infinite; }
+@keyframes helper-slide { 0% { left: -40%; } 100% { left: 100%; } }
+.helper-formatted { max-height: 52vh; overflow: auto; font-size: var(--fs-3);
   line-height: 1.55; }
-.copilot-formatted[hidden] { display: none; }
+.helper-formatted[hidden] { display: none; }
 /* Add-step-by-description modal: placement bar, balanced selects, prose
    description box, example pills, and single-scroll editable preview. */
 .fc-addstep { display: flex; flex-direction: column; gap: 14px; }
 .fc-addstep-status { padding: 10px 12px; border: 1px solid var(--border);
   border-radius: var(--radius); background: var(--bg-soft); }
 .fc-addstep-status[hidden] { display: none; }
-.fc-addstep-status .copilot-progress { margin-bottom: 8px; }
+.fc-addstep-status .helper-progress { margin-bottom: 8px; }
 .fc-addstep-busy { gap: 8px; align-items: center; }
 .fc-addstep-form { display: flex; flex-direction: column; gap: 14px; }
 .fc-addstep-form[hidden], .fc-addstep-preview[hidden] { display: none; }
@@ -401,7 +401,7 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 .fc-addstep-raw > summary { cursor: pointer; padding: 8px 12px; user-select: none; }
 .fc-addstep-raw > summary:hover { background: var(--bg-hover); }
 .fc-addstep-raw[open] > summary { border-bottom: 1px solid var(--border-soft); }
-.fc-addstep-raw .copilot-stream { padding: 10px 12px; background: var(--pre-bg);
+.fc-addstep-raw .helper-stream { padding: 10px 12px; background: var(--pre-bg);
   font-size: var(--fs-1); max-height: 220px; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
@@ -1824,6 +1824,9 @@ details.tool .tools-body {
   stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4;
   animation: signalFlow 0.85s linear infinite;
 }
+/* A decision's fallback edge: always dashed (even once traversed), so the
+   catch-all way out never reads like a matched case. */
+.fd-edge.default .fd-edge-line { stroke-dasharray: 5 4; }
 @keyframes signalFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
 
 .fd-edge-label {
@@ -1845,6 +1848,13 @@ details.tool .tools-body {
   border-radius: var(--radius); background: var(--bg-card); cursor: pointer; user-select: none;
   box-shadow: var(--node-shadow); transition: border-color .1s, background .1s;
 }
+/* A decision routes instead of running: a heavier decision-coloured frame
+   and tint, so a branch point never reads as just another step. */
+.fd-node.is-decision {
+  border: 2px solid var(--kind-decision);
+  background: color-mix(in srgb, var(--kind-decision) 8%, var(--bg-card));
+}
+.fd-node.is-decision .fd-node-icon { color: var(--kind-decision); }
 .fd-node:hover { border-color: var(--border-strong); }
 .fd-node.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .fd-node-head { display: flex; align-items: center; gap: 5px; }

@@ -1,8 +1,8 @@
-"""Helper endpoints: settings + one-shot model help (see services/copilot).
+"""Helper endpoints: settings + one-shot model help (see services/helper).
 
-`/copilot/stream` (SSE, same wire shape as provider chats) backs the live
+`/helper/stream` (SSE, same wire shape as provider chats) backs the live
 features — composer rewrites, explanations, node prompts, flow drafts.
-`/copilot/complete` collects one short reply for the structured background
+`/helper/complete` collects one short reply for the structured background
 features (session titles, next-step chips, failed-turn help).
 """
 from __future__ import annotations
@@ -30,10 +30,10 @@ from ...models import (
     utcnow,
 )
 from ...runners.hub import hub
-from ...services import copilot, versions
+from ...services import helper, versions
 from ...services.model_providers import ProviderError
 from .common import _log, _rows, _slugify
-from .schemas import CopilotApplyStepIn, CopilotCompleteIn, CopilotSettingsIn
+from .schemas import HelperApplyStepIn, HelperCompleteIn, HelperSettingsIn
 
 router = APIRouter()
 
@@ -42,43 +42,43 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
-@router.get("/copilot/settings")
-async def get_copilot_settings():
+@router.get("/helper/settings")
+async def get_helper_settings():
     async with session_scope() as db:
-        return await copilot.get_settings(db)
+        return await helper.get_settings(db)
 
 
-@router.patch("/copilot/settings")
-async def save_copilot_settings(body: CopilotSettingsIn):
+@router.patch("/helper/settings")
+async def save_helper_settings(body: HelperSettingsIn):
     """The helper provider/model/effort + automation toggles (Settings page).
     A dangling provider is rejected here; a deleted one later answers 409
     on use, which the UI surfaces as a toast."""
     values = body.model_dump()
-    if values["effort"] and values["effort"] not in copilot.EFFORTS:
+    if values["effort"] and values["effort"] not in helper.EFFORTS:
         raise HTTPException(422, f"unknown effort level: {values['effort']!r}")
     async with session_scope() as db:
         if values["provider_id"] and \
                 await db.get(ModelProvider, values["provider_id"]) is None:
             raise HTTPException(404, "the helper provider does not exist")
-        saved = await copilot.set_settings(db, values)
-        _log(db, "copilot_settings.changed", "settings", "copilot",
+        saved = await helper.set_settings(db, values)
+        _log(db, "helper_settings.changed", "settings", "helper",
              {"provider_id": saved["provider_id"], "model": saved["model"]})
     return saved
 
 
-@router.post("/copilot/stream")
-async def copilot_stream(body: CopilotCompleteIn):
+@router.post("/helper/stream")
+async def helper_stream(body: HelperCompleteIn):
     data = body.model_dump()
 
     async def gen():
         try:
             async with session_scope() as db:
-                async for event in copilot.stream_events(db, body.kind, data):
+                async for event in helper.stream_events(db, body.kind, data):
                     yield _sse(event)
-        except copilot.CopilotNotConfigured as exc:
+        except helper.HelperNotConfigured as exc:
             yield _sse({"type": "error", "message": str(exc)})
             return
-        except copilot.CopilotBadRequest as exc:
+        except helper.HelperBadRequest as exc:
             yield _sse({"type": "error", "message": str(exc)})
             return
         except ProviderError as exc:
@@ -90,34 +90,34 @@ async def copilot_stream(body: CopilotCompleteIn):
                              headers={"Cache-Control": "no-cache"})
 
 
-@router.post("/copilot/complete")
-async def copilot_complete(body: CopilotCompleteIn):
+@router.post("/helper/complete")
+async def helper_complete(body: HelperCompleteIn):
     try:
         async with session_scope() as db:
-            text = await copilot.complete_text(db, body.kind, body.model_dump())
-    except copilot.CopilotNotConfigured as exc:
+            text = await helper.complete_text(db, body.kind, body.model_dump())
+    except helper.HelperNotConfigured as exc:
         raise HTTPException(409, str(exc)) from exc
-    except copilot.CopilotBadRequest as exc:
+    except helper.HelperBadRequest as exc:
         raise HTTPException(400, str(exc)) from exc
     except ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     if body.kind == "add_step":
         # Re-normalize against the real catalog so name references resolve to
         # IDs (and unknown nodes in decision cases warn) before the UI sees it.
-        raw = copilot.parse_step_json(text)
+        raw = helper.parse_step_json(text)
         if raw is not None:
             async with session_scope() as db:
-                cat = await copilot.flow_draft.catalog(
+                cat = await helper.flow_draft.catalog(
                     db, scope=body.scope,
                     project_id=body.project_id if body.scope == "project"
                     else None)
-            step = copilot.normalize_step_proposal(
+            step = helper.normalize_step_proposal(
                 raw, catalog=cat, nodes=body.nodes,
                 kind_hint=body.kind_hint, preference=body.preference,
                 project_id=body.project_id if body.scope == "project" else None,
                 current_flow_id=body.current_flow_id)
             return {"step": step, "text": text}
-    return copilot.parse_result(body.kind, text)
+    return helper.parse_result(body.kind, text)
 
 
 async def _find_by_name(db, model, name: str, target_pid: str | None,
@@ -195,8 +195,8 @@ async def _find_map(db, key: str, target_pid: str | None):
     return None
 
 
-@router.post("/copilot/add-step/apply")
-async def copilot_apply_step(body: CopilotApplyStepIn):
+@router.post("/helper/add-step/apply")
+async def helper_apply_step(body: HelperApplyStepIn):
     """Resolve/create the definition behind a previewed step, in one
     transaction. The canvas only places the node afterwards, so a refused
     proposal never leaves an orphan agent/command behind. Only safe
@@ -213,9 +213,9 @@ async def copilot_apply_step(body: CopilotApplyStepIn):
             target_pid = body.project_id
             if await db.get(Project, target_pid) is None:
                 raise HTTPException(422, "the project does not exist")
-        cat = await copilot.flow_draft.catalog(
+        cat = await helper.flow_draft.catalog(
             db, scope=body.scope, project_id=target_pid)
-        step = copilot.normalize_step_proposal(
+        step = helper.normalize_step_proposal(
             body.step, catalog=cat, nodes=body.nodes,
             project_id=target_pid, current_flow_id=body.current_flow_id)
         if step is None:
@@ -316,7 +316,7 @@ async def copilot_apply_step(body: CopilotApplyStepIn):
                                            position=position))
                     await db.flush()
                     _log(db, "agent.created", "agent", agent.id,
-                         {"engine": agent.engine, "via": "copilot-add-step"})
+                         {"engine": agent.engine, "via": "helper-add-step"})
                     await versions.record_version(
                         db, "agent", agent.id,
                         await versions.agent_payload(db, agent),
@@ -361,7 +361,7 @@ async def copilot_apply_step(body: CopilotApplyStepIn):
                     db.add(row)
                     await db.flush()
                     _log(db, "command.created", "command", row.id,
-                         {"name": row.name, "via": "copilot-add-step"})
+                         {"name": row.name, "via": "helper-add-step"})
                     step["command_id"] = row.id
                     command_out = _rows(row)
                     created = True

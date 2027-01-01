@@ -8,10 +8,13 @@ its first turn either re-runs that turn's prompt (`fork_of_id` set, parent
 skipping the turn — regenerate) or follows it (`forked_from_turn_id` on the
 branch row — "branch from here", the branch starts empty).
 
-The branch path is what the transcript shows and what a fresh engine
-session is seeded with (`context_text`): a checkpoint turn (a pinned
-summarize-me turn) replaces everything before it, so continuations stay
-bounded however long the conversation grows.
+The branch path is what the transcript shows and, for engines that cannot
+fork a CLI session, what a fresh engine session is seeded with
+(`context_text`): a checkpoint turn (a pinned summarize-me turn) replaces
+everything before it, so continuations stay bounded however long the
+conversation grows. Engines advertising `caps["fork"]` take the other road:
+the branch carries the CLI session to copy (`fork_from_engine_session_id`)
+and its first turn forks it, no text seed needed.
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import re
 
 import sqlalchemy as sa
 
+from ..engines.registry import get_engine
 from ..models import ChatBranch, ChatSession, Turn
 
 MAIN = "main"
@@ -38,6 +42,47 @@ async def ensure_main_branch(db, session: ChatSession) -> ChatBranch:
         db.add(row)
         await db.flush()
     return row
+
+
+def engine_can_fork(engine_name: str | None) -> bool:
+    """Whether that adapter can copy a CLI session (`caps["fork"]`)."""
+    if not engine_name:
+        return False
+    try:
+        return bool(get_engine(engine_name).caps.get("fork"))
+    except ValueError:               # an agent pointing at a removed engine
+        return False
+
+
+def fork_ref_of(branch: ChatBranch | None) -> str | None:
+    """The CLI session a branch's first turn should fork from, when armed."""
+    if branch is None or branch.engine_session_id:
+        return None                 # already has its own session → plain resume
+    return branch.fork_from_engine_session_id or None
+
+
+async def forkable_session(db, session: ChatSession, agent, turn: Turn) -> str | None:
+    """The CLI session id a fork at `turn` should copy, or None for the text seed.
+
+    A CLI fork copies the WHOLE CLI conversation, so it is only honest when
+    `turn` is the leaf of its branch — otherwise history after the fork point
+    would silently ride along. Without a forkable id (or on an engine without
+    `caps["fork"]`) the caller falls back to `with_context_prefix`, which every
+    engine understands.
+    """
+    if agent is None or not engine_can_fork(agent.engine):
+        return None
+    branch_id = turn.branch_id or MAIN
+    leaf = await leaf_turn(db, session.id, branch_id)
+    if leaf is not None and leaf.id != turn.id:
+        return None
+    ref = turn.engine_session_id or ""
+    if not ref:
+        row = await get_branch(db, session.id, branch_id)
+        ref = (row.engine_session_id if row else "") or ""
+    if not ref and branch_id == MAIN:
+        ref = session.engine_session_id or ""
+    return ref or None
 
 
 async def unique_branch_name(db, session_id: str, desired: str) -> str:
@@ -181,6 +226,7 @@ async def branch_summaries(db, session: ChatSession) -> list[dict]:
             "forked_from_branch_id": fork_branch.get(row.forked_from_turn_id or ""),
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "is_active": row.branch_id == active,
+            "pending_cli_fork": bool(fork_ref_of(row)),
             "turns": counts.get(row.branch_id, 0),
         })
     return out

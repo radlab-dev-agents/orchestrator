@@ -49,7 +49,7 @@ Instead of manually wiring every node and prompt from scratch, start from intent
 
 ### Built-in AI Helper
 
-Configure one provider and model under **Settings → Helper model** (`backend/app/services/copilot.py`).
+Configure one provider and model under **Settings → Helper model** (`backend/app/services/helper.py`).
 Every helper action is a short, streaming one-shot completion — nothing is written to chats or
 flows until you explicitly apply it:
 
@@ -1573,13 +1573,14 @@ The full, prioritized roadmap lives in **[plans/roadmap.md](plans/roadmap.md)**.
   on PostgreSQL a `tsvector`/GIN index would replace the scan at larger scale.
 - **Loops**: the editor draws no arrows back except conditional loops with `max_iterations`;
   a step repeats with *Repeat until this command passes*, and fan-out has an item cap. A plain
-  "run this N times" *repeat* node and an explicit engine-session fork path are still open.
-  A sub-flow that would lead back to its caller is refused. A finished turn's prompt cannot be
-  changed in place, but **Regenerate** accepts an edited prompt on a new branch (the old answer
-  stays).
+  "run this N times" *repeat* node is still open. A sub-flow that would lead back to its caller
+  is refused. A finished turn's prompt cannot be changed in place, but **Regenerate** accepts
+  an edited prompt on a new branch (the old answer stays): on Claude/Codex/OpenCode the branch
+  forks the CLI session, other engines get a bounded transcript seed.
 - **Missed cron windows** are written down and shown (see Firing history), never made up for;
   whether to offer an explicit catch-up action is still open.
 
 Done and no longer gaps: CI (`ruff` + pytest + the two smoke jobs), firing history, an IANA
 timezone per cron trigger, the fan-out item cap, encrypted provider keys, normal-looking agent
-commits with a live git identity, full-text search, sub-flows and approval-rule management.
+commits with a live git identity, engine-session forking on chat branches (`caps["fork"]`),
+full-text search, sub-flows and approval-rule management.

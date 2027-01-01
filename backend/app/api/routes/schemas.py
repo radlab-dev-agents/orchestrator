@@ -303,6 +303,11 @@ class TurnIn(BaseModel):
     # listing them, instead of the client embedding them in the prompt text.
     draft_repair_problems: list[str] = Field(default_factory=list)
     draft_repair_round: int = 0
+    # Two-phase drafts (flows over 7 nodes): "full" (one phase, the default),
+    # "skeleton" (phase 1: shape only) or "fill" (phase 2: prompts and
+    # definitions for the validated `draft_skeleton`).
+    draft_phase: str = "full"
+    draft_skeleton: dict | None = None
 
 
 class BulkDeleteIn(BaseModel):
@@ -328,6 +333,8 @@ class RegenerateIn(BaseModel):
     flow_builder: bool = False         # re-append the Draft-flow catalog section
     draft_scope: str = "global"
     draft_project_id: str | None = None
+    draft_phase: str = "full"
+    draft_skeleton: dict | None = None
 
 
 class BranchIn(BaseModel):
@@ -410,7 +417,7 @@ class OnboardingIn(BaseModel):
     completed: bool
 
 
-class CopilotSettingsIn(BaseModel):
+class HelperSettingsIn(BaseModel):
     provider_id: str | None = None
     model: str = Field(default="", max_length=300)
     system_prompt: str = Field(default="", max_length=4000)
@@ -437,7 +444,7 @@ class CopilotSettingsIn(BaseModel):
     commit_messages: bool | None = None
 
 
-class CopilotCompleteIn(BaseModel):
+class HelperCompleteIn(BaseModel):
     # One helper call: a kind plus whichever inputs that kind needs
     # (the service validates per kind and 400s on the missing ones).
     kind: str
@@ -472,7 +479,7 @@ class CopilotCompleteIn(BaseModel):
     instruction: str | None = None
 
 
-class CopilotApplyStepIn(BaseModel):
+class HelperApplyStepIn(BaseModel):
     """A previewed add-step proposal, confirmed by the user: resolve or
     create its agent/command definition in one transaction and hand back
     the real ids (the canvas then places the node)."""

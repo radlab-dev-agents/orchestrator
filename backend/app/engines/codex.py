@@ -274,8 +274,10 @@ class CodexEngine:
         for extra in opts.get("extra_args") or []:
             argv.append(str(extra))
 
-        # --- mode: resume or a new session ---
-        if req.session_ref:
+        # --- mode: fork, resume or a new session ---
+        if req.session_ref and opts.get("fork"):
+            argv += ["fork", req.session_ref, req.prompt]
+        elif req.session_ref:
             argv += ["resume", req.session_ref, req.prompt]
         else:
             argv.append(req.prompt)

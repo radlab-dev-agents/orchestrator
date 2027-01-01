@@ -1,7 +1,7 @@
 import { api, setToken, token } from '../api.js';
 import { esc, icon, toast, fmtTime, infoButton, formRow, refreshButton } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
-import { copilotInvalidate } from '../copilot.js';
+import { helperInvalidate } from '../helper.js';
 import { launchOnboarding } from './onboarding.js';
 import { inSight } from '../marks.js';
 import { budgetCard, wireBudgetCard } from './settings-budgets.js';
@@ -40,11 +40,11 @@ function thinkingSummary(maxChars) {
     : `<span class="badge">${Number(maxChars).toLocaleString()} chars</span>`;
 }
 
-function copilotSummary(copilot) {
-  if (!copilot || !copilot.provider_id || !copilot.model) {
+function helperSummary(helper) {
+  if (!helper || !helper.provider_id || !helper.model) {
     return '<span class="badge">off</span>';
   }
-  return `<span class="badge run">${esc(copilot.model)}</span>`;
+  return `<span class="badge run">${esc(helper.model)}</span>`;
 }
 
 function appearanceSummary(mode) {
@@ -186,21 +186,21 @@ async function saveThinkingSettings(card) {
   }
 }
 
-function copilotCard(copilot, providers) {
+function helperCard(helper, providers) {
   const efforts = [['', 'Provider default'], ['low', 'Low'],
     ['medium', 'Medium'], ['high', 'High'],
     ['xhigh', 'X-High'], ['max', 'Max']];
   const feat = (key, label) => `<label class="settings-feat-row">
-    <input type="checkbox" data-copilot-feature="${key}" ${copilot[key] !== false ? 'checked' : ''}>
+    <input type="checkbox" data-helper-feature="${key}" ${helper[key] !== false ? 'checked' : ''}>
     <span>${label}</span></label>`;
   const featGroup = (title, items) => `<div class="settings-feat-group">
     <div class="settings-feat-title">${title}</div>
     ${items.map(([k, l]) => feat(k, l)).join('')}
   </div>`;
-  return `<div class="card settings-card" id="copilot-card" data-settings-card="copilot"
+  return `<div class="card settings-card" id="helper-card" data-settings-card="helper"
       data-icon="sparkles" data-subtitle="Optional helper model for chats and flows">
     <b>Helper model</b>
-    <span class="settings-summary-src" hidden>${copilotSummary(copilot)}</span>
+    <span class="settings-summary-src" hidden>${helperSummary(helper)}</span>
     <p class="tiny faint settings-card-intro">A bare model — not an agent — that helps
       while you work: rewriting and expanding instructions, translations, explaining turns,
       summaries, next-step ideas, flow-node prompts and flow drafts. Pick a provider and a
@@ -209,25 +209,25 @@ function copilotCard(copilot, providers) {
       deterministic template by default; turn on "Write commit messages with the helper"
       for one model call per step (falls back to the template on any error).</p>
     <div class="two">
-      ${formRow({ label: 'Provider', control: `<select id="copilot-provider">
+      ${formRow({ label: 'Provider', control: `<select id="helper-provider">
           <option value="">— none (helper off) —</option>
-          ${inSight(providers, copilot.provider_id).map((p) => `<option value="${esc(p.id)}" ${copilot.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
+          ${inSight(providers, helper.provider_id).map((p) => `<option value="${esc(p.id)}" ${helper.provider_id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.kind)})</option>`).join('')}
         </select>` })}
-      ${formRow({ label: 'Reasoning effort', control: `<select id="copilot-effort">
-          ${efforts.map(([v, label]) => `<option value="${v}" ${copilot.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
+      ${formRow({ label: 'Reasoning effort', control: `<select id="helper-effort">
+          ${efforts.map(([v, label]) => `<option value="${v}" ${helper.effort === v ? 'selected' : ''}>${label}</option>`).join('')}
         </select>` })}
     </div>
     ${formRow({ label: 'Model', control: `<span class="row settings-model-row">
-        <select id="copilot-model" class="flex1 minw-0">
-          ${copilot.model
-            ? `<option value="${esc(copilot.model)}" selected>${esc(copilot.model)}</option>`
+        <select id="helper-model" class="flex1 minw-0">
+          ${helper.model
+            ? `<option value="${esc(helper.model)}" selected>${esc(helper.model)}</option>`
             : '<option value="">— fetch models first —</option>'}
         </select>
-        <button type="button" class="btn" id="copilot-fetch-models">Fetch models</button>
+        <button type="button" class="btn" id="helper-fetch-models">Fetch models</button>
       </span>`,
       hint: 'Pick from the provider\'s models (Fetch models), like a provider\'s default model.' })}
     ${formRow({ labelHtml: 'Extra system prompt <span class="tiny faint">(optional)</span>',
-      control: `<textarea id="copilot-system" class="settings-prose" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(copilot.system_prompt || '')}</textarea>` })}
+      control: `<textarea id="helper-system" class="settings-prose" rows="2" placeholder="e.g. Answer in Polish, keep it terse">${esc(helper.system_prompt || '')}</textarea>` })}
     <div class="settings-feat-head">
       <span class="lbl">Features</span>
       <span class="tiny faint">Turning a switch off hides only that button or automation.</span>
@@ -265,13 +265,13 @@ function copilotCard(copilot, providers) {
       ])}
     </div>
     <div class="settings-card-foot">
-      <button class="btn primary" id="save-copilot-settings">Save helper settings</button>
+      <button class="btn primary" id="save-helper-settings">Save helper settings</button>
     </div>
   </div>`;
 }
 
-async function fillCopilotModels(card, loud) {
-  const pid = card.querySelector('#copilot-provider').value;
+async function fillHelperModels(card, loud) {
+  const pid = card.querySelector('#helper-provider').value;
   if (!pid) {
     if (loud) toast('Pick a provider first', 'err');
     return;
@@ -282,7 +282,7 @@ async function fillCopilotModels(card, loud) {
     // A real <select>, not an input+datalist: a datalist filters its
     // suggestions by the field's current value, so with the first model
     // already in the box the dropdown looked like it had only that one.
-    const select = card.querySelector('#copilot-model');
+    const select = card.querySelector('#helper-model');
     const current = select.value;
     const ids = models.map((m) => m.id).filter(Boolean);
     const all = current && !ids.includes(current) ? [current, ...ids] : ids;
@@ -297,9 +297,9 @@ async function fillCopilotModels(card, loud) {
   }
 }
 
-async function saveCopilotSettings(card) {
-  const providerId = card.querySelector('#copilot-provider').value || null;
-  const model = card.querySelector('#copilot-model').value.trim();
+async function saveHelperSettings(card) {
+  const providerId = card.querySelector('#helper-provider').value || null;
+  const model = card.querySelector('#helper-model').value.trim();
   if (providerId && !model) {
     toast('Pick a model too — or clear the provider to turn the helper off', 'err');
     return;
@@ -308,15 +308,15 @@ async function saveCopilotSettings(card) {
     const payload = {
       provider_id: providerId,
       model,
-      effort: card.querySelector('#copilot-effort').value,
-      system_prompt: card.querySelector('#copilot-system').value.trim(),
+      effort: card.querySelector('#helper-effort').value,
+      system_prompt: card.querySelector('#helper-system').value.trim(),
     };
-    card.querySelectorAll('[data-copilot-feature]').forEach((cb) => {
-      payload[cb.dataset.copilotFeature] = cb.checked;
+    card.querySelectorAll('[data-helper-feature]').forEach((cb) => {
+      payload[cb.dataset.helperFeature] = cb.checked;
     });
-    await api.patch('/api/copilot/settings', payload);
-    copilotInvalidate();
-    setCardSummary('copilot', copilotSummary(payload));
+    await api.patch('/api/helper/settings', payload);
+    helperInvalidate();
+    setCardSummary('helper', helperSummary(payload));
     toast('Helper settings saved', 'ok');
     window.dispatchEvent(new Event('orch:system-changed'));
   } catch (err) {
@@ -480,7 +480,7 @@ export async function settingsView(_args, ctx) {
     fetched = await Promise.all([
       api.get('/api/system'), api.get('/api/system/engines'),
       api.get('/api/system/audit?limit=40'),
-      api.get('/api/copilot/settings').catch(() => null),
+      api.get('/api/helper/settings').catch(() => null),
       api.get('/api/model-providers').catch(() => []),
       api.get('/api/system/onboarding').catch(() => null),
       api.get('/api/system/notifications').catch(() => null),
@@ -495,7 +495,7 @@ export async function settingsView(_args, ctx) {
     throw err;
   }
   if (ctx.stale) return;           // another page is open by now: its buttons are not ours
-  const [info, engines, audit, copilotInfo, providers, onboardingInfo, notifyInfo, budgetInfo] = fetched;
+  const [info, engines, audit, helperInfo, providers, onboardingInfo, notifyInfo, budgetInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];
   const [installedCount, engineCount] = countEngines(engineList);
@@ -593,7 +593,7 @@ export async function settingsView(_args, ctx) {
 
         <div class="settings-col">
           <div class="settings-group-title">Model &amp; execution</div>
-          ${copilotCard(copilotInfo || {}, providers)}
+          ${helperCard(helperInfo || {}, providers)}
           ${budgetInfo ? budgetCard(budgetInfo) : ''}
           ${limitsCard(info.limits)}
           ${providerCard(info.provider_timeout_s ?? 30)}
@@ -631,8 +631,8 @@ export async function settingsView(_args, ctx) {
     saveProviderSettings(document.getElementById('provider-card'));
   document.getElementById('save-thinking-settings').onclick = () =>
     saveThinkingSettings(document.getElementById('thinking-card'));
-  document.getElementById('save-copilot-settings').onclick = () =>
-    saveCopilotSettings(document.getElementById('copilot-card'));
+  document.getElementById('save-helper-settings').onclick = () =>
+    saveHelperSettings(document.getElementById('helper-card'));
   const onboardingCardEl = document.getElementById('onboarding-card');
   if (onboardingCardEl) {
     onboardingCardEl.querySelector('#onboarding-toggle').onchange = (event) =>
@@ -644,10 +644,10 @@ export async function settingsView(_args, ctx) {
       launchOnboarding();
     };
   }
-  document.getElementById('copilot-fetch-models').onclick = () =>
-    fillCopilotModels(document.getElementById('copilot-card'), true);
-  document.getElementById('copilot-provider').onchange = () =>
-    fillCopilotModels(document.getElementById('copilot-card'), false);
+  document.getElementById('helper-fetch-models').onclick = () =>
+    fillHelperModels(document.getElementById('helper-card'), true);
+  document.getElementById('helper-provider').onchange = () =>
+    fillHelperModels(document.getElementById('helper-card'), false);
   ctx.view.querySelectorAll('[data-theme-mode]').forEach((opt) => {
     const pick = () => {
       setThemeMode(opt.dataset.themeMode);

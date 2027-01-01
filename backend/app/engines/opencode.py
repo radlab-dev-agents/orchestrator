@@ -66,6 +66,8 @@ class OpenCodeEngine:
             argv += ["--variant", req.effort]
         if req.session_ref:
             argv += ["-s", req.session_ref]
+            if opts.get("fork"):
+                argv.append("--fork")
         if req.allow_dangerous or req.permission_preset == "autonomous":
             argv += ["--dangerously-skip-permissions"]
         elif req.permission_preset in ("safe-edit", "network"):

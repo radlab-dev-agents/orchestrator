@@ -34,6 +34,7 @@ from app.models import (
     Agent,
     Approval,
     Artifact,
+    ChatBranch,
     ChatSession,
     Flow,
     FlowRun,
@@ -193,6 +194,38 @@ def test_the_engine_session_is_stored_while_the_turn_still_runs(
         return seen, status_then
 
     assert asyncio.run(scenario()) == ("new-1", "running")
+
+
+def test_an_armed_cli_fork_is_used_once_and_then_cleared(db, runner, tmp_path, monkeypatch):
+    class ForkEngine(ScriptEngine):
+        def __init__(self):
+            super().__init__()
+            self.caps = {"resume": True, "fork": True}
+            self.opts: list[dict] = []
+
+        def build_env(self, req):
+            self.opts.append(dict(req.engine_opts or {}))
+            return super().build_env(req)
+
+    cli = ForkEngine()
+    monkeypatch.setattr(runner_mod, "get_engine", lambda _n: cli)
+
+    async def scenario():
+        chat_id, turn_id = await _chat(db, tmp_path)
+        async with db() as s:
+            s.add(ChatBranch(session_id=chat_id, branch_id="b1", name="alt",
+                             fork_from_engine_session_id="sess-parent"))
+            (await s.get(Turn, turn_id)).branch_id = "b1"
+            await s.commit()
+        status, error = await runner._execute_turn(turn_id)
+        return status, error, await _get(db, ChatBranch, (chat_id, "b1"))
+
+    status, error, row = asyncio.run(scenario())
+    assert status == "succeeded", error
+    assert cli.refs == ["sess-parent"]        # --resume/--fork-session source
+    assert cli.opts == [{"fork": True}]       # the adapter's flag is switched on
+    assert row.engine_session_id == "sess-parent"
+    assert row.fork_from_engine_session_id is None
 
 
 def test_a_lost_conversation_is_replaced_by_a_new_one(db, runner, tmp_path, monkeypatch):

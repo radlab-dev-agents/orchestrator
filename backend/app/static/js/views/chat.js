@@ -9,9 +9,9 @@ import { openChatFlow } from '../chat-flow.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
 import { currentProjectId, currentProject } from '../context.js';
 import { promptKeys } from '../kv.js';
-import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
+import { loadHelper, helperOn, helperFeature, helperSettings, helperStream, helperComplete } from '../helper.js';
 import { mountFlowDiagram } from './flow-diagram.js';
-import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
+import { applyLayout, autoFixDraft, draftExecutionOrder, droppedDraftItems, layoutFeedback, pickBestDraft, repairWarnings, validateDraft } from './draft-validate.js';
 import { mountTagPicker, renderTags, sameIdSet } from '../tags.js';
 import { confirmDeleteWithImpact, purgeQuery } from '../delete-impact.js';
 import { mountChatList, savedKind } from './chat-list.js';
@@ -50,7 +50,7 @@ const capThink = (text) => {
 // Turns the helper already reacted to (auto-title / error help / next-step
 // chips) — ids are global, so one set serves every pane. Historical turns
 // are marked at load so opening an old chat never triggers reactions.
-const copilotHooked = new Set();
+const helperHooked = new Set();
 const MAX_FILES = 500;                       // per turn — the server's limit too
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;   // per file — the server's limit too
 // Raster images only (no SVG: it can carry scripts) — the same set the
@@ -447,7 +447,7 @@ export async function chatView(args, ctx) {
     api.get('/api/projects'),
     api.get('/api/model-providers'),
     refreshThinkingCap(),
-    loadCopilot(),
+    loadHelper(),
   ]);
   if (ctx.stale) return;
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
@@ -495,6 +495,7 @@ export async function chatView(args, ctx) {
     draftLayouts: new Map(),   // card uid -> {positions, strategy, metrics} for the preview + save
     draftUndo: new Map(),      // card uid -> previous draft before a "Tidy" transform
     draftRepairRounds: new Map(), // card uid -> repair rounds already sent (max 3)
+    draftRepairing: new Set(),    // card uids with a repair turn being sent
     sideOpen: sideIsOpen(),    // Inspector panel visibility (hidden unless remembered open)
     convMapNote: '',           // last outcome of "map from conversation" (panel)
     queueTimer: null,  // see watchQueue()
@@ -637,7 +638,7 @@ export async function chatView(args, ctx) {
     state.agent = data.agent || {};
     state.turns = data.turns || [];
     state.turns.forEach((t) => {
-      if (!ACTIVE.includes(t.status)) copilotHooked.add(t.id);
+      if (!ACTIVE.includes(t.status)) helperHooked.add(t.id);
     });
     state.branches = data.branches || [];
     // The draft target defaults to the session's own scope (global chat ->
@@ -700,7 +701,7 @@ export async function chatView(args, ctx) {
     { label: 'Fold all answers', attrs: 'id="btn-collapse-all"', icon: 'chevronUp' },
     { label: 'Unfold all answers', attrs: 'id="btn-expand-all"', icon: 'chevronDown' },
     '-',
-    copilotFeature('summarize') && { label: 'Summarize', attrs: 'id="btn-summarize"', icon: 'sparkles' },
+    helperFeature('summarize') && { label: 'Summarize', attrs: 'id="btn-summarize"', icon: 'sparkles' },
     { label: 'Save a summary point', attrs: 'id="btn-checkpoint"', icon: 'note' },
     { label: 'Make a flow from this chat', attrs: 'id="btn-chat-flow"', icon: 'flow' },
     { label: 'Export to Markdown', attrs: 'id="btn-export"', icon: 'download' },
@@ -720,14 +721,14 @@ export async function chatView(args, ctx) {
         <div class="composer-dock">
           <div id="drop-overlay" class="drop-overlay" hidden>Drop files to attach</div>
           <div class="row" id="attach-chips" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;${state.attachments.length || state.uploading || state.pendingAttachments?.length ? '' : 'display:none'}">${attachChipsHtml(state)}</div>
-          <div id="copilot-error-card" class="copilot-card" hidden></div>
-          <div id="copilot-chips" class="copilot-chips" hidden></div>
-          <div id="copilot-undo" class="copilot-undo"${state.copilotUndo != null ? '' : ' hidden'}>
+          <div id="helper-error-card" class="helper-card" hidden></div>
+          <div id="helper-chips" class="helper-chips" hidden></div>
+          <div id="helper-undo" class="helper-undo"${state.helperUndo != null ? '' : ' hidden'}>
             <span class="tiny faint">Helper rewrote the message.</span>
-            <button class="btn small ghost" id="copilot-undo-btn">Undo</button>
+            <button class="btn small ghost" id="helper-undo-btn">Undo</button>
           </div>
-          <div id="copilot-busy" class="copilot-busy" hidden>
-            <span class="spinner"></span><span class="tiny faint" id="copilot-busy-label">Helper is working…</span>
+          <div id="helper-busy" class="helper-busy" hidden>
+            <span class="spinner"></span><span class="tiny faint" id="helper-busy-label">Helper is working…</span>
           </div>
           ${state.draftMode ? `<div class="draft-bar">
             <button class="btn small primary" id="btn-draft"
@@ -739,7 +740,7 @@ export async function chatView(args, ctx) {
               <span class="draft-scope-lbl" id="draft-scope-lbl">${esc(draftScopeLabel())}</span>
               ${icon('chevronDown', 12)}
             </button>
-            ${copilotFeature('draft_flow') ? `<button class="btn small ghost" id="btn-draft-copilot"
+            ${helperFeature('draft_flow') ? `<button class="btn small ghost" id="btn-draft-helper"
               title="Helper: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
             <button class="btn small ghost" id="btn-draft-prompts"
               title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>
@@ -756,10 +757,10 @@ export async function chatView(args, ctx) {
                 <input type="file" id="attach-dir" webkitdirectory multiple hidden>` : ''}
               ${caps.input_vars ? `<button class="btn small ghost" id="btn-vars"
                 title="The [[KEY]] values used in your messages">Variables</button>` : ''}
-              ${['rewrite', 'expand', 'translate'].some(copilotFeature) ? moreMenu([
-    copilotFeature('rewrite') && { label: 'Rewrite my message', attrs: 'id="btn-copilot-rewrite"', icon: 'sparkles' },
-    copilotFeature('expand') && { label: 'Expand into a full brief', attrs: 'id="btn-copilot-expand"', icon: 'list' },
-    copilotFeature('translate') && { label: 'Translate PL ↔ EN', attrs: 'id="btn-copilot-translate"', icon: 'globe' },
+              ${['rewrite', 'expand', 'translate'].some(helperFeature) ? moreMenu([
+    helperFeature('rewrite') && { label: 'Rewrite my message', attrs: 'id="btn-helper-rewrite"', icon: 'sparkles' },
+    helperFeature('expand') && { label: 'Expand into a full brief', attrs: 'id="btn-helper-expand"', icon: 'list' },
+    helperFeature('translate') && { label: 'Translate PL ↔ EN', attrs: 'id="btn-helper-translate"', icon: 'globe' },
   ], { label: 'Helper', ico: 'sparkles', text: 'Helper' }) : ''}
               ${state.draftMode ? '' : `<button class="btn small ghost" id="btn-draft"
                 title="The agent designs a whole flow from your description">${icon('flow', 13)} Draft flow</button>`}
@@ -1319,152 +1320,13 @@ ${turn.result_text || ''}`.toLowerCase();
       .trim();
   }
 
-  // Stream a helper reply into a modal <pre>; extra actions receive the
-  // accumulated text when clicked.
-  // Streaming helper reply in a modal: an indeterminate progress bar and a
-  // spinner while it streams, and a Raw MD / Formatted toggle (the raw
-  // <pre> stays in the DOM either way). `format: false` (flow drafts —
-  // JSON) hides the toggle and shows the raw text only.
-  function streamCopilotModal({ title, kind, data, extraActions = [], onDone, format = true }) {
-    const wrap = document.createElement('div');
-    const prog = document.createElement('div');
-    prog.className = 'copilot-progress';
-    prog.innerHTML = '<span></span>';
-    const head = document.createElement('div');
-    head.className = 'row';
-    head.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
-    head.innerHTML = '<span class="spinner" data-copilot-busy></span>'
-      + '<span class="tiny faint" data-copilot-busy>Helper is working…</span>';
-    const toggle = document.createElement('span');
-    toggle.className = 'row';
-    toggle.style.cssText = 'gap:4px;margin-left:auto';
-    toggle.hidden = !format;
-    toggle.innerHTML = '<button type="button" class="btn small ghost on" data-view="formatted">Formatted</button>'
-      + '<button type="button" class="btn small ghost" data-view="raw">Raw MD</button>';
-    head.appendChild(toggle);
-    const pre = document.createElement('pre');
-    pre.className = 'copilot-stream';
-    pre.textContent = '…';
-    pre.hidden = format;
-    const formatted = document.createElement('div');
-    formatted.className = 'copilot-formatted';
-    formatted.hidden = !format;
-    wrap.append(prog, head, pre, formatted);
-    let acc = '';
-    toggle.querySelectorAll('[data-view]').forEach((b) => {
-      b.onclick = () => {
-        const view = b.dataset.view;
-        pre.hidden = view !== 'raw';
-        formatted.hidden = view !== 'formatted';
-        toggle.querySelectorAll('[data-view]').forEach((x) =>
-          x.classList.toggle('on', x === b));
-        if (view === 'formatted') formatted.innerHTML = md(acc) || '_(empty)_';
-      };
-    });
-    modal({
-      title, wide: true, body: wrap,
-      actions: [
-        ...extraActions.map((a) => ({
-          label: a.label, kind: a.kind || '',
-          onClick: (overlay) => a.onClick(acc, overlay),
-        })),
-        { label: 'Copy', onClick: async () => {
-            if (await copyText(acc)) toast('Copied', 'ok');
-            else toast('Copy failed', 'err');
-            return false;
-          } },
-        { label: 'Close' },
-      ],
-      onMount: async () => {
-        try {
-          await copilotStream(kind, data, (d) => {
-            acc += d;
-            pre.textContent = acc;
-            pre.scrollTop = pre.scrollHeight;
-            if (format) {
-              formatted.innerHTML = md(acc);
-              formatted.scrollTop = formatted.scrollHeight;
-            }
-          });
-          if (!acc) {
-            pre.textContent = '(empty reply)';
-            formatted.textContent = '(empty reply)';
-          }
-        } catch (err) {
-          pre.textContent = `(${err.message || 'helper failed'})`;
-          formatted.textContent = pre.textContent;
-        }
-        prog.hidden = true;
-        head.querySelectorAll('[data-copilot-busy]').forEach((el) => { el.hidden = true; });
-        onDone?.(acc, pre);
-      },
-    });
-  }
-
-  // Extract-next-steps modal: streams the checklist, then swaps it for
-  // checkboxes whose ticked items become the next prompt.
-  function copilotTasksModal(turn) {
-    const wrap = document.createElement('div');
-    const prog = document.createElement('div');
-    prog.className = 'copilot-progress';
-    prog.innerHTML = '<span></span>';
-    const busy = document.createElement('div');
-    busy.className = 'row';
-    busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
-    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Helper is working…</span>';
-    const pre = document.createElement('pre');
-    pre.className = 'copilot-stream';
-    pre.textContent = '…';
-    wrap.append(prog, busy, pre);
-    let acc = '';
-    modal({
-      title: 'Next steps (helper)', wide: true, body: wrap,
-      actions: [
-        { label: 'Use checked as prompt', kind: 'primary', onClick: (overlay) => {
-            const picked = [...overlay.querySelectorAll('[data-task]:checked')]
-              .map((b) => b.value);
-            if (!picked.length) {
-              toast('Check at least one step (wait for the list first)', 'err');
-              return false;
-            }
-            const input = paneEl.querySelector('#prompt');
-            input.value = picked.map((s, i) => `${i + 1}. ${s}`).join('\n');
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.focus();
-          } },
-        { label: 'Close' },
-      ],
-      onMount: async () => {
-        try {
-          await copilotStream('tasks',
-            { prompt: userTextOf(turn.prompt), answer: turnAnswerText(turn) },
-            (d) => { acc += d; pre.textContent = acc; });
-          prog.hidden = true;
-          busy.hidden = true;
-        } catch (err) {
-          prog.hidden = true;
-          busy.hidden = true;
-          pre.textContent = `(${err.message || 'helper failed'})`;
-          return;
-        }
-        const items = acc.split('\n')
-          .map((l) => l.trim().replace(/^[-•*]\s*/, '')).filter(Boolean);
-        if (!items.length) { pre.textContent = acc || '(no steps found)'; return; }
-        const box = document.createElement('div');
-        box.innerHTML = items.map((s) =>
-          `<label class="row gap-8 my-6"><input type="checkbox" data-task value="${esc(s)}" checked> <span>${esc(s)}</span></label>`).join('');
-        pre.replaceWith(box);
-      },
-    });
-  }
-
-  function copilotSummarize() {
+  function helperSummarize() {
     const text = state.turns.map((t) => {
       const who = userTextOf(t.prompt);
       const ans = turnAnswerText(t);
       return `USER: ${who.slice(0, 500)}${who.length > 500 ? '…' : ''}\nAGENT: ${ans.slice(0, 1500)}${ans.length > 1500 ? '…' : ''}`;
     }).join('\n\n').slice(-14000);
-    streamCopilotModal({
+    streamHelperModal({
       title: 'Summary', kind: 'summarize', data: { text },
       extraActions: [{ label: 'New chat from summary', kind: 'primary',
         onClick: async (acc) => {
@@ -1576,18 +1438,18 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     });
   }
 
-  function showCopilotErrorCard(explanation, fixed) {
-    const card = paneEl.querySelector('#copilot-error-card');
+  function showHelperErrorCard(explanation, fixed) {
+    const card = paneEl.querySelector('#helper-error-card');
     if (!card) return;
     card.hidden = false;
     card.innerHTML = `<b>Helper — what likely went wrong</b>
       <div class="mt-4 mb-8">${esc(explanation)}</div>
       <div class="row">
-        <button class="btn small primary" id="copilot-use-fixed" ${fixed ? '' : 'disabled'}>Use fixed prompt</button>
-        <button class="btn small ghost" id="copilot-err-dismiss">Dismiss</button>
+        <button class="btn small primary" id="helper-use-fixed" ${fixed ? '' : 'disabled'}>Use fixed prompt</button>
+        <button class="btn small ghost" id="helper-err-dismiss">Dismiss</button>
       </div>`;
-    card.querySelector('#copilot-err-dismiss').onclick = () => { card.hidden = true; };
-    const use = card.querySelector('#copilot-use-fixed');
+    card.querySelector('#helper-err-dismiss').onclick = () => { card.hidden = true; };
+    const use = card.querySelector('#helper-use-fixed');
     if (use) use.onclick = () => {
       const input = paneEl.querySelector('#prompt');
       input.value = fixed;
@@ -1599,23 +1461,23 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
 
   // While a background helper call runs, its placeholder row shows a
   // spinner — the silence before chips (or an error card) reads as work.
-  function showCopilotChipsBusy() {
-    const box = paneEl.querySelector('#copilot-chips');
+  function showHelperChipsBusy() {
+    const box = paneEl.querySelector('#helper-chips');
     if (!box) return;
     box.hidden = false;
     box.innerHTML = `<span class="row tiny faint gap-6 items-center"><span class="spinner"></span>${icon('sparkles', 12)} Thinking of next steps…</span>`;
   }
 
-  function hideCopilotBusy() {
-    const chips = paneEl.querySelector('#copilot-chips');
+  function hideHelperBusy() {
+    const chips = paneEl.querySelector('#helper-chips');
     if (chips && chips.querySelector('.spinner')) chips.hidden = true;
-    const card = paneEl.querySelector('#copilot-error-card');
+    const card = paneEl.querySelector('#helper-error-card');
     if (card && card.querySelector('.spinner')
-        && !card.querySelector('#copilot-use-fixed')) card.hidden = true;
+        && !card.querySelector('#helper-use-fixed')) card.hidden = true;
   }
 
-  function showCopilotChips(items) {
-    const box = paneEl.querySelector('#copilot-chips');
+  function showHelperChips(items) {
+    const box = paneEl.querySelector('#helper-chips');
     if (!box) return;
     if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
     box.hidden = false;
@@ -1631,12 +1493,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     });
   }
 
-  async function copilotAutoTitle(turn) {
+  async function helperAutoTitle(turn) {
     const current = (state.session?.title || '').trim();
     if (current && current !== 'New chat') return;
     const answer = turnAnswerText(turn);
     if (!answer) return;
-    const res = await copilotComplete('title', {
+    const res = await helperComplete('title', {
       prompt: userTextOf(turn.prompt), answer: answer.slice(0, 1200),
     });
     const t = (res.title || '').trim();
@@ -1651,40 +1513,40 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     if (row) row.textContent = t;
   }
 
-  // Reactions to a finished turn (once per turn, see copilotHooked): explain
+  // Reactions to a finished turn (once per turn, see helperHooked): explain
   // failures with a fixed prompt, title fresh sessions, suggest next steps.
-  async function copilotAfterTurn(turn) {
+  async function helperAfterTurn(turn) {
     if (ctx.stale) return;
-    const settings = copilotSettings() || {};
+    const settings = helperSettings() || {};
     try {
       if ((turn.status === 'failed' || turn.status === 'timeout')
           && settings.explain_errors !== false) {
-        const card = paneEl.querySelector('#copilot-error-card');
+        const card = paneEl.querySelector('#helper-error-card');
         if (card) {
           card.hidden = false;
           card.innerHTML = `<span class="row tiny gap-6 items-center"><span class="spinner"></span>${icon('sparkles', 12)} Helper is looking at what went wrong…</span>`;
         }
-        const res = await copilotComplete('error_help', {
+        const res = await helperComplete('error_help', {
           prompt: userTextOf(turn.prompt),
           answer: turnAnswerText(turn).slice(-1500),
           error: turn.error || turn.status,
         });
         if (!ctx.stale) {
-          showCopilotErrorCard(res.explanation || res.text || '', res.fixed_prompt || '');
+          showHelperErrorCard(res.explanation || res.text || '', res.fixed_prompt || '');
         }
       } else if (turn.status === 'succeeded') {
-        if (settings.auto_titles !== false) await copilotAutoTitle(turn);
+        if (settings.auto_titles !== false) await helperAutoTitle(turn);
         if (!ctx.stale && settings.suggest_next !== false) {
-          showCopilotChipsBusy();
-          const res = await copilotComplete('next', {
+          showHelperChipsBusy();
+          const res = await helperComplete('next', {
             prompt: userTextOf(turn.prompt),
             answer: turnAnswerText(turn).slice(0, 2000),
           });
-          if (!ctx.stale) showCopilotChips(res.items || []);
+          if (!ctx.stale) showHelperChips(res.items || []);
         }
       }
     } catch { /* helper reactions are best-effort */
-      hideCopilotBusy();
+      hideHelperBusy();
     }
   }
 
@@ -1699,6 +1561,34 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       repair_rounds: repairRounds || 0,
       first_attempt: !(repairRounds > 0),
     };
+  }
+
+  /** Read-only server check for a draft, in the exact shape apply accepts.
+   *  The DB-backed half of validation (unknown agent/command/flow ids, scope
+   *  ownership) that the card cannot know. Never writes; returns the
+   *  server's {ok, errors, warnings, dropped}. */
+  async function serverValidateDraft(current, { scope, targetPid, definitions }) {
+    const nodes = (current.nodes || []).map((node, i) => {
+      const { x: _x, y: _y, position: _position, ...rest } = node || {};
+      return { ...rest, key: String(node?.key || `step${i + 1}`) };
+    });
+    const keySet = new Set(nodes.map((n) => n.key));
+    const edges = (current.edges || [])
+      .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
+      .map((e) => ({ from: String(e.from), to: String(e.to),
+                     ...(e.condition ? { condition: e.condition } : {}) }));
+    return api.post('/api/flow-draft/validate', {
+      scope, project_id: targetPid,
+      flow: {
+        name: current.name || 'Untitled flow',
+        description: current.description || '',
+        project_id: targetPid,
+        nodes, edges,
+        ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
+      },
+      definitions,
+      session_id: sessionId,
+    });
   }
 
   /** The flows made in this chat: one opens at once, more of them open a list. */
@@ -1721,7 +1611,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   // Save a helper-drafted flow through the same apply path as draft cards —
   // always `apply` (even without definitions), so the draft gets the same
   // server validation either way, and the layout the card would preview.
-  async function saveCopilotDraft(draft, scope) {
+  async function saveHelperDraft(draft, scope) {
     const nodes = (draft.nodes || []).map((node, i) => {
       const { x: _x, y: _y, position: _position, ...rest } = node || {};
       return { ...rest, key: String(node?.key || `step${i + 1}`) };
@@ -1769,10 +1659,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     // lines instead of sitting at the top of the block.
     const liveThink = el.querySelector('.think.live .think-body');
     if (liveThink) liveThink.scrollTop = liveThink.scrollHeight;
-    if (copilotOn() && turn.id && !copilotHooked.has(turn.id)
+    if (helperOn() && turn.id && !helperHooked.has(turn.id)
         && !ACTIVE.includes(turn.status)) {
-      copilotHooked.add(turn.id);
-      copilotAfterTurn(turn);
+      helperHooked.add(turn.id);
+      helperAfterTurn(turn);
     }
     bindTurnActions(el);
     hydrateAttachmentThumbs(el, turn);
@@ -1974,6 +1864,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   }
 
   function draftTransform(draft, kind) {
+    if (kind === 'fix-obvious') return autoFixDraft(draft);
     const d = JSON.parse(JSON.stringify(draft));
     const nodes = d.nodes || [];
     const byKey = Object.fromEntries(nodes.map((n) => [String(n.key), n]));
@@ -2197,6 +2088,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           + 'levels show the longest path; the loop is drawn as drawn.</div>' : ''}
       </div>` : '';
     const metrics = layout.metrics;
+    // Layout quality is a nudge, not a block: too many crossings or a
+    // cramped fit suggests groups or a subflow, and the repair payload
+    // carries the same metrics for the model.
+    const layoutFeedbackList = layoutFeedback(metrics);
+    const layoutFeedbackHtml = layoutFeedbackList.length
+      ? `<div class="draft-issues">${layoutFeedbackList.map((s) =>
+          `<div class="draft-issue warn">⚠ layout: ${esc(s)}</div>`).join('')}</div>` : '';
     const previewHtml = layoutNodes.length
       ? `<div class="draft-preview-wrap">
           <div class="draft-preview-head tiny faint">
@@ -2310,15 +2208,17 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         <span class="draft-head-act">${savedId
           ? `<a class="btn small" href="#/flows/${esc(savedId)}">Open in editor</a>`
           : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}"${blocking ? ' disabled title="Fix the blocking problems first"' : ''}>${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}
-          ${blocking && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 ? ' disabled title="Repair rounds exhausted"' : ''}>Ask model to fix (${repairRounds}/3)</button>` : ''}</span>
+          ${(blocking || layoutFeedbackList.length) && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 || state.draftRepairing.has(uid) ? ' disabled' : ''}${repairRounds >= 3 ? ' title="Repair rounds exhausted"' : ''}>${state.draftRepairing.has(uid) ? '<span class="spinner"></span> Asking the model…' : `Ask model to fix (${repairRounds}/3)`}</button>` : ''}</span>
       </div>
       ${previewHtml}
+      ${layoutFeedbackHtml}
       ${issuesHtml}
       <ol class="draft-steps">${steps}</ol>
       ${defsHtml}
       ${litWarningsHtml}
       ${diffHtml}
       ${savedId ? '' : `<div class="row draft-transforms"><span class="tiny faint draft-transforms-lbl">Tidy:</span>
+        <button class="btn tiny" data-transform="fix-obvious">Fix obvious issues</button>
         <button class="btn tiny" data-transform="parallel">Parallelize independent steps</button>
         <button class="btn tiny" data-transform="gate">Approval before scripts</button>
         <button class="btn tiny" data-transform="literals">Literals → map keys</button>
@@ -2367,7 +2267,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       } else if (event.type === 'reasoning') {
         const thought = payload.text || '';
         if (!thought) continue;
-        // Some CLIs stream reasoning token by token (Copilot) — consecutive
+        // Some CLIs stream reasoning token by token (Helper) — consecutive
         // deltas are one block, not one collapsible per token. Whole-block
         // engines (Claude/Codex) emit one event per block, unaffected.
         const last = flow[flow.length - 1];
@@ -2568,8 +2468,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     !isActive && { label: 'Continue in a new chat', attrs: `data-act="fork-session" data-turn="${turn.id}"`, icon: 'chat' },
     !isActive && turn.status === 'succeeded' && { label: 'Compare answers', attrs: `data-act="compare" data-turn="${turn.id}"`, icon: 'list' },
     '-',
-    !isActive && copilotFeature('explain') && { label: 'Explain simply', attrs: `data-act="explain" data-turn="${turn.id}"`, icon: 'sparkles' },
-    !isActive && copilotFeature('tasks') && { label: 'Suggest next steps', attrs: `data-act="tasks" data-turn="${turn.id}"`, icon: 'sparkles' },
+    !isActive && helperFeature('explain') && { label: 'Explain simply', attrs: `data-act="explain" data-turn="${turn.id}"`, icon: 'sparkles' },
+    !isActive && helperFeature('tasks') && { label: 'Suggest next steps', attrs: `data-act="tasks" data-turn="${turn.id}"`, icon: 'sparkles' },
+    !isActive && helperFeature('translate') && { label: 'Translate PL ↔ EN', attrs: `data-act="translate" data-turn="${turn.id}"`, icon: 'globe' },
     { label: 'Technical log', attrs: `data-act="log" data-turn="${turn.id}"`, icon: 'script' },
     '-',
     !isActive && { label: 'Delete', attrs: `data-act="delete-turn" data-turn="${turn.id}"`, icon: 'x', danger: true },
@@ -2881,74 +2782,96 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     // The undo text lives on `state`, not in this closure: renderPane()
     // rebuilds the composer on every redraw (a turn finishing, a toggle),
     // and the Undo row must survive that — its visibility comes from state.
-    const copilotUndoRow = paneEl.querySelector('#copilot-undo');
-    const copilotBusyRow = paneEl.querySelector('#copilot-busy');
-    const copilotBusyLabel = paneEl.querySelector('#copilot-busy-label');
+    const helperUndoRow = paneEl.querySelector('#helper-undo');
+    const helperBusyRow = paneEl.querySelector('#helper-busy');
+    const helperBusyLabel = paneEl.querySelector('#helper-busy-label');
     const TRANSFORM_LABELS = {
       rewrite: 'Rewriting your instruction…',
       expand: 'Expanding into a task brief…',
       translate: 'Translating…',
     };
     const setTransformBusy = (on, kind) => {
-      if (copilotBusyRow) copilotBusyRow.hidden = !on;
-      if (on && copilotBusyLabel) {
-        copilotBusyLabel.textContent = TRANSFORM_LABELS[kind] || 'Helper is working…';
+      if (helperBusyRow) helperBusyRow.hidden = !on;
+      if (on && helperBusyLabel) {
+        helperBusyLabel.textContent = TRANSFORM_LABELS[kind] || 'Helper is working…';
       }
-      paneEl.querySelectorAll('#btn-copilot-rewrite, #btn-copilot-expand, #btn-copilot-translate')
+      paneEl.querySelectorAll('#btn-helper-rewrite, #btn-helper-expand, #btn-helper-translate')
         .forEach((b) => { b.disabled = on; });
     };
-    const runCopilotTransform = async (kind) => {
+    let transformBusy = false;
+    const runHelperTransform = async (kind) => {
+      if (transformBusy) return;   // one transform at a time — two streams would fight over the box
       const before = input.value;
       if (!before.trim()) { toast('Type something first', 'err'); return; }
       // The typed text stays until the first token lands — clearing the box
       // up front just looks broken while the model thinks; the busy row
       // (spinner + label) says what is happening instead.
+      transformBusy = true;
       setTransformBusy(true, kind);
       let acc = '';
+      let thinkLen = 0;
+      let sawDelta = false;
       const live = () => paneEl.querySelector('#prompt') || input;
+      const busyLabel = () => paneEl.querySelector('#helper-busy-label');
       try {
-        await copilotStream(kind, { text: before },
-          (d) => { acc += d; live().value = acc; });
+        await helperStream(kind, { text: before },
+          (d) => {
+            sawDelta = true;
+            acc += d;
+            live().value = acc;
+          },
+          (d) => {
+            // Reasoning models spend most of the wait thinking: show the
+            // stream is alive (like a turn's think block) instead of a
+            // static spinner that looks broken.
+            if (!sawDelta) {
+              thinkLen += d.length;
+              const el = busyLabel();
+              if (el) el.textContent = `Thinking… ${thinkLen} ch.`;
+            }
+          });
       } catch (err) {
         const el = live();
         el.value = before;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         setTransformBusy(false);
+        transformBusy = false;
         toast(err.message || 'Helper failed', 'err');
         return;
       }
       setTransformBusy(false);
+      transformBusy = false;
       const el = live();
       if (!acc.trim()) el.value = before;
       else {
-        state.copilotUndo = before;
+        state.helperUndo = before;
         // Re-query the row: a redraw mid-stream (a turn finishing) rebuilt
         // the composer, and the bind-time element may be detached — the
-        // template keys visibility off state.copilotUndo, this unhide must
+        // template keys visibility off state.helperUndo, this unhide must
         // land on the live node or the row stays hidden until the next one.
-        const row = paneEl.querySelector('#copilot-undo');
+        const row = paneEl.querySelector('#helper-undo');
         if (row) row.hidden = false;
         toast('Helper rewrote the message — Undo is above the box', 'ok');
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.focus();
     };
-    if (copilotOn()) {
-      const rwBtn = paneEl.querySelector('#btn-copilot-rewrite');
-      if (rwBtn) rwBtn.onclick = () => runCopilotTransform('rewrite');
-      const exBtn = paneEl.querySelector('#btn-copilot-expand');
-      if (exBtn) exBtn.onclick = () => runCopilotTransform('expand');
-      const trBtn = paneEl.querySelector('#btn-copilot-translate');
-      if (trBtn) trBtn.onclick = () => runCopilotTransform('translate');
-      const undoBtn = paneEl.querySelector('#copilot-undo-btn');
+    if (helperOn()) {
+      const rwBtn = paneEl.querySelector('#btn-helper-rewrite');
+      if (rwBtn) rwBtn.onclick = () => runHelperTransform('rewrite');
+      const exBtn = paneEl.querySelector('#btn-helper-expand');
+      if (exBtn) exBtn.onclick = () => runHelperTransform('expand');
+      const trBtn = paneEl.querySelector('#btn-helper-translate');
+      if (trBtn) trBtn.onclick = () => runHelperTransform('translate');
+      const undoBtn = paneEl.querySelector('#helper-undo-btn');
       if (undoBtn) undoBtn.onclick = () => {
-        if (state.copilotUndo != null) input.value = state.copilotUndo;
-        state.copilotUndo = null;
-        if (copilotUndoRow) copilotUndoRow.hidden = true;
+        if (state.helperUndo != null) input.value = state.helperUndo;
+        state.helperUndo = null;
+        if (helperUndoRow) helperUndoRow.hidden = true;
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
       };
-      const draftModelBtn = paneEl.querySelector('#btn-draft-copilot');
+      const draftModelBtn = paneEl.querySelector('#btn-draft-helper');
       if (draftModelBtn) draftModelBtn.onclick = () => {
         const goal = input.value.trim();
         if (!goal) { toast('Describe the flow goal first', 'err'); return; }
@@ -2959,7 +2882,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           } catch { return null; }
         };
         let parsed = null;
-        streamCopilotModal({
+        streamHelperModal({
           title: 'Flow draft (helper)', kind: 'draft_flow', format: false,
           data: { goal, scope: state.draftScope || 'global',
                   project_id: state.draftProjectId },
@@ -2971,7 +2894,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 return false;
               }
               try {
-                await saveCopilotDraft(parsed, state.draftScope || 'global');
+                await saveHelperDraft(parsed, state.draftScope || 'global');
                 toast('Flow saved', 'ok');
               } catch (err) {
                 toast(err.message || 'Could not save the flow', 'err');
@@ -3126,7 +3049,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       applyTranscriptFilter();
     };
     const summarizeBtn = paneEl.querySelector('#btn-summarize');
-    if (summarizeBtn) summarizeBtn.onclick = () => copilotSummarize();
+    if (summarizeBtn) summarizeBtn.onclick = () => helperSummarize();
     const checkpointBtn = paneEl.querySelector('#btn-checkpoint');
     if (checkpointBtn) checkpointBtn.onclick = async () => {
       checkpointBtn.disabled = true;
@@ -3251,7 +3174,15 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         .map((e) => ({ from: String(e.from), to: String(e.to),
                        ...(e.condition ? { condition: e.condition } : {}) }));
       edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
-      mountFlowDiagram(host, { graph: { nodes, edges, groups: draft.groups || [] }, readable: 0.55 });
+      mountFlowDiagram(host, {
+        graph: { nodes, edges, groups: draft.groups || [] }, readable: 0.55,
+        // Dragging a preview card only moves it: the stored layout positions
+        // (what the save writes) follow, without re-running the layout.
+        onNodeMove: (key, position) => {
+          const stored = state.draftLayouts.get(uid);
+          if (stored?.positions?.[key]) stored.positions[key] = { ...position };
+        },
+      });
     });
   }
 
@@ -3265,6 +3196,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const current = state.draftOverrides.get(uid2) || state.draftCards.get(uid2);
         if (!current) return;
         const next = draftTransform(current, btn.dataset.transform);
+        if (btn.dataset.transform === 'fix-obvious'
+            && JSON.stringify(next) === JSON.stringify(current)) {
+          toast('Nothing obvious to fix');
+          return;
+        }
         // A Tidy that breaks the draft is refused (undo stays one click away
         // for the ones that pass validation).
         if (validateDraft(next).errors.length) {
@@ -3488,12 +3424,6 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
               .map((e) => ({ from: String(e.from), to: String(e.to),
                              ...(e.condition ? { condition: e.condition } : {}) }));
-            // The positions the card preview showed — computed once, in
-            // applyLayout, for preview and save alike.
-            const layout = state.draftLayouts.get(btn.dataset.draft)
-              || applyLayout(nodes, edges, { groups: current.groups });
-            nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
-            edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
             const card = btn.closest('.draft-card');
             const defs = current.definitions || {};
             const picked = (kind, list) => (list || []).filter((d) => {
@@ -3512,6 +3442,22 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             const pickMaps = (defs.maps || []).filter((m) => usedMaps.has(m.key));
             const targetPid = scope === 'project'
               ? (draft.project_id || state.session.project_id || null) : null;
+            // Server check before anything is written: the client cannot see
+            // unknown catalog ids or cross-project references, and apply
+            // would only fail after the user committed to saving.
+            const serverCheck = await serverValidateDraft(current, {
+              scope, targetPid,
+              definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
+            });
+            if (!serverCheck.ok || (serverCheck.errors || []).length) {
+              throw new Error('Server validation: ' + (serverCheck.errors || []).join('; '));
+            }
+            // The positions the card preview showed — computed once, in
+            // applyLayout, for preview and save alike.
+            const layout = state.draftLayouts.get(btn.dataset.draft)
+              || applyLayout(nodes, edges, { groups: current.groups });
+            nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
+            edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
             // Always through apply — even without definitions — so every
             // draft save gets the same server validation.
             const result = await api.post('/api/flow-draft/apply', {
@@ -3564,41 +3510,98 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           }
         } else if (btn.dataset.act === 'draft-repair') {
           const uid = btn.dataset.draft;
+          if (state.draftRepairing.has(uid)) return;   // one repair at a time per card
           const draft = state.draftOverrides.get(uid) || state.draftCards.get(uid);
           if (!draft) return;
-          const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
-          if (rounds > 3) { toast('Repair rounds exhausted — edit the draft by hand', 'err'); return; }
-          const problems = validateDraft(draft).errors;
-          if (!problems.length) return;
-          state.draftRepairRounds.set(uid, rounds);
+          const turn = state.turns.find((t) => t.id === btn.dataset.turn);
+          // Disable the button (with a spinner) for the whole send, so a
+          // second click cannot queue another repair round.
+          state.draftRepairing.add(uid);
+          if (turn) scheduleRender(turn);
           try {
-            // Structured problems: the server appends its repair section
-            // (flow_draft.repair_section) after the catalog, round-clamped.
-            await api.post(`/api/sessions/${sessionId}/turns`, {
-              prompt: 'Fix the flow draft from your previous reply.',
-              flow_builder: true,
-              draft_scope: state.draftScope || (state.session.project_id ? 'project' : 'global'),
-              draft_repair_problems: problems,
-              draft_repair_round: rounds,
-              ...(state.draftScope === 'project'
-                ? { draft_project_id: state.draftProjectId || state.session.project_id } : {}),
-            });
-            toast(`Repair round ${rounds} sent`, 'ok');
-            await load({ keepScroll: true });
-          } catch (err) {
-            toast(err.message || 'Could not send the repair turn', 'err');
-            state.draftRepairRounds.set(uid, rounds - 1);
+            const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
+            if (rounds > 3) { toast('Repair rounds exhausted — edit the draft by hand', 'err'); return; }
+            const local = validateDraft(draft);
+            const problems = [...local.errors];
+            const pushProblem = (p) => { if (p && !problems.includes(p)) problems.push(p); };
+            const scope = state.draftScope || (state.session.project_id ? 'project' : 'global');
+            const targetPid = scope === 'project'
+              ? (state.draftProjectId || state.session.project_id || null) : null;
+            // Server errors first (unknown catalog ids, cross-project refs),
+            // then the warnings worth a round: a missing 'default' edge or a
+            // missing output_schema. Best-effort — local problems still go if
+            // the check itself is unreachable.
+            const defs = draft.definitions || {};
+            try {
+              const serverCheck = await serverValidateDraft(draft, {
+                scope, targetPid,
+                definitions: { agents: defs.agents || [], commands: defs.commands || [],
+                               maps: defs.maps || [] },
+              });
+              (serverCheck.errors || []).forEach(pushProblem);
+              repairWarnings(serverCheck.warnings || local.warnings).forEach(pushProblem);
+            } catch { /* fall through with the client-side problems */ }
+            // Layout quality rides along: crossings / fit zoom, plus the
+            // groups-or-subflow suggestion when the drawing is messy.
+            const layout = state.draftLayouts.get(uid)
+              || applyLayout((draft.nodes || []).map((n, i) => ({
+                ...n, key: String(n?.key || `step${i + 1}`),
+              })), draft.edges || [], { groups: draft.groups });
+            const feedback = layoutFeedback(layout.metrics);
+            if (feedback.length && layout.metrics) {
+              pushProblem(`layout: ${layout.metrics.crossings} crossings, `
+                + `fit zoom ${Math.round(layout.metrics.fitZoom * 100)}%, `
+                + `${layout.metrics.overlaps} overlaps — ${feedback.join(' ')}`);
+            }
+            if (!problems.length) return;
+            state.draftRepairRounds.set(uid, rounds);
+            try {
+              // Structured problems: the server appends its repair section
+              // (flow_draft.repair_section) after the catalog, round-clamped.
+              await api.post(`/api/sessions/${sessionId}/turns`, {
+                prompt: 'Fix the flow draft from your previous reply.',
+                flow_builder: true,
+                draft_scope: scope,
+                draft_repair_problems: problems,
+                draft_repair_round: rounds,
+                draft_repair_layout: layout.metrics || null,
+                ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
+              });
+              toast(`Repair round ${rounds} sent`, 'ok');
+              await load({ keepScroll: true });
+              // The repair turn starts at the bottom: jump to it (and the
+              // composer) so the generation is visible, not off-screen.
+              const transcript = paneEl.querySelector('#transcript');
+              if (transcript) transcript.scrollTop = transcript.scrollHeight;
+              paneEl.querySelector('#prompt')?.focus();
+            } catch (err) {
+              toast(err.message || 'Could not send the repair turn', 'err');
+              state.draftRepairRounds.set(uid, rounds - 1);
+            }
+          } finally {
+            state.draftRepairing.delete(uid);
+            const fresh = state.turns.find((t) => t.id === btn.dataset.turn);
+            if (fresh) scheduleRender(fresh);
           }
         } else if (btn.dataset.act === 'explain') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);
-          if (turn) streamCopilotModal({
+          if (turn) streamHelperModal({
             title: 'Explain this turn (helper)', kind: 'explain',
             data: { prompt: userTextOf(turn.prompt), answer: turnAnswerText(turn),
                     status: turn.status, error: turn.error || '' },
           });
         } else if (btn.dataset.act === 'tasks') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);
-          if (turn) copilotTasksModal(turn);
+          if (turn) helperTasksModal({
+            prompt: userTextOf(turn.prompt), answer: turnAnswerText(turn),
+            input: paneEl.querySelector('#prompt'),
+          });
+        } else if (btn.dataset.act === 'translate') {
+          const turn = state.turns.find((t) => t.id === btn.dataset.turn);
+          if (turn) streamHelperModal({
+            title: 'Translate this turn (helper)', kind: 'translate',
+            data: { text: turnAnswerText(turn) },
+          });
         } else if (btn.dataset.act === 'merge') {
           if (!await confirmAction('Merge the branch of this worktree into the project repository?',
                                    'Merge')) return;
@@ -3741,6 +3744,171 @@ function prettyInput(input) {
   return JSON.stringify(input, null, 2);
 }
 
+// --- Helper modals, shared by the agent chat and the provider chats ---------
+// Streaming helper reply in a modal: an indeterminate progress bar and a
+// spinner while it streams, and a Raw MD / Formatted toggle (the raw
+// <pre> stays in the DOM either way). `format: false` (flow drafts —
+// JSON) hides the toggle and shows the raw text only. Extra actions
+// receive the accumulated text when clicked.
+function streamHelperModal({ title, kind, data, extraActions = [], onDone, format = true }) {
+  const wrap = document.createElement('div');
+  const prog = document.createElement('div');
+  prog.className = 'helper-progress';
+  prog.innerHTML = '<span></span>';
+  const head = document.createElement('div');
+  head.className = 'row';
+  head.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+  head.innerHTML = '<span class="spinner" data-helper-busy></span>'
+    + '<span class="tiny faint" data-helper-busy>Helper is working…</span>';
+  const toggle = document.createElement('span');
+  toggle.className = 'row';
+  toggle.style.cssText = 'gap:4px;margin-left:auto';
+  toggle.hidden = !format;
+  toggle.innerHTML = '<button type="button" class="btn small ghost on" data-view="formatted">Formatted</button>'
+    + '<button type="button" class="btn small ghost" data-view="raw">Raw MD</button>';
+  head.appendChild(toggle);
+  const pre = document.createElement('pre');
+  pre.className = 'helper-stream';
+  pre.textContent = '…';
+  pre.hidden = format;
+  const formatted = document.createElement('div');
+  formatted.className = 'helper-formatted';
+  formatted.hidden = !format;
+  wrap.append(prog, head, pre, formatted);
+  let acc = '';
+  toggle.querySelectorAll('[data-view]').forEach((b) => {
+    b.onclick = () => {
+      const view = b.dataset.view;
+      pre.hidden = view !== 'raw';
+      formatted.hidden = view !== 'formatted';
+      toggle.querySelectorAll('[data-view]').forEach((x) =>
+        x.classList.toggle('on', x === b));
+      if (view === 'formatted') formatted.innerHTML = md(acc) || '_(empty)_';
+    };
+  });
+  modal({
+    title, wide: true, body: wrap,
+    actions: [
+      ...extraActions.map((a) => ({
+        label: a.label, kind: a.kind || '',
+        onClick: (overlay) => a.onClick(acc, overlay),
+      })),
+      { label: 'Copy', onClick: async () => {
+          if (await copyText(acc)) toast('Copied', 'ok');
+          else toast('Copy failed', 'err');
+          return false;
+        } },
+      { label: 'Close' },
+    ],
+    onMount: async () => {
+      let thinkLen = 0;
+      let sawDelta = false;
+      const busyLabel = () => {
+        // Index, not .at(-1): NodeList has no .at in older browsers, and
+        // the throw used to kill the whole stream.
+        const els = head.querySelectorAll('[data-helper-busy]');
+        return els[els.length - 1];
+      };
+      try {
+        await helperStream(kind, data, (d) => {
+          sawDelta = true;
+          acc += d;
+          pre.textContent = acc;
+          pre.scrollTop = pre.scrollHeight;
+          if (format) {
+            formatted.innerHTML = md(acc);
+            formatted.scrollTop = formatted.scrollHeight;
+          }
+        }, (d) => {
+          // Reasoning models spend most of the wait thinking: show the
+          // stream is alive instead of a static spinner.
+          if (!sawDelta) {
+            thinkLen += d.length;
+            const el = busyLabel();
+            if (el) el.textContent = `Thinking… ${thinkLen} ch.`;
+          }
+        });
+        if (!acc) {
+          pre.textContent = '(empty reply)';
+          formatted.textContent = '(empty reply)';
+        }
+      } catch (err) {
+        pre.textContent = `(${err.message || 'helper failed'})`;
+        formatted.textContent = pre.textContent;
+      }
+      prog.hidden = true;
+      head.querySelectorAll('[data-helper-busy]').forEach((el) => { el.hidden = true; });
+      onDone?.(acc, pre);
+    },
+  });
+}
+
+// Extract-next-steps modal: streams the checklist, then swaps it for
+// checkboxes whose ticked items become the next prompt in `input`.
+function helperTasksModal({ prompt, answer, input }) {
+  const wrap = document.createElement('div');
+  const prog = document.createElement('div');
+  prog.className = 'helper-progress';
+  prog.innerHTML = '<span></span>';
+  const busy = document.createElement('div');
+  busy.className = 'row';
+  busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+  busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Helper is working…</span>';
+  const pre = document.createElement('pre');
+  pre.className = 'helper-stream';
+  pre.textContent = '…';
+  wrap.append(prog, busy, pre);
+  let acc = '';
+  modal({
+    title: 'Next steps (helper)', wide: true, body: wrap,
+    actions: [
+      { label: 'Use checked as prompt', kind: 'primary', onClick: (overlay) => {
+          const picked = [...overlay.querySelectorAll('[data-task]:checked')]
+            .map((b) => b.value);
+          if (!picked.length) {
+            toast('Check at least one step (wait for the list first)', 'err');
+            return false;
+          }
+          input.value = picked.map((s, i) => `${i + 1}. ${s}`).join('\n');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.focus();
+        } },
+      { label: 'Close' },
+    ],
+    onMount: async () => {
+      let thinkLen = 0;
+      let sawDelta = false;
+      const busyLabel = busy.querySelector('.tiny');
+      try {
+        await helperStream('tasks', { prompt, answer },
+          (d) => { sawDelta = true; acc += d; pre.textContent = acc; },
+          (d) => {
+            // Reasoning models spend most of the wait thinking: show the
+            // stream is alive instead of a static spinner.
+            if (!sawDelta) {
+              thinkLen += d.length;
+              if (busyLabel) busyLabel.textContent = `Thinking… ${thinkLen} ch.`;
+            }
+          });
+        prog.hidden = true;
+        busy.hidden = true;
+      } catch (err) {
+        prog.hidden = true;
+        busy.hidden = true;
+        pre.textContent = `(${err.message || 'helper failed'})`;
+        return;
+      }
+      const items = acc.split('\n')
+        .map((l) => l.trim().replace(/^[-•*]\s*/, '')).filter(Boolean);
+      if (!items.length) { pre.textContent = acc || '(no steps found)'; return; }
+      const box = document.createElement('div');
+      box.innerHTML = items.map((s) =>
+        `<label class="row gap-8 my-6"><input type="checkbox" data-task value="${esc(s)}" checked> <span>${esc(s)}</span></label>`).join('');
+      pre.replaceWith(box);
+    },
+  });
+}
+
 // --- Provider chats (the Chats tab) -----------------------------------------
 // Conversations with a bare model of a ModelProvider: no agent, no runner.
 // The reply streams as SSE deltas; both sides persist server-side.
@@ -3880,7 +4048,20 @@ function pchatSlots(messages) {
 const pchatPinHtml = (m) => `<button class="btn small ghost${m.pinned ? ' on' : ''}" data-pact="pin" data-msg="${m.id}"
   aria-pressed="${Boolean(m.pinned)}">${icon('pin', 12)} ${m.pinned ? 'Pinned' : 'Pin'}</button>`;
 
-function pchatSlotHtml(slot) {
+// The assistant message's ⋯ menu — the same helper set the agent chat
+// offers on a turn (Fold, Explain simply, Suggest next steps).
+function pchatMoreMenu(root, collapsed) {
+  return moreMenu([
+    { label: collapsed ? 'Unfold' : 'Fold', attrs: `data-pact="fold" data-root="${root.id}"`,
+      icon: collapsed ? 'chevronDown' : 'chevronUp' },
+    '-',
+    helperFeature('explain') && { label: 'Explain simply', attrs: `data-pact="explain" data-root="${root.id}"`, icon: 'sparkles' },
+    helperFeature('tasks') && { label: 'Suggest next steps', attrs: `data-pact="tasks" data-root="${root.id}"`, icon: 'sparkles' },
+    helperFeature('translate') && { label: 'Translate PL ↔ EN', attrs: `data-pact="translate" data-root="${root.id}"`, icon: 'globe' },
+  ]);
+}
+
+function pchatSlotHtml(slot, collapsed = false) {
   const { root, variants, active } = slot;
   const bubble = `<div class="bubble">${pchatThinkHtml(active)}<div class="md-view">${md(active.content || '')}</div></div>`;
   if (root.role === 'user') {
@@ -3894,6 +4075,22 @@ function pchatSlotHtml(slot) {
           <button class="btn small ghost" data-pact="delete" data-msg="${root.id}">Delete</button>
         </div>
       </div>
+    </div>`;
+  }
+  if (collapsed) {
+    const preview = (active.content || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    return `<div class="msg pchat-msg" data-root="${root.id}">
+      <div class="who">${icon('brain', 14)}</div>
+      <div class="pchat-body"><div class="bubble">
+        <div class="tiny faint truncate">${esc(preview || '(no reply text)')}</div>
+        <div class="turn-actions row wrap">
+          <span class="tiny faint pchat-time mr-auto">${fmtTime(active.created_at)}</span>
+          <button class="btn small ghost" data-pact="fold" data-root="${root.id}"
+            title="Expand this answer">${icon('chevronUp', 12)} Expand</button>
+          ${pchatPinHtml(active)}
+          ${pchatMoreMenu(root, true)}
+        </div>
+      </div></div>
     </div>`;
   }
   const idx = variants.findIndex((v) => v.id === active.id);
@@ -3910,21 +4107,22 @@ function pchatSlotHtml(slot) {
         ${pchatPinHtml(active)}
         <button class="btn small ghost" data-pact="copy" data-msg="${active.id}">Copy</button>
         <button class="btn small ghost" data-pact="delete" data-msg="${active.id}">Delete</button>
+        ${pchatMoreMenu(root, false)}
       </div>
     </div>
   </div>`;
 }
 
-function pchatTranscriptHtml(messages) {
+function pchatTranscriptHtml(messages, collapsedRoots = new Set()) {
   const slots = pchatSlots(messages);
   return slots.length
-    ? slots.map(pchatSlotHtml).join('')
+    ? slots.map((slot) => pchatSlotHtml(slot, collapsedRoots.has(slot.root.id))).join('')
     : '<div class="empty tiny p-24">No messages yet — say hello.</div>';
 }
 
 async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, modelProviders, list, ctx }) {
   await refreshThinkingCap();
-  await loadCopilot();
+  await loadHelper();
   let data;
   try {
     data = await api.get(`/api/provider-chats/${providerChatId}`);
@@ -3935,25 +4133,30 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
   if (ctx.stale) return;
   const chat = data.chat;
   let chatMessages = data.messages;
+  const collapsedRoots = new Set();   // assistant root ids folded to a one-line preview
   paneEl.innerHTML = `<div class="pchat-pane">
     <div class="pchat-head">
       <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
       <span class="right">${thingMenu('chat', chat, [
     { label: 'Title and instruction', attrs: 'id="pchat-edit"', icon: 'settings' },
+    { label: 'Fold all answers', attrs: 'id="pchat-collapse-all"', icon: 'chevronUp' },
+    { label: 'Unfold all answers', attrs: 'id="pchat-expand-all"', icon: 'chevronDown' },
+    '-',
+    helperFeature('summarize') && { label: 'Summarize', attrs: 'id="pchat-summarize"', icon: 'sparkles' },
     '-',
     { label: 'Delete chat', attrs: 'id="pchat-delete"', icon: 'x', danger: true },
   ])}</span>
     </div>
-    <div class="transcript pchat-transcript" id="pchat-transcript">${pchatTranscriptHtml(data.messages)}</div>
+    <div class="transcript pchat-transcript" id="pchat-transcript">${pchatTranscriptHtml(data.messages, collapsedRoots)}</div>
     <div class="pchat-composer">
       <div class="pchat-composer-inner">
         <textarea id="pchat-input" rows="3" placeholder="Message the model… (Enter sends, Shift+Enter — newline)"></textarea>
-        <div id="pchat-copilot-undo" class="copilot-undo" hidden>
+        <div id="pchat-helper-undo" class="helper-undo" hidden>
           <span class="tiny faint">Helper rewrote the message.</span>
-          <button type="button" class="btn small ghost" id="pchat-copilot-undo-btn">Undo</button>
+          <button type="button" class="btn small ghost" id="pchat-helper-undo-btn">Undo</button>
         </div>
-        <div id="pchat-copilot-busy" class="copilot-busy" hidden>
-          <span class="spinner"></span><span class="tiny faint" id="pchat-copilot-busy-label">Helper is working…</span>
+        <div id="pchat-helper-busy" class="helper-busy" hidden>
+          <span class="spinner"></span><span class="tiny faint" id="pchat-helper-busy-label">Helper is working…</span>
         </div>
         <div class="pchat-composer-bar">
           <select id="pchat-provider" title="Provider">${inSight(modelProviders, chat.provider_id).map((p) => `<option value="${p.id}" ${p.id === chat.provider_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
@@ -3967,10 +4170,10 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
             <option value="xhigh">Effort: xhigh</option>
             <option value="max">Effort: max</option>
           </select>
-          ${copilotOn() ? moreMenu([
-    { label: 'Rewrite my message', attrs: 'id="pchat-copilot-rewrite"', icon: 'sparkles' },
-    { label: 'Expand into a full brief', attrs: 'id="pchat-copilot-expand"', icon: 'list' },
-    { label: 'Translate PL ↔ EN', attrs: 'id="pchat-copilot-translate"', icon: 'globe' },
+          ${['rewrite', 'expand', 'translate'].some(helperFeature) ? moreMenu([
+    helperFeature('rewrite') && { label: 'Rewrite my message', attrs: 'id="pchat-helper-rewrite"', icon: 'sparkles' },
+    helperFeature('expand') && { label: 'Expand into a full brief', attrs: 'id="pchat-helper-expand"', icon: 'list' },
+    helperFeature('translate') && { label: 'Translate PL ↔ EN', attrs: 'id="pchat-helper-translate"', icon: 'globe' },
   ], { label: 'Helper', ico: 'sparkles', text: 'Helper' }) : ''}
           <span class="right">
             <button class="btn danger" id="pchat-stop" hidden>Stop</button>
@@ -4129,10 +4332,48 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
     }
     if (ctx.stale) return;
     chatMessages = fresh.messages;
-    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages);
+    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages, collapsedRoots);
     if (keepScroll) transcriptEl.scrollTop = top;
     else scrollDown();
   }
+
+  // Re-render one slot in place (fold/unfold, without refetching the chat).
+  const rerenderSlot = (rootId) => {
+    const el = transcriptEl.querySelector(`[data-root="${CSS.escape(rootId)}"]`);
+    const slot = pchatSlots(chatMessages).find((s) => s.root.id === rootId);
+    if (el && slot) el.outerHTML = pchatSlotHtml(slot, collapsedRoots.has(rootId));
+  };
+
+  // The user message this answer replied to: the last user row before it.
+  const promptBefore = (rootId) => {
+    const idx = chatMessages.findIndex((m) => m.id === rootId);
+    for (let i = idx - 1; i >= 0; i--) {
+      if (chatMessages[i].role === 'user') return chatMessages[i].content || '';
+    }
+    return '';
+  };
+
+  const collapseAllBtn = paneEl.querySelector('#pchat-collapse-all');
+  if (collapseAllBtn) collapseAllBtn.onclick = () => {
+    pchatSlots(chatMessages).forEach((s) => {
+      if (s.root.role === 'assistant') collapsedRoots.add(s.root.id);
+    });
+    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages, collapsedRoots);
+  };
+  const expandAllBtn = paneEl.querySelector('#pchat-expand-all');
+  if (expandAllBtn) expandAllBtn.onclick = () => {
+    collapsedRoots.clear();
+    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages, collapsedRoots);
+  };
+  const summarizeBtn = paneEl.querySelector('#pchat-summarize');
+  if (summarizeBtn) summarizeBtn.onclick = () => {
+    const text = pchatSlots(chatMessages).map((s) => {
+      const who = s.root.role === 'user' ? 'USER' : 'MODEL';
+      const body = (s.active.content || '').slice(0, 1500);
+      return `${who}: ${body}${(s.active.content || '').length > 1500 ? '…' : ''}`;
+    }).join('\n\n').slice(-14000);
+    streamHelperModal({ title: 'Summary', kind: 'summarize', data: { text } });
+  };
 
   // Stream one reply into a bubble (reasoning opens live, then settles
   // collapsed). Returns the done payload; selection titles are the caller's.
@@ -4281,6 +4522,33 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
       if (msg) await setMarks('message', [msg.id], { pinned: !msg.pinned });   // onMarks paints it
       return;
     }
+    if (act === 'fold') {
+      const rootId = btn.dataset.root;
+      if (collapsedRoots.has(rootId)) collapsedRoots.delete(rootId);
+      else collapsedRoots.add(rootId);
+      rerenderSlot(rootId);
+      return;
+    }
+    if (act === 'explain' || act === 'tasks' || act === 'translate') {
+      const slot = pchatSlots(chatMessages).find((s) => s.root.id === btn.dataset.root);
+      if (!slot) return;
+      const prompt = promptBefore(slot.root.id);
+      const answer = slot.active.content || '';
+      if (act === 'explain') {
+        streamHelperModal({
+          title: 'Explain this turn (helper)', kind: 'explain',
+          data: { prompt, answer, status: 'succeeded', error: '' },
+        });
+      } else if (act === 'translate') {
+        streamHelperModal({
+          title: 'Translate this turn (helper)', kind: 'translate',
+          data: { text: answer },
+        });
+      } else {
+        helperTasksModal({ prompt, answer, input });
+      }
+      return;
+    }
     if (act === 'copy') {
       const msg = chatMessages.find((m) => m.id === btn.dataset.msg);
       const text = msg?.content || '';
@@ -4316,7 +4584,8 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
       const el = transcriptEl.querySelector(`[data-root="${rootId}"]`);
       if (el) {
         el.outerHTML = pchatSlotHtml(
-          pchatSlots(chatMessages).find((s) => s.root.id === rootId));
+          pchatSlots(chatMessages).find((s) => s.root.id === rootId),
+          collapsedRoots.has(rootId));
       }
     } else if (act === 'delete') {
       const msgId = btn.dataset.msg;
@@ -4413,9 +4682,9 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
 
   // Helper transforms, same pattern as the session composer.
   let pchatUndoText = null;
-  const pchatUndoRow = paneEl.querySelector('#pchat-copilot-undo');
-  const pchatBusyRow = paneEl.querySelector('#pchat-copilot-busy');
-  const pchatBusyLabel = paneEl.querySelector('#pchat-copilot-busy-label');
+  const pchatUndoRow = paneEl.querySelector('#pchat-helper-undo');
+  const pchatBusyRow = paneEl.querySelector('#pchat-helper-busy');
+  const pchatBusyLabel = paneEl.querySelector('#pchat-helper-busy-label');
   const PCHAT_TRANSFORM_LABELS = {
     rewrite: 'Rewriting your instruction…',
     expand: 'Expanding into a task brief…',
@@ -4426,25 +4695,41 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
     if (on && pchatBusyLabel) {
       pchatBusyLabel.textContent = PCHAT_TRANSFORM_LABELS[kind] || 'Helper is working…';
     }
-    paneEl.querySelectorAll('#pchat-copilot-rewrite, #pchat-copilot-expand, #pchat-copilot-translate')
+    paneEl.querySelectorAll('#pchat-helper-rewrite, #pchat-helper-expand, #pchat-helper-translate')
       .forEach((b) => { b.disabled = on; });
   };
+  let pchatTransformBusy = false;
   const runPchatTransform = async (kind) => {
+    if (pchatTransformBusy) return;   // one transform at a time — two streams would fight over the box
     const before = input.value;
     if (!before.trim()) { toast('Type something first', 'err'); return; }
+    pchatTransformBusy = true;
     setPchatBusy(true, kind);
     let acc = '';
+    let thinkLen = 0;
+    let sawDelta = false;
     try {
-      await copilotStream(kind, { text: before },
-        (d) => { acc += d; input.value = acc; });
+      await helperStream(kind, { text: before },
+        (d) => { sawDelta = true; acc += d; input.value = acc; },
+        (d) => {
+          // Reasoning models spend most of the wait thinking: show the
+          // stream is alive instead of a static spinner that looks broken.
+          if (!sawDelta) {
+            thinkLen += d.length;
+            const el = paneEl.querySelector('#pchat-helper-busy-label');
+            if (el) el.textContent = `Thinking… ${thinkLen} ch.`;
+          }
+        });
     } catch (err) {
       input.value = before;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       setPchatBusy(false);
+      pchatTransformBusy = false;
       toast(err.message || 'Helper failed', 'err');
       return;
     }
     setPchatBusy(false);
+    pchatTransformBusy = false;
     if (!acc.trim()) input.value = before;
     else {
       pchatUndoText = before;
@@ -4454,14 +4739,14 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.focus();
   };
-  if (copilotOn()) {
-    const rw = paneEl.querySelector('#pchat-copilot-rewrite');
+  if (['rewrite', 'expand', 'translate'].some(helperFeature)) {
+    const rw = paneEl.querySelector('#pchat-helper-rewrite');
     if (rw) rw.onclick = () => runPchatTransform('rewrite');
-    const ex = paneEl.querySelector('#pchat-copilot-expand');
+    const ex = paneEl.querySelector('#pchat-helper-expand');
     if (ex) ex.onclick = () => runPchatTransform('expand');
-    const tr = paneEl.querySelector('#pchat-copilot-translate');
+    const tr = paneEl.querySelector('#pchat-helper-translate');
     if (tr) tr.onclick = () => runPchatTransform('translate');
-    const undoBtn = paneEl.querySelector('#pchat-copilot-undo-btn');
+    const undoBtn = paneEl.querySelector('#pchat-helper-undo-btn');
     if (undoBtn) undoBtn.onclick = () => {
       if (pchatUndoText !== null) input.value = pchatUndoText;
       pchatUndoText = null;

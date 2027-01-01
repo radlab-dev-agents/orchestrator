@@ -18,6 +18,7 @@ from app.engines.codex import (
     reasoning_text,
     tail_rollout_reasoning,
 )
+from app.engines.opencode import OpenCodeEngine
 
 # --- Claude: a realistic stream-json fragment --------------------------------
 CLAUDE_LINES = [
@@ -170,6 +171,25 @@ def test_claude_readonly_blocks_writes():
     joined = " ".join(argv)
     assert "--disallowedTools" in joined
     assert "Write" in joined
+
+
+def test_engines_with_fork_cap_build_a_fork_command():
+    # Claude: --resume <id> --fork-session
+    claude = ClaudeEngine().build_command(
+        _req(session_ref="sess-1", engine_opts={"fork": True}))
+    assert "--resume" in claude and "sess-1" in claude and "--fork-session" in claude
+    assert "--fork-session" not in ClaudeEngine().build_command(_req(session_ref="sess-1"))
+    # Codex: `codex exec fork <thread> "prompt"` (config flags still come first)
+    codex = CodexEngine().build_command(
+        _req(session_ref="thr-9", engine_opts={"fork": True}))
+    assert "fork" in codex and codex[codex.index("fork") + 1] == "thr-9"
+    assert codex[-1] == "task" and "resume" not in codex
+    assert codex.index("fork") > codex.index("-C")
+    # OpenCode: -s <session> --fork
+    opencode = OpenCodeEngine().build_command(
+        _req(session_ref="ses-1", engine_opts={"fork": True}))
+    assert "-s" in opencode and "ses-1" in opencode and "--fork" in opencode
+    assert "--fork" not in OpenCodeEngine().build_command(_req(session_ref="ses-1"))
 
 
 def test_codex_flags_before_resume():

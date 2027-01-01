@@ -175,9 +175,10 @@ class ChatBranch(Base, TimestampMixin):
     A branch diverges from a fork turn: regenerating that turn re-runs its
     prompt as the new branch's first turn (the old answer stays on the parent
     branch), and "branch from here" starts an empty branch right after it.
-    Each branch owns its engine (CLI) session id — the first turn of a fork
-    starts fresh with the ancestors' transcript as context, later turns
-    resume the branch's own CLI session.
+    Each branch owns its engine (CLI) session id — an engine that can fork
+    starts a branch with its own copy of the parent CLI session, otherwise
+    the first turn starts fresh with the ancestors' transcript as context;
+    later turns resume the branch's own CLI session.
     """
     __tablename__ = "chat_branches"
     session_id: Mapped[str] = mapped_column(
@@ -186,6 +187,11 @@ class ChatBranch(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(sa.String(120), default="")
     forked_from_turn_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     engine_session_id: Mapped[str | None] = mapped_column(sa.String(120), nullable=True)
+    # Armed at fork time when the engine has caps["fork"]: the first turn of this
+    # branch forks that CLI session instead of starting a fresh one seeded with
+    # the transcript text. Cleared once the branch has its own engine session.
+    fork_from_engine_session_id: Mapped[str | None] = mapped_column(
+        sa.String(120), nullable=True)
 
 
 class Turn(Base, TimestampMixin):

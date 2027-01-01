@@ -13,12 +13,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import db as db_mod
-from app.api.routes import copilot as copilot_routes
+from app.api.routes import helper as helper_routes
 from app.api.routes import projects as projects_routes
-from app.api.routes.schemas import CopilotSettingsIn, ProjectIn, ProjectPatchIn
+from app.api.routes.schemas import HelperSettingsIn, ProjectIn, ProjectPatchIn
 from app.flows.engine import FlowSupervisor
 from app.models import ChatSession, FlowRun, ModelProvider, NodeRun, Turn
-from app.services import commit_msg, copilot, worktrees
+from app.services import commit_msg, helper, worktrees
 from app_harness import app_env_fixture, make_agent, make_flow, run_app  # noqa: F401
 
 
@@ -154,7 +154,7 @@ def test_merge_commit_uses_syqenza_committer(repo):
 def test_ai_subject_only_with_helper_and_toggle(app_env, monkeypatch):
     async def scenario(_queue, _supervisor):
         async with db_mod.session_scope() as db:
-            assert (await copilot.get_settings(db))["commit_messages"] is False
+            assert (await helper.get_settings(db))["commit_messages"] is False
             provider = ModelProvider(name="Fake", kind="ollama", base_url="http://h:11434")
             db.add(provider)
             await db.flush()
@@ -165,7 +165,7 @@ def test_ai_subject_only_with_helper_and_toggle(app_env, monkeypatch):
             calls.append((kind, data))
             return "```\nFix the failing tests\n\nBecause the assertion was wrong\n```"
 
-        monkeypatch.setattr(copilot, "complete_text", fake_complete)
+        monkeypatch.setattr(helper, "complete_text", fake_complete)
         args = _step()
         args["prompt"] = "Make the tests pass"
         template = commit_msg.step_message(**{k: v for k, v in args.items()
@@ -174,7 +174,7 @@ def test_ai_subject_only_with_helper_and_toggle(app_env, monkeypatch):
             assert await commit_msg.build_step_message(db, **args) == template
         assert calls == []                        # toggle off = no model call
 
-        saved = await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        saved = await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=pid, model="fakemodel", commit_messages=True))
         assert saved["commit_messages"] is True
         async with db_mod.session_scope() as db:
@@ -188,7 +188,7 @@ def test_ai_subject_only_with_helper_and_toggle(app_env, monkeypatch):
         async def broken(db, kind, data):
             raise RuntimeError("provider down")
 
-        monkeypatch.setattr(copilot, "complete_text", broken)
+        monkeypatch.setattr(helper, "complete_text", broken)
         async with db_mod.session_scope() as db:
             assert await commit_msg.build_step_message(db, **args) == template
 
@@ -199,14 +199,14 @@ def test_ai_subject_only_with_helper_and_toggle(app_env, monkeypatch):
             await asyncio.sleep(1)
             return "Never arrives"
 
-        monkeypatch.setattr(copilot, "complete_text", slow)
+        monkeypatch.setattr(helper, "complete_text", slow)
         async with db_mod.session_scope() as db:
             assert await commit_msg.build_step_message(db, **args) == template
 
         # Toggle on but helper not configured: no call at all.
-        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=None, model="", commit_messages=True))
-        monkeypatch.setattr(copilot, "complete_text", fake_complete)
+        monkeypatch.setattr(helper, "complete_text", fake_complete)
         before = len(calls)
         async with db_mod.session_scope() as db:
             assert await commit_msg.build_step_message(db, **args) == template

@@ -9,7 +9,7 @@
 // ruler. Auto-merged and resolved files open a read-only side-by-side diff.
 // Confirmations stay inside the window (a second modal would close this one).
 import { api, streamChat } from '../api.js';
-import { copilotComplete, copilotFeature, loadCopilot } from '../copilot.js';
+import { helperComplete, helperFeature, loadHelper } from '../helper.js';
 import { closeModal, esc, icon, modal, toast } from '../ui.js';
 import {
   buildFileModel, buildResult, buildSideBySideDiff, clonePicks, countHunks,
@@ -98,8 +98,8 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     onDone?.();
     return;
   }
-  await loadCopilot();
-  const helperOn = copilotFeature('merge_helper');
+  await loadHelper();
+  const helperOn = helperFeature('merge_helper');
 
   const S = {
     branch: '', target: '', entries: [], versions: {}, models: {},
@@ -1061,7 +1061,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     setBusy(true);
     setOut('Thinking…');
     try {
-      const reply = await copilotComplete('explain', {
+      const reply = await helperComplete('explain', {
         prompt: `Merge conflict in ${path}. Explain why this conflict likely happened and what each side changed.`,
         answer: excerpt,
         status: 'conflict',

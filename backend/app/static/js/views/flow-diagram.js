@@ -917,11 +917,15 @@ export function fanOut(ends, boxOf) {
 //               start and is panned; the "fit" button still shows all of it;
 // `view`      — what `view()` of the previous mount returned, so a live refresh keeps the
 //               zoom, the scroll position and the picked node.
+// `onNodeMove` — when given, nodes can be dragged: the drag moves the card (and its
+//               arrows) and reports the new position as `onNodeMove(key, {x, y})` on
+//               release, without re-running any layout. Only the draft preview wires
+//               this; run views never do, so their diagrams stay read-only.
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
                                         steps = {}, onRerun = null, over = false,
                                         onDoublePick = null, view = null,
                                         onRefreshAgent = null, staleAgents = new Set(),
-                                        fill = false, readable = 0 }) {
+                                        fill = false, readable = 0, onNodeMove = null }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -976,55 +980,78 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
   let width = maxX + 20;
   let height = maxY + 20;
 
-  const arrows = chains ? edges.map((edge) => planArrow(edge, chains, positions)) : edges;
-  const ends = arrows.map((edge) => {
-    const from = positions[edge.from];
-    const to = positions[edge.to];
-    return from && to ? {
-      from: edge.from, to: edge.to,
-      sideA: SIDE_VEC[edge.from_port] ? edge.from_port : facing(from, to),
-      sideB: SIDE_VEC[edge.to_port] ? edge.to_port : facing(to, from),
-    } : null;
-  });
-  // An arrow of Planned passes through the middle of a side, as on its canvas.
-  const offsets = chains ? new Map()
-    : fanOut(ends, (key) => ({ ...positions[key], w: NODE_W, h: NODE_H }));
-  const crowded = crowdedSteps(transitions);
-  const edgeSvg = arrows.map((edge, index) => {
-    if (!ends[index]) return '';
-    const { sideA, sideB } = ends[index];
-    const curve = curveBetween(
-      sidePoint(positions[edge.from], sideA, offsets.get(`${index}:from`)), sideA,
-      sidePoint(positions[edge.to], sideB, offsets.get(`${index}:to`)), sideB);
-    const d = curvePath(curve);
-    // An arrow going round the outermost card needs room too, with its label.
-    [0.25, 0.5, 0.75].map((t) => curvePoint(curve, t)).forEach((p) => {
-      width = Math.max(width, Math.ceil(p.x) + 50);
-      height = Math.max(height, Math.ceil(p.y) + 16);
+  // Drawn from `positions` on demand, so a dragged node takes its arrows
+  // with it: the paths are recomputed from the new corner, never re-laid out.
+  const EDGE_DEFS = `<defs>
+    <marker id="fd-arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge-arrow)"/>
+    </marker>
+    <marker id="fd-arrow-done" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge-done)"/>
+    </marker>
+    <marker id="fd-arrow-active" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)"/>
+    </marker>
+  </defs>`;
+  function buildEdgeSvg() {
+    const arrows = chains ? edges.map((edge) => planArrow(edge, chains, positions)) : edges;
+    const ends = arrows.map((edge) => {
+      const from = positions[edge.from];
+      const to = positions[edge.to];
+      return from && to ? {
+        from: edge.from, to: edge.to,
+        sideA: SIDE_VEC[edge.from_port] ? edge.from_port : facing(from, to),
+        sideB: SIDE_VEC[edge.to_port] ? edge.to_port : facing(to, from),
+      } : null;
     });
-    const fromRun = runsByKey[edge.from];
-    const toRun = runsByKey[edge.to];
-    // "done" = source already succeeded; "active" = signal is currently flowing into a running target.
-    const active = toRun?.status === 'running' || fromRun?.status === 'running';
-    const traversed = !active && fromRun?.status === 'succeeded';
-    // The arrow of a Planned line says what starts its flow — the trigger the chain
-    // resolved — so the picture reads the way the schedule does.
-    const label = (edge.chain || (edge.condition && edge.condition !== 'always'))
-      ? conditionText(edge.condition) : '';
-    const mid = curvePoint(curve, 0.5);
-    if (isLink(edge)) {                        // annotation: dashed, no direction
-      return `<g class="fd-edge link">
-        <path d="${d}" class="fd-edge-line"/>
+    // An arrow of Planned passes through the middle of a side, as on its canvas.
+    const offsets = chains ? new Map()
+      : fanOut(ends, (key) => ({ ...positions[key], w: NODE_W, h: NODE_H }));
+    const crowded = crowdedSteps(transitions);
+    return arrows.map((edge, index) => {
+      if (!ends[index]) return '';
+      const { sideA, sideB } = ends[index];
+      const curve = curveBetween(
+        sidePoint(positions[edge.from], sideA, offsets.get(`${index}:from`)), sideA,
+        sidePoint(positions[edge.to], sideB, offsets.get(`${index}:to`)), sideB);
+      const d = curvePath(curve);
+      // An arrow going round the outermost card needs room too, with its label.
+      [0.25, 0.5, 0.75].map((t) => curvePoint(curve, t)).forEach((p) => {
+        width = Math.max(width, Math.ceil(p.x) + 50);
+        height = Math.max(height, Math.ceil(p.y) + 16);
+      });
+      const fromRun = runsByKey[edge.from];
+      const toRun = runsByKey[edge.to];
+      // "done" = source already succeeded; "active" = signal is currently flowing into a running target.
+      const active = toRun?.status === 'running' || fromRun?.status === 'running';
+      const traversed = !active && fromRun?.status === 'succeeded';
+      // The arrow of a Planned line says what starts its flow — the trigger the chain
+      // resolved — so the picture reads the way the schedule does.
+      const label = (edge.chain || (edge.condition && edge.condition !== 'always'))
+        ? conditionText(edge.condition) : '';
+      const mid = curvePoint(curve, 0.5);
+      if (isLink(edge)) {                        // annotation: dashed, no direction
+        return `<g class="fd-edge link">
+          <path d="${d}" class="fd-edge-line"/>
+        </g>`;
+      }
+      // A decision's fallback: dashed, so the catch-all way out never reads
+      // like one of the matched cases beside it.
+      const isDefault = String(edge.condition || '').trim() === 'default';
+      const stateClass = active ? 'active' : (traversed ? 'done' : (crowded.has(edge.to) ? 'faint' : ''));
+      const edgeClass = [stateClass, isDefault && 'default'].filter(Boolean).join(' ');
+      const arrowId = active ? 'fd-arrow-active' : (traversed ? 'fd-arrow-done' : 'fd-arrow');
+      return `<g class="fd-edge ${edgeClass}">
+        <path d="${d}" class="fd-edge-line" marker-end="url(#${arrowId})"/>
+        ${label ? `<text x="${mid.x}" y="${mid.y - 6}" text-anchor="middle" class="fd-edge-label">${
+          esc(label.length > 26 ? `${label.slice(0, 26)}…` : label)}</text>` : ''}
       </g>`;
-    }
-    const edgeClass = active ? 'active' : (traversed ? 'done' : (crowded.has(edge.to) ? 'faint' : ''));
-    const arrowId = active ? 'fd-arrow-active' : (traversed ? 'fd-arrow-done' : 'fd-arrow');
-    return `<g class="fd-edge ${edgeClass}">
-      <path d="${d}" class="fd-edge-line" marker-end="url(#${arrowId})"/>
-      ${label ? `<text x="${mid.x}" y="${mid.y - 6}" text-anchor="middle" class="fd-edge-label">${
-        esc(label.length > 26 ? `${label.slice(0, 26)}…` : label)}</text>` : ''}
-    </g>`;
-  }).join('');
+    }).join('');
+  }
+  const edgeSvg = buildEdgeSvg();
 
   // Frames around a set of nodes — the same picture the editor draws, so a run reads
   // the way the flow was built. Collapsed groups open here on purpose: the point of
@@ -1076,7 +1103,9 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       : node.kind === 'agent' && node.agent_id
         ? ' — double-click to open this agent in the flow editor'
         : node.kind === 'flow' ? ' — double-click to open its latest run' : '';
-    return `<div class="fd-node st-${esc(state)}"
+    // A decision is the one card that routes instead of running: it wears
+    // its own outline so a branch point never reads as just another step.
+    return `<div class="fd-node st-${esc(state)}${node.kind === 'decision' ? ' is-decision' : ''}"
         data-node="${esc(node.key)}" data-kind="${esc(node.kind || 'agent')}"
         style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"
         title="${esc(status.label)}${dblHint}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
@@ -1107,20 +1136,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
         <div class="fd-canvas" id="fd-canvas" style="width:${width}px;height:${height}px">
           ${frameHtml}
           <svg class="fd-edges" width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <marker id="fd-arrow" viewBox="0 0 10 10" refX="9" refY="5"
-                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge-arrow)"/>
-              </marker>
-              <marker id="fd-arrow-done" viewBox="0 0 10 10" refX="9" refY="5"
-                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--edge-done)"/>
-              </marker>
-              <marker id="fd-arrow-active" viewBox="0 0 10 10" refX="9" refY="5"
-                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)"/>
-              </marker>
-            </defs>
+            ${EDGE_DEFS}
             ${edgeSvg}
           </svg>
           ${nodeHtml}
@@ -1188,6 +1204,38 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     touched = false;
   }
 
+  // Redraw the arrows (and grow the canvas if a drag ran past its edge) from
+  // the current `positions` — a node drag only moves cards, it never lays
+  // the graph out again.
+  function refreshEdges() {
+    const svg = host.querySelector('.fd-edges');
+    if (!svg) return;
+    const beforeW = width, beforeH = height;
+    svg.innerHTML = EDGE_DEFS + buildEdgeSvg();
+    if (width !== beforeW || height !== beforeH) {
+      svg.setAttribute('width', width);
+      svg.setAttribute('height', height);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      applyZoom(zoom);
+    }
+  }
+
+  // Frames follow the cards they hold while dragging, as in the editor.
+  function refreshFrames() {
+    host.querySelectorAll('.fd-group').forEach((el, index) => {
+      const frame = frames[index];
+      if (!frame) return;
+      const boxes = frame.keys.map((key) => positions[key]).filter(Boolean);
+      if (!boxes.length) return;
+      const box = frameBox(boxes);
+      el.style.left = `${box.left}px`;
+      el.style.top = `${box.top}px`;
+      el.style.width = `${box.right - box.left}px`;
+      el.style.height = `${box.bottom - box.top}px`;
+    });
+  }
+
   host.querySelectorAll('[data-zoom]').forEach((btn) => {
     btn.onclick = () => {
       const kind = btn.dataset.zoom;
@@ -1221,6 +1269,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     if (event.button !== 0 || event.pointerType === 'touch'
         || !stage.classList.contains('can-pan')
         || event.target.closest('.fd-rerun, .fd-refresh')) return;
+    // A draggable preview moves the node, not the view.
+    if (onNodeMove && event.target.closest('.fd-node')) return;
     pan = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
   });
   stage.addEventListener('pointermove', (event) => {
@@ -1251,8 +1301,51 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     nodeEls.forEach((other) => other.classList.remove('picked'));
     el.classList.add('picked');
   };
+  // Dragging a node (draft preview only): the card and its arrows follow the
+  // pointer in canvas units, and on release the caller stores the new corner
+  // — no layout runs, the other cards stay where they are.
+  let nodeDrag = null;
+  let nodeDragMoved = false;
+  if (onNodeMove) nodeEls.forEach((el) => {
+    el.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || event.pointerType === 'touch'
+          || event.target.closest('button')) return;   // the rerun / refresh buttons
+      const start = positions[el.dataset.node];
+      if (!start) return;
+      nodeDrag = { el, key: el.dataset.node, startX: event.clientX, startY: event.clientY,
+                   origX: start.x, origY: start.y };
+      nodeDragMoved = false;
+      el.setPointerCapture(event.pointerId);
+      event.stopPropagation();            // the stage pans, the node moves
+    });
+    el.addEventListener('pointermove', (event) => {
+      if (!nodeDrag || nodeDrag.el !== el || !(event.buttons & 1)) return;
+      const dx = (event.clientX - nodeDrag.startX) / zoom;
+      const dy = (event.clientY - nodeDrag.startY) / zoom;
+      if (!nodeDragMoved && Math.hypot(dx, dy) < 3) return;
+      nodeDragMoved = true;
+      const next = { x: Math.max(0, Math.round(nodeDrag.origX + dx)),
+                     y: Math.max(0, Math.round(nodeDrag.origY + dy)) };
+      positions[nodeDrag.key] = next;
+      el.style.left = `${next.x}px`;
+      el.style.top = `${next.y}px`;
+      refreshEdges();
+      refreshFrames();
+    });
+    const endNodeDrag = () => {
+      if (!nodeDrag || nodeDrag.el !== el) return;
+      const { key } = nodeDrag;
+      const moved = nodeDragMoved;
+      nodeDrag = null;
+      if (moved) onNodeMove(key, { ...positions[key] });
+    };
+    el.addEventListener('pointerup', endNodeDrag);
+    el.addEventListener('pointercancel', endNodeDrag);
+  });
+
   nodeEls.forEach((el) => {
     el.onclick = () => {
+      if (nodeDragMoved) { nodeDragMoved = false; return; }  // the end of a drag is not a pick
       pick(el.dataset.node);
       onPick?.(el.dataset.node);
     };
@@ -1260,7 +1353,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     // then this — so the single-click behaviour is untouched. A drag that
     // ends on a node, and the rerun button inside it, never reach the pick.
     el.addEventListener('dblclick', (event) => {
-      if (panned || event.target.closest('.fd-rerun, .fd-refresh')) return;
+      if (panned || nodeDragMoved || event.target.closest('.fd-rerun, .fd-refresh')) return;
       onDoublePick?.(el.dataset.node);
     });
   });
