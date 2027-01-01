@@ -40,7 +40,7 @@ from ...models import (
 from ...realtime import bus
 from ...runner import runner
 from ...services import chat_branches as branches
-from ...services import chat_flow, commit_msg, flow_draft, worktrees
+from ...services import chat_flow, chat_worktrees, commit_msg, flow_draft, worktrees
 from ...services import tags as tag_svc
 from ...services.capabilities import (
     IMAGE_TYPES,
@@ -378,7 +378,27 @@ async def _turns_impact(db, turns) -> dict:
                 impact["files"].append({"path": art.path, "sources": ["artifact"],
                                         "owners": [art.turn_id],
                                         "exists": Path(art.path).is_file()})
+        await _spare_shared_copies(db, turns, impact)
     return impact
+
+
+async def _spare_shared_copies(db, turns, impact: dict) -> None:
+    """The turns of a conversation share one copy: it stays while a turn that is not
+    being deleted still works there."""
+    gone = {t.id for t in turns}
+    paths = [entry["path"] for entry in impact["worktrees"]]
+    if not paths:
+        return
+    kept = [row for row in (await db.execute(sa.select(
+        Turn.id, Turn.worktree_path, Turn.worktree_branch).where(
+        Turn.worktree_path.in_(paths)))).all() if row[0] not in gone]
+    for kind, field, used in (("worktree", "path", {row[1] for row in kept}),
+                              ("branch", "name", {row[2] for row in kept})):
+        for entry in impact["worktrees" if kind == "worktree" else "branches"]:
+            if entry[field] in used and not entry["skipped"]:
+                entry["skipped"] = True
+                impact["skipped"].append({"kind": kind, field: entry[field],
+                                          "reason": "used-by-other-turns", "shared_with": []})
 
 
 async def _sessions_impact(db, session_ids: list[str]) -> dict:
@@ -1248,23 +1268,14 @@ async def merge_turn(turn_id: str, body: MergeIn | None = None):
             raise HTTPException(400, "cannot tell which repository to merge into")
         payload = body or MergeIn()
         worktree_path = turn.worktree_path
-        session = await db.get(ChatSession, turn.session_id)
-        project = await db.get(Project, session.project_id) if session and \
-            session.project_id else None
-        agent = await db.get(Agent, session.agent_id) if session and session.agent_id else None
-        step_message, author = await commit_msg.build_worktree_commit(
-            db, repo=base_root, project=project, worktree=worktree_path or "",
-            flow_name="chat", node_label="chat turn",
-            node_key=f"turn-{turn_id[:8]}", agent_name=agent.name if agent else "",
-            summary=turn.result_text or "", run_id=turn_id,
-            prompt=turn.prompt or "")
+        step_message, author = await chat_worktrees.commit_text(db, turn, base_root)
         merge_text = payload.message.strip() or commit_msg.merge_message(
             branch=branch, run_id=turn_id, target="main")
     committed = None
-    if worktree_path and Path(worktree_path).is_dir():
-        # The agent usually leaves changes uncommitted — save them on the branch first.
-        committed = await worktrees.commit_all(worktree_path, step_message, author=author)
     try:
+        if worktree_path and Path(worktree_path).is_dir():
+            # The agent usually leaves changes uncommitted — save them on the branch first.
+            committed = await worktrees.commit_all(worktree_path, step_message, author=author)
         output = await worktrees.merge_branch(base_root, branch, merge_text,
                                               squash=payload.squash, author=author)
     except worktrees.GitError as exc:

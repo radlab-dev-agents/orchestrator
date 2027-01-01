@@ -59,6 +59,7 @@ from .sanitize import clean, clean_text
 from .services import (
     agent_files,
     budgets,
+    chat_worktrees,
     handover,
     run_files,
     versions,
@@ -689,6 +690,9 @@ class Runner:
             agent_row = await db.get(Agent, agent_snapshot["id"])
             step_files = await run_files.turn_items(db, row, agent_row)
             refs = agent_files.agent_refs(agent_row)
+            moved_from = (row.output or {}).get("moved_from")
+        if moved_from:
+            user_prompt = user_prompt.rstrip() + "\n\n" + chat_worktrees.moved_note(cwd, moved_from)
         # The files of the flow and of the run (already named in the prompt) …
         flow_names, missing = await asyncio.to_thread(run_files.copy_in, step_files, cwd)
         if missing:
@@ -1285,14 +1289,20 @@ class Runner:
                      turn_id, base_path)
             return str(base_path), None, ""
         try:
-            wt = await worktrees.create_worktree(str(base_path), turn_id)
+            wt = await chat_worktrees.continue_from(session_scope, turn_id, str(base_path)) \
+                or await worktrees.create_worktree(str(base_path), turn_id)
+            moved_from = getattr(wt, "moved_from", "")
             async with session_scope() as s:
                 turn = await s.get(Turn, turn_id)
                 if turn is not None:
                     turn.worktree_path = wt.path
                     turn.worktree_branch = wt.branch
-                    turn.output = dict(turn.output or {}) | {"base_root": wt.repo_root}
+                    turn.output = dict(turn.output or {}) | {
+                        "base_root": wt.repo_root,
+                        **({"moved_from": moved_from} if moved_from else {})}
             return wt.path, wt.path, ""
+        except chat_worktrees.WorkNotSaved as exc:
+            return None, None, str(exc)
         except worktrees.GitError as exc:
             log.warning("worktree unavailable (%s) — working in the shared directory", exc)
             await bus.publish("global", {"kind": "warning", "turn_id": turn_id,
