@@ -1319,145 +1319,6 @@ ${turn.result_text || ''}`.toLowerCase();
       .trim();
   }
 
-  // Stream a helper reply into a modal <pre>; extra actions receive the
-  // accumulated text when clicked.
-  // Streaming helper reply in a modal: an indeterminate progress bar and a
-  // spinner while it streams, and a Raw MD / Formatted toggle (the raw
-  // <pre> stays in the DOM either way). `format: false` (flow drafts —
-  // JSON) hides the toggle and shows the raw text only.
-  function streamHelperModal({ title, kind, data, extraActions = [], onDone, format = true }) {
-    const wrap = document.createElement('div');
-    const prog = document.createElement('div');
-    prog.className = 'helper-progress';
-    prog.innerHTML = '<span></span>';
-    const head = document.createElement('div');
-    head.className = 'row';
-    head.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
-    head.innerHTML = '<span class="spinner" data-helper-busy></span>'
-      + '<span class="tiny faint" data-helper-busy>Helper is working…</span>';
-    const toggle = document.createElement('span');
-    toggle.className = 'row';
-    toggle.style.cssText = 'gap:4px;margin-left:auto';
-    toggle.hidden = !format;
-    toggle.innerHTML = '<button type="button" class="btn small ghost on" data-view="formatted">Formatted</button>'
-      + '<button type="button" class="btn small ghost" data-view="raw">Raw MD</button>';
-    head.appendChild(toggle);
-    const pre = document.createElement('pre');
-    pre.className = 'helper-stream';
-    pre.textContent = '…';
-    pre.hidden = format;
-    const formatted = document.createElement('div');
-    formatted.className = 'helper-formatted';
-    formatted.hidden = !format;
-    wrap.append(prog, head, pre, formatted);
-    let acc = '';
-    toggle.querySelectorAll('[data-view]').forEach((b) => {
-      b.onclick = () => {
-        const view = b.dataset.view;
-        pre.hidden = view !== 'raw';
-        formatted.hidden = view !== 'formatted';
-        toggle.querySelectorAll('[data-view]').forEach((x) =>
-          x.classList.toggle('on', x === b));
-        if (view === 'formatted') formatted.innerHTML = md(acc) || '_(empty)_';
-      };
-    });
-    modal({
-      title, wide: true, body: wrap,
-      actions: [
-        ...extraActions.map((a) => ({
-          label: a.label, kind: a.kind || '',
-          onClick: (overlay) => a.onClick(acc, overlay),
-        })),
-        { label: 'Copy', onClick: async () => {
-            if (await copyText(acc)) toast('Copied', 'ok');
-            else toast('Copy failed', 'err');
-            return false;
-          } },
-        { label: 'Close' },
-      ],
-      onMount: async () => {
-        try {
-          await helperStream(kind, data, (d) => {
-            acc += d;
-            pre.textContent = acc;
-            pre.scrollTop = pre.scrollHeight;
-            if (format) {
-              formatted.innerHTML = md(acc);
-              formatted.scrollTop = formatted.scrollHeight;
-            }
-          });
-          if (!acc) {
-            pre.textContent = '(empty reply)';
-            formatted.textContent = '(empty reply)';
-          }
-        } catch (err) {
-          pre.textContent = `(${err.message || 'helper failed'})`;
-          formatted.textContent = pre.textContent;
-        }
-        prog.hidden = true;
-        head.querySelectorAll('[data-helper-busy]').forEach((el) => { el.hidden = true; });
-        onDone?.(acc, pre);
-      },
-    });
-  }
-
-  // Extract-next-steps modal: streams the checklist, then swaps it for
-  // checkboxes whose ticked items become the next prompt.
-  function helperTasksModal(turn) {
-    const wrap = document.createElement('div');
-    const prog = document.createElement('div');
-    prog.className = 'helper-progress';
-    prog.innerHTML = '<span></span>';
-    const busy = document.createElement('div');
-    busy.className = 'row';
-    busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
-    busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Helper is working…</span>';
-    const pre = document.createElement('pre');
-    pre.className = 'helper-stream';
-    pre.textContent = '…';
-    wrap.append(prog, busy, pre);
-    let acc = '';
-    modal({
-      title: 'Next steps (helper)', wide: true, body: wrap,
-      actions: [
-        { label: 'Use checked as prompt', kind: 'primary', onClick: (overlay) => {
-            const picked = [...overlay.querySelectorAll('[data-task]:checked')]
-              .map((b) => b.value);
-            if (!picked.length) {
-              toast('Check at least one step (wait for the list first)', 'err');
-              return false;
-            }
-            const input = paneEl.querySelector('#prompt');
-            input.value = picked.map((s, i) => `${i + 1}. ${s}`).join('\n');
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.focus();
-          } },
-        { label: 'Close' },
-      ],
-      onMount: async () => {
-        try {
-          await helperStream('tasks',
-            { prompt: userTextOf(turn.prompt), answer: turnAnswerText(turn) },
-            (d) => { acc += d; pre.textContent = acc; });
-          prog.hidden = true;
-          busy.hidden = true;
-        } catch (err) {
-          prog.hidden = true;
-          busy.hidden = true;
-          pre.textContent = `(${err.message || 'helper failed'})`;
-          return;
-        }
-        const items = acc.split('\n')
-          .map((l) => l.trim().replace(/^[-•*]\s*/, '')).filter(Boolean);
-        if (!items.length) { pre.textContent = acc || '(no steps found)'; return; }
-        const box = document.createElement('div');
-        box.innerHTML = items.map((s) =>
-          `<label class="row gap-8 my-6"><input type="checkbox" data-task value="${esc(s)}" checked> <span>${esc(s)}</span></label>`).join('');
-        pre.replaceWith(box);
-      },
-    });
-  }
-
   function helperSummarize() {
     const text = state.turns.map((t) => {
       const who = userTextOf(t.prompt);
@@ -2608,6 +2469,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     '-',
     !isActive && helperFeature('explain') && { label: 'Explain simply', attrs: `data-act="explain" data-turn="${turn.id}"`, icon: 'sparkles' },
     !isActive && helperFeature('tasks') && { label: 'Suggest next steps', attrs: `data-act="tasks" data-turn="${turn.id}"`, icon: 'sparkles' },
+    !isActive && helperFeature('translate') && { label: 'Translate PL ↔ EN', attrs: `data-act="translate" data-turn="${turn.id}"`, icon: 'globe' },
     { label: 'Technical log', attrs: `data-act="log" data-turn="${turn.id}"`, icon: 'script' },
     '-',
     !isActive && { label: 'Delete', attrs: `data-act="delete-turn" data-turn="${turn.id}"`, icon: 'x', danger: true },
@@ -3690,7 +3552,16 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           });
         } else if (btn.dataset.act === 'tasks') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);
-          if (turn) helperTasksModal(turn);
+          if (turn) helperTasksModal({
+            prompt: userTextOf(turn.prompt), answer: turnAnswerText(turn),
+            input: paneEl.querySelector('#prompt'),
+          });
+        } else if (btn.dataset.act === 'translate') {
+          const turn = state.turns.find((t) => t.id === btn.dataset.turn);
+          if (turn) streamHelperModal({
+            title: 'Translate this turn (helper)', kind: 'translate',
+            data: { text: turnAnswerText(turn) },
+          });
         } else if (btn.dataset.act === 'merge') {
           if (!await confirmAction('Merge the branch of this worktree into the project repository?',
                                    'Merge')) return;
@@ -3833,6 +3704,143 @@ function prettyInput(input) {
   return JSON.stringify(input, null, 2);
 }
 
+// --- Helper modals, shared by the agent chat and the provider chats ---------
+// Streaming helper reply in a modal: an indeterminate progress bar and a
+// spinner while it streams, and a Raw MD / Formatted toggle (the raw
+// <pre> stays in the DOM either way). `format: false` (flow drafts —
+// JSON) hides the toggle and shows the raw text only. Extra actions
+// receive the accumulated text when clicked.
+function streamHelperModal({ title, kind, data, extraActions = [], onDone, format = true }) {
+  const wrap = document.createElement('div');
+  const prog = document.createElement('div');
+  prog.className = 'helper-progress';
+  prog.innerHTML = '<span></span>';
+  const head = document.createElement('div');
+  head.className = 'row';
+  head.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+  head.innerHTML = '<span class="spinner" data-helper-busy></span>'
+    + '<span class="tiny faint" data-helper-busy>Helper is working…</span>';
+  const toggle = document.createElement('span');
+  toggle.className = 'row';
+  toggle.style.cssText = 'gap:4px;margin-left:auto';
+  toggle.hidden = !format;
+  toggle.innerHTML = '<button type="button" class="btn small ghost on" data-view="formatted">Formatted</button>'
+    + '<button type="button" class="btn small ghost" data-view="raw">Raw MD</button>';
+  head.appendChild(toggle);
+  const pre = document.createElement('pre');
+  pre.className = 'helper-stream';
+  pre.textContent = '…';
+  pre.hidden = format;
+  const formatted = document.createElement('div');
+  formatted.className = 'helper-formatted';
+  formatted.hidden = !format;
+  wrap.append(prog, head, pre, formatted);
+  let acc = '';
+  toggle.querySelectorAll('[data-view]').forEach((b) => {
+    b.onclick = () => {
+      const view = b.dataset.view;
+      pre.hidden = view !== 'raw';
+      formatted.hidden = view !== 'formatted';
+      toggle.querySelectorAll('[data-view]').forEach((x) =>
+        x.classList.toggle('on', x === b));
+      if (view === 'formatted') formatted.innerHTML = md(acc) || '_(empty)_';
+    };
+  });
+  modal({
+    title, wide: true, body: wrap,
+    actions: [
+      ...extraActions.map((a) => ({
+        label: a.label, kind: a.kind || '',
+        onClick: (overlay) => a.onClick(acc, overlay),
+      })),
+      { label: 'Copy', onClick: async () => {
+          if (await copyText(acc)) toast('Copied', 'ok');
+          else toast('Copy failed', 'err');
+          return false;
+        } },
+      { label: 'Close' },
+    ],
+    onMount: async () => {
+      try {
+        await helperStream(kind, data, (d) => {
+          acc += d;
+          pre.textContent = acc;
+          pre.scrollTop = pre.scrollHeight;
+          if (format) {
+            formatted.innerHTML = md(acc);
+            formatted.scrollTop = formatted.scrollHeight;
+          }
+        });
+        if (!acc) {
+          pre.textContent = '(empty reply)';
+          formatted.textContent = '(empty reply)';
+        }
+      } catch (err) {
+        pre.textContent = `(${err.message || 'helper failed'})`;
+        formatted.textContent = pre.textContent;
+      }
+      prog.hidden = true;
+      head.querySelectorAll('[data-helper-busy]').forEach((el) => { el.hidden = true; });
+      onDone?.(acc, pre);
+    },
+  });
+}
+
+// Extract-next-steps modal: streams the checklist, then swaps it for
+// checkboxes whose ticked items become the next prompt in `input`.
+function helperTasksModal({ prompt, answer, input }) {
+  const wrap = document.createElement('div');
+  const prog = document.createElement('div');
+  prog.className = 'helper-progress';
+  prog.innerHTML = '<span></span>';
+  const busy = document.createElement('div');
+  busy.className = 'row';
+  busy.style.cssText = 'gap:8px;align-items:center;margin-bottom:8px';
+  busy.innerHTML = '<span class="spinner"></span><span class="tiny faint">Helper is working…</span>';
+  const pre = document.createElement('pre');
+  pre.className = 'helper-stream';
+  pre.textContent = '…';
+  wrap.append(prog, busy, pre);
+  let acc = '';
+  modal({
+    title: 'Next steps (helper)', wide: true, body: wrap,
+    actions: [
+      { label: 'Use checked as prompt', kind: 'primary', onClick: (overlay) => {
+          const picked = [...overlay.querySelectorAll('[data-task]:checked')]
+            .map((b) => b.value);
+          if (!picked.length) {
+            toast('Check at least one step (wait for the list first)', 'err');
+            return false;
+          }
+          input.value = picked.map((s, i) => `${i + 1}. ${s}`).join('\n');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.focus();
+        } },
+      { label: 'Close' },
+    ],
+    onMount: async () => {
+      try {
+        await helperStream('tasks', { prompt, answer },
+          (d) => { acc += d; pre.textContent = acc; });
+        prog.hidden = true;
+        busy.hidden = true;
+      } catch (err) {
+        prog.hidden = true;
+        busy.hidden = true;
+        pre.textContent = `(${err.message || 'helper failed'})`;
+        return;
+      }
+      const items = acc.split('\n')
+        .map((l) => l.trim().replace(/^[-•*]\s*/, '')).filter(Boolean);
+      if (!items.length) { pre.textContent = acc || '(no steps found)'; return; }
+      const box = document.createElement('div');
+      box.innerHTML = items.map((s) =>
+        `<label class="row gap-8 my-6"><input type="checkbox" data-task value="${esc(s)}" checked> <span>${esc(s)}</span></label>`).join('');
+      pre.replaceWith(box);
+    },
+  });
+}
+
 // --- Provider chats (the Chats tab) -----------------------------------------
 // Conversations with a bare model of a ModelProvider: no agent, no runner.
 // The reply streams as SSE deltas; both sides persist server-side.
@@ -3972,7 +3980,20 @@ function pchatSlots(messages) {
 const pchatPinHtml = (m) => `<button class="btn small ghost${m.pinned ? ' on' : ''}" data-pact="pin" data-msg="${m.id}"
   aria-pressed="${Boolean(m.pinned)}">${icon('pin', 12)} ${m.pinned ? 'Pinned' : 'Pin'}</button>`;
 
-function pchatSlotHtml(slot) {
+// The assistant message's ⋯ menu — the same helper set the agent chat
+// offers on a turn (Fold, Explain simply, Suggest next steps).
+function pchatMoreMenu(root, collapsed) {
+  return moreMenu([
+    { label: collapsed ? 'Unfold' : 'Fold', attrs: `data-pact="fold" data-root="${root.id}"`,
+      icon: collapsed ? 'chevronDown' : 'chevronUp' },
+    '-',
+    helperFeature('explain') && { label: 'Explain simply', attrs: `data-pact="explain" data-root="${root.id}"`, icon: 'sparkles' },
+    helperFeature('tasks') && { label: 'Suggest next steps', attrs: `data-pact="tasks" data-root="${root.id}"`, icon: 'sparkles' },
+    helperFeature('translate') && { label: 'Translate PL ↔ EN', attrs: `data-pact="translate" data-root="${root.id}"`, icon: 'globe' },
+  ]);
+}
+
+function pchatSlotHtml(slot, collapsed = false) {
   const { root, variants, active } = slot;
   const bubble = `<div class="bubble">${pchatThinkHtml(active)}<div class="md-view">${md(active.content || '')}</div></div>`;
   if (root.role === 'user') {
@@ -3986,6 +4007,22 @@ function pchatSlotHtml(slot) {
           <button class="btn small ghost" data-pact="delete" data-msg="${root.id}">Delete</button>
         </div>
       </div>
+    </div>`;
+  }
+  if (collapsed) {
+    const preview = (active.content || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    return `<div class="msg pchat-msg" data-root="${root.id}">
+      <div class="who">${icon('brain', 14)}</div>
+      <div class="pchat-body"><div class="bubble">
+        <div class="tiny faint truncate">${esc(preview || '(no reply text)')}</div>
+        <div class="turn-actions row wrap">
+          <span class="tiny faint pchat-time mr-auto">${fmtTime(active.created_at)}</span>
+          <button class="btn small ghost" data-pact="fold" data-root="${root.id}"
+            title="Expand this answer">${icon('chevronUp', 12)} Expand</button>
+          ${pchatPinHtml(active)}
+          ${pchatMoreMenu(root, true)}
+        </div>
+      </div></div>
     </div>`;
   }
   const idx = variants.findIndex((v) => v.id === active.id);
@@ -4002,15 +4039,16 @@ function pchatSlotHtml(slot) {
         ${pchatPinHtml(active)}
         <button class="btn small ghost" data-pact="copy" data-msg="${active.id}">Copy</button>
         <button class="btn small ghost" data-pact="delete" data-msg="${active.id}">Delete</button>
+        ${pchatMoreMenu(root, false)}
       </div>
     </div>
   </div>`;
 }
 
-function pchatTranscriptHtml(messages) {
+function pchatTranscriptHtml(messages, collapsedRoots = new Set()) {
   const slots = pchatSlots(messages);
   return slots.length
-    ? slots.map(pchatSlotHtml).join('')
+    ? slots.map((slot) => pchatSlotHtml(slot, collapsedRoots.has(slot.root.id))).join('')
     : '<div class="empty tiny p-24">No messages yet — say hello.</div>';
 }
 
@@ -4027,16 +4065,21 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
   if (ctx.stale) return;
   const chat = data.chat;
   let chatMessages = data.messages;
+  const collapsedRoots = new Set();   // assistant root ids folded to a one-line preview
   paneEl.innerHTML = `<div class="pchat-pane">
     <div class="pchat-head">
       <b class="pchat-title" id="pchat-title">${esc(chat.title || 'Chat')}</b>
       <span class="right">${thingMenu('chat', chat, [
     { label: 'Title and instruction', attrs: 'id="pchat-edit"', icon: 'settings' },
+    { label: 'Fold all answers', attrs: 'id="pchat-collapse-all"', icon: 'chevronUp' },
+    { label: 'Unfold all answers', attrs: 'id="pchat-expand-all"', icon: 'chevronDown' },
+    '-',
+    helperFeature('summarize') && { label: 'Summarize', attrs: 'id="pchat-summarize"', icon: 'sparkles' },
     '-',
     { label: 'Delete chat', attrs: 'id="pchat-delete"', icon: 'x', danger: true },
   ])}</span>
     </div>
-    <div class="transcript pchat-transcript" id="pchat-transcript">${pchatTranscriptHtml(data.messages)}</div>
+    <div class="transcript pchat-transcript" id="pchat-transcript">${pchatTranscriptHtml(data.messages, collapsedRoots)}</div>
     <div class="pchat-composer">
       <div class="pchat-composer-inner">
         <textarea id="pchat-input" rows="3" placeholder="Message the model… (Enter sends, Shift+Enter — newline)"></textarea>
@@ -4059,10 +4102,10 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
             <option value="xhigh">Effort: xhigh</option>
             <option value="max">Effort: max</option>
           </select>
-          ${helperOn() ? moreMenu([
-    { label: 'Rewrite my message', attrs: 'id="pchat-helper-rewrite"', icon: 'sparkles' },
-    { label: 'Expand into a full brief', attrs: 'id="pchat-helper-expand"', icon: 'list' },
-    { label: 'Translate PL ↔ EN', attrs: 'id="pchat-helper-translate"', icon: 'globe' },
+          ${['rewrite', 'expand', 'translate'].some(helperFeature) ? moreMenu([
+    helperFeature('rewrite') && { label: 'Rewrite my message', attrs: 'id="pchat-helper-rewrite"', icon: 'sparkles' },
+    helperFeature('expand') && { label: 'Expand into a full brief', attrs: 'id="pchat-helper-expand"', icon: 'list' },
+    helperFeature('translate') && { label: 'Translate PL ↔ EN', attrs: 'id="pchat-helper-translate"', icon: 'globe' },
   ], { label: 'Helper', ico: 'sparkles', text: 'Helper' }) : ''}
           <span class="right">
             <button class="btn danger" id="pchat-stop" hidden>Stop</button>
@@ -4221,10 +4264,48 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
     }
     if (ctx.stale) return;
     chatMessages = fresh.messages;
-    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages);
+    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages, collapsedRoots);
     if (keepScroll) transcriptEl.scrollTop = top;
     else scrollDown();
   }
+
+  // Re-render one slot in place (fold/unfold, without refetching the chat).
+  const rerenderSlot = (rootId) => {
+    const el = transcriptEl.querySelector(`[data-root="${CSS.escape(rootId)}"]`);
+    const slot = pchatSlots(chatMessages).find((s) => s.root.id === rootId);
+    if (el && slot) el.outerHTML = pchatSlotHtml(slot, collapsedRoots.has(rootId));
+  };
+
+  // The user message this answer replied to: the last user row before it.
+  const promptBefore = (rootId) => {
+    const idx = chatMessages.findIndex((m) => m.id === rootId);
+    for (let i = idx - 1; i >= 0; i--) {
+      if (chatMessages[i].role === 'user') return chatMessages[i].content || '';
+    }
+    return '';
+  };
+
+  const collapseAllBtn = paneEl.querySelector('#pchat-collapse-all');
+  if (collapseAllBtn) collapseAllBtn.onclick = () => {
+    pchatSlots(chatMessages).forEach((s) => {
+      if (s.root.role === 'assistant') collapsedRoots.add(s.root.id);
+    });
+    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages, collapsedRoots);
+  };
+  const expandAllBtn = paneEl.querySelector('#pchat-expand-all');
+  if (expandAllBtn) expandAllBtn.onclick = () => {
+    collapsedRoots.clear();
+    transcriptEl.innerHTML = pchatTranscriptHtml(chatMessages, collapsedRoots);
+  };
+  const summarizeBtn = paneEl.querySelector('#pchat-summarize');
+  if (summarizeBtn) summarizeBtn.onclick = () => {
+    const text = pchatSlots(chatMessages).map((s) => {
+      const who = s.root.role === 'user' ? 'USER' : 'MODEL';
+      const body = (s.active.content || '').slice(0, 1500);
+      return `${who}: ${body}${(s.active.content || '').length > 1500 ? '…' : ''}`;
+    }).join('\n\n').slice(-14000);
+    streamHelperModal({ title: 'Summary', kind: 'summarize', data: { text } });
+  };
 
   // Stream one reply into a bubble (reasoning opens live, then settles
   // collapsed). Returns the done payload; selection titles are the caller's.
@@ -4373,6 +4454,33 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
       if (msg) await setMarks('message', [msg.id], { pinned: !msg.pinned });   // onMarks paints it
       return;
     }
+    if (act === 'fold') {
+      const rootId = btn.dataset.root;
+      if (collapsedRoots.has(rootId)) collapsedRoots.delete(rootId);
+      else collapsedRoots.add(rootId);
+      rerenderSlot(rootId);
+      return;
+    }
+    if (act === 'explain' || act === 'tasks' || act === 'translate') {
+      const slot = pchatSlots(chatMessages).find((s) => s.root.id === btn.dataset.root);
+      if (!slot) return;
+      const prompt = promptBefore(slot.root.id);
+      const answer = slot.active.content || '';
+      if (act === 'explain') {
+        streamHelperModal({
+          title: 'Explain this turn (helper)', kind: 'explain',
+          data: { prompt, answer, status: 'succeeded', error: '' },
+        });
+      } else if (act === 'translate') {
+        streamHelperModal({
+          title: 'Translate this turn (helper)', kind: 'translate',
+          data: { text: answer },
+        });
+      } else {
+        helperTasksModal({ prompt, answer, input });
+      }
+      return;
+    }
     if (act === 'copy') {
       const msg = chatMessages.find((m) => m.id === btn.dataset.msg);
       const text = msg?.content || '';
@@ -4408,7 +4516,8 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
       const el = transcriptEl.querySelector(`[data-root="${rootId}"]`);
       if (el) {
         el.outerHTML = pchatSlotHtml(
-          pchatSlots(chatMessages).find((s) => s.root.id === rootId));
+          pchatSlots(chatMessages).find((s) => s.root.id === rootId),
+          collapsedRoots.has(rootId));
       }
     } else if (act === 'delete') {
       const msgId = btn.dataset.msg;
@@ -4546,7 +4655,7 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.focus();
   };
-  if (helperOn()) {
+  if (['rewrite', 'expand', 'translate'].some(helperFeature)) {
     const rw = paneEl.querySelector('#pchat-helper-rewrite');
     if (rw) rw.onclick = () => runPchatTransform('rewrite');
     const ex = paneEl.querySelector('#pchat-helper-expand');
