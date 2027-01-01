@@ -11,6 +11,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **A flow no longer waits forever for a step that has already ended.** On a busy computer a very
+  quick step (a script, a decision) could finish before its start was saved. That save then put it
+  back to "running", and the run, with the flow that had called it, never ended.
 - **The next step of a flow has the work of the one before it.** An agent that wrote in the main
   checkout instead of its copy used to end as "succeeded" with nothing to hand on; now the step
   fails and names the files, and Claude Code cannot edit there at all. A refused commit, or commits

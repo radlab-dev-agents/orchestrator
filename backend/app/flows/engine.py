@@ -396,6 +396,7 @@ class FlowSupervisor:
                            edges: list[dict], states: dict[str, dict]) -> bool:
         started = False
         waiting: list[tuple[str, dict]] = []       # steps that now ask a human
+        to_run: list[dict] = []                    # steps that get a task of their own
         entries = _cycle_entries(nodes, edges, _cycle_groups(nodes, edges))
         now = utcnow()      # one stamp for all: steps started together saw no result of each other
         async with session_scope() as s:
@@ -419,11 +420,7 @@ class FlowSupervisor:
                     node["_flow_run_id"] = flow_run_id
                     node["_node_run_id"] = state["node_run_id"]
                     node["_reattach"] = True
-                    task = asyncio.create_task(self._run_node(node))
-                    slot = (flow_run_id, key)
-                    self._node_tasks[slot] = task
-                    task.add_done_callback(
-                        lambda _t, s=slot: self._node_tasks.pop(s, None))
+                    to_run.append(node)
                     started = True
                     continue
                 # The same for an agent whose answer still has to be checked or merged.
@@ -480,12 +477,16 @@ class FlowSupervisor:
                     continue
                 node_run.status = "running"
                 node_run.started_at = now
-                task = asyncio.create_task(self._run_node(node))
-                slot = (flow_run_id, key)
-                self._node_tasks[slot] = task
-                task.add_done_callback(lambda _t, s=slot: self._node_tasks.pop(s, None))
+                to_run.append(node)
                 started = True
-        # Past the commit: whoever opens the link must find the step already waiting.
+        # Past the commit: a quick step may end before "running" is saved, and that save
+        # would then overwrite its result — the run would wait for the step forever.
+        for node in to_run:
+            slot = (flow_run_id, node["key"])
+            task = asyncio.create_task(self._run_node(node))
+            self._node_tasks[slot] = task
+            task.add_done_callback(lambda _t, s=slot: self._node_tasks.pop(s, None))
+        # Past the commit too: whoever opens the link must find the step already waiting.
         for node_run_id, node in waiting:
             await self._ask_human(flow_run_id, node_run_id, node.get("label") or node["key"],
                                   node.get("message") or "", link_for("gate", node_run_id))

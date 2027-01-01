@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import pytest
@@ -109,6 +110,13 @@ def _run_flow(factory, flow_id: str, inputs: dict | None = None,
                     break
             await asyncio.sleep(0.1)
             waited += 0.1
+        else:
+            # Say which step is stuck: waiting for a run that never ends hangs the suite.
+            await supervisor.stop()
+            async with factory() as s:
+                rows = (await s.execute(sa.select(NodeRun))).scalars().all()
+            pytest.fail(f"the flow did not end in {timeout:.0f} s: "
+                        + ", ".join(f"{r.node_key}={r.status}" for r in rows))
         # let _finish do its bookkeeping (diff, triggers) before the loop goes
         await asyncio.gather(*supervisor._tasks.values(), return_exceptions=True)
         async with factory() as s:
@@ -391,3 +399,54 @@ def test_subflow_depth_walks_the_parent_chain(db):
     assert depths == [0, 1, 2, 3]
     # depth 3 is the cap: a sub-flow node of the last run must refuse to spawn
     assert depths[-1] >= engine_mod.MAX_SUBFLOW_DEPTH
+
+
+# --------------------------------------------------------------------------- #
+#  A step starts only once its "running" is saved
+# --------------------------------------------------------------------------- #
+def test_a_quick_step_is_not_put_back_to_running(db, monkeypatch):
+    """A step that ends at once must not lose its result to a slow save of its start.
+
+    The save of `_start_ready` is held back long enough for a step that ends at
+    once. Started before that save, the step would have its "succeeded"
+    overwritten with "running", and the run would wait for it forever.
+    """
+    quick = engine_mod.session_scope
+    start_ready = FlowSupervisor._start_ready
+    starting: ContextVar[bool] = ContextVar("starting", default=False)
+    begun_early: list[str] = []
+
+    @asynccontextmanager
+    async def slow_save():
+        async with quick() as s:
+            yield s
+            if starting.get():
+                await asyncio.sleep(0.3)
+
+    async def marked(self, *args):
+        token = starting.set(True)
+        try:
+            return await start_ready(self, *args)
+        finally:
+            starting.reset(token)
+
+    async def run_node(self, node):
+        starting.set(False)             # the step's own saves are not held back
+        async with db() as s:
+            row = await s.get(NodeRun, node["_node_run_id"])
+            if row.status != "running":
+                begun_early.append(node["key"])
+        await original(self, node)
+
+    original = FlowSupervisor._run_node
+    monkeypatch.setattr(engine_mod, "session_scope", slow_save)
+    monkeypatch.setattr(FlowSupervisor, "_start_ready", marked)
+    monkeypatch.setattr(FlowSupervisor, "_run_node", run_node)
+
+    flow_id = _flow(db, "quick", [
+        {"key": "pick", "kind": "decision", "cases": [{"label": "yes", "when": "true"}]}])
+    status, states, _children = _run_flow(db, flow_id, timeout=10.0)
+
+    assert states["pick"]["status"] == "succeeded"
+    assert status == "succeeded"
+    assert begun_early == []
