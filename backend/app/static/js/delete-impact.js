@@ -9,7 +9,7 @@
 // only reaches the DELETE / bulk-delete call when the box is checked.
 
 import { api } from './api.js';
-import { confirmAction, esc, modal } from './ui.js';
+import { confirmAction, esc, icon, modal } from './ui.js';
 
 // The shape every `delete-impact` endpoint returns (services/run_cleanup.py):
 // { worktrees: [{path, branch, repo, skipped, exists, shared_with, …}],
@@ -61,40 +61,82 @@ export function mergeImpacts(impacts) {
   return merged;
 }
 
-function section(title, rows) {
-  if (!rows.length) return '';
-  return `<section><h3>${esc(title)} (${rows.length})</h3><ul class="m-0">${rows.join('')}</ul></section>`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What ticking the box really removes: not what is kept, nor what is already gone. */
+export function removable(impact) {
+  const count = (key, test) => (impact?.[key] || []).filter(test).length;
+  return {
+    worktrees: count('worktrees', (w) => !w.skipped && w.exists !== false),
+    branches: count('branches', (b) => !b.skipped && b.deletable !== false),
+    files: count('files', (f) => f.exists !== false),
+  };
 }
 
-function impactBody(message, impact) {
-  const kept = (entry) => entry.skipped ? ' — kept (still used by another run)' : '';
-  const worktrees = (impact.worktrees || []).map((w) => {
-    const meta = [w.branch, w.repo].filter(Boolean).join(' · ');
-    return `<li><code>${esc(w.path)}</code>${meta ? ` <span class="small">${esc(meta)}</span>` : ''}`
-      + (w.exists === false ? ' <span class="small">(already gone)</span>' : '') + kept(w) + '</li>';
-  });
-  const branches = (impact.branches || []).map((b) => {
-    const note = b.skipped ? kept(b) : (!b.deletable ? ' — kept (not an agent/flow/node/plan branch)' : '');
-    return `<li><code>${esc(b.name)}</code>${b.repo ? ` <span class="small">${esc(b.repo)}</span>` : ''}${note}</li>`;
-  });
-  const files = (impact.files || []).map((f) =>
-    `<li><code>${esc(f.path)}</code>${f.exists === false ? ' <span class="small">(already gone)</span>' : ''}</li>`);
-  const conflicts = (impact.merge_conflicts || []).map((c) => {
-    const label = c.branch || c.agent_branch || c.target || 'merge conflict';
-    const files = (c.files || []).length ? ` — ${(c.files || []).length} file(s)` : '';
-    return `<li>${esc(label)}${esc(files)}${c.pending_merge ? ' (merge pending)' : ''}</li>`;
-  });
-  const warnings = (impact.warnings || []).map((w) => `<li>${esc(w)}</li>`);
-  return `<p class="m-0">${esc(message)}</p>`
-    + section('Worktrees', worktrees) + section('Branches', branches)
-    + section('Files', files) + section('Merge conflicts', conflicts)
-    + section('Warnings', warnings)
-    + `<label class="row" style="gap:8px;align-items:flex-start;margin-top:12px">
-         <input type="checkbox" id="purge-artifacts">
-         <span><strong>Also delete disk artefacts</strong> — worktrees, branches and files
-         listed above. Unchecked (the default): only the record is removed and the
-         artefacts are kept. Artefacts marked “kept” stay either way.</span>
-       </label>`;
+function removableText({ worktrees, branches, files }) {
+  return [worktrees && plural(worktrees, 'worktree'), branches && plural(branches, 'branch', 'branches'),
+    files && plural(files, 'file')].filter(Boolean).join(', ');
+}
+
+/** One line of a list: the name, where it is, and why it stays (if it does). */
+function row({ name, where = '', title = '', badge = '', why = '' }) {
+  return `<li title="${esc(title || name)}">
+    <span class="impact-name">${esc(name)}</span>
+    <span class="impact-where">${esc(where)}</span>
+    ${badge ? `<span class="badge${badge === 'kept' ? ' warn' : ''}" title="${esc(why)}">${esc(badge)}</span>` : ''}
+  </li>`;
+}
+
+function pathRow(path, extra = {}) {
+  const clean = String(path || '').replace(/\/+$/, '');
+  const cut = clean.lastIndexOf('/');
+  return row({ name: clean.slice(cut + 1), where: cut > 0 ? clean.slice(0, cut) : '', title: path, ...extra });
+}
+
+const OPEN_UP_TO = 5;      // a longer list starts folded: its header says how many there are
+
+function section(title, glyph, rows, { warn = false } = {}) {
+  if (!rows.length) return '';
+  return `<details class="impact-group${warn ? ' warn' : ''}"${rows.length <= OPEN_UP_TO ? ' open' : ''}>
+    <summary>${icon(glyph, 14)}<span>${esc(title)}</span><span class="impact-count">${rows.length}</span></summary>
+    <ul>${rows.join('')}</ul>
+  </details>`;
+}
+
+const GONE = { badge: 'already gone', why: 'No longer on the disk' };
+const SHARED = { badge: 'kept', why: 'Still used by another run' };
+
+export function impactBody(message, impact) {
+  const worktrees = (impact.worktrees || []).map((w) =>
+    pathRow(w.path, w.skipped ? SHARED : (w.exists === false ? GONE : {})));
+  const branches = (impact.branches || []).map((b) => row({
+    name: b.name, where: b.repo || '', title: [b.name, b.repo].filter(Boolean).join('\n'),
+    ...(b.skipped ? SHARED
+      : (b.deletable === false ? { badge: 'kept', why: 'Not a branch made by the app' } : {})),
+  }));
+  const files = (impact.files || []).map((f) => pathRow(f.path, f.exists === false ? GONE : {}));
+  const conflicts = (impact.merge_conflicts || []).map((c) => row({
+    name: c.branch || c.agent_branch || c.target || 'merge conflict',
+    where: (c.files || []).length ? plural(c.files.length, 'file') : '',
+    title: (c.files || []).join('\n'),
+    badge: c.pending_merge ? 'merge pending' : '',
+  }));
+  const warnings = (impact.warnings || []).map((w) => `<li class="impact-text">${esc(w)}</li>`);
+  const removed = removableText(removable(impact));
+  // The list scrolls on its own, so the choice under it is always in sight.
+  return `<div class="impact">
+    <p class="m-0">${esc(message)}</p>
+    <div class="impact-list" tabindex="0" role="group" aria-label="Left on the disk">
+      ${section('Worktrees', 'folder', worktrees)}${section('Branches', 'branch', branches)}
+      ${section('Files', 'file', files)}${section('Merge conflicts', 'git', conflicts)}
+      ${section('Warnings', 'warning', warnings, { warn: true })}
+    </div>
+    ${removed ? `<label class="impact-purge">
+      <input type="checkbox" id="purge-artifacts">
+      <span><b>Also delete from the disk: ${esc(removed)}</b>
+        <small>This cannot be undone. Unticked, they stay where they are.</small></span>
+    </label>` : '<p class="m-0 small faint">Nothing of this can be deleted from the disk here.</p>'}
+  </div>`;
 }
 
 function impactDialog(message, impact, okLabel) {
@@ -119,6 +161,14 @@ function impactDialog(message, impact, okLabel) {
         },
       ],
       onClose: () => settle({ confirmed: false, purge: false }),
+      onMount: (overlay) => {
+        // The button says what it is about to do.
+        const box = overlay.querySelector('#purge-artifacts');
+        const ok = overlay.querySelector('[data-action="1"]');
+        box?.addEventListener('change', () => {
+          ok.textContent = box.checked ? `${okLabel} with disk data` : okLabel;
+        });
+      },
     });
   });
 }

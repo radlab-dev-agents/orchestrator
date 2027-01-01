@@ -3692,3 +3692,40 @@ a.line-row:hover { background: var(--bg-hover); text-decoration: none; }
 .dv mark { color: inherit; border-radius: 2px; }
 .dv-add-word { background: var(--dv-add-word); }
 .dv-del-word { background: var(--dv-del-word); }
+
+/* ---------- what a delete leaves on the disk ---------- */
+/* Only the list scrolls: the question above it and the choice below stay in sight. */
+.modal .body:has(> .impact) { display: flex; flex-direction: column; }
+.impact { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.impact-list {
+  flex: 0 1 auto; min-height: 84px; overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--r-2);
+}
+.impact-group + .impact-group { border-top: 1px solid var(--border); }
+.impact-group > summary {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: var(--bg-hover); font-size: var(--fs-2); font-weight: 600; cursor: pointer; user-select: none;
+  list-style: none;
+}
+.impact-group > summary::-webkit-details-marker { display: none; }
+.impact-group > summary::before { content: "▸"; width: 10px; color: var(--text-faint); }
+.impact-group[open] > summary::before { content: "▾"; }
+.impact-group > summary .svg-ico { color: var(--text-faint); }
+.impact-group.warn > summary .svg-ico { color: var(--amber); }
+.impact-count { margin-left: auto; color: var(--text-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
+.impact-group > ul { margin: 0; padding: 4px 0; list-style: none; }
+.impact-group li { display: flex; align-items: baseline; gap: 10px; padding: 4px 12px 4px 30px; font-size: var(--fs-1); }
+.impact-group li.impact-text { color: var(--text-dim); overflow-wrap: anywhere; }
+.impact-name, .impact-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.impact-name { flex: 0 1 auto; min-width: 45%; font-family: var(--mono); }
+.impact-where { flex: 1 1 0; min-width: 0; color: var(--text-faint); }
+.impact-group li .badge { flex: none; }
+.impact-purge {
+  flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; cursor: pointer;
+  border: 1px solid var(--border-strong); border-radius: var(--r-2);
+}
+.impact-purge:hover { background: var(--bg-hover); }
+.impact-purge:has(:checked) { border-color: var(--red); }
+.impact-purge input { flex: none; width: auto; margin: 3px 0 0; accent-color: var(--red); }
+.impact-purge b { display: block; font-size: var(--fs-2); font-weight: 600; }
+.impact-purge small { font-size: var(--fs-1); color: var(--text-dim); }
