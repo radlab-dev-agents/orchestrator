@@ -1,12 +1,14 @@
 import { api } from '../api.js';
 import { currentProjectId, getProjects, listQuery, scopeChip } from '../context.js';
-import { MARK_GROUPS, markButton, markGroupOf, markHref, openMarked } from '../marks.js';
-import { card, emptyState, esc, fmtTime, icon, infoButton, listBar, statusBadge, wireFilter } from '../ui.js';
+import { MARK_GROUPS, markButton, markGroupOf, markHref, openMarked, smallPin } from '../marks.js';
+import {
+  card, emptyState, esc, fmtTime, icon, infoButton, listBar, statusBadge, viewMode, wireFilter, wireViewToggle,
+} from '../ui.js';
 
 // Two pages over one list: everything pinned (Home → Pinned) and everything archived
-// (Home → Archive), grouped by kind. They own nothing — a row leads to the thing itself.
+// (Home → Archive), grouped by kind, as a list or as tiles. They own nothing — a row leads to the thing itself.
 
-function rowHtml(row, which, projects) {
+function rowHtml(row, which, projects, mode) {
   const href = markHref(row);
   const title = esc(row.title || '—');
   const open = href
@@ -16,18 +18,31 @@ function rowHtml(row, which, projects) {
   const message = ['turn', 'message'].includes(row.entity_type);
   const sub = [row.sub && (message ? `in “${row.sub}”` : row.sub), row.started_at && `started ${fmtTime(row.started_at)}`,
     `${which === 'pinned' ? 'pinned' : 'archived'} ${fmtTime(row.at)}`].filter(Boolean).map(esc).join(' · ');
-  return `<div class="line-row mark-row" data-filter-name="${esc(`${row.title} ${row.sub || ''} ${row.note || ''}`)}"${
-    href || which === 'pinned' ? ' data-card="[data-open-mark]"' : ''}>
-    <span class="line-ico">${row.emoji ? esc(row.emoji) : icon(markGroupOf(row.entity_type).icon, 14)}</span>
+  const attrs = `data-filter-name="${esc(`${row.title} ${row.sub || ''} ${row.note || ''}`)}"${
+    href || which === 'pinned' ? ' data-card="[data-open-mark]"' : ''}`;
+  const ico = `<span class="line-ico">${row.emoji ? esc(row.emoji) : icon(markGroupOf(row.entity_type).icon, 14)}</span>`;
+  const state = `${row.status ? statusBadge(row.status) : ''}
+    ${!currentProjectId() && row.project_id && row.entity_type !== 'project' ? scopeChip(row.project_id, { projects }) : ''}`;
+  if (mode === 'grid') {
+    return `<div class="card mark-row" ${attrs}>
+      <div class="card-top">${ico}<div class="flex1"><b>${open}</b><div class="card-meta truncate" title="${sub}">${sub}</div></div>
+        ${which === 'pinned' ? smallPin(row.entity_type, { ...row, pinned: true }) : ''}</div>
+      ${row.note ? `<p class="card-desc">${esc(row.note)}</p>` : ''}
+      ${state.trim() || which !== 'pinned' ? `<div class="row wrap card-foot card-tags">${state}
+        ${which === 'pinned' ? '' : `<span class="right">${markButton(which, row.entity_type, { ...row, [which]: true }, { cls: 'small' })}</span>`}</div>` : ''}</div>`;
+  }
+  return `<div class="line-row mark-row" ${attrs}>
+    ${ico}
     <span class="line-main"><b>${open}</b>${row.note ? `<span class="tiny muted">${esc(row.note)}</span>` : ''}
       <span class="faint tiny">${sub}</span></span>
-    ${row.status ? statusBadge(row.status) : ''}
-    ${!currentProjectId() && row.project_id && row.entity_type !== 'project' ? scopeChip(row.project_id, { projects }) : ''}
+    ${state}
     ${markButton(which, row.entity_type, { ...row, [which]: true })}</div>`;
 }
 
 async function marksView(which, picked, ctx) {
   const query = listQuery();
+  const mode = viewMode(which, 'list');
+  wireViewToggle(() => marksView(which, picked, ctx));
   // Opened straight from its address the page can be faster than the project switch, whose
   // list the chips would otherwise read their names from.
   const [rows, projects] = await Promise.all([
@@ -43,12 +58,17 @@ async function marksView(which, picked, ctx) {
       ${groups.map((group) => `<option value="${group.key}" ${group.key === picked ? 'selected' : ''}>${group.label} (${group.rows.length})</option>`).join('')}
     </select>` : '';
   const empty = which === 'pinned'
-    ? emptyState('Nothing pinned yet', 'Open the ⋯ menu of a chat, flow, run or anything else and choose Pin. Messages have it too.')
+    ? emptyState('Nothing pinned yet', 'Click the pin of a chat, flow, run or anything else. Messages have it too.')
     : emptyState('The archive is empty', 'Open the ⋯ menu of anything you no longer need in sight and choose Archive. It waits here, whole.');
-  ctx.view.innerHTML = `${listBar({ key: which, placeholder: 'Search…', filters: filter })}
-    ${shown.some((group) => group.rows.length) ? shown.map((group) => card({ cls: 'mb-16 mark-group', title: group.label, icon: group.icon,
-      actions: `<span class="badge right">${group.rows.length}</span>`,
-      body: group.rows.map((row) => rowHtml(row, which, projects)).join('') })).join('') : empty}`;
+  ctx.view.innerHTML = `${listBar({ key: which, mode, placeholder: 'Search…', filters: filter })}
+    ${shown.some((group) => group.rows.length) ? shown.map((group) => {
+    const body = group.rows.map((row) => rowHtml(row, which, projects, mode)).join('');
+    const count = `<span class="badge right">${group.rows.length}</span>`;
+    return mode === 'grid'
+      ? `<section class="mb-16 mark-group"><div class="row mb-8"><b>${icon(group.icon, 14)}&nbsp;${esc(group.label)}</b>${count}</div>
+        <div class="grid">${body}</div></section>`
+      : card({ cls: 'mb-16 mark-group', title: group.label, icon: group.icon, actions: count, body });
+  }).join('') : empty}`;
   wireFilter(ctx.view, which, () => ctx.view.querySelectorAll('.mark-group').forEach((group) => {
     group.hidden = [...group.querySelectorAll('.mark-row')].every((row) => row.hidden);
   }));
@@ -60,8 +80,8 @@ async function marksView(which, picked, ctx) {
 }
 
 export async function pinnedView(args, ctx) {
-  ctx.setChrome('Pinned', '', infoButton(`What you want at hand: chats, single messages, flows, runs, agents… Pin a thing from its
-    <b>⋯</b> menu; pinned things also come first in their own lists.`));
+  ctx.setChrome('Pinned', '', infoButton(`What you want at hand: chats, single messages, flows, runs, agents… Pin a thing with the
+    pin next to it; pinned things also come first in their own lists.`));
   await marksView('pinned', args[0] || '', ctx);
 }
 
