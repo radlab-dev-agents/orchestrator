@@ -945,6 +945,20 @@ details.tool .tools-body {
   white-space: pre-wrap; max-height: 320px; overflow: auto; color: var(--text-dim);
 }
 
+.tool > summary b { white-space: nowrap; }
+.work-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-failed { flex-shrink: 0; margin-left: auto; color: var(--amber); }
+.work-list { padding: 3px; }
+.work-list > details.tool, .work-list > .think { border: 0; background: none; margin: 0; }
+.work-list > details > summary { padding: 4px 7px; border-radius: var(--r-1); }
+.work-list > details > summary:hover { background: var(--bg-hover); }
+.work-now { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-1); color: var(--text-dim); }
+.work-now .work-text { flex: 0 1 auto; }
+.work-now [data-since] { font-variant-numeric: tabular-nums; }
+
+.chat-jump { position: relative; z-index: 2; display: flex; gap: 4px; width: 100%; max-width: 840px; height: 0; margin: 0 auto; justify-content: flex-end; align-items: flex-end; }
+.chat-jump .btn { margin-bottom: 8px; background: var(--bg-card); border-color: var(--border-strong); }
+
 .thinking { color: var(--text-faint); font-style: italic; }
 
 /* ---------- agent "thinking / reasoning" block ---------- */
@@ -1010,7 +1024,11 @@ details.tool .tools-body {
 .dir-row:last-child { border-bottom: 0; }
 .dir-row:hover { background: var(--bg-hover); }
 .btn.on { border-color: var(--text); background: var(--bg-hover); color: var(--text); }
-.cursor::after { content: "▍"; animation: blink 1s steps(2) infinite; color: var(--accent); }
+.cursor::after, .body-text.cursor > p:last-child::after, .body-text.cursor > :is(ul, ol):last-child > li:last-child::after {
+  content: "▍"; animation: blink 1s steps(2) infinite; color: var(--accent);
+}
+/* The caret stands after the last word, not on a line of its own under the paragraph. */
+.body-text.cursor:has(> :is(p, ul, ol):last-child)::after { content: none; }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* quiet editorial notices */
@@ -1105,6 +1123,8 @@ details.tool .tools-body {
   background: var(--bg-soft); border: 1px solid var(--border);
   overflow: hidden;
 }
+.draft-card.is-replaced { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: var(--fs-1); color: var(--text-dim); }
+.draft-old-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .draft-head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
   padding: 12px 14px; background: var(--bg-card); border-bottom: 1px solid var(--border-soft);

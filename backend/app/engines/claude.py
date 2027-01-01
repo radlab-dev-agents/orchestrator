@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 
 from .base import (
     EFFORT_ENV,
+    THINKING_TICK,
     NormalizedEvent,
     ParserState,
     TurnRequest,
@@ -255,6 +256,8 @@ class ClaudeEngine:
             }, raw_type="result")]
 
         # --- everything else ---
+        if f"{kind}/{sub}" == THINKING_TICK:
+            return []
         if kind in ("system", "error"):
             payload: dict[str, Any] = {"subtype": sub, "message": truncate(obj.get("message"))}
             if is_reconnect_notice(str(obj.get("message") or "")):
