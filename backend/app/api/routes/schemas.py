@@ -303,6 +303,11 @@ class TurnIn(BaseModel):
     # listing them, instead of the client embedding them in the prompt text.
     draft_repair_problems: list[str] = Field(default_factory=list)
     draft_repair_round: int = 0
+    # Two-phase drafts (flows over 7 nodes): "full" (one phase, the default),
+    # "skeleton" (phase 1: shape only) or "fill" (phase 2: prompts and
+    # definitions for the validated `draft_skeleton`).
+    draft_phase: str = "full"
+    draft_skeleton: dict | None = None
 
 
 class BulkDeleteIn(BaseModel):
@@ -328,6 +333,8 @@ class RegenerateIn(BaseModel):
     flow_builder: bool = False         # re-append the Draft-flow catalog section
     draft_scope: str = "global"
     draft_project_id: str | None = None
+    draft_phase: str = "full"
+    draft_skeleton: dict | None = None
 
 
 class BranchIn(BaseModel):

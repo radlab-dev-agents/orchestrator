@@ -22,6 +22,7 @@ top of `validate_graph_structure`.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from .order import (
@@ -211,6 +212,71 @@ def validate_draft(draft: dict | None) -> dict[str, list[str]]:
     errors.extend(rivals_problems(normalised))
     warnings.extend(lint_graph(draft))
     return {"errors": errors, "warnings": warnings}
+
+
+# Canvas geometry shared with the draft card / editor: a node card is
+# 210x78 px, so two placed nodes closer than that overlap on screen.
+NODE_CARD_W, NODE_CARD_H = 210, 78
+_MAX_COORD = 100_000
+_EDGE_PORTS = {"top", "right", "bottom", "left"}
+
+
+def layout_problems(raw_nodes: list | None, raw_edges: list | None) -> list[str]:
+    """Blocking problems in the *explicit* canvas geometry of a draft.
+
+    Only positions/ports the draft actually carries are judged — a draft
+    without positions is auto-laid-out by the editor, so absence is not a
+    problem. A position that is malformed (half a pair, non-numeric,
+    non-finite or absurdly far away), two placed cards overlapping, or a
+    port outside the four canvas sides is degenerate: the apply path
+    refuses it instead of storing a layout nobody can read.
+    """
+    problems: list[str] = []
+    placed: list[tuple[str, float, float]] = []
+    for node in raw_nodes or []:
+        if not isinstance(node, dict):
+            continue
+        key = str(node.get("key") or "").strip()
+        pos = node.get("position")
+        if isinstance(pos, dict):
+            if "x" not in pos or "y" not in pos:
+                problems.append(f"node '{key}': position needs both x and y")
+                continue
+            x, y = pos["x"], pos["y"]
+        elif "x" in node or "y" in node:
+            if "x" not in node or "y" not in node:
+                problems.append(f"node '{key}': position needs both x and y")
+                continue
+            x, y = node["x"], node["y"]
+        else:
+            continue  # unplaced: the editor lays it out
+        if (not isinstance(x, (int, float)) or isinstance(x, bool)
+                or not isinstance(y, (int, float)) or isinstance(y, bool)
+                or not math.isfinite(x) or not math.isfinite(y)):
+            problems.append(f"node '{key}': position must be finite numbers")
+            continue
+        if abs(x) > _MAX_COORD or abs(y) > _MAX_COORD:
+            problems.append(f"node '{key}': position is outside the canvas")
+            continue
+        placed.append((key, float(x), float(y)))
+    for i, (key_a, x_a, y_a) in enumerate(placed):
+        for key_b, x_b, y_b in placed[i + 1:]:
+            if abs(x_a - x_b) < NODE_CARD_W and abs(y_a - y_b) < NODE_CARD_H:
+                problems.append(
+                    f"nodes '{key_a}' and '{key_b}' overlap at "
+                    f"({x_a:g}, {y_a:g}) / ({x_b:g}, {y_b:g}) — "
+                    "place cards at least 210px apart horizontally or 78px vertically")
+    for edge in raw_edges or []:
+        if not isinstance(edge, dict):
+            continue
+        src = edge.get("from") or edge.get("source") or "?"
+        dst = edge.get("to") or edge.get("target") or "?"
+        for field in ("from_port", "to_port"):
+            if field in edge and edge[field] not in _EDGE_PORTS:
+                problems.append(
+                    f"edge {src} -> {dst}: {field} {edge[field]!r} is not one of "
+                    "top, right, bottom, left")
+    return problems
 
 
 def lint_graph(graph: dict | None) -> list[str]:
