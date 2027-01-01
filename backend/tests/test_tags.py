@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.db import Base  # noqa: E402
-from app.models import (  # noqa: E402
+from app.db import Base
+from app.models import (
     TAG_COLOR_PALETTE,
     Agent,
     EntityTag,
@@ -22,12 +22,12 @@ from app.models import (  # noqa: E402
     ProviderChat,
     Tag,
 )
-from app.services import tags as tag_service  # noqa: E402
-from app.services.tags import (  # noqa: E402
+from app.services import tags as tag_service
+from app.services.tags import TAG_COLOR_PALETTE as SERVICE_PALETTE
+from app.services.tags import (
     DuplicateTagError,
     EntityNotFoundError,
     InvalidColorError,
-    TAG_COLOR_PALETTE as SERVICE_PALETTE,
     UnknownTagError,
     create_tag,
     get_or_create_tag,
@@ -107,8 +107,7 @@ def test_create_get_or_create_and_case_insensitive_uniqueness(tmp_path):
                 await update_tag(db, auto.id, name="urgent")
             with pytest.raises(InvalidColorError):
                 await update_tag(db, auto.id, color="#fff")
-            assert (await serialize_tag(db, tag))["usage_by_type"] == {
-                k: 0 for k in tag_service.ENTITY_TYPES}
+            assert (await serialize_tag(db, tag))["usage_by_type"] == dict.fromkeys(tag_service.ENTITY_TYPES, 0)
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -143,7 +142,7 @@ def test_set_entity_tags_is_atomic_and_counts_usage(tmp_path):
             await set_entity_tags(db, "flow", flow.id, [red.id])
             await set_entity_tags(db, "plan", chain.id, [red.id])
             await set_entity_tags(db, "agent", agent.id, [])  # clear
-            expected = {k: 0 for k in tag_service.ENTITY_TYPES}
+            expected = dict.fromkeys(tag_service.ENTITY_TYPES, 0)
             expected.update({"flow": 1, "plan": 1})
             assert await usage_by_type(db, red.id) == expected
             assert await tag_service.entity_ids_for_tags(
@@ -158,11 +157,10 @@ def test_set_entity_tags_is_atomic_and_counts_usage(tmp_path):
 #  Each scenario runs the real FastAPI app through httpx's ASGI transport,
 #  with the app_env fixture's patched engine and a fresh init_db().
 # --------------------------------------------------------------------------- #
-import httpx  # noqa: E402
-
-from app import db as db_mod  # noqa: E402
-from app.main import app  # noqa: E402
-from app_harness import app_env_fixture  # noqa: F401, E402
+import httpx
+from app import db as db_mod
+from app.main import app
+from app_harness import app_env_fixture  # noqa: F401
 
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _ALL_KEYS = ["agent", "flow", "plan", "session", "chat",
@@ -268,8 +266,7 @@ def test_http_create_explicit_and_random_color(app_env):
         assert explicit["name"] == "Urgent" and explicit["color"] == "#FF8800"
         assert set(explicit) == {"id", "name", "color", "created_at", "updated_at",
                                  "usage_by_type"}
-        assert explicit["id"] and explicit["usage_by_type"] == {
-            k: 0 for k in _ALL_KEYS}
+        assert explicit["id"] and explicit["usage_by_type"] == dict.fromkeys(_ALL_KEYS, 0)
         assert list(explicit["usage_by_type"]) == _ALL_KEYS
 
         for body in ({"name": "Auto"}, {"name": "NullColor", "color": None}):
@@ -651,7 +648,7 @@ def test_http_usage_by_type_counts(app_env):
     async def scenario(client):
         tag = await _make_tag(client, "Everywhere")
         agent = await _make_agent(client, "A", tag_ids=[tag["id"]])
-        agent2 = await _make_agent(client, "B", tag_ids=[tag["id"]])
+        await _make_agent(client, "B", tag_ids=[tag["id"]])
         project = await _make_project(client)
         flow = await _make_flow(client, "F", project_id=project["id"],
                                 tag_ids=[tag["id"]])
@@ -661,7 +658,7 @@ def test_http_usage_by_type_counts(app_env):
         await _make_chat(client, tag_ids=[tag["id"]])
 
         usage = (await client.get(f"/api/tags/{tag['id']}")).json()["usage_by_type"]
-        expected = {k: 0 for k in _ALL_KEYS}
+        expected = dict.fromkeys(_ALL_KEYS, 0)
         expected.update({"agent": 2, "flow": 1, "plan": 1, "session": 1, "chat": 1})
         assert usage == expected
 

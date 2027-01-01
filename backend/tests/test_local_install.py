@@ -15,10 +15,10 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import settings  # noqa: E402
-from app.engines import local_install  # noqa: E402
-from app.engines.local_install import LOCAL_RUNNER_ID, run_local_install_job  # noqa: E402
-from app.runners.installs import install_jobs  # noqa: E402
+from app.config import settings
+from app.engines import local_install
+from app.engines.local_install import LOCAL_RUNNER_ID, run_local_install_job
+from app.runners.installs import install_jobs
 
 
 @pytest.fixture(autouse=True)
@@ -274,7 +274,6 @@ def test_timeout_s_out_of_range_is_422():
 def test_post_returns_202_and_poll_reports_completion(tmp_path, monkeypatch):
     _ensure_db_importable()
     from app.api.routes import system as routes
-    from app.engines.registry import resolve_install_spec
     set_gate(monkeypatch, True)
     audit_dbs: list = []
     monkeypatch.setattr(routes, "session_scope", fake_session_scope(audit_dbs))

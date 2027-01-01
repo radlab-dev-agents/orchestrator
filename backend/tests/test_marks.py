@@ -249,9 +249,9 @@ def test_readonly_guards_agent_edits_but_not_smoke_or_unarchive(app_env):
 
 
 def test_readonly_guards_command_flow_and_prompt_edits(app_env):
-    from app.api.routes import chat_prompts as prompts_routes, commands as commands_routes
-    from app.api.routes.schemas import (BulkDeleteIn, ChatPromptIn, CommandIn, FlowIn,
-                                        FlowRunIn, ProjectMoveIn)
+    from app.api.routes import chat_prompts as prompts_routes
+    from app.api.routes import commands as commands_routes
+    from app.api.routes.schemas import BulkDeleteIn, ChatPromptIn, CommandIn, FlowIn, FlowRunIn, ProjectMoveIn
     async def scenario():
         await base()
         cmd = await commands_routes.create_command(
