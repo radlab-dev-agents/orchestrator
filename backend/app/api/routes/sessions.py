@@ -641,11 +641,15 @@ async def create_turn(session_id: str, body: TurnIn):
         # the branch's own CLI session instead).
         branch_id = session.active_branch_id or branches.MAIN
         branch = await branches.get_branch(db, session_id, branch_id)
+        # An engine that can fork gets the parent's CLI session instead of a
+        # text seed; the runner turns the armed fork into the engine's flag.
+        cli_fork = bool(branches.fork_ref_of(branch)
+                        and branches.engine_can_fork(agent.engine if agent else None))
         parent_id = None
         if branch is not None:
             parent_turn = await branches.next_parent(db, session_id, branch)
             parent_id = parent_turn.id if parent_turn else None
-            if parent_turn is not None and not await branches.leaf_turn(
+            if parent_turn is not None and not cli_fork and not await branches.leaf_turn(
                     db, session_id, branch_id):
                 prompt = branches.with_context_prefix(
                     prompt, await branches.turn_path(db, parent_turn))
@@ -788,15 +792,18 @@ async def create_session_branch(session_id: str, body: BranchIn):
             raise HTTPException(404, "turn does not exist")
         if turn.node_run_id:
             raise HTTPException(409, "only chat turns can be forked")
+        agent = await db.get(Agent, session.agent_id) if session.agent_id else None
+        fork_ref = await branches.forkable_session(db, session, agent, turn)
         branch_id = str(uuid4())
         db.add(ChatBranch(
             session_id=session_id, branch_id=branch_id,
             name=await branches.unique_branch_name(
                 db, session_id, body.name.strip() or f"from #{turn.seq}"),
-            forked_from_turn_id=turn.id))
+            forked_from_turn_id=turn.id,
+            fork_from_engine_session_id=fork_ref))
         session.active_branch_id = branch_id
         _log(db, "branch.created", "session", session_id,
-             {"branch": branch_id, "from_turn": turn.id})
+             {"branch": branch_id, "from_turn": turn.id, "cli_fork": bool(fork_ref)})
         await db.flush()
         return await branches.branch_summaries(db, session)
 
@@ -866,13 +873,16 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
                 prompt = prompt.rstrip() + "\n\n" + section
         else:
             prompt, role = branches.strip_branch_context(turn.prompt), turn.role_prompts
-        prompt = branches.with_context_prefix(prompt, ancestors)
+        fork_ref = await branches.forkable_session(db, session, agent, turn)
+        if not fork_ref:
+            prompt = branches.with_context_prefix(prompt, ancestors)
 
         branch_id = str(uuid4())
         db.add(ChatBranch(session_id=session.id, branch_id=branch_id,
                           name=await branches.unique_branch_name(
                               db, session.id, f"from #{turn.seq}"),
-                          forked_from_turn_id=turn.id))
+                          forked_from_turn_id=turn.id,
+                          fork_from_engine_session_id=fork_ref))
         last = (await db.execute(sa.select(Turn.seq)
                                  .where(Turn.session_id == session.id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
@@ -893,7 +903,7 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
                             meta=art.meta))
         session.active_branch_id = branch_id
         _log(db, "turn.regenerated", "turn", new_turn.id,
-             {"from_turn": turn.id, "branch": branch_id})
+             {"from_turn": turn.id, "branch": branch_id, "cli_fork": bool(fork_ref)})
         await db.flush()
         row = _rows(new_turn)
         session_id = session.id

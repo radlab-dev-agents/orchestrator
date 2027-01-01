@@ -57,6 +57,7 @@ from .models import (
 from .realtime import bus
 from .sanitize import clean, clean_text
 from .services import agent_files, budgets, run_files, versions, worktrees
+from .services import chat_branches as branches
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
 from .services.capabilities import attachment_hints, deliver_attachments
@@ -723,6 +724,12 @@ class Runner:
             branch_session_ref = _brow.engine_session_id if _brow else None
             if branch_session_ref is None and turn_branch_id == "main":
                 branch_session_ref = session_snapshot.get("engine_session_id")
+            # A forked branch with caps["fork"] copies the parent CLI session on
+            # its FIRST turn; after that it owns its own id and resumes normally.
+            fork_ref = branches.fork_ref_of(_brow)
+            if fork_ref and getattr(engine, "caps", {}).get("fork"):
+                branch_session_ref = fork_ref
+                opts["fork"] = True
 
         request = TurnRequest(
             turn_id=turn_id,
@@ -991,8 +998,10 @@ class Runner:
                     return
                 if branch and branch != "main":
                     row = await s.get(ChatBranch, (session_id, branch))
-                    if row is not None and not row.engine_session_id:
-                        row.engine_session_id = str(ref)[:120]
+                    if row is not None:
+                        if not row.engine_session_id:
+                            row.engine_session_id = str(ref)[:120]
+                        row.fork_from_engine_session_id = None
                     return
                 if not session.engine_session_id:
                     session.engine_session_id = str(ref)[:120]
@@ -1054,6 +1063,10 @@ class Runner:
             branch_session_ref = _brow.engine_session_id if _brow else None
             if branch_session_ref is None and turn_branch_id == "main":
                 branch_session_ref = session.get("engine_session_id")
+            fork_ref = branches.fork_ref_of(_brow)
+            if fork_ref and branches.engine_can_fork(engine_name):
+                branch_session_ref = fork_ref
+                opts["fork"] = True
         payload = {
             "turn_id": turn_id,
             "engine": engine_name,
