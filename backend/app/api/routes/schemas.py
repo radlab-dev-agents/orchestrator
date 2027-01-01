@@ -417,7 +417,7 @@ class OnboardingIn(BaseModel):
     completed: bool
 
 
-class CopilotSettingsIn(BaseModel):
+class HelperSettingsIn(BaseModel):
     provider_id: str | None = None
     model: str = Field(default="", max_length=300)
     system_prompt: str = Field(default="", max_length=4000)
@@ -444,7 +444,7 @@ class CopilotSettingsIn(BaseModel):
     commit_messages: bool | None = None
 
 
-class CopilotCompleteIn(BaseModel):
+class HelperCompleteIn(BaseModel):
     # One helper call: a kind plus whichever inputs that kind needs
     # (the service validates per kind and 400s on the missing ones).
     kind: str
@@ -479,7 +479,7 @@ class CopilotCompleteIn(BaseModel):
     instruction: str | None = None
 
 
-class CopilotApplyStepIn(BaseModel):
+class HelperApplyStepIn(BaseModel):
     """A previewed add-step proposal, confirmed by the user: resolve or
     create its agent/command definition in one transaction and hand back
     the real ids (the canvas then places the node)."""

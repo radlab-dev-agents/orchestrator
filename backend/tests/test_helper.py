@@ -1,4 +1,4 @@
-"""Copilot: settings round-trip, kind templates through a fake provider
+"""Helper: settings round-trip, kind templates through a fake provider
 stream, structured-result parsing, and the catalog-aware draft prompt."""
 from __future__ import annotations
 
@@ -14,10 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from datetime import UTC
 
 from app import db as db_mod
-from app.api.routes import copilot as copilot_routes
-from app.api.routes.schemas import CopilotApplyStepIn, CopilotCompleteIn, CopilotSettingsIn
-from app.models import Agent, AgentEnvSet, EnvSet, Flow, ModelProvider, Runner, SharedMap
-from app.services import copilot as copilot_svc
+from app.api.routes import helper as helper_routes
+from app.api.routes.schemas import HelperApplyStepIn, HelperCompleteIn, HelperSettingsIn
+from app.models import (Agent, AgentEnvSet, AppSetting, EnvSet, Flow,
+                        ModelProvider, Runner, SharedMap)
+from app.services import helper as helper_svc
 from app_harness import app_env_fixture, run_app  # noqa: F401
 
 
@@ -39,9 +40,9 @@ async def _make_provider(db, name="Ollama"):
     return provider.id
 
 
-def test_copilot_settings_round_trip(app_env, monkeypatch):
+def test_helper_settings_round_trip(app_env, monkeypatch):
     async def scenario(queue, supervisor):
-        settings = await copilot_routes.get_copilot_settings()
+        settings = await helper_routes.get_helper_settings()
         assert settings["provider_id"] is None
         assert settings["model"] == ""
         assert settings["auto_titles"] is True        # automations default on
@@ -56,7 +57,7 @@ def test_copilot_settings_round_trip(app_env, monkeypatch):
         async with db_mod.session_scope() as db:
             pid = await _make_provider(db)
 
-        saved = await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        saved = await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=pid, model="llama3.1", system_prompt="Be terse",
             effort="high", auto_titles=False))
         assert saved["provider_id"] == pid
@@ -67,12 +68,12 @@ def test_copilot_settings_round_trip(app_env, monkeypatch):
         assert saved["rewrite"] is True               # new keys default on
 
         with pytest.raises(HTTPException) as err:
-            await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+            await helper_routes.save_helper_settings(HelperSettingsIn(
                 provider_id="no-such-provider", model="x"))
         assert err.value.status_code == 404
 
         with pytest.raises(HTTPException) as err:
-            await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+            await helper_routes.save_helper_settings(HelperSettingsIn(
                 provider_id=pid, model="x", effort="ludicrous"))
         assert err.value.status_code == 422
         return None
@@ -80,19 +81,44 @@ def test_copilot_settings_round_trip(app_env, monkeypatch):
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_complete_uses_the_kind_template(app_env, monkeypatch):
+def test_helper_settings_migrate_from_legacy_key(app_env, monkeypatch):
+    """Settings saved before the helper rename live under the legacy key:
+    they are read from there, and the next save moves them to `helper`."""
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+            db.add(AppSetting(key=helper_svc.LEGACY_KEY, value={
+                "provider_id": pid, "model": "old-model", "explain": False}))
+            await db.flush()
+
+        settings = await helper_routes.get_helper_settings()
+        assert settings["provider_id"] == pid
+        assert settings["model"] == "old-model"
+        assert settings["explain"] is False
+
+        await helper_routes.save_helper_settings(HelperSettingsIn(
+            provider_id=pid, model="new-model"))
+        async with db_mod.session_scope() as db:
+            assert await db.get(AppSetting, helper_svc.LEGACY_KEY) is None
+            assert (await db.get(AppSetting, helper_svc.KEY)).value["model"] == "new-model"
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_helper_complete_uses_the_kind_template(app_env, monkeypatch):
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events",
+    monkeypatch.setattr(helper_svc, "stream_chat_events",
                         _fake_stream(captured, ["Rewritten ", "text."]))
 
     async def scenario(queue, supervisor):
         async with db_mod.session_scope() as db:
             pid = await _make_provider(db)
-        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=pid, model="llama3.1", effort="medium",
             system_prompt="Extra style rule"))
         async with db_mod.session_scope() as db:
-            text = await copilot_svc.complete_text(
+            text = await helper_svc.complete_text(
                 db, "rewrite", {"text": "fix bug"})
         assert text == "Rewritten text."
         call = captured[-1]
@@ -107,10 +133,10 @@ def test_copilot_complete_uses_the_kind_template(app_env, monkeypatch):
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_without_configuration_answers_409(app_env, monkeypatch):
+def test_helper_without_configuration_answers_409(app_env, monkeypatch):
     async def scenario(queue, supervisor):
         with pytest.raises(HTTPException) as err:
-            await copilot_routes.copilot_complete(CopilotCompleteIn(
+            await helper_routes.helper_complete(HelperCompleteIn(
                 kind="title", prompt="hi", answer="hello"))
         assert err.value.status_code == 409
         return None
@@ -118,19 +144,19 @@ def test_copilot_without_configuration_answers_409(app_env, monkeypatch):
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_error_help_is_split_into_explanation_and_fix(
+def test_helper_error_help_is_split_into_explanation_and_fix(
         app_env, monkeypatch):
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events", _fake_stream(
+    monkeypatch.setattr(helper_svc, "stream_chat_events", _fake_stream(
         captured, ["EXPLANATION:\nThe file was missing.\n"
                    "FIXED_PROMPT:\nCheck the file exists, then fix it."]))
 
     async def scenario(queue, supervisor):
         async with db_mod.session_scope() as db:
             pid = await _make_provider(db)
-        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=pid, model="m"))
-        result = await copilot_routes.copilot_complete(CopilotCompleteIn(
+        result = await helper_routes.helper_complete(HelperCompleteIn(
             kind="error_help", prompt="fix it", answer="",
             error="FileNotFoundError: x.py"))
         assert result["explanation"] == "The file was missing."
@@ -141,9 +167,9 @@ def test_copilot_error_help_is_split_into_explanation_and_fix(
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_draft_prompt_carries_the_catalog(app_env, monkeypatch):
+def test_helper_draft_prompt_carries_the_catalog(app_env, monkeypatch):
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events",
+    monkeypatch.setattr(helper_svc, "stream_chat_events",
                         _fake_stream(captured, ['{"name": "Audit"}']))
 
     async def scenario(queue, supervisor):
@@ -151,10 +177,10 @@ def test_copilot_draft_prompt_carries_the_catalog(app_env, monkeypatch):
             pid = await _make_provider(db)
             db.add(Agent(name="SecAgent", slug="sec1", engine="demo"))
             await db.flush()
-        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=pid, model="m"))
         async with db_mod.session_scope() as db:
-            text = await copilot_svc.complete_text(
+            text = await helper_svc.complete_text(
                 db, "draft_flow", {"goal": "audit the repo", "scope": "global"})
         assert text == '{"name": "Audit"}'
         system = captured[-1]["messages"][0]["content"]
@@ -165,18 +191,18 @@ def test_copilot_draft_prompt_carries_the_catalog(app_env, monkeypatch):
         return None
 
     run_app(monkeypatch, scenario)
-def test_copilot_description_kind_writes_a_flow_description(
+def test_helper_description_kind_writes_a_flow_description(
         app_env, monkeypatch):
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events", _fake_stream(
+    monkeypatch.setattr(helper_svc, "stream_chat_events", _fake_stream(
         captured, ["Scans the target's ports and writes a report."]))
 
     async def scenario(queue, supervisor):
         async with db_mod.session_scope() as db:
             pid = await _make_provider(db)
-        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=pid, model="m"))
-        result = await copilot_routes.copilot_complete(CopilotCompleteIn(
+        result = await helper_routes.helper_complete(HelperCompleteIn(
             kind="description", text="Port audit\nScan ports → Report"))
         assert result["description"] == (
             "Scans the target's ports and writes a report.")
@@ -186,9 +212,9 @@ def test_copilot_description_kind_writes_a_flow_description(
         return None
 
     run_app(monkeypatch, scenario)
-def test_copilot_add_step_returns_the_parsed_step(app_env, monkeypatch):
+def test_helper_add_step_returns_the_parsed_step(app_env, monkeypatch):
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events", _fake_stream(
+    monkeypatch.setattr(helper_svc, "stream_chat_events", _fake_stream(
         captured, ['{"kind": "script", "label": "Scan ports", '
                    '"command_key": null, "agent_key": null, "prompt": "", '
                    '"definition": {"type": "command", "name": "Scan ports", '
@@ -197,9 +223,9 @@ def test_copilot_add_step_returns_the_parsed_step(app_env, monkeypatch):
     async def scenario(queue, supervisor):
         async with db_mod.session_scope() as db:
             pid = await _make_provider(db)
-        await copilot_routes.save_copilot_settings(CopilotSettingsIn(
+        await helper_routes.save_helper_settings(HelperSettingsIn(
             provider_id=pid, model="m"))
-        result = await copilot_routes.copilot_complete(CopilotCompleteIn(
+        result = await helper_routes.helper_complete(HelperCompleteIn(
             kind="add_step", text="scan the target ports",
             scope="global",
             nodes=[{"key": "a1", "kind": "agent", "label": "Probe"}]))
@@ -216,7 +242,7 @@ def test_copilot_add_step_returns_the_parsed_step(app_env, monkeypatch):
 
 
 def test_normalize_step_aliases_and_decision_hygiene():
-    script = copilot_svc.normalize_step_proposal(
+    script = helper_svc.normalize_step_proposal(
         {"kind": "command", "label": "Scan ports",
          "definition": {"type": "command", "name": "Scan ports",
                         "command": "nmap target"}})
@@ -224,7 +250,7 @@ def test_normalize_step_aliases_and_decision_hygiene():
     assert script["mode"] == "new_definition"
     assert script["definition"]["command"] == "nmap target"
 
-    decision = copilot_svc.normalize_step_proposal(
+    decision = helper_svc.normalize_step_proposal(
         {"kind": "warunek", "cases": [
             {"label": "default", "when": "nodes.scan.output.critical > 0"},
             {"label": "default", "when": "nodes.ghost.output.x == 1"}]},
@@ -234,7 +260,7 @@ def test_normalize_step_aliases_and_decision_hygiene():
                                                        "default_case_2"]
     assert any("unknown node 'ghost'" in w for w in decision["warnings"])
 
-    note = copilot_svc.normalize_step_proposal(
+    note = helper_svc.normalize_step_proposal(
         {"kind": "notatka", "note": "tymczasowe, bo #123"})
     assert note["kind"] == "note" and note["note"] == "tymczasowe, bo #123"
 
@@ -243,23 +269,23 @@ def test_normalize_step_resolves_names_to_ids_with_scope_precedence():
     catalog = {"agents": [
         {"id": "global-1", "name": "Tester", "project_id": None},
         {"id": "proj-1", "name": "Tester", "project_id": "p1"}]}
-    step = copilot_svc.normalize_step_proposal(
+    step = helper_svc.normalize_step_proposal(
         {"kind": "agent", "agent_key": "tester", "prompt": "run tests"},
         catalog=catalog, project_id="p1")
     assert step["agent_id"] == "proj-1"          # project member wins
     assert step["mode"] == "existing"
 
-    missing = copilot_svc.normalize_step_proposal(
+    missing = helper_svc.normalize_step_proposal(
         {"kind": "agent", "agent_key": "Nope", "prompt": "x"},
         catalog=catalog)
     assert missing["agent_id"] is None           # never silently agents[0]
     assert missing["warnings"]
 
 
-def test_copilot_add_step_prompt_carries_catalog_ids_and_context(
+def test_helper_add_step_prompt_carries_catalog_ids_and_context(
         app_env, monkeypatch):
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events",
+    monkeypatch.setattr(helper_svc, "stream_chat_events",
                         _fake_stream(captured, ['{"kind": "note"}']))
 
     async def scenario(queue, supervisor):
@@ -271,10 +297,10 @@ def test_copilot_add_step_prompt_carries_catalog_ids_and_context(
                         graph={"nodes": [], "edges": []}))
             await db.flush()
             agent_id = agent.id
-        await copilot_routes.save_copilot_settings(
-            CopilotSettingsIn(provider_id=pid, model="m"))
+        await helper_routes.save_helper_settings(
+            HelperSettingsIn(provider_id=pid, model="m"))
         async with db_mod.session_scope() as db:
-            await copilot_svc.complete_text(db, "add_step", {
+            await helper_svc.complete_text(db, "add_step", {
                 "text": "warunek po skanie", "scope": "global",
                 "kind_hint": "decision", "preference": "existing",
                 "current_flow_id": "flow-1",
@@ -298,10 +324,10 @@ def test_copilot_add_step_prompt_carries_catalog_ids_and_context(
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_complete_add_step_resolves_agent_name_to_id(
+def test_helper_complete_add_step_resolves_agent_name_to_id(
         app_env, monkeypatch):
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events", _fake_stream(
+    monkeypatch.setattr(helper_svc, "stream_chat_events", _fake_stream(
         captured, ['{"kind": "agent", "agent_key": "SecAgent", '
                    '"prompt": "audit deeply"}']))
 
@@ -312,9 +338,9 @@ def test_copilot_complete_add_step_resolves_agent_name_to_id(
             db.add(agent)
             await db.flush()
             agent_id = agent.id
-        await copilot_routes.save_copilot_settings(
-            CopilotSettingsIn(provider_id=pid, model="m"))
-        result = await copilot_routes.copilot_complete(CopilotCompleteIn(
+        await helper_routes.save_helper_settings(
+            HelperSettingsIn(provider_id=pid, model="m"))
+        result = await helper_routes.helper_complete(HelperCompleteIn(
             kind="add_step", text="audyt bezpieczeństwa", scope="global"))
         assert result["step"]["kind"] == "agent"
         assert result["step"]["agent_id"] == agent_id
@@ -324,7 +350,7 @@ def test_copilot_complete_add_step_resolves_agent_name_to_id(
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_apply_creates_then_reuses_a_specialized_agent(
+def test_helper_apply_creates_then_reuses_a_specialized_agent(
         app_env, monkeypatch):
     step = {
         "kind": "agent", "label": "Audyt bezpieczeństwa",
@@ -339,15 +365,15 @@ def test_copilot_apply_creates_then_reuses_a_specialized_agent(
     }
 
     async def scenario(queue, supervisor):
-        first = await copilot_routes.copilot_apply_step(
-            CopilotApplyStepIn(step=dict(step), scope="global"))
+        first = await helper_routes.helper_apply_step(
+            HelperApplyStepIn(step=dict(step), scope="global"))
         assert first["created"] is True and first["reused"] is False
         assert first["agent"]["name"] == "Security Auditor"
         assert first["agent"]["engine"] == "claude"
         assert first["step"]["agent_id"] == first["agent"]["id"]
 
-        second = await copilot_routes.copilot_apply_step(
-            CopilotApplyStepIn(step=dict(step), scope="global"))
+        second = await helper_routes.helper_apply_step(
+            HelperApplyStepIn(step=dict(step), scope="global"))
         assert second["created"] is False and second["reused"] is True
         assert second["step"]["agent_id"] == first["agent"]["id"]
 
@@ -361,28 +387,28 @@ def test_copilot_apply_creates_then_reuses_a_specialized_agent(
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_apply_command_reuse_and_missing_subflow_rejected(
+def test_helper_apply_command_reuse_and_missing_subflow_rejected(
         app_env, monkeypatch):
     async def scenario(queue, supervisor):
         cmd_step = {"kind": "script", "label": "Ports", "mode": "new_definition",
                     "definition": {"type": "command", "name": "Port scan",
                                    "command": "nmap target", "timeout_s": 60}}
-        first = await copilot_routes.copilot_apply_step(
-            CopilotApplyStepIn(step=dict(cmd_step), scope="global"))
+        first = await helper_routes.helper_apply_step(
+            HelperApplyStepIn(step=dict(cmd_step), scope="global"))
         assert first["created"] is True
         assert first["command"]["command"] == "nmap target"
-        second = await copilot_routes.copilot_apply_step(
-            CopilotApplyStepIn(step=dict(cmd_step), scope="global"))
+        second = await helper_routes.helper_apply_step(
+            HelperApplyStepIn(step=dict(cmd_step), scope="global"))
         assert second["reused"] is True
         assert second["step"]["command_id"] == first["command"]["id"]
 
         with pytest.raises(HTTPException) as err:
-            await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+            await helper_routes.helper_apply_step(HelperApplyStepIn(
                 step={"kind": "subflow", "label": "Nope",
                       "flow_id": "no-such-flow"}, scope="global"))
         assert err.value.status_code == 400
 
-        decided = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+        decided = await helper_routes.helper_apply_step(HelperApplyStepIn(
             step={"kind": "decision", "label": "Gate", "cases": [
                 {"label": "on_success", "when": "nodes.a.output.x > 0"}]},
             scope="global"))
@@ -392,7 +418,7 @@ def test_copilot_apply_command_reuse_and_missing_subflow_rejected(
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_apply_agent_with_existing_map_and_env_set(
+def test_helper_apply_agent_with_existing_map_and_env_set(
         app_env, monkeypatch):
     async def scenario(queue, supervisor):
         async with db_mod.session_scope() as db:
@@ -404,7 +430,7 @@ def test_copilot_apply_agent_with_existing_map_and_env_set(
                 file_ref={"batch": "att-test", "path": "maps/files.md"}))
             await db.flush()
             env_id = env.id
-        result = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+        result = await helper_routes.helper_apply_step(HelperApplyStepIn(
             step={"kind": "agent", "label": "Mapper", "mode": "new_definition",
                   "definition": {"type": "agent", "name": "Map Keeper",
                                  "engine": "claude",
@@ -435,7 +461,7 @@ def test_normalize_step_never_keeps_a_revoked_or_unknown_runner():
         {"id": "rev-1", "name": "Gone", "status": "revoked"}]}
 
     def agent_with(runner_id):
-        return copilot_svc.normalize_step_proposal(
+        return helper_svc.normalize_step_proposal(
             {"kind": "agent", "label": "X", "prompt": "do it",
              "definition": {"type": "agent", "name": "X", "engine": "claude",
                             "system_prompt": "role", "runner_id": runner_id}},
@@ -459,13 +485,13 @@ def test_normalize_step_never_keeps_a_revoked_or_unknown_runner():
     dead_catalog = {"engines": ["claude"], "runners": catalog["runners"],
                     "agents": [{"id": "a-dead", "name": "Dead Tester",
                                 "runner_id": "rev-1", "project_id": None}]}
-    dead_agent = copilot_svc.normalize_step_proposal(
+    dead_agent = helper_svc.normalize_step_proposal(
         {"kind": "agent", "label": "T", "agent_key": "Dead Tester",
          "prompt": "test"}, catalog=dead_catalog)
     assert dead_agent["agent_id"] == "a-dead"      # pick kept, preview warns
     assert any("revoked or unavailable" in w for w in dead_agent["warnings"])
 
-    command = copilot_svc.normalize_step_proposal(
+    command = helper_svc.normalize_step_proposal(
         {"kind": "script", "label": "Scan",
          "definition": {"type": "command", "name": "Scan",
                         "command": "nmap x", "runner_id": "rev-1"}},
@@ -477,7 +503,7 @@ def test_catalog_never_offers_a_revoked_runner(app_env, monkeypatch):
     from datetime import datetime
 
     captured = []
-    monkeypatch.setattr(copilot_svc, "stream_chat_events",
+    monkeypatch.setattr(helper_svc, "stream_chat_events",
                         _fake_stream(captured, ['{"kind": "note"}']))
 
     async def scenario(queue, supervisor):
@@ -489,28 +515,28 @@ def test_catalog_never_offers_a_revoked_runner(app_env, monkeypatch):
             db.add(Runner(name="Buildbox", secret_hash="test", status="online"))
             await db.flush()
             dead_id = dead.id
-            cat = await copilot_svc.flow_draft.catalog(db, scope="global")
+            cat = await helper_svc.flow_draft.catalog(db, scope="global")
         names = [r["name"] for r in cat["runners"]]
         assert names == ["Buildbox"]          # revoked never reaches a model
         assert cat["runners"][0]["status"] in ("online", "offline")
-        await copilot_routes.save_copilot_settings(
-            CopilotSettingsIn(provider_id=pid, model="m"))
+        await helper_routes.save_helper_settings(
+            HelperSettingsIn(provider_id=pid, model="m"))
         async with db_mod.session_scope() as db:
-            await copilot_svc.complete_text(
+            await helper_svc.complete_text(
                 db, "add_step", {"text": "note hi", "scope": "global"})
         user = captured[-1]["messages"][1]["content"]
         system = captured[-1]["messages"][0]["content"]
         assert "Deadbox" not in user and dead_id not in user
         assert "Buildbox" in user
         assert "revoked machines" in system
-        section = copilot_svc.flow_draft.catalog_section(cat)
+        section = helper_svc.flow_draft.catalog_section(cat)
         assert "Deadbox" not in section and "revoked machines are never" in section
         return None
 
     run_app(monkeypatch, scenario)
 
 
-def test_copilot_apply_never_assigns_a_revoked_runner(app_env, monkeypatch):
+def test_helper_apply_never_assigns_a_revoked_runner(app_env, monkeypatch):
     from datetime import datetime
 
     async def scenario(queue, supervisor):
@@ -522,7 +548,7 @@ def test_copilot_apply_never_assigns_a_revoked_runner(app_env, monkeypatch):
             await db.flush()
             dead_id, idle_id = dead.id, idle.id
 
-        agent = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+        agent = await helper_routes.helper_apply_step(HelperApplyStepIn(
             step={"kind": "agent", "label": "A", "mode": "new_definition",
                   "definition": {"type": "agent", "name": "Local Agent",
                                  "engine": "claude", "system_prompt": "role",
@@ -533,14 +559,14 @@ def test_copilot_apply_never_assigns_a_revoked_runner(app_env, monkeypatch):
         assert agent["agent"]["runner_id"] is None
         assert any("revoked" in w for w in agent["warnings"])
 
-        command = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+        command = await helper_routes.helper_apply_step(HelperApplyStepIn(
             step={"kind": "script", "label": "C", "mode": "new_definition",
                   "definition": {"type": "command", "name": "Local Cmd",
                                  "command": "true", "runner_id": dead_id}},
             scope="global"))
         assert command["command"]["runner_id"] is None
 
-        offline = await copilot_routes.copilot_apply_step(CopilotApplyStepIn(
+        offline = await helper_routes.helper_apply_step(HelperApplyStepIn(
             step={"kind": "agent", "label": "B", "mode": "new_definition",
                   "definition": {"type": "agent", "name": "Idle Agent",
                                  "engine": "claude", "system_prompt": "role",

@@ -49,7 +49,7 @@ Instead of manually wiring every node and prompt from scratch, start from intent
 
 ### Built-in AI Helper
 
-Configure one provider and model under **Settings → Helper model** (`backend/app/services/copilot.py`).
+Configure one provider and model under **Settings → Helper model** (`backend/app/services/helper.py`).
 Every helper action is a short, streaming one-shot completion — nothing is written to chats or
 flows until you explicitly apply it:
 

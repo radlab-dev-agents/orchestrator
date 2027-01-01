@@ -19,7 +19,7 @@ The author/committer split lives in ``worktrees`` (author = project git
 user, committer = Syqenza); this module only builds the text.
 
 AI generation is strictly opt-in: Settings → Helper model → "Commit
-messages" (``commit_messages`` in copilot settings, default off) AND a
+messages" (``commit_messages`` in helper settings, default off) AND a
 configured helper provider/model. Any failure (no helper, timeout, empty
 reply) falls back to the template — a commit must never fail because of
 the model.
@@ -172,8 +172,8 @@ async def ai_subject(db, *, prompt: str, answer: str, files: str,
     Never raises: the caller falls back to the template.
     """
     try:
-        from . import copilot
-        settings = await copilot.get_settings(db)
+        from . import helper
+        settings = await helper.get_settings(db)
         if not settings.get("commit_messages"):
             return None
         if not settings.get("provider_id") or not settings.get("model"):
@@ -182,7 +182,7 @@ async def ai_subject(db, *, prompt: str, answer: str, files: str,
                 "files": files or "", "flow": flow_name or "",
                 "node": node_label or ""}
         text = await asyncio.wait_for(
-            copilot.complete_text(db, "commit_message", data),
+            helper.complete_text(db, "commit_message", data),
             timeout=AI_TIMEOUT_S)
         cleaned = clean_ai_message(text)
         return cleaned or None
