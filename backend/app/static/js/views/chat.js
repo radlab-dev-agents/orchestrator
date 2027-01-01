@@ -495,6 +495,7 @@ export async function chatView(args, ctx) {
     draftLayouts: new Map(),   // card uid -> {positions, strategy, metrics} for the preview + save
     draftUndo: new Map(),      // card uid -> previous draft before a "Tidy" transform
     draftRepairRounds: new Map(), // card uid -> repair rounds already sent (max 3)
+    draftRepairing: new Set(),    // card uids with a repair turn being sent
     sideOpen: sideIsOpen(),    // Inspector panel visibility (hidden unless remembered open)
     convMapNote: '',           // last outcome of "map from conversation" (panel)
     queueTimer: null,  // see watchQueue()
@@ -2207,7 +2208,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         <span class="draft-head-act">${savedId
           ? `<a class="btn small" href="#/flows/${esc(savedId)}">Open in editor</a>`
           : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}"${blocking ? ' disabled title="Fix the blocking problems first"' : ''}>${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}
-          ${(blocking || layoutFeedbackList.length) && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 ? ' disabled title="Repair rounds exhausted"' : ''}>Ask model to fix (${repairRounds}/3)</button>` : ''}</span>
+          ${(blocking || layoutFeedbackList.length) && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 || state.draftRepairing.has(uid) ? ' disabled' : ''}${repairRounds >= 3 ? ' title="Repair rounds exhausted"' : ''}>${state.draftRepairing.has(uid) ? '<span class="spinner"></span> Asking the model…' : `Ask model to fix (${repairRounds}/3)`}</button>` : ''}</span>
       </div>
       ${previewHtml}
       ${layoutFeedbackHtml}
@@ -3487,61 +3488,78 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           }
         } else if (btn.dataset.act === 'draft-repair') {
           const uid = btn.dataset.draft;
+          if (state.draftRepairing.has(uid)) return;   // one repair at a time per card
           const draft = state.draftOverrides.get(uid) || state.draftCards.get(uid);
           if (!draft) return;
-          const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
-          if (rounds > 3) { toast('Repair rounds exhausted — edit the draft by hand', 'err'); return; }
-          const local = validateDraft(draft);
-          const problems = [...local.errors];
-          const pushProblem = (p) => { if (p && !problems.includes(p)) problems.push(p); };
-          const scope = state.draftScope || (state.session.project_id ? 'project' : 'global');
-          const targetPid = scope === 'project'
-            ? (state.draftProjectId || state.session.project_id || null) : null;
-          // Server errors first (unknown catalog ids, cross-project refs),
-          // then the warnings worth a round: a missing 'default' edge or a
-          // missing output_schema. Best-effort — local problems still go if
-          // the check itself is unreachable.
-          const defs = draft.definitions || {};
+          const turn = state.turns.find((t) => t.id === btn.dataset.turn);
+          // Disable the button (with a spinner) for the whole send, so a
+          // second click cannot queue another repair round.
+          state.draftRepairing.add(uid);
+          if (turn) scheduleRender(turn);
           try {
-            const serverCheck = await serverValidateDraft(draft, {
-              scope, targetPid,
-              definitions: { agents: defs.agents || [], commands: defs.commands || [],
-                             maps: defs.maps || [] },
-            });
-            (serverCheck.errors || []).forEach(pushProblem);
-            repairWarnings(serverCheck.warnings || local.warnings).forEach(pushProblem);
-          } catch { /* fall through with the client-side problems */ }
-          // Layout quality rides along: crossings / fit zoom, plus the
-          // groups-or-subflow suggestion when the drawing is messy.
-          const layout = state.draftLayouts.get(uid)
-            || applyLayout((draft.nodes || []).map((n, i) => ({
-              ...n, key: String(n?.key || `step${i + 1}`),
-            })), draft.edges || [], { groups: draft.groups });
-          const feedback = layoutFeedback(layout.metrics);
-          if (feedback.length && layout.metrics) {
-            pushProblem(`layout: ${layout.metrics.crossings} crossings, `
-              + `fit zoom ${Math.round(layout.metrics.fitZoom * 100)}%, `
-              + `${layout.metrics.overlaps} overlaps — ${feedback.join(' ')}`);
-          }
-          if (!problems.length) return;
-          state.draftRepairRounds.set(uid, rounds);
-          try {
-            // Structured problems: the server appends its repair section
-            // (flow_draft.repair_section) after the catalog, round-clamped.
-            await api.post(`/api/sessions/${sessionId}/turns`, {
-              prompt: 'Fix the flow draft from your previous reply.',
-              flow_builder: true,
-              draft_scope: scope,
-              draft_repair_problems: problems,
-              draft_repair_round: rounds,
-              draft_repair_layout: layout.metrics || null,
-              ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
-            });
-            toast(`Repair round ${rounds} sent`, 'ok');
-            await load({ keepScroll: true });
-          } catch (err) {
-            toast(err.message || 'Could not send the repair turn', 'err');
-            state.draftRepairRounds.set(uid, rounds - 1);
+            const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
+            if (rounds > 3) { toast('Repair rounds exhausted — edit the draft by hand', 'err'); return; }
+            const local = validateDraft(draft);
+            const problems = [...local.errors];
+            const pushProblem = (p) => { if (p && !problems.includes(p)) problems.push(p); };
+            const scope = state.draftScope || (state.session.project_id ? 'project' : 'global');
+            const targetPid = scope === 'project'
+              ? (state.draftProjectId || state.session.project_id || null) : null;
+            // Server errors first (unknown catalog ids, cross-project refs),
+            // then the warnings worth a round: a missing 'default' edge or a
+            // missing output_schema. Best-effort — local problems still go if
+            // the check itself is unreachable.
+            const defs = draft.definitions || {};
+            try {
+              const serverCheck = await serverValidateDraft(draft, {
+                scope, targetPid,
+                definitions: { agents: defs.agents || [], commands: defs.commands || [],
+                               maps: defs.maps || [] },
+              });
+              (serverCheck.errors || []).forEach(pushProblem);
+              repairWarnings(serverCheck.warnings || local.warnings).forEach(pushProblem);
+            } catch { /* fall through with the client-side problems */ }
+            // Layout quality rides along: crossings / fit zoom, plus the
+            // groups-or-subflow suggestion when the drawing is messy.
+            const layout = state.draftLayouts.get(uid)
+              || applyLayout((draft.nodes || []).map((n, i) => ({
+                ...n, key: String(n?.key || `step${i + 1}`),
+              })), draft.edges || [], { groups: draft.groups });
+            const feedback = layoutFeedback(layout.metrics);
+            if (feedback.length && layout.metrics) {
+              pushProblem(`layout: ${layout.metrics.crossings} crossings, `
+                + `fit zoom ${Math.round(layout.metrics.fitZoom * 100)}%, `
+                + `${layout.metrics.overlaps} overlaps — ${feedback.join(' ')}`);
+            }
+            if (!problems.length) return;
+            state.draftRepairRounds.set(uid, rounds);
+            try {
+              // Structured problems: the server appends its repair section
+              // (flow_draft.repair_section) after the catalog, round-clamped.
+              await api.post(`/api/sessions/${sessionId}/turns`, {
+                prompt: 'Fix the flow draft from your previous reply.',
+                flow_builder: true,
+                draft_scope: scope,
+                draft_repair_problems: problems,
+                draft_repair_round: rounds,
+                draft_repair_layout: layout.metrics || null,
+                ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
+              });
+              toast(`Repair round ${rounds} sent`, 'ok');
+              await load({ keepScroll: true });
+              // The repair turn starts at the bottom: jump to it (and the
+              // composer) so the generation is visible, not off-screen.
+              const transcript = paneEl.querySelector('#transcript');
+              if (transcript) transcript.scrollTop = transcript.scrollHeight;
+              paneEl.querySelector('#prompt')?.focus();
+            } catch (err) {
+              toast(err.message || 'Could not send the repair turn', 'err');
+              state.draftRepairRounds.set(uid, rounds - 1);
+            }
+          } finally {
+            state.draftRepairing.delete(uid);
+            const fresh = state.turns.find((t) => t.id === btn.dataset.turn);
+            if (fresh) scheduleRender(fresh);
           }
         } else if (btn.dataset.act === 'explain') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);
