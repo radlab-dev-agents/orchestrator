@@ -101,7 +101,7 @@ def test_resolve_author_override_repo_config_then_syqenza(repo, tmp_path):
             "git_user_name": "Project Owner", "git_user_email": "owner@example.org"}) \
             == ("Project Owner", "owner@example.org")
         assert await worktrees.resolve_author(str(repo), {"git_user_name": "Only Name"}) \
-            == ("Ada Lovelace", "ada@example.com")
+            == ("Only Name", "ada@example.com")     # half an override is completed
         assert await worktrees.resolve_author(str(tmp_path / "nowhere")) \
             == worktrees.SYQENZA_IDENTITY
     asyncio.run(scenario())
@@ -225,8 +225,10 @@ def test_project_git_identity_and_overrides(app_env, monkeypatch):
     git("config", "user.email", "repo@example.org", cwd=project)
 
     async def scenario(_queue, _supervisor):
-        assert await projects_routes.git_identity(path=str(project)) == {
-            "name": "Repo User", "email": "repo@example.org"}
+        found = await projects_routes.git_identity(path=str(project))
+        assert (found["name"], found["email"]) == ("Repo User", "repo@example.org")
+        assert found["is_git"] and found["exists"]
+        assert ".git/config" in found["name_from"]
         created = await projects_routes.create_project(ProjectIn(
             name="P", root_path=str(project),
             git_user_name="Project Owner", git_user_email="owner@example.org",
@@ -296,3 +298,42 @@ def test_engine_step_commit_uses_flow_node_and_agent(app_env, monkeypatch):
     identity = git("show", "-s", "--format=%an <%ae>%n%cn <%ce>", "HEAD", cwd=Path(path))
     assert identity.splitlines() == ["Repo User <repo@example.org>",
                                     "Syqenza <syqenza@local>"]
+
+
+def test_git_identity_reads_global_config_not_home_dot_git(tmp_path, monkeypatch):
+    """A git repo needs no `~/.git`: `git config` also reads ~/.gitconfig.
+
+    The form's diagnostics must tell a repo without any user.* apart from a
+    folder that is not a repository at all.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q", "-b", "main", cwd=repo)
+
+    async def scenario():
+        empty = await projects_routes.git_identity(path=str(repo))
+        assert (empty["name"], empty["email"]) == ("", "")
+        assert empty["is_git"] and empty["exists"]
+        assert not empty["name_from"]
+
+        (home / ".gitconfig").write_text(
+            "[user]\n\tname = Global Dev\n\temail = global@example.com\n", encoding="utf-8")
+        found = await projects_routes.git_identity(path=str(repo))
+        assert (found["name"], found["email"]) == ("Global Dev", "global@example.com")
+        assert found["is_git"] and ".gitconfig" in found["name_from"]
+        assert (await worktrees.resolve_author(str(repo))) == ("Global Dev", "global@example.com")
+
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        plain_found = await projects_routes.git_identity(path=str(plain))
+        assert not plain_found["is_git"] and plain_found["exists"]
+        assert plain_found["name"] == "Global Dev"      # global config still applies
+        missing = await projects_routes.git_identity(path=str(tmp_path / "nope"))
+        assert missing == {"name": "", "email": "", "exists": False, "is_git": False,
+                           "name_from": "", "email_from": ""}
+
+    asyncio.run(scenario())

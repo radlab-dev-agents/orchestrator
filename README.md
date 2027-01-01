@@ -659,6 +659,24 @@ prefills; you can override it in **Projects → Edit → Git identity and commit
 The **committer** is always `Syqenza <syqenza@local>`, and an agent step adds a
 `Co-authored-by` trailer for the agent. There is no `orchestrator@local` identity.
 
+Detection is just `git config user.name` and `git config user.email` run with that folder as
+the working directory: git itself merges the repository's `.git/config`,
+`~/.gitconfig` (or `$XDG_CONFIG_HOME/git/config`), `/etc/gitconfig` and any `includeIf`
+files. **You do not need a `~/.git` folder** — you need a `user.name` and `user.email`
+*somewhere* in git config, e.g.:
+
+```
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+```
+
+...or the same commands without `--global` inside the project's repository. A project
+folder does need its own git repository (`.git`) for worktrees and merges to work.
+The button only prefills the two override fields — leaving them empty means "read git
+config at every commit", so the identity stays live if you change it later. Older
+Syqenza versions committed with `-c user.name=orchestrator`, so a repo whose commits
+all came from the app may genuinely have no `user.*` set; that is what the hint reports.
+
 The same folded section of the project form holds an optional **commit message template**
 with `{flow} {node} {agent} {run} {files} {summary}`; the trailers are always added.
 Commit subjects are otherwise deterministic. If you want the model to word them, configure a
