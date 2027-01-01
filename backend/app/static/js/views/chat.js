@@ -2798,27 +2798,49 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       paneEl.querySelectorAll('#btn-helper-rewrite, #btn-helper-expand, #btn-helper-translate')
         .forEach((b) => { b.disabled = on; });
     };
+    let transformBusy = false;
     const runHelperTransform = async (kind) => {
+      if (transformBusy) return;   // one transform at a time — two streams would fight over the box
       const before = input.value;
       if (!before.trim()) { toast('Type something first', 'err'); return; }
       // The typed text stays until the first token lands — clearing the box
       // up front just looks broken while the model thinks; the busy row
       // (spinner + label) says what is happening instead.
+      transformBusy = true;
       setTransformBusy(true, kind);
       let acc = '';
+      let thinkLen = 0;
+      let sawDelta = false;
       const live = () => paneEl.querySelector('#prompt') || input;
+      const busyLabel = () => paneEl.querySelector('#helper-busy-label');
       try {
         await helperStream(kind, { text: before },
-          (d) => { acc += d; live().value = acc; });
+          (d) => {
+            sawDelta = true;
+            acc += d;
+            live().value = acc;
+          },
+          (d) => {
+            // Reasoning models spend most of the wait thinking: show the
+            // stream is alive (like a turn's think block) instead of a
+            // static spinner that looks broken.
+            if (!sawDelta) {
+              thinkLen += d.length;
+              const el = busyLabel();
+              if (el) el.textContent = `Thinking… ${thinkLen} ch.`;
+            }
+          });
       } catch (err) {
         const el = live();
         el.value = before;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         setTransformBusy(false);
+        transformBusy = false;
         toast(err.message || 'Helper failed', 'err');
         return;
       }
       setTransformBusy(false);
+      transformBusy = false;
       const el = live();
       if (!acc.trim()) el.value = before;
       else {
@@ -3779,14 +3801,26 @@ function streamHelperModal({ title, kind, data, extraActions = [], onDone, forma
       { label: 'Close' },
     ],
     onMount: async () => {
+      let thinkLen = 0;
+      let sawDelta = false;
+      const busyLabel = () => head.querySelectorAll('[data-helper-busy]').at(-1);
       try {
         await helperStream(kind, data, (d) => {
+          sawDelta = true;
           acc += d;
           pre.textContent = acc;
           pre.scrollTop = pre.scrollHeight;
           if (format) {
             formatted.innerHTML = md(acc);
             formatted.scrollTop = formatted.scrollHeight;
+          }
+        }, (d) => {
+          // Reasoning models spend most of the wait thinking: show the
+          // stream is alive instead of a static spinner.
+          if (!sawDelta) {
+            thinkLen += d.length;
+            const el = busyLabel();
+            if (el) el.textContent = `Thinking… ${thinkLen} ch.`;
           }
         });
         if (!acc) {
@@ -3837,9 +3871,20 @@ function helperTasksModal({ prompt, answer, input }) {
       { label: 'Close' },
     ],
     onMount: async () => {
+      let thinkLen = 0;
+      let sawDelta = false;
+      const busyLabel = busy.querySelector('.tiny');
       try {
         await helperStream('tasks', { prompt, answer },
-          (d) => { acc += d; pre.textContent = acc; });
+          (d) => { sawDelta = true; acc += d; pre.textContent = acc; },
+          (d) => {
+            // Reasoning models spend most of the wait thinking: show the
+            // stream is alive instead of a static spinner.
+            if (!sawDelta) {
+              thinkLen += d.length;
+              if (busyLabel) busyLabel.textContent = `Thinking… ${thinkLen} ch.`;
+            }
+          });
         prog.hidden = true;
         busy.hidden = true;
       } catch (err) {
@@ -4648,22 +4693,38 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
     paneEl.querySelectorAll('#pchat-helper-rewrite, #pchat-helper-expand, #pchat-helper-translate')
       .forEach((b) => { b.disabled = on; });
   };
+  let pchatTransformBusy = false;
   const runPchatTransform = async (kind) => {
+    if (pchatTransformBusy) return;   // one transform at a time — two streams would fight over the box
     const before = input.value;
     if (!before.trim()) { toast('Type something first', 'err'); return; }
+    pchatTransformBusy = true;
     setPchatBusy(true, kind);
     let acc = '';
+    let thinkLen = 0;
+    let sawDelta = false;
     try {
       await helperStream(kind, { text: before },
-        (d) => { acc += d; input.value = acc; });
+        (d) => { sawDelta = true; acc += d; input.value = acc; },
+        (d) => {
+          // Reasoning models spend most of the wait thinking: show the
+          // stream is alive instead of a static spinner that looks broken.
+          if (!sawDelta) {
+            thinkLen += d.length;
+            const el = paneEl.querySelector('#pchat-helper-busy-label');
+            if (el) el.textContent = `Thinking… ${thinkLen} ch.`;
+          }
+        });
     } catch (err) {
       input.value = before;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       setPchatBusy(false);
+      pchatTransformBusy = false;
       toast(err.message || 'Helper failed', 'err');
       return;
     }
     setPchatBusy(false);
+    pchatTransformBusy = false;
     if (!acc.trim()) input.value = before;
     else {
       pchatUndoText = before;

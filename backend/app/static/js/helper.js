@@ -36,14 +36,17 @@ export function helperInvalidate() {
   cached = null;
 }
 
-/** Stream one helper reply; resolves with the full accumulated text. */
-export async function helperStream(kind, data, onDelta) {
+/** Stream one helper reply; resolves with the full accumulated text.
+ * `onThinking` gets the model's reasoning deltas (reasoning models spend
+ * most of the wait there) so the busy state can show the stream is alive. */
+export async function helperStream(kind, data, onDelta, onThinking) {
   let acc = '';
   await streamChat('/api/helper/stream', { kind, ...data }, {
     onDelta: (delta) => {
       acc += delta;
       onDelta?.(delta);
     },
+    onThinking,
   });
   return acc;
 }
