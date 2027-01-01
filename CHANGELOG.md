@@ -9,8 +9,21 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Fixed
+
+- **The next step of a flow has the work of the one before it.** An agent that wrote in the main
+  checkout instead of its copy used to end as "succeeded" with nothing to hand on; now the step
+  fails and names the files, and Claude Code cannot edit there at all. A refused commit, or commits
+  on a branch the agent made itself, no longer count as done while the work is lost. Prompts
+  name the step's folder and the commits and files of the earlier steps.
+- **A chat finds what it did a turn earlier.** Every turn started in a new copy of the project,
+  without the uncommitted work of the last one. A conversation now keeps one copy; branches
+  and forks start from the turn they leave.
+
 ### Changed
 
+- **Agents' git copies are made outside the repository** (`~/.syqenza/worktrees/<id>` in the default
+  install, or `SYQENZA_WORKTREES_DIR`). Existing copies stay where they are and keep working.
 - **Tags are quiet pastel pills** instead of solid blocks, readable in both themes whatever colour
   a tag has. Settings → Tags shows the tags in use with their bars and, apart from them, the ones
   not used yet. Beside them: a ring of what tags are on (flows, runs, chats…) and how many are in use.
