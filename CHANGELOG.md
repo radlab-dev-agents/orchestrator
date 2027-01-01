@@ -11,6 +11,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **The window that asks before a delete is readable with many files.** What is left on the disk is
+  in lists that fold, with the name first and its folder beside it. Only the lists scroll: the
+  *Also delete from the disk* box stays in sight, says how much it removes, and the button
+  changes with it.
 - **Agent commits read like normal commits.** A step gets `flow: step (agent)` with the changed
   files, the first line of the answer and `Syqenza-Agent/Flow/Node/Run` trailers plus
   `Co-authored-by: Syqenza (<agent>) <syqenza@local>`; merges get a standard `Merge branch
