@@ -12,6 +12,7 @@ Flag state: December 2026. The key facts this code relies on:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, ClassVar
 
 from .base import (
@@ -34,6 +35,24 @@ DEFAULT_ALLOWED_TOOLS = [
     "Bash(pytest:*)", "Bash(python -m pytest:*)", "Bash(npm test:*)", "Bash(npm run:*)",
     "Bash(pnpm test:*)", "Bash(pnpm run:*)", "Bash(make:*)",
 ]
+
+
+def _keep_out(folder: str, cwd: str) -> list[str]:
+    """Rules against editing files in `folder` (`//` begins an absolute path).
+
+    None when the copy lies inside the folder, as a rule would block the work itself, or
+    when the path has characters with a meaning in the rules; the check after the step
+    (`services/handover.py`) still catches what lands there.
+    """
+    if not folder:
+        return []
+    roots = dict.fromkeys((folder.rstrip("/"), str(Path(folder).resolve())))
+    here = Path(cwd).resolve()
+    if any(Path(root) == here or Path(root) in here.parents for root in roots) \
+            or any(set(root) & set("()[]{}*?!,\\") or not root.startswith("/") or root == "/"
+                   for root in roots):
+        return []
+    return [f"Edit(/{root}/**)" for root in roots]
 
 
 class ClaudeEngine:
@@ -85,6 +104,11 @@ class ClaudeEngine:
             argv += ["--permission-mode", "acceptEdits"]
             allowed = opts.get("allowed_tools") or DEFAULT_ALLOWED_TOOLS
             argv += ["--allowedTools", ",".join(allowed)]
+
+        # A flow step works in its own copy; its edits must not land in the main checkout.
+        # Deny rules hold in every mode, bypassPermissions included.
+        if rules := _keep_out(opts.get("keep_out_of") or "", req.cwd):
+            argv += ["--disallowedTools", ",".join(rules)]
 
         # Who answers approval questions?
         approval_tool = opts.get("approval_tool")  # e.g. mcp__orchestrator__request_approval
