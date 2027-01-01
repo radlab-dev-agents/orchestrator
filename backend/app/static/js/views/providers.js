@@ -67,7 +67,8 @@ function providerForm(p) {
       labelHtml: `API key / token
     ${editing ? '<span class="tiny faint">(blank = keep the current one)</span>' : '<span class="tiny faint">(optional)</span>'}`,
       control: `<input type="password" id="p-key" class="mono" value="" autocomplete="off"
-      placeholder="${editing && p.api_key ? '••••••••' : ''}">`,
+      placeholder="${editing && p.api_key ? esc(p.api_key) : ''}">`,
+      hint: 'Stored encrypted at rest; only a masked hint is sent back to this form.',
     }),
     editing && p.api_key ? formRow({ cls: 'flex gap-8 items-center',
       control: '<input type="checkbox" id="p-key-clear" class="w-auto"> <span>Clear the stored key</span>' }) : '',
@@ -250,7 +251,7 @@ function rowHtml(p) {
   return `<tr data-provider="${p.id}" data-filter-name="${esc(p.name)}" data-card="[data-edit]" tabindex="0">
     <td><input type="checkbox" class="bulk-check" data-bulk-id="${p.id}" title="Select provider"></td>
     <td><b>${esc(p.name)}</b>
-      <div class="tiny faint mono">${esc(p.base_url || 'no host')}${p.api_key ? ' · key set' : ''}</div>
+      <div class="tiny faint mono">${esc(p.base_url || 'no host')}${p.api_key ? ` · key set (${esc(p.api_key)})` : ''}</div>
       ${p.tags?.length ? `<div class="mt-4">${renderTags(p.tags)}</div>` : ''}</td>
     <td><span class="chip">${esc(KIND_LABELS[p.kind] || p.kind)}</span></td>
     <td><span data-status-for="${p.id}"><span class="badge dot">checking…</span></span></td>

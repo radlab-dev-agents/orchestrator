@@ -489,13 +489,16 @@ function describeTrigger(t) {
     return `when a run of “${esc(t.source_flow_name || 'a deleted flow')}” finishes `
       + `(${OUTCOME_LABEL[t.source_outcome] || 'any finished run'})`;
   }
-  if (t.kind === 'cron') return `every ${esc(t.schedule)}`;
+  if (t.kind === 'cron') {
+    return `every ${esc(t.schedule)} ${t.timezone ? `(in ${esc(t.timezone)})` : '(local time)'}`;
+  }
   return `on an HTTP call to ${`…/hooks/${t.id.slice(0, 8)}…`}`;
 }
 
 async function triggersModal(flowId, ctx, { readonly = false } = {}) {
-  const [triggers, flows] = await Promise.all([
+  const [triggers, flows, zones] = await Promise.all([
     api.get(`/api/flows/${flowId}/triggers`), api.get('/api/flows'),
+    api.get('/api/system/timezones').catch(() => ({ timezones: [] })),
   ]);
   if (ctx.stale) return;
   const others = inSight(flows).filter((f) => f.id !== flowId);      // a flow cannot wait for itself
@@ -549,6 +552,11 @@ async function triggersModal(flowId, ctx, { readonly = false } = {}) {
       <div class="row wrap gap-8 mt-8" id="trig-cron-row">
         <input id="trig-sched" placeholder="cron: */30 * * * *  (min hour dom mon dow)"
                class="flex2 minw-200">
+        <input id="trig-zone" list="trig-zones" class="flex1 minw-160"
+               placeholder="timezone (blank = this computer)">
+        <datalist id="trig-zones">
+          ${(zones.timezones || []).map((z) => `<option value="${esc(z)}"></option>`).join('')}
+        </datalist>
       </div>
       <label class="field flex gap-8 items-center mt-8">
         <input type="checkbox" id="trig-isolate" class="w-auto">
@@ -565,6 +573,7 @@ async function triggersModal(flowId, ctx, { readonly = false } = {}) {
           schedule: overlay.querySelector('#trig-sched').value.trim(),
           source_flow_id: kind === 'flow_run' ? overlay.querySelector('#trig-src').value : null,
           source_outcome: overlay.querySelector('#trig-outcome').value,
+          timezone: kind === 'cron' ? overlay.querySelector('#trig-zone').value.trim() : '',
           isolate: overlay.querySelector('#trig-isolate').checked,
         };
         try {
@@ -589,7 +598,7 @@ async function triggersModal(flowId, ctx, { readonly = false } = {}) {
     ],
     onMount: (overlay) => {
       if (readonly) {
-        overlay.querySelectorAll('#trig-kind, #trig-name, #trig-src, #trig-outcome, #trig-sched, #trig-isolate, [data-toggle], [data-del-t], [data-secret], [data-action="0"]')
+        overlay.querySelectorAll('#trig-kind, #trig-name, #trig-src, #trig-outcome, #trig-sched, #trig-zone, #trig-isolate, [data-toggle], [data-del-t], [data-secret], [data-action="0"]')
           .forEach((el) => { el.disabled = true; });
       }
       const kindEl = overlay.querySelector('#trig-kind');
@@ -601,7 +610,8 @@ async function triggersModal(flowId, ctx, { readonly = false } = {}) {
         schedRow.style.display = kind === 'cron' ? '' : 'none';
         flowRow.style.display = kind === 'flow_run' ? '' : 'none';
         hint.innerHTML = kind === 'cron'
-          ? 'Five fields: minute hour day-of-month month day-of-week. 7 = Sunday.'
+          ? 'Five fields: minute hour day-of-month month day-of-week. 7 = Sunday. '
+            + 'Pick a timezone (e.g. Europe/Warsaw) or leave it blank for this computer.'
           : kind === 'webhook'
             ? 'After saving you get a URL + secret (shown once) for your git host.'
             : 'The flow above is only watched — its finished run starts <b>this</b> flow, '
