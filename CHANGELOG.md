@@ -25,6 +25,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **A new Home.** One box asks an agent, drafts a flow from a description or runs a flow, with the
+  Helper at hand to rewrite, extend or translate the text. Below it: what needs you, what runs now
+  and at which step, what starts next, and the last chats and runs, where *Why?* has the Helper
+  explain a failed one. *More you can do* leads to schedules, plans, machines and limits, and can be hidden.
+  An empty installation shows the first steps and ready-made flows.
+- **Dashboard, a page you put together yourself** (Home → Dashboard). Tiles are dragged, resized,
+  added and removed, also with the keyboard; it starts with a useful set and *Back to default* returns to it.
+  It can be the page the app opens on. The layout travels in a backup.
 - **Settings → Folders:** the folder for work outside of projects and the one for agents' separate
   copies can be changed in the app, at once and without a restart. What is saved there wins over
   `SYQENZA_GLOBAL_WORKDIR` and `SYQENZA_WORKTREES_DIR` in `.env`, and *Undo* returns to them. A folder
