@@ -448,8 +448,7 @@ Turn on **Draft flow** in the chat composer (global or a chosen project):
 the turn carries the catalog for that scope, and the agent answers with a
 `flow-draft` JSON block. The card shows a diagram preview of the exact
 layout that will be saved (**Autolayout** — the same arrangement the
-editor's menu offers), the steps in
-execution order, declared inputs, and validation: blocking problems
+editor's menu offers), the steps, declared inputs, and validation: blocking problems
 (schema, references, cycles, decision cases, condition syntax) disable
 the save, warnings (long labels, a consumed result without
 `output_schema`, a decision without a `default` edge) do not. Dropped
@@ -459,6 +458,12 @@ draft so far is marked, all cards stay visible); **Tidy** transforms are
 validated before they apply and can be undone. Saving always goes
 through `POST /api/flow-draft/apply`, even without new definitions, and
 is followed by a post-save `validate` report on the card.
+
+The steps are a list with one line each, in the order they run (a repair right after the
+check that asks for it) and under the groups of the diagram. A click opens the prompt and the
+full conditions. With more than 8 steps the list starts folded, and only steps with a problem
+stay in sight. A click on the diagram opens that step in the list; **Full screen** shows the
+diagram large, with the clicked step beside it.
 
 ### The group library: one group, many flows
 
