@@ -777,7 +777,7 @@ class Runner:
                 Path(opts["last_message_path"]).unlink(missing_ok=True)
 
         if agent_snapshot["permission_preset"] == "autonomous" and not settings.allow_yolo:
-            warnings.append("Preset 'autonomous' blocked (ALLOW_YOLO=0) — limited permissions used instead.")
+            warnings.append("\"No limits\" is not allowed (Settings → Risky options) — limited permissions used instead.")
 
         await bus.publish(f"turn:{turn_id}", {
             "kind": "started", "turn_id": turn_id,

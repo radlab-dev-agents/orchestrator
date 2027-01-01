@@ -8,7 +8,7 @@ import { copyText, esc, icon, modal, toast, fmtTime } from './ui.js';
 // as kind `local.engine_install`. Mirrors the remote flow in views/machines.js
 // (installBlockReason / installOutcomeHtml) but never touches a worker:
 // runner_id is always the "local" sentinel and the gate is the backend's
-// ALLOW_LOCAL_INSTALL flag, reported as `allow_local_install`.
+// permission (Settings → Risky options, ALLOW_LOCAL_INSTALL), reported as `allow_local_install`.
 
 export const LOCAL_INSTALLABLE = ['claude', 'codex', 'copilot', 'qwen', 'opencode', 'gemini'];
 // Local jobs never produce cancelled/refused/unknown_job (no worker, no
@@ -299,8 +299,8 @@ export function wireLocalInstall(root, enginesData, { onRefresh } = {}) {
         ${method.pinnable ? `<label class="engine-version" for="li-version">Version</label>
           <input type="text" id="li-version" placeholder="latest" autocomplete="off" spellcheck="false">` : ''}
         ${method.source ? `<p class="hint"><a href="${esc(method.source)}" target="_blank" rel="noreferrer">Instructions of the maker</a></p>` : ''}
-        ${allowLocalInstall ? '' : `<p class="hint">To install with one click instead, set
-          <code>ALLOW_LOCAL_INSTALL=1</code> in the <code>.env</code> file and start Syqenza again.</p>`}`,
+        ${allowLocalInstall ? '' : `<p class="hint">To install with one click instead, allow it
+          in <b>Risky options</b> on this page.</p>`}`,
       actions: [
         { label: allowLocalInstall ? 'Cancel' : 'Close', kind: 'ghost' },
         allowLocalInstall

@@ -20,7 +20,9 @@ from ..models import AppSetting
 log = logging.getLogger("syqenza.this_computer")
 
 KEY = "this_computer"
-FIELDS = {"global_workdir": "SYQENZA_GLOBAL_WORKDIR", "worktrees_root": "SYQENZA_WORKTREES_DIR"}
+FIELDS = {"global_workdir": "SYQENZA_GLOBAL_WORKDIR", "worktrees_root": "SYQENZA_WORKTREES_DIR",
+          "allow_yolo": "ALLOW_YOLO", "allow_local_install": "ALLOW_LOCAL_INSTALL"}
+SWITCHES = ("allow_yolo", "allow_local_install")       # behind a lock, see services/risky.py
 OLD_WORKTREES = "old_worktrees"          # where copies were made before, newest last
 
 _env = {name: getattr(settings, name) for name in FIELDS}     # what the environment says
@@ -59,6 +61,10 @@ async def store(db, changes: dict) -> dict:
     row.value = {name: value for name, value in merged.items() if value is not None}
     await db.flush()
     return dict(row.value)
+
+
+def from_env(name: str):
+    return _env[name]
 
 
 def source(name: str) -> str:

@@ -6,6 +6,7 @@ import { launchOnboarding } from './onboarding.js';
 import { inSight } from '../marks.js';
 import { budgetCard, wireBudgetCard } from './settings-budgets.js';
 import { foldersCard, wireFoldersCard } from './settings-folders.js';
+import { riskyCard, wireRiskyCard } from './settings-risky.js';
 import { notifyCard, wireNotifyCard } from './settings-notify.js';
 import {
   countEngines, enginesHtml, wireLocalInstall,
@@ -487,6 +488,7 @@ export async function settingsView(_args, ctx) {
       api.get('/api/system/notifications').catch(() => null),
       api.get('/api/system/budgets').catch(() => null),
       api.get('/api/system/folders').catch(() => null),
+      api.get('/api/system/risky').catch(() => null),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -497,7 +499,7 @@ export async function settingsView(_args, ctx) {
     throw err;
   }
   if (ctx.stale) return;           // another page is open by now: its buttons are not ours
-  const [info, engines, audit, helperInfo, providers, onboardingInfo, notifyInfo, budgetInfo, folderInfo] = fetched;
+  const [info, engines, audit, helperInfo, providers, onboardingInfo, notifyInfo, budgetInfo, folderInfo, riskyInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];
   const [installedCount, engineCount] = countEngines(engineList);
@@ -554,7 +556,6 @@ export async function settingsView(_args, ctx) {
               <dt>Database</dt><dd class="mono">${esc(info.database)}</dd>
               <dt>Database type</dt><dd>${info.is_sqlite ? 'SQLite (WAL)' : 'PostgreSQL'}</dd>
               <dt>Data directory</dt><dd class="mono">${esc(info.data_dir)}</dd>
-              <dt>"No limits" permission</dt><dd>${info.allow_yolo ? '<span class="badge err">allowed</span>' : '<span class="badge ok">blocked</span>'}</dd>
               <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
             </dl>
             <hr>
@@ -592,6 +593,7 @@ export async function settingsView(_args, ctx) {
           </div>
 
           ${onboardingCard(!!onboardingInfo?.completed)}
+          ${riskyInfo ? riskyCard(riskyInfo) : ''}
         </div>
 
         <div class="settings-col">
@@ -610,6 +612,7 @@ export async function settingsView(_args, ctx) {
   wireLocalInstall(ctx.view, engines, { onRefresh: () => settingsView([], ctx) });
   wireNotifyCard(ctx.view, setCardSummary);
   wireFoldersCard(ctx.view, folderInfo, () => settingsView([], ctx));
+  wireRiskyCard(ctx.view, riskyInfo, () => settingsView([], ctx));
   wireBudgetCard(ctx.view, setCardSummary);
   const toggleAllBtn = document.getElementById('settings-toggle-all');
   if (toggleAllBtn) toggleAllBtn.onclick = () => {

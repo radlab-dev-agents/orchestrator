@@ -710,6 +710,17 @@ class FoldersIn(BaseModel):
     worktrees_dir: str | None = Field(default=None, max_length=1024)
 
 
+class UnlockIn(BaseModel):
+    code: str = Field(max_length=40)
+
+
+class RiskyIn(BaseModel):
+    """Settings → Risky options; one left out keeps its value, null returns to .env."""
+    allow_yolo: bool | None = None
+    allow_local_install: bool | None = None
+    key: str = Field(default="", max_length=200)       # from the unlock; turning off needs none
+
+
 class EnginePriceIn(BaseModel):
     """Dollars per million tokens, for an engine that reports no cost."""
     model_config = ConfigDict(populate_by_name=True)

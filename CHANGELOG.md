@@ -26,6 +26,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   copies can be changed in the app, at once and without a restart. What is saved there wins over
   `SYQENZA_GLOBAL_WORKDIR` and `SYQENZA_WORKTREES_DIR` in `.env`, and *Undo* returns to them. A folder
   for copies inside a git repository is refused. A backup leaves these settings out.
+- **Settings → Risky options:** agents without limits (`ALLOW_YOLO`) and installing engines from the app
+  (`ALLOW_LOCAL_INSTALL`) can be allowed without editing `.env`. Allowing one takes a one-time code
+  that the server writes in its terminal, so an agent cannot do it with a request of its own, and the
+  question names the agents that are let loose. Blocking is always one click.
 
 ### Changed
 

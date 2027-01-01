@@ -1,4 +1,4 @@
-"""Settings → Folders: where agents work and where their copies go, on this computer."""
+"""Settings of this computer: Folders, and the risky options behind their lock."""
 from __future__ import annotations
 
 import asyncio
@@ -6,9 +6,9 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...services import this_computer
+from ...services import risky, this_computer
 from .common import _log
-from .schemas import FoldersIn
+from .schemas import FoldersIn, RiskyIn, UnlockIn
 
 router = APIRouter()
 
@@ -41,3 +41,53 @@ async def save_folders(body: FoldersIn):
              {k: v for k, v in changes.items() if k != this_computer.OLD_WORKTREES})
     this_computer.apply(stored)
     return this_computer.folders()
+
+
+async def _risky_out() -> dict:
+    async with session_scope() as db:
+        return {**risky.state(), "agents": await risky.agents_let_loose(db)}
+
+
+@router.get("/system/risky")
+async def get_risky():
+    """The risky options, and the agents that "No limits" would free."""
+    return await _risky_out()
+
+
+@router.post("/system/risky/code")
+async def send_unlock_code():
+    """Write a one-time code in the terminal of the server."""
+    return {"valid_for": await asyncio.to_thread(risky.send_code)}
+
+
+@router.post("/system/risky/unlock")
+async def unlock_risky(body: UnlockIn):
+    try:
+        key, seconds = risky.unlock(body.code)
+    except risky.Locked as exc:
+        raise HTTPException(403, str(exc)) from None
+    async with session_scope() as db:
+        _log(db, "risky.unlocked", "settings", this_computer.KEY)
+    return {"key": key, "valid_for": seconds}
+
+
+@router.post("/system/risky/lock")
+async def lock_risky():
+    risky.lock()
+    return {"ok": True}
+
+
+@router.patch("/system/risky")
+async def save_risky(body: RiskyIn):
+    """Turn an option on (needs the key of an unlock) or off; null goes back to .env."""
+    changes = {name: getattr(body, name) for name in this_computer.SWITCHES
+               if name in body.model_fields_set}
+    try:
+        risky.check(changes, body.key)
+    except risky.Locked as exc:
+        raise HTTPException(403, str(exc)) from None
+    async with session_scope() as db:
+        stored = await this_computer.store(db, changes)
+        _log(db, "risky.changed", "settings", this_computer.KEY, changes)
+    this_computer.apply(stored)
+    return await _risky_out()

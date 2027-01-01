@@ -1,14 +1,16 @@
 """Settings of this computer: the app's value wins over .env, and can be taken back."""
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
 from app import db as db_mod
 from app.config import settings
-from app.services import handover, this_computer
+from app.models import Agent
+from app.services import handover, risky, this_computer
 from app.services.transfer import _import_settings, build_export, section_counts
-from app_harness import app_env_fixture, run_app  # noqa: F401
+from app_harness import app_env_fixture, make_agent, run_app  # noqa: F401
 from test_decide_links import client
 
 
@@ -112,5 +114,103 @@ def test_a_backup_neither_carries_nor_brings_the_settings_of_a_computer(app_env,
             brought = {"key": this_computer.KEY, "value": {"global_workdir": "/elsewhere"}}
             assert (await _import_settings(db, brought, "update", {}))[0] == "skipped"
             assert await this_computer.store(db, {}) == {"global_workdir": "/here"}
+
+    run_app(monkeypatch, scenario)
+
+
+# --------------------------------------------------------------------------- #
+#  Risky options: on only with the code from the terminal
+# --------------------------------------------------------------------------- #
+@pytest.fixture(name="terminal")
+def _terminal(monkeypatch):
+    """What the server wrote in its terminal; every test starts locked."""
+    written: list[str] = []
+    monkeypatch.setattr(risky, "_write", written.append)
+    risky._code.clear()
+    risky.lock()
+    _from_env(monkeypatch, allow_yolo=False, allow_local_install=False)
+    yield lambda: re.search(r"[A-Z0-9]{4}-[A-Z0-9]{4}", written[-1])[0]
+    risky._code.clear()
+    risky.lock()
+
+
+async def _unlocked(http, terminal) -> str:
+    sent = await http.post("/api/system/risky/code")
+    assert terminal().replace("-", "") not in sent.text.replace("-", "")     # only the terminal has it
+    answer = await http.post("/api/system/risky/unlock", json={"code": terminal().lower()})
+    assert answer.status_code == 200, answer.text
+    return answer.json()["key"]
+
+
+def test_an_option_goes_on_only_with_the_code_from_the_terminal(app_env, monkeypatch, terminal):
+    async def scenario(_queue, _supervisor):
+        async with client() as http:
+            async def put(**body):
+                return await http.patch("/api/system/risky", json=body)
+
+            assert (await put(allow_yolo=True)).status_code == 403
+            assert (await put(allow_yolo=True, key="guess")).status_code == 403
+            assert settings.allow_yolo is False
+            key = await _unlocked(http, terminal)
+            on = await put(allow_yolo=True, key=key)
+            assert on.json()["allow_yolo"] == {"on": True, "source": "app", "env": False}
+            assert settings.allow_yolo is True and settings.allow_local_install is False
+            # off takes nothing, and it does not open the way back
+            await http.post("/api/system/risky/lock")
+            assert (await put(allow_yolo=False)).status_code == 200 and settings.allow_yolo is False
+            assert (await put(allow_yolo=True, key=key)).status_code == 403
+
+    run_app(monkeypatch, scenario)
+
+
+def test_going_back_to_env_that_allows_it_is_turning_it_on(app_env, monkeypatch, terminal):
+    _from_env(monkeypatch, allow_yolo=True)
+
+    async def scenario(_queue, _supervisor):
+        async with client() as http:
+            assert (await http.patch("/api/system/risky", json={"allow_yolo": False})).status_code == 200
+            assert (await http.patch("/api/system/risky", json={"allow_yolo": None})).status_code == 403
+            assert settings.allow_yolo is False
+            key = await _unlocked(http, terminal)
+            assert (await http.patch("/api/system/risky", json={"allow_yolo": None, "key": key})).status_code == 200
+            assert settings.allow_yolo is True
+
+    run_app(monkeypatch, scenario)
+
+
+def test_a_code_holds_for_a_while_a_few_tries_and_once(monkeypatch, terminal):
+    now = [1000.0]
+    monkeypatch.setattr(risky.time, "monotonic", lambda: now[0])
+    risky.send_code()
+    for _ in range(risky.TRIES):
+        with pytest.raises(risky.Locked, match="wrong code"):
+            risky.unlock("nope")
+    with pytest.raises(risky.Locked, match="out of date"):
+        risky.unlock(terminal())
+    risky.send_code()
+    now[0] += risky.CODE_FOR_S + 1
+    with pytest.raises(risky.Locked, match="out of date"):
+        risky.unlock(terminal())
+    risky.send_code()
+    key, _ = risky.unlock(terminal())
+    with pytest.raises(risky.Locked):
+        risky.unlock(terminal())
+    risky.check({"allow_yolo": True}, key)
+    now[0] += risky.UNLOCKED_FOR_S + 1
+    with pytest.raises(risky.Locked):
+        risky.check({"allow_yolo": True}, key)
+
+
+def test_the_warning_names_every_agent_that_is_let_loose(app_env, monkeypatch, terminal):
+    async def scenario(_queue, _supervisor):
+        ids = {name: await make_agent(app_env, name, permission_preset=preset) for name, preset in
+               (("Free", "autonomous"), ("Careful", "safe-edit"), ("Open", "readonly"), ("Gone", "autonomous"))}
+        async with db_mod.session_scope() as db:
+            for name, engine in (("Free", "claude"), ("Careful", "claude"), ("Open", "opencode"), ("Gone", "claude")):
+                agent = await db.get(Agent, ids[name])
+                agent.engine, agent.is_archived = engine, name == "Gone"
+        async with client() as http:
+            named = [a["name"] for a in (await http.get("/api/system/risky")).json()["agents"]]
+        assert named == ["Free", "Open"]                # OpenCode drops the limits of every agent
 
     run_app(monkeypatch, scenario)

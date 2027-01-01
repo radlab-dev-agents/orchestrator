@@ -329,8 +329,8 @@ async def install_local_engines(body: EngineInstallIn):
     resolved here — the executor runs the resolved command itself, locally)."""
     if not settings.allow_local_install:
         raise HTTPException(
-            403, "local engine installation is disabled — set ALLOW_LOCAL_INSTALL=1 "
-                 "and restart the backend")
+            403, "local engine installation is off — allow it in Settings → Risky options "
+                 "(or ALLOW_LOCAL_INSTALL=1 in .env, then restart)")
     requested = [str(name).strip() for name in body.engines]
     unknown = [name for name in dict.fromkeys(requested) if install_recipe(name) is None]
     if unknown:

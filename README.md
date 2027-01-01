@@ -175,7 +175,7 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
 - Python 3.11+ (tested on 3.13)
 - git (for worktree isolation)
 - optionally: `claude` and/or `codex` in `PATH`, logged in (`claude login`, `codex login`).
-  **Settings → General → Engines** installs them for you when `.env` has `ALLOW_LOCAL_INSTALL=1`;
+  **Settings → General → Engines** installs them for you once it is allowed in **Risky options** there;
   otherwise it shows the command to run
 
 | System | Install git and Python |
@@ -324,7 +324,8 @@ The presets in practice:
 - **Edit in directory** → `--permission-mode acceptEdits --allowedTools <allowlist>` (the default
   list: `Read/Glob/Grep/Edit/Write`, `git status|diff|add|commit`, `pytest`, `npm test`…)
 - **No questions ⚠️** → `--permission-mode bypassPermissions --dangerously-skip-permissions`,
-  requires `ALLOW_YOLO=1`; otherwise the app silently degrades the preset to a safe one.
+  works once it is allowed in **Settings → Risky options** (or `ALLOW_YOLO=1`); otherwise the app
+  falls back to limited permissions and says so in the turn.
 
 > Note: since v2.1.302 `claude -p` starts in Manual mode — a call that needs approval
 > **is rejected** if nobody answers. That is why the policy is always set explicitly
@@ -1408,8 +1409,11 @@ POST /api/transfer/import   {"document": …, "only": [...], "on_match": "update
 - The application runs **real commands** in your system with your permissions.
 - The default presets are restricted (read only / editing in a directory + a command
   allowlist).
-- The "no questions" preset (`autonomous` / `--yolo`) is **blocked** until you set
-  `ALLOW_YOLO=1`. Enable it only inside a container/VM.
+- The "no questions" preset (`autonomous` / `--yolo`) is **blocked** until you allow it in
+  **Settings → Risky options** or set `ALLOW_YOLO=1`. Enable it only inside a container/VM.
+- Allowing a risky option in the app takes a one-time code that the server writes in its terminal
+  (in its log when it has none). Locally the API needs no token, so without the code an agent could
+  lift its own limits with one request. Someone who can read that terminal or log can read the code.
 - `APP_TOKEN`: when set, `/api` and the WS endpoints require the `X-App-Token` header
   (the UI asks for it in Settings). Without a token the application is open to the whole
   network — if you expose it beyond localhost, **always** set a token or an authenticating
