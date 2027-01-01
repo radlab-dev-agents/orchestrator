@@ -30,6 +30,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   (`ALLOW_LOCAL_INSTALL`) can be allowed without editing `.env`. Allowing one takes a one-time code
   that the server writes in its terminal, so an agent cannot do it with a request of its own, and the
   question names the agents that are let loose. Blocking is always one click.
+- **Share a flow with somebody on your network** without LAN mode, a token or a restart. ⋯ → *Share…*
+  makes a link for 5 to 60 minutes on a port of its own, which holds that one flow and closes once it
+  has been fetched. The receiving Syqenza reads a link into the own network after you agree to that
+  computer. The link this replaces carried `APP_TOKEN`, and with it access to the whole app.
 
 ### Changed
 

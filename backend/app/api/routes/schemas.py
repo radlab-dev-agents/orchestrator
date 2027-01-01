@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ...engines.base import clean_effort
 from ...services.agent_files import clean_refs
 from ...services.limits import MAX_LIMIT
+from ...services.share_links import MAX_MINUTES
 
 
 # --------------------------------------------------------------------------- #
@@ -739,11 +740,16 @@ class BudgetDecisionIn(BaseModel):
     decision: str = Field(pattern="^(allow|stop)$")
 
 
+class ShareLinkIn(BaseModel):
+    minutes: int = Field(default=10, ge=1, le=MAX_MINUTES)
+
+
 class GalleryLookIn(BaseModel):
     """One of: a flow of the gallery, a link, the content of a file."""
     id: str = Field(default="", max_length=60)
     url: str = Field(default="", max_length=2000)
     document: dict | None = None
+    near: str = Field(default="", max_length=300)     # the computer in the own network that was agreed to
 
 
 class GalleryAddIn(BaseModel):

@@ -22,6 +22,7 @@ from .db import dispose_db, init_db
 from .flows.engine import supervisor
 from .flows.plans import supervisor as plan_supervisor
 from .runner import runner
+from .services import share_links
 from .services.triggers import scheduler_loop
 
 logging.basicConfig(
@@ -204,6 +205,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        share_links.stop_all()
         for task in (retention, cron_scheduler):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

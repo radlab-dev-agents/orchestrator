@@ -14,6 +14,7 @@ const OPTIONS = [
 // The key lives as long as the page: it is never stored, and another browser gets its own.
 let unlocked = null;            // { key, until }
 let timer = null;
+let repaint = () => {};       // of the card on the screen: the page may be redrawn under an open window
 const isUnlocked = () => Boolean(unlocked) && Date.now() < unlocked.until;
 
 export const riskySummary = (info) => {
@@ -85,7 +86,7 @@ const askAllow = (option, info) => new Promise((resolve) => {
   });
 });
 
-function openUnlock(onUnlocked) {
+function openUnlock() {
   modal({
     title: 'Unlock the risky options',
     body: `<p class="mt-0">A code has just been written in the terminal where the server runs (<code>./run.sh</code>). When the
@@ -100,7 +101,7 @@ function openUnlock(onUnlocked) {
       { label: 'Unlock', kind: 'primary', onClick: async (overlay) => {
         const answer = await api.post('/api/system/risky/unlock', { code: overlay.querySelector('#risky-code').value });
         unlocked = { key: answer.key, until: Date.now() + answer.valid_for * 1000 };
-        onUnlocked();
+        repaint();
         return true;
       } },
     ],
@@ -118,8 +119,8 @@ function openUnlock(onUnlocked) {
   });
 }
 
-/** `redraw` runs after a change: the engines and the permissions on the page depend on it. */
-export function wireRiskyCard(root, first, redraw) {
+/** `redraw` runs when the rest of the page depends on what changed: the install buttons. */
+export function wireRiskyCard(root, first, setSummary, redraw) {
   const card = root.querySelector('#risky-card');
   if (!card) return;
   let info = first;
@@ -132,11 +133,14 @@ export function wireRiskyCard(root, first, redraw) {
   };
   const save = async (key, value) => {
     try {
-      await api.patch('/api/system/risky', { [key]: value, key: unlocked?.key || '' });
+      const before = info.allow_local_install.on;
+      info = await api.patch('/api/system/risky', { [key]: value, key: unlocked?.key || '' });
+      paint();
+      setSummary('risky', riskySummary(info));
       toast('Saved. It applies from the next message or step on.', 'ok');
-      redraw();
+      if (info.allow_local_install.on !== before) redraw();
     } catch (err) {
-      if (err.status === 403) { unlocked = null; paint(); }        // the server was restarted, or time is up
+      if (err.status === 403) { unlocked = null; repaint(); }        // the server was restarted, or time is up
       toast(err.message || 'Could not save', 'err');
     }
   };
@@ -153,7 +157,7 @@ export function wireRiskyCard(root, first, redraw) {
       btn.disabled = true;
       try {
         await api.post('/api/system/risky/code');
-        openUnlock(paint);
+        openUnlock();
       } catch (err) { toast(err.message || 'Could not write a code', 'err'); }
       btn.disabled = false;
       return;
@@ -166,5 +170,6 @@ export function wireRiskyCard(root, first, redraw) {
     if (turnsOn && !await askAllow(option, info)) return;
     await save(option.key, value);
   };
+  repaint = paint;
   paint();
 }

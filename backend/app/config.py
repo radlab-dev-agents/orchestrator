@@ -111,6 +111,8 @@ class Settings:
     lan: bool = field(default_factory=lambda: _flag("SYQENZA_LAN", False))
     host: str = field(default_factory=_host_from_env)
     port: int = field(default_factory=lambda: _int("APP_PORT", 8080))
+    # Opened only while a link to a flow is out (services/share_links.py)
+    share_port: int = field(default_factory=lambda: _int("SYQENZA_SHARE_PORT", 8081))
     # --- paths -------------------------------------------------------------
     data_dir: Path = field(default_factory=lambda: Path(
         os.environ.get("DATA_DIR", str(BASE_DIR / "data"))).resolve())

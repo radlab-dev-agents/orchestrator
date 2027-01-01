@@ -611,8 +611,8 @@ export async function settingsView(_args, ctx) {
   wireSettingsCards(ctx.view);
   wireLocalInstall(ctx.view, engines, { onRefresh: () => settingsView([], ctx) });
   wireNotifyCard(ctx.view, setCardSummary);
-  wireFoldersCard(ctx.view, folderInfo, () => settingsView([], ctx));
-  wireRiskyCard(ctx.view, riskyInfo, () => settingsView([], ctx));
+  wireFoldersCard(ctx.view, folderInfo, setCardSummary);
+  wireRiskyCard(ctx.view, riskyInfo, setCardSummary, () => settingsView([], ctx));
   wireBudgetCard(ctx.view, setCardSummary);
   const toggleAllBtn = document.getElementById('settings-toggle-all');
   if (toggleAllBtn) toggleAllBtn.onclick = () => {

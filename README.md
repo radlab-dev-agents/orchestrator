@@ -241,7 +241,25 @@ there is never a mix of "venv here, system python there". To point at your own i
    plan → approval → implementation → tests → review. Approve the gate in the UI.
 5. Once the path works on demo, switch the agent's engine to `claude` or `codex`.
 
-## Sharing on your LAN (opt-in)
+## Sharing a flow with somebody on your network
+
+No LAN mode, token or restart is needed for this. A flow's **⋯ → Share…** makes a link that works for
+5 to 60 minutes, or until the flow has been fetched once:
+
+* the link opens a port of its own (8081, `SYQENZA_SHARE_PORT`) that knows this one flow, at an address
+  nobody guesses. The app itself stays on `127.0.0.1`. The port closes with the last link, and you can
+  end it earlier with **Stop sharing**;
+* the flow comes with its steps, prompts, commands and nested flows, but without agents, keys, `[[KEY]]`
+  values, files, shared maps and projects;
+* the other person opens **Flows → Ready-made**, pastes the link and presses **Look**. Their Syqenza asks
+  whether to read from that computer of the network, then shows every command and prompt before
+  **Add flow** saves anything;
+* the link travels over plain `http://`, so use it in a network you trust. When it cannot be reached, a
+  firewall on your computer may have to let the port in.
+
+Somebody further away gets the same thing with **⋯ → Save as a file**.
+
+## Using the whole app on your LAN (opt-in)
 
 By default Syqenza listens only on this computer (`127.0.0.1:8080`) and needs no token.
 **LAN mode** makes it reachable from other devices on the same network — a phone, a
@@ -266,29 +284,7 @@ laptop, a machine running a worker. It is off by default (`SYQENZA_LAN=0` in `.e
    inbound TCP on `APP_PORT` (8080 by default) on this machine, and keep the
    instance on your LAN only.
 
-**Sharing a flow.** In LAN mode only, a flow's ⋯ menu (and the editor's menu) gains
-**Share…** — a dialog with a read-only link and a **Copy link** button (the window
-stays open). The link is built from the address you opened the page with:
-
-```
-http://<address you used>[:port]/api/flows/<flow id>/share?token=<APP_TOKEN>
-```
-
-The link carries the instance token, so anyone who has it can use **this whole
-instance**, not just this flow — treat it like a password and share it only with
-people you trust on your network. The document behind it has the steps, prompts,
-commands and nested flows, but no agents, keys, `[[KEY]]` values, files, shared maps
-or projects.
-
-**Importing on the other machine.** That instance must also run with
-`SYQENZA_LAN=1`: **Flows → Ready-made**, paste the link, press **Look**, review the
-commands and prompts, then **Add flow** (nothing is saved before that; the flow is
-bound to that instance's own agents). Without LAN mode on the receiving instance,
-`http://` and private-network links are refused — only `https://` links to public
-addresses are read.
-
-> **Plain HTTP.** LAN mode speaks `http://` — traffic and the token in a share link
-> travel unencrypted, and a share link is visible in browser history and logs.
+> **Plain HTTP.** LAN mode speaks `http://` — traffic and the token travel unencrypted.
 > Use it on a network you trust; for anything beyond the LAN, put the app behind
 > a VPN or an HTTPS reverse proxy instead.
 
@@ -569,13 +565,13 @@ runs, with a warning where one deletes, downloads, sends or needs administrator 
 the agents are told, and the permissions of the agents you give its roles. Nothing runs until
 you press *Run*. The warnings are a help for reading, not a guarantee.
 
-To share a flow choose **Save as a file** in its ⋯ menu. The file has the steps, prompts,
-commands and nested flows, but no agents, keys, `[[KEY]]` values, files, shared maps or
+To share a flow choose **Save as a file** in its ⋯ menu, or **Share…** for a
+[link on your network](#sharing-a-flow-with-somebody-on-your-network). The file has the steps,
+prompts, commands and nested flows, but no agents, keys, `[[KEY]]` values, files, shared maps or
 projects of yours. The other person opens the file or pastes a link to it: any https address,
 also the page of the file on GitHub, GitLab or a gist. The app reads a link only when you press
-*Look*, refuses addresses inside your own network (unless this instance itself runs in
-[LAN mode](#sharing-on-your-lan-opt-in)), and adds exactly what it showed. The format
-is described at the top of `backend/app/services/gallery.py`; the flows of the gallery are in
+*Look*, asks before it reads from an address in your own network, never reads from `localhost`, and adds
+exactly what it showed. The format is described at the top of `backend/app/services/gallery.py`; the flows of the gallery are in
 `backend/app/gallery.py`.
 
 ### A flow from a chat
