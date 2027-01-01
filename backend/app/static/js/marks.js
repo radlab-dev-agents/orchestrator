@@ -102,22 +102,24 @@ export const markButton = (which, type, row, { cls = 'small ghost' } = {}) =>
   `<button type="button" class="btn ${cls}" ${markAttrs(which, type, row.id, row[which])}>${WORDS[which][row[which] ? 1 : 0]}</button>`;
 
 /** `moreMenu` of a thing: its own entries, Pin and Archive before the last (dangerous) part,
- *  and in front of it a small pin while the thing is pinned (`pin: false` — the top bar
- *  has `pinToggle` next to the name instead). */
+ *  and in front of it the small pin (`pin: false` — the top bar has `pinToggle` next to
+ *  the name instead). */
 export function thingMenu(type, row, items, { pin = true } = {}) {
   const list = items.filter(Boolean);
   const at = list.lastIndexOf('-');
   list.splice(at < 0 ? list.length : at, 0, '-', ...markItems(type, row));
-  return `${pin && row.pinned ? `<button type="button" class="btn small ghost ico-only is-pinned" ${markAttrs('pinned', type, row.id, true)}
-    title="Pinned — click to unpin" aria-label="Unpin">${icon('pin', 13)}</button>` : ''}${moreMenu(list)}`;
+  return `${pin ? smallPin(type, row) : ''}${moreMenu(list)}`;
 }
 
 const pinHint = (on) => (on ? 'Pinned — click to unpin' : 'Pin');
 
 /** The pin next to the name of an open thing: always there, filled while it is pinned. */
-export const pinToggle = (type, row) =>
-  `<button type="button" class="btn ghost ico-only pin-toggle${row.pinned ? ' is-pinned' : ''}" ${markAttrs('pinned', type, row.id, row.pinned)}
-    title="${pinHint(row.pinned)}" aria-label="Pin" aria-pressed="${Boolean(row.pinned)}">${icon('pin', 14)}</button>`;
+export const pinToggle = (type, row, { cls = '', size = 14 } = {}) =>
+  `<button type="button" class="btn ghost ico-only pin-toggle${cls ? ` ${cls}` : ''}${row.pinned ? ' is-pinned' : ''}" ${markAttrs('pinned', type, row.id, row.pinned)}
+    title="${pinHint(row.pinned)}" aria-label="Pin" aria-pressed="${Boolean(row.pinned)}">${icon('pin', size)}</button>`;
+
+/** The same pin on a tile, in a table and in the list of chats. */
+export const smallPin = (type, row) => pinToggle(type, row, { cls: 'small', size: 13 });
 
 /** Saves a mark on one thing or several and says how it went. */
 export async function setMarks(type, ids, marks) {
@@ -185,7 +187,7 @@ export async function openPinnedMenu() {
   paintPinnedCount();
   const items = [{ header: 'Pinned' }];
   if (!rows.length) {
-    items.push({ label: 'Nothing pinned yet — choose Pin in a more-menu', disabled: true });
+    items.push({ label: 'Nothing pinned yet — click the pin of anything', disabled: true });
   } else {
     rows.slice(0, 8).forEach((row) => {
       const group = markGroupOf(row.entity_type);
@@ -226,7 +228,6 @@ globalThis.document?.addEventListener('click', async (event) => {
   if (which === 'readonly') { location.reload(); return; }
   // A page that is not redrawn (an open flow, run or chat) keeps a truthful menu.
   document.querySelectorAll(`[data-mark="${which}"][data-mark-type="${type}"][data-mark-id="${CSS.escape(id)}"]`).forEach((el) => {
-    if (el.classList.contains('is-pinned') && !el.classList.contains('pin-toggle')) { el.remove(); return; }
     el.dataset.markOn = String(on);
     if (el.classList.contains('pin-toggle')) {
       el.classList.toggle('is-pinned', on);

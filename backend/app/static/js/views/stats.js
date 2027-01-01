@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, icon, money, infoButton, refreshButton } from '../ui.js';
+import { esc, icon, money, infoButton } from '../ui.js';
 import { getProjects } from '../context.js';
 
 // Read-only roll-ups, with a dependency-free SVG chart.
@@ -146,7 +146,7 @@ export async function statsView(args, ctx) {
   const projects = getProjects().length ? getProjects() : await api.get('/api/projects');
   if (ctx.stale) return;
   if (!state.from) { state.from = daysAgoStr(30); state.to = todayStr(); }
-  ctx.setChrome('Analytics', refreshButton('stat-refresh'),
+  ctx.setChrome('Analytics', '',
     infoButton(`Usage and cost across all agent turns, aggregated over the chosen range (30 days by default): KPI cards, a daily chart, and breakdowns per agent, project and engine/model. This view has its own project filter, so the top-right switcher does not apply here. Read-only — it only summarizes recorded turns.`));
   ctx.view.classList.add('stats-dashboard');
   ctx.view.innerHTML = `<section class="stat-overview">
@@ -170,7 +170,6 @@ export async function statsView(args, ctx) {
   const find = (selector) => ctx.view.querySelector(selector);
   const results = find('#stat-results');
   const feedback = find('#stat-feedback');
-  const reload = document.getElementById('stat-refresh');
   let data, requestId = 0, chartWidth = 0;
 
   function drawChart() {
@@ -233,13 +232,11 @@ export async function statsView(args, ctx) {
       feedback.innerHTML = `<div class="notice err">Choose a valid date range with the start on or before the end.${data ? ' Showing the previous results.' : ''}</div>`;
       if (!data) results.innerHTML = '';
       results.setAttribute('aria-busy', 'false');
-      reload.disabled = false;
       return;
     }
     const params = new URLSearchParams({ from: state.from, to: state.to });
     if (state.project) params.set('project_id', state.project);
     results.setAttribute('aria-busy', 'true');
-    reload.disabled = true;
     if (!data) results.innerHTML = '<div class="stat-loading" role="status">Loading analytics…</div>';
     try {
       const response = await api.get(`/api/stats/overview?${params}`);
@@ -251,10 +248,7 @@ export async function statsView(args, ctx) {
       feedback.innerHTML = `<div class="notice err">Failed to load analytics: ${esc(err.message)}${data ? ' Showing the previous results.' : ''}</div>`;
       if (!data) results.innerHTML = '';
     } finally {
-      if (!ctx.stale && currentRequest === requestId) {
-        results.setAttribute('aria-busy', 'false');
-        reload.disabled = false;
-      }
+      if (!ctx.stale && currentRequest === requestId) results.setAttribute('aria-busy', 'false');
     }
   }
 
@@ -278,7 +272,7 @@ export async function statsView(args, ctx) {
   find('#stat-from').onchange = applyDates;
   find('#stat-to').onchange = applyDates;
   find('#stat-apply').onclick = applyDates;
-  reload.onclick = load;
+  ctx.onRefresh = load;
   const observer = new ResizeObserver(() => {
     if (ctx.stale || !ctx.view.isConnected) { observer.disconnect(); return; }
     if (find('#stat-chart')?.clientWidth !== chartWidth) drawChart();

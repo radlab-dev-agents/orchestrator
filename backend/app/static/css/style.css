@@ -424,12 +424,13 @@ button, input, select, textarea { font-family: inherit; font-size: var(--fs-3); 
 .pin-toggle:not(.is-pinned) { color: var(--text-faint); }
 .state-btn { padding: 0; border: 0; background: none; cursor: pointer; border-radius: var(--r-1); }
 .state-btn:hover .badge { border-color: var(--border-strong); color: var(--text); }
-a.source-chat:hover { border-color: var(--border-strong); color: var(--text); text-decoration: none; }
+a.source-link:hover { border-color: var(--border-strong); color: var(--text); text-decoration: none; }
 .made-flow > span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .state-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* The tools of the whole app: apart from what belongs to the page. */
 .topbar-app { display: flex; align-items: center; gap: 2px; margin-right: -8px; }
 #topbar-actions:not(:empty) + .topbar-app { padding-left: 10px; border-left: 1px solid var(--border); }
+#refresh[aria-busy="true"] svg { animation: helper-spin .8s linear infinite; }
 .pinned-btn { position: relative; }
 .pinned-count:empty { display: none; }
 .pinned-count:not(:empty) {
@@ -2499,8 +2500,12 @@ div.kv { display: flex; flex-direction: column; gap: 6px; align-items: flex-star
 }
 .chat-list .run-group-head:hover { background: var(--bg-hover); }
 .chat-list .run-group-head .run-group-chevron { display: inline-flex; flex-shrink: 0; transition: transform .12s; }
-.chat-list .run-group.collapsed .run-group-chevron { transform: rotate(-90deg); }
-.chat-list .run-group.collapsed .run-group-body { display: none; }
+.chat-list .run-group.collapsed > .run-group-head .run-group-chevron { transform: rotate(-90deg); }
+.chat-list .run-group.collapsed > .run-group-body { display: none; }
+.chat-list.searching .run-group.collapsed > .run-group-head .run-group-chevron { transform: none; }
+.chat-list.searching .run-group.collapsed > .run-group-body { display: block; }
+.chat-list .chat-section .run-group .run-group-head { padding-left: 22px; }
+.chat-list:not(.picking) .chat-section .run-group .item { padding-left: 40px; }
 .chat-list .run-group-link { color: var(--text); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-list .run-group-link:hover { text-decoration: underline; }
 .chat-list .run-group-time, .chat-list .run-group-count { margin-left: auto; font-weight: 400; color: var(--text-faint); font-size: var(--fs-1); white-space: nowrap; }
@@ -3558,6 +3563,7 @@ a.line-row:hover { background: var(--bg-hover); text-decoration: none; }
   .topbar { padding: 6px 12px; column-gap: 6px; }
   .topbar h1 { max-width: 26vw; }
   .topbar-app { margin-left: auto; margin-right: 0; }
+  #view-state { flex-wrap: wrap; flex-shrink: 1; min-width: 0; }
 }
 
 
@@ -3691,21 +3697,21 @@ a.line-row:hover { background: var(--bg-hover); text-decoration: none; }
 
 /* ---------- pinned and archived ---------- */
 .is-pinned { color: var(--accent); }
-.card-top .is-pinned { align-self: flex-start; margin: -4px -8px -4px auto; }
-.card-top .is-pinned + .more { margin-left: 0; }
+.card-top .pin-toggle { align-self: flex-start; margin: -4px -8px -4px auto; }
+.card-top .pin-toggle + .more { margin-left: 0; }
 .chat-list .pins-end { cursor: default; border-bottom: 1px solid var(--border-soft); }
 .chat-list .pins-end:hover { background: none; }
 .is-pinned .svg-ico, .is-pinned svg { fill: currentColor; }
 /* On top of the list of chats and always in sight: the bar it sits in does not scroll away. */
 .chat-pins { margin: 6px -12px -12px; border-top: 1px solid var(--border-soft); max-height: 38vh; overflow: auto; }
 .chat-pins .run-group-head { position: sticky; top: 0; z-index: 1; background: var(--bg-soft); }
-.pin-item { position: relative; }
-.pin-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pin-item .pin-off { position: absolute; right: 8px; top: 8px; opacity: 0; background: var(--bg-hover); }
-.pin-item:hover .pin-off, .pin-item:focus-within .pin-off { opacity: 1; }
-@media (hover: none) { .pin-item .pin-off { opacity: 1; } }
+/* The pin of a chat stands in the corner of its row, so the title ends before it. */
+.chat-list .item > .pin-toggle { position: absolute; right: 6px; top: 5px; }
+.chat-list .item:has(> .pin-toggle) > b { padding-right: 24px; }
+.chat-list.picking .item[data-row] > .pin-toggle { display: none; }
+.card.mark-row .card-foot { padding-top: 12px; }
 .mark-row[data-card] { cursor: pointer; }
-.mark-row[data-card]:hover { background: var(--bg-hover); }
+.line-row.mark-row[data-card]:hover { background: var(--bg-hover); }
 .mark-row [data-open-mark] {
   all: unset; cursor: pointer; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }

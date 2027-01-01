@@ -1,13 +1,13 @@
 import { api } from '../api.js';
 import { currentProjectId, getProjects, listQuery } from '../context.js';
-import { markButton, markHref, setMarks } from '../marks.js';
+import { markHref, setMarks, smallPin } from '../marks.js';
 import { renderTags, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { confirmDeleteWithImpact } from '../delete-impact.js';
 import { esc, filterBox, fmtTime, icon, makeResizable, statusBadge, toast, wireFilter } from '../ui.js';
 
 // The left column of Chats: every conversation in one list, newest first — with an agent
-// or straight with a model — plus the ones flow runs open, behind their own filter. One
-// search box covers the titles and, from three letters on, the text of the messages.
+// or straight with a model, or opened by a flow run — each kind in a section of its own that
+// folds. One search box covers the titles and, from three letters on, the text of the messages.
 
 const KIND_KEY = 'orch_chat_origin';
 const KINDS = [
@@ -29,6 +29,21 @@ function foldedRuns() {
 }
 function rememberFolded(set) {
   try { localStorage.setItem(FOLD_KEY, JSON.stringify([...set].slice(-500))); } catch { /* not remembered */ }
+}
+
+// "All chats" in parts, by the kind above. What was folded stays folded; the chats of flow
+// runs, which nobody opened by hand, start that way.
+const SECTIONS = KINDS.slice(1);
+const SECTION_FOLD_KEY = 'orch_chat_sections_folded';
+export function foldedSections() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(SECTION_FOLD_KEY)); } catch { /* unreadable: as at first */ }
+  return { flow: true, ...(saved && typeof saved === 'object' ? saved : {}) };
+}
+function rememberSection(kind, folded) {
+  try {
+    localStorage.setItem(SECTION_FOLD_KEY, JSON.stringify({ ...foldedSections(), [kind]: folded }));
+  } catch { /* not remembered */ }
 }
 
 /** Which chats the list shows: all, chat (agents), chats (models) or flow. */
@@ -62,28 +77,35 @@ export function groupFlowSessions(sessions) {
   return { groups, ungrouped };
 }
 
-/** What the list shows, both kinds in one shape: `{key, type, id, title, sub, when, …}`. */
+const LIMIT = 150;                // as many of a kind as one request brings
+
+/** What the list shows, every kind in one shape: `{kind, type, id, title, sub, when, …}`. */
 async function fetchRows(kind, agentsById) {
-  const query = `archived=false&${listQuery()}&limit=150${tagFilterQuery(tagFilter)}`;
-  const [sessions, models] = await Promise.all([
-    kind === 'chats' ? [] : api.get(`/api/sessions?origin=${kind === 'flow' ? 'flow' : 'chat'}&${query}`),
-    kind === 'all' || kind === 'chats' ? api.get(`/api/provider-chats?${query}`) : [],
+  const query = `archived=false&${listQuery()}&limit=${LIMIT}${tagFilterQuery(tagFilter)}`;
+  const wanted = (part) => kind === 'all' || kind === part;
+  const [chats, flowChats, models] = await Promise.all([
+    wanted('chat') ? api.get(`/api/sessions?origin=chat&${query}`) : [],
+    wanted('flow') ? api.get(`/api/sessions?origin=flow&${query}`) : [],
+    wanted('chats') ? api.get(`/api/provider-chats?${query}`) : [],
   ]);
   const project = (id) => (currentProjectId() || !id ? '' : getProjects().find((p) => p.id === id)?.name || '');
+  const sessionRows = (sessions, part) => sessions.map((s) => ({
+    raw: s, kind: part, type: 'session', id: s.id, title: s.title, tags: s.tags, generating: s.generating,
+    ico: agentsById[s.agent_id]?.emoji, sub: [agentsById[s.agent_id]?.name || 'agent', project(s.project_id)],
+    when: s.last_activity_at || s.created_at,
+  }));
   const rows = [
-    ...sessions.map((s) => ({
-      raw: s, type: 'session', id: s.id, title: s.title, tags: s.tags, generating: s.generating,
-      ico: agentsById[s.agent_id]?.emoji, sub: [agentsById[s.agent_id]?.name || 'agent', project(s.project_id)],
-      when: s.last_activity_at || s.created_at,
-    })),
+    ...sessionRows(chats, 'chat'),
+    ...sessionRows(flowChats, 'flow'),
     ...models.map((c) => ({
-      raw: c, type: 'pchat', id: c.id, title: c.title, tags: c.tags, generating: c.generating,
+      raw: c, kind: 'chats', type: 'pchat', id: c.id, title: c.title, tags: c.tags, generating: c.generating,
       ico: '', sub: [c.model || c.provider_name || 'model', project(c.project_id)], when: c.updated_at || c.created_at,
     })),
   ];
   return rows.sort((a, b) => time(b.when) - time(a.when));
 }
 
+const markType = (row) => (row.type === 'pchat' ? 'chat' : row.type);
 const hashOf = (row) => (row.type === 'pchat' ? `#/sessions/chats/${row.id}` : `#/sessions/${row.id}`);
 
 function rowHtml(row, activeId, title = row.title || 'Chat') {
@@ -95,6 +117,7 @@ function rowHtml(row, activeId, title = row.title || 'Chat') {
       row.ico ? esc(row.ico) : icon(row.type === 'pchat' ? 'brain' : 'chat', 13)}</span><span class="chat-item-title">${esc(title)}</span></b>
     <small>${[...row.sub.filter(Boolean).map(esc), fmtTime(row.when)].join(' · ')}</small>
     ${row.tags?.length ? `<div class="item-tags">${renderTags(row.tags)}</div>` : ''}
+    ${smallPin(markType(row), row.raw)}
   </div>`;
 }
 
@@ -122,6 +145,21 @@ function runGroupsHtml(rows, activeId) {
       ${body(ungrouped)}</div>` : '');
 }
 
+/** "All chats": a section per kind, folded the way it was left. */
+function sectionsHtml(rows, activeId) {
+  const folded = foldedSections();
+  return SECTIONS.map(([kind, label]) => {
+    const part = rows.filter((row) => row.kind === kind);
+    if (!part.length) return '';
+    const fold = Boolean(folded[kind]);
+    return `<div class="run-group chat-section${fold ? ' collapsed' : ''}" data-chat-section="${kind}">
+      <div class="run-group-head" data-section-toggle role="button" tabindex="0" aria-expanded="${!fold}" title="Fold or unfold">
+        <span class="run-group-chevron">${icon('chevronDown', 12)}</span><span>${label}</span><small class="run-group-time" data-section-count>${part.length}${part.length >= LIMIT ? '+' : ''}</small></div>
+      <div class="run-group-body">${kind === 'flow' ? runGroupsHtml(part, activeId)
+        : part.map((row) => rowHtml(row, activeId)).join('')}</div></div>`;
+  }).join('');
+}
+
 const isMessage = (pin) => ['turn', 'message'].includes(pin.entity_type);
 
 function pinsHtml(pins, activeId) {
@@ -135,7 +173,7 @@ function pinsHtml(pins, activeId) {
       <b><span class="chat-item-ico">${isMessage(pin) ? icon('pin', 12) : pin.emoji ? esc(pin.emoji) : icon(pin.entity_type === 'chat' ? 'brain' : 'chat', 13)}</span>
         <span class="chat-item-title">${esc(pin.title)}</span></b>
       <small>${isMessage(pin) ? `in “${esc(pin.sub)}”` : esc(pin.sub)}</small>
-      ${markButton('pinned', pin.entity_type, { ...pin, pinned: true }, { cls: 'tiny ghost pin-off' })}</div>`).join('')}</div></div>`;
+      ${smallPin(pin.entity_type, { ...pin, pinned: true })}</div>`).join('')}</div></div>`;
 }
 
 /**
@@ -168,7 +206,7 @@ export async function mountChatList(listEl, list) {
         <button type="button" class="btn small ghost right" id="pick-toggle" ${rows.length ? '' : 'hidden'}>Select</button>
       </div>
       <div class="row gap-6" id="pick-actions" hidden>
-        <button type="button" class="btn small ghost" id="pick-all" title="Every chat listed (the search applies)">All</button>
+        <button type="button" class="btn small ghost" id="pick-all" title="Every chat in sight: not the ones in a folded part or hidden by the search">All</button>
         <button type="button" class="btn small right" id="pick-archive" disabled>Archive</button>
         <button type="button" class="btn small danger" id="pick-delete" disabled>Delete (0)</button>
       </div>
@@ -178,7 +216,8 @@ export async function mountChatList(listEl, list) {
       new Set(rows.map((row) => row.raw.flow_run_id).filter(Boolean)).size} runs</span><button type="button" class="btn tiny ghost" id="fold-all"></button></div>` : ''}
     <div class="run-group-head pins-end" id="pins-end" hidden>Chats</div>
     <div id="session-items">${rows.length
-      ? (kind === 'flow' ? runGroupsHtml(rows, activeId) : rows.map((row) => rowHtml(row, activeId)).join(''))
+      ? kind === 'all' ? sectionsHtml(rows, activeId)
+        : kind === 'flow' ? runGroupsHtml(rows, activeId) : rows.map((row) => rowHtml(row, activeId)).join('')
       : `<div class="empty tiny p-24">${tagFilter.length ? 'No chat carries these tags' : 'No chats here yet'}</div>`}</div>
     <div id="chat-search-hits"></div>`;
   // After the innerHTML above: that assignment would wipe the drag handle.
@@ -186,6 +225,8 @@ export async function mountChatList(listEl, list) {
 
   const itemsEl = listEl.querySelector('#session-items');
   const items = () => [...itemsEl.querySelectorAll('[data-row]')];
+  // Neither hidden by the search nor inside something folded.
+  const inSightRow = (row) => row.getClientRects().length > 0;
 
   listEl.querySelector('#chat-kind').onchange = (event) => {
     try { localStorage.setItem(KIND_KEY, event.target.value); } catch { /* not remembered */ }
@@ -198,7 +239,9 @@ export async function mountChatList(listEl, list) {
 
   // --- search: titles at once, the text of the messages after a pause ---
   const refilter = wireFilter(listEl, 'chats', () => {
-    listEl.querySelectorAll('[data-run-group]').forEach((group) => {
+    // A search looks into the folded parts too; they fold back once it is cleared.
+    listEl.classList.toggle('searching', Boolean(listEl.querySelector('[data-list-filter="chats"]').value.trim()));
+    listEl.querySelectorAll('[data-run-group], [data-chat-section]').forEach((group) => {
       const inside = [...group.querySelectorAll('[data-row]')];
       group.hidden = inside.length > 0 && inside.every((row) => row.hidden);
     });
@@ -212,7 +255,7 @@ export async function mountChatList(listEl, list) {
     const top = pinsEl.scrollTop;
     pinsEl.innerHTML = pinsHtml(pins, activeId);
     pinsEl.hidden = !pins.length;
-    listEl.querySelector('#pins-end').hidden = !pins.length || kind === 'flow';   // runs have heads of their own
+    listEl.querySelector('#pins-end').hidden = !pins.length || ['all', 'flow'].includes(kind);   // these have heads of their own
     pinsEl.scrollTop = top;
     refilter?.();
     const head = pinsEl.querySelector('#pins-toggle');
@@ -300,14 +343,15 @@ export async function mountChatList(listEl, list) {
   };
   listEl.querySelector('#pick-toggle').onclick = () => setPicking(!picking);
   listEl.querySelector('#pick-all').onclick = () => {
-    items().filter((row) => !row.hidden).forEach((row) => picked.add(row.dataset.row));
+    items().filter(inSightRow).forEach((row) => picked.add(row.dataset.row));
     paint();
   };
   items().forEach((item) => {
     item.onclick = (event) => {
+      if (event.target.closest('button')) return;              // the pin
       const id = item.dataset.row;
       if (!picking) { ctx.navigate(hashOf(byId[id])); return; }
-      const listed = items().filter((row) => !row.hidden);
+      const listed = items().filter(inSightRow);
       const from = listed.findIndex((row) => row.dataset.row === anchor);
       if (event.shiftKey && from >= 0) {
         const to = listed.indexOf(item);
@@ -332,14 +376,14 @@ export async function mountChatList(listEl, list) {
   };
   deleteBtn.onclick = async () => {
     const ids = [...picked];
-    const unseen = items().filter((row) => row.hidden && picked.has(row.dataset.row)).length;
+    const unseen = items().filter((row) => !inSightRow(row) && picked.has(row.dataset.row)).length;
     const of = (type) => ids.filter((id) => byId[id]?.type === type);
     // Only agent chats (sessions) carry disk artefacts; model chats have no
     // impact endpoint, so the aggregated dialog covers the session ids only.
     const sessionIds = of('session');
     const { confirmed, purge } = await confirmDeleteWithImpact({
       message: `Delete ${ids.length} ${ids.length === 1 ? 'chat' : 'chats'} for good? `
-        + (unseen ? `${unseen} of them ${unseen === 1 ? 'is' : 'are'} hidden by the search. ` : '')
+        + (unseen ? `${unseen} of them ${unseen === 1 ? 'is' : 'are'} not in sight now (folded or hidden by the search). ` : '')
         + 'Answers still being written are stopped.',
       fetchImpact: () => sessionIds.length
         ? api.post('/api/sessions/delete-impact', { ids: sessionIds })
@@ -359,6 +403,12 @@ export async function mountChatList(listEl, list) {
     if (ids.includes(activeId)) { ctx.navigate('#/sessions'); return; }
     // Only the list changes: the open chat, and what is typed in it, stays put.
     items().filter((row) => ids.includes(row.dataset.row)).forEach((row) => row.remove());
+    itemsEl.querySelectorAll('[data-run-group], [data-chat-section]').forEach((group) => {
+      const left = group.querySelectorAll('[data-row]').length;
+      const count = group.querySelector('[data-section-count]');
+      if (count) count.textContent = left;
+      if (!left) group.remove();
+    });
     setPicking(false);
     refilter?.();
     if (!items().length) {
@@ -395,6 +445,18 @@ export async function mountChatList(listEl, list) {
     head.onclick = (event) => { if (!event.target.closest('a')) flip(); };
     head.onkeydown = (event) => {
       if (event.target === head && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); flip(); }
+    };
+  });
+
+  listEl.querySelectorAll('[data-section-toggle]').forEach((head) => {
+    head.onclick = () => {
+      const section = head.closest('[data-chat-section]');
+      const folded = section.classList.toggle('collapsed');
+      head.setAttribute('aria-expanded', String(!folded));
+      rememberSection(section.dataset.chatSection, folded);
+    };
+    head.onkeydown = (event) => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); head.onclick(); }
     };
   });
 

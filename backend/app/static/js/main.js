@@ -43,8 +43,8 @@ function createViewContext() {
     view: element,
     get stale() { return myEpoch !== epoch; },
     /** The top bar, the same on every page: what this is and how it stands on the left
-     *  (`stateHtml`), what can be done with it on the right — refresh, other actions, the
-     *  main one, "⋯". The tools of the whole app come after a line and never change. */
+     *  (`stateHtml`), what can be done with it on the right — other actions, the main one,
+     *  "⋯". The tools of the whole app, Refresh first, come after a line and never change. */
     setChrome(title, actionsHtml = '', infoHtml = '', stateHtml = '') {
       if (this.stale) return;
       document.getElementById('view-title').textContent = title;
@@ -57,6 +57,9 @@ function createViewContext() {
       viewEl.className = fullscreen ? 'content flush' : 'content';
     },
     navigate(hash) { location.hash = hash; },
+    /** What Refresh does here. Left empty it draws the page again from scratch; a page that
+     *  holds something not saved yet (a drawing, a message being typed) sets its own. */
+    onRefresh: null,
   };
 }
 
@@ -204,6 +207,29 @@ async function paintWaiting() {
 }
 
 const FILTERED = ['pinned', 'archive'];
+let shown = null;                       // the context of the page on the screen
+
+/** The page again, where it was scrolled to. */
+async function redraw() {
+  const top = viewEl.scrollTop;
+  const hash = location.hash;
+  await route();
+  if (location.hash === hash) viewEl.scrollTop = top;
+}
+
+/** The Refresh of the top bar: there on every page. */
+async function refreshPage() {
+  const btn = document.getElementById('refresh');
+  if (btn.getAttribute('aria-busy') === 'true') return;
+  btn.setAttribute('aria-busy', 'true');
+  try {
+    await (shown?.onRefresh ? shown.onRefresh() : redraw());
+  } catch (err) {
+    toast(err.message || 'Could not refresh', 'err');
+  } finally {
+    btn.removeAttribute('aria-busy');
+  }
+}
 
 async function route({ switched = false } = {}) {
   const raw = (location.hash || '#/home').replace(/^#\/?/, '');
@@ -215,6 +241,7 @@ async function route({ switched = false } = {}) {
   paintPinnedCount();
   closeAllSockets();
   const viewCtx = createViewContext();
+  shown = viewCtx;
   viewCtx.switched = switched;          // drawn again because the project context changed
   viewEl.className = 'content';
   viewCtx.view.innerHTML = '<div class="empty">loading…</div>';
@@ -303,6 +330,8 @@ document.getElementById('view-back').innerHTML = icon('arrowLeft', 16);
 document.getElementById('help-link').innerHTML = icon('help', 16);
 document.getElementById('pinned-btn').innerHTML = `${icon('pins', 16)}<span class="pinned-count" data-pinned-count></span>`;
 document.getElementById('pinned-btn').onclick = openPinnedMenu;
+document.getElementById('refresh').innerHTML = icon('refresh', 16);
+document.getElementById('refresh').onclick = refreshPage;
 document.getElementById('palette-open').innerHTML = icon('search', 16);
 document.getElementById('palette-open').onclick = () => openPalette();
 document.addEventListener('keydown', (event) => {
@@ -323,7 +352,10 @@ document.getElementById('theme-toggle').addEventListener('click', () => toggleTh
 wireCtxSwitch();
 renderCtxSwitch();
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  document.getElementById('refresh').removeAttribute('aria-busy');   // that was the page before
+  route();
+});
 route();
 refreshProjects();          // fills the project switcher as soon as the API answers
 bootFooter();
@@ -347,9 +379,7 @@ window.addEventListener('orch:marks', async (event) => {
   if (event.detail.type === 'project') refreshProjects();
   const [name, ...args] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (['sessions', 'chat'].includes(name) || (args.length && !FILTERED.includes(name))) return;
-  const top = viewEl.scrollTop;
-  await route();
-  viewEl.scrollTop = top;
+  await redraw();
 });
 window.addEventListener('orch:system-changed', bootFooter);
 // The Projects view creates/deletes projects — keep the switcher's list fresh.
