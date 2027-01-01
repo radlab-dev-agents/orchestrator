@@ -65,7 +65,8 @@ def _own_data(root: str, name: str) -> bool:
     """The app's own folders, which may lie inside the project."""
     path = (Path(root) / name).resolve()
     return any(folder == path or folder in path.parents
-               for folder in (settings.data_dir.resolve(), settings.worktrees_dir.resolve()))
+               for folder in (settings.data_dir.resolve(), settings.worktrees_dir.resolve(),
+                              *map(Path, settings.old_worktrees)))
 
 
 def blame(events: list[tuple[str, dict]], root: str, tree: str,

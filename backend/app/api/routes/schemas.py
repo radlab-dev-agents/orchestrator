@@ -704,6 +704,12 @@ class LimitsIn(BaseModel):
     max_flows: int | None = Field(default=None, ge=0, le=MAX_LIMIT)            # 0 = none
 
 
+class FoldersIn(BaseModel):
+    """Settings → Folders; a field left out keeps its value, an empty one returns to .env."""
+    global_workdir: str | None = Field(default=None, max_length=1024)
+    worktrees_dir: str | None = Field(default=None, max_length=1024)
+
+
 class EnginePriceIn(BaseModel):
     """Dollars per million tokens, for an engine that reports no cost."""
     model_config = ConfigDict(populate_by_name=True)

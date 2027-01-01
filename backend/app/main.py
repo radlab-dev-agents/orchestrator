@@ -177,6 +177,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 — branches backfill must never block startup
         log.warning("main-branch backfill failed: %s", exc)
     try:
+        from .db import session_scope as _computer_scope
+        from .services import this_computer
+        async with _computer_scope() as _db:
+            await this_computer.load(_db)
+    except Exception as exc:  # noqa: BLE001 — what .env says still works
+        log.warning("reading the settings of this computer failed: %s", exc)
+    try:
         from .db import session_scope as _notify_scope
         from .services import notifications
         async with _notify_scope() as _db:

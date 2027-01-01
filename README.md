@@ -557,7 +557,8 @@ In an isolated run the next step starts only when the work of the one before it 
   unless the agent's commands name that folder too. Claude Code is also refused edits there by
   its edit tools, in every permission mode; shell commands are only caught by the check.
 
-The copies live outside the repository: see `SYQENZA_WORKTREES_DIR` in `.env.example`.
+The copies live outside the repository; **Settings → Folders** (or `SYQENZA_WORKTREES_DIR` in `.env`)
+says where.
 
 ### Ready-made flows and sharing
 

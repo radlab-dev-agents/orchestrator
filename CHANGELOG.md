@@ -20,6 +20,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   without the uncommitted work of the last one. A conversation now keeps one copy; branches
   and forks start from the turn they leave.
 
+### Added
+
+- **Settings → Folders:** the folder for work outside of projects and the one for agents' separate
+  copies can be changed in the app, at once and without a restart. What is saved there wins over
+  `SYQENZA_GLOBAL_WORKDIR` and `SYQENZA_WORKTREES_DIR` in `.env`, and *Undo* returns to them. A folder
+  for copies inside a git repository is refused. A backup leaves these settings out.
+
 ### Changed
 
 - **Agents' git copies are made outside the repository** (`~/.syqenza/worktrees/<id>` in the default

@@ -2004,6 +2004,8 @@ details.tool .tools-body {
 }
 .settings-num-row:first-child { padding-top: 0; border-top: 0; }
 .settings-num-row:last-child { padding-bottom: 0; }
+.settings-folder > .row { flex-shrink: 0; }
+.settings-path { overflow-wrap: anywhere; margin: 2px 0; }
 .settings-num-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .settings-num-meta .lbl { font-size: var(--fs-2); font-weight: 600; color: var(--text); }
 .settings-num-meta .hint { font-size: var(--fs-1); color: var(--text-faint); line-height: 1.4; }

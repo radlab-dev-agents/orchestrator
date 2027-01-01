@@ -5,6 +5,7 @@ import { helperInvalidate } from '../helper.js';
 import { launchOnboarding } from './onboarding.js';
 import { inSight } from '../marks.js';
 import { budgetCard, wireBudgetCard } from './settings-budgets.js';
+import { foldersCard, wireFoldersCard } from './settings-folders.js';
 import { notifyCard, wireNotifyCard } from './settings-notify.js';
 import {
   countEngines, enginesHtml, wireLocalInstall,
@@ -485,6 +486,7 @@ export async function settingsView(_args, ctx) {
       api.get('/api/system/onboarding').catch(() => null),
       api.get('/api/system/notifications').catch(() => null),
       api.get('/api/system/budgets').catch(() => null),
+      api.get('/api/system/folders').catch(() => null),
     ]);
   } catch (err) {
     // The server demands APP_TOKEN and this browser has none (or a stale one).
@@ -495,7 +497,7 @@ export async function settingsView(_args, ctx) {
     throw err;
   }
   if (ctx.stale) return;           // another page is open by now: its buttons are not ours
-  const [info, engines, audit, helperInfo, providers, onboardingInfo, notifyInfo, budgetInfo] = fetched;
+  const [info, engines, audit, helperInfo, providers, onboardingInfo, notifyInfo, budgetInfo, folderInfo] = fetched;
   const mode = themeMode();
   const engineList = engines.engines || [];
   const [installedCount, engineCount] = countEngines(engineList);
@@ -541,6 +543,7 @@ export async function settingsView(_args, ctx) {
             </div>
           </div>
 
+          ${folderInfo ? foldersCard(folderInfo) : ''}
           ${notifyInfo ? notifyCard(notifyInfo) : ''}
 
           <div class="card settings-card" data-settings-card="environment"
@@ -606,6 +609,7 @@ export async function settingsView(_args, ctx) {
   wireSettingsCards(ctx.view);
   wireLocalInstall(ctx.view, engines, { onRefresh: () => settingsView([], ctx) });
   wireNotifyCard(ctx.view, setCardSummary);
+  wireFoldersCard(ctx.view, folderInfo, () => settingsView([], ctx));
   wireBudgetCard(ctx.view, setCardSummary);
   const toggleAllBtn = document.getElementById('settings-toggle-all');
   if (toggleAllBtn) toggleAllBtn.onclick = () => {
