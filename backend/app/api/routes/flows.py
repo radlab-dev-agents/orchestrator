@@ -35,6 +35,7 @@ from ...flows.templates import build_context, referenced_nodes, render
 from ...flows.validate import (
     dropped_items,
     item_limit_problems,
+    layout_problems,
     lint_graph,
     validate_draft,
     validate_graph_structure,
@@ -728,6 +729,9 @@ async def flow_draft_apply(body: DraftApplyIn):
         # kinds, cycles, decision cases, max_iterations — shared with the
         # read-only validate endpoint and mirrored in the JS draft card.
         problems.extend(validate_graph_structure(graph))
+        # Explicit geometry: a degenerate or overlapping layout is refused
+        # here, not stored (unplaced drafts are laid out by the editor).
+        problems.extend(layout_problems(body.flow.nodes, body.flow.edges))
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
