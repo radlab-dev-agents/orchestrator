@@ -11,7 +11,7 @@ import { currentProjectId, currentProject } from '../context.js';
 import { promptKeys } from '../kv.js';
 import { loadCopilot, copilotOn, copilotFeature, copilotSettings, copilotStream, copilotComplete } from '../copilot.js';
 import { mountFlowDiagram } from './flow-diagram.js';
-import { applyLayout, draftExecutionOrder, droppedDraftItems, pickBestDraft, validateDraft } from './draft-validate.js';
+import { applyLayout, autoFixDraft, draftExecutionOrder, droppedDraftItems, layoutFeedback, pickBestDraft, repairWarnings, validateDraft } from './draft-validate.js';
 import { mountTagPicker, renderTags, sameIdSet } from '../tags.js';
 import { confirmDeleteWithImpact, purgeQuery } from '../delete-impact.js';
 import { mountChatList, savedKind } from './chat-list.js';
@@ -1701,6 +1701,34 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     };
   }
 
+  /** Read-only server check for a draft, in the exact shape apply accepts.
+   *  The DB-backed half of validation (unknown agent/command/flow ids, scope
+   *  ownership) that the card cannot know. Never writes; returns the
+   *  server's {ok, errors, warnings, dropped}. */
+  async function serverValidateDraft(current, { scope, targetPid, definitions }) {
+    const nodes = (current.nodes || []).map((node, i) => {
+      const { x: _x, y: _y, position: _position, ...rest } = node || {};
+      return { ...rest, key: String(node?.key || `step${i + 1}`) };
+    });
+    const keySet = new Set(nodes.map((n) => n.key));
+    const edges = (current.edges || [])
+      .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
+      .map((e) => ({ from: String(e.from), to: String(e.to),
+                     ...(e.condition ? { condition: e.condition } : {}) }));
+    return api.post('/api/flow-draft/validate', {
+      scope, project_id: targetPid,
+      flow: {
+        name: current.name || 'Untitled flow',
+        description: current.description || '',
+        project_id: targetPid,
+        nodes, edges,
+        ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
+      },
+      definitions,
+      session_id: sessionId,
+    });
+  }
+
   /** The flows made in this chat: one opens at once, more of them open a list. */
   function madeFlowsHtml() {
     const flows = state.flows || [];
@@ -1974,6 +2002,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   }
 
   function draftTransform(draft, kind) {
+    if (kind === 'fix-obvious') return autoFixDraft(draft);
     const d = JSON.parse(JSON.stringify(draft));
     const nodes = d.nodes || [];
     const byKey = Object.fromEntries(nodes.map((n) => [String(n.key), n]));
@@ -2197,6 +2226,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           + 'levels show the longest path; the loop is drawn as drawn.</div>' : ''}
       </div>` : '';
     const metrics = layout.metrics;
+    // Layout quality is a nudge, not a block: too many crossings or a
+    // cramped fit suggests groups or a subflow, and the repair payload
+    // carries the same metrics for the model.
+    const layoutFeedbackList = layoutFeedback(metrics);
+    const layoutFeedbackHtml = layoutFeedbackList.length
+      ? `<div class="draft-issues">${layoutFeedbackList.map((s) =>
+          `<div class="draft-issue warn">⚠ layout: ${esc(s)}</div>`).join('')}</div>` : '';
     const previewHtml = layoutNodes.length
       ? `<div class="draft-preview-wrap">
           <div class="draft-preview-head tiny faint">
@@ -2310,15 +2346,17 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         <span class="draft-head-act">${savedId
           ? `<a class="btn small" href="#/flows/${esc(savedId)}">Open in editor</a>`
           : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}"${blocking ? ' disabled title="Fix the blocking problems first"' : ''}>${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}
-          ${blocking && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 ? ' disabled title="Repair rounds exhausted"' : ''}>Ask model to fix (${repairRounds}/3)</button>` : ''}</span>
+          ${(blocking || layoutFeedbackList.length) && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 ? ' disabled title="Repair rounds exhausted"' : ''}>Ask model to fix (${repairRounds}/3)</button>` : ''}</span>
       </div>
       ${previewHtml}
+      ${layoutFeedbackHtml}
       ${issuesHtml}
       <ol class="draft-steps">${steps}</ol>
       ${defsHtml}
       ${litWarningsHtml}
       ${diffHtml}
       ${savedId ? '' : `<div class="row draft-transforms"><span class="tiny faint draft-transforms-lbl">Tidy:</span>
+        <button class="btn tiny" data-transform="fix-obvious">Fix obvious issues</button>
         <button class="btn tiny" data-transform="parallel">Parallelize independent steps</button>
         <button class="btn tiny" data-transform="gate">Approval before scripts</button>
         <button class="btn tiny" data-transform="literals">Literals → map keys</button>
@@ -3265,6 +3303,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const current = state.draftOverrides.get(uid2) || state.draftCards.get(uid2);
         if (!current) return;
         const next = draftTransform(current, btn.dataset.transform);
+        if (btn.dataset.transform === 'fix-obvious'
+            && JSON.stringify(next) === JSON.stringify(current)) {
+          toast('Nothing obvious to fix');
+          return;
+        }
         // A Tidy that breaks the draft is refused (undo stays one click away
         // for the ones that pass validation).
         if (validateDraft(next).errors.length) {
@@ -3488,12 +3531,6 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               .filter((e) => e && keySet.has(String(e.from)) && keySet.has(String(e.to)))
               .map((e) => ({ from: String(e.from), to: String(e.to),
                              ...(e.condition ? { condition: e.condition } : {}) }));
-            // The positions the card preview showed — computed once, in
-            // applyLayout, for preview and save alike.
-            const layout = state.draftLayouts.get(btn.dataset.draft)
-              || applyLayout(nodes, edges, { groups: current.groups });
-            nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
-            edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
             const card = btn.closest('.draft-card');
             const defs = current.definitions || {};
             const picked = (kind, list) => (list || []).filter((d) => {
@@ -3512,6 +3549,22 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             const pickMaps = (defs.maps || []).filter((m) => usedMaps.has(m.key));
             const targetPid = scope === 'project'
               ? (draft.project_id || state.session.project_id || null) : null;
+            // Server check before anything is written: the client cannot see
+            // unknown catalog ids or cross-project references, and apply
+            // would only fail after the user committed to saving.
+            const serverCheck = await serverValidateDraft(current, {
+              scope, targetPid,
+              definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
+            });
+            if (!serverCheck.ok || (serverCheck.errors || []).length) {
+              throw new Error('Server validation: ' + (serverCheck.errors || []).join('; '));
+            }
+            // The positions the card preview showed — computed once, in
+            // applyLayout, for preview and save alike.
+            const layout = state.draftLayouts.get(btn.dataset.draft)
+              || applyLayout(nodes, edges, { groups: current.groups });
+            nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
+            edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
             // Always through apply — even without definitions — so every
             // draft save gets the same server validation.
             const result = await api.post('/api/flow-draft/apply', {
@@ -3568,7 +3621,38 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           if (!draft) return;
           const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
           if (rounds > 3) { toast('Repair rounds exhausted — edit the draft by hand', 'err'); return; }
-          const problems = validateDraft(draft).errors;
+          const local = validateDraft(draft);
+          const problems = [...local.errors];
+          const pushProblem = (p) => { if (p && !problems.includes(p)) problems.push(p); };
+          const scope = state.draftScope || (state.session.project_id ? 'project' : 'global');
+          const targetPid = scope === 'project'
+            ? (state.draftProjectId || state.session.project_id || null) : null;
+          // Server errors first (unknown catalog ids, cross-project refs),
+          // then the warnings worth a round: a missing 'default' edge or a
+          // missing output_schema. Best-effort — local problems still go if
+          // the check itself is unreachable.
+          const defs = draft.definitions || {};
+          try {
+            const serverCheck = await serverValidateDraft(draft, {
+              scope, targetPid,
+              definitions: { agents: defs.agents || [], commands: defs.commands || [],
+                             maps: defs.maps || [] },
+            });
+            (serverCheck.errors || []).forEach(pushProblem);
+            repairWarnings(serverCheck.warnings || local.warnings).forEach(pushProblem);
+          } catch { /* fall through with the client-side problems */ }
+          // Layout quality rides along: crossings / fit zoom, plus the
+          // groups-or-subflow suggestion when the drawing is messy.
+          const layout = state.draftLayouts.get(uid)
+            || applyLayout((draft.nodes || []).map((n, i) => ({
+              ...n, key: String(n?.key || `step${i + 1}`),
+            })), draft.edges || [], { groups: draft.groups });
+          const feedback = layoutFeedback(layout.metrics);
+          if (feedback.length && layout.metrics) {
+            pushProblem(`layout: ${layout.metrics.crossings} crossings, `
+              + `fit zoom ${Math.round(layout.metrics.fitZoom * 100)}%, `
+              + `${layout.metrics.overlaps} overlaps — ${feedback.join(' ')}`);
+          }
           if (!problems.length) return;
           state.draftRepairRounds.set(uid, rounds);
           try {
@@ -3577,11 +3661,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             await api.post(`/api/sessions/${sessionId}/turns`, {
               prompt: 'Fix the flow draft from your previous reply.',
               flow_builder: true,
-              draft_scope: state.draftScope || (state.session.project_id ? 'project' : 'global'),
+              draft_scope: scope,
               draft_repair_problems: problems,
               draft_repair_round: rounds,
-              ...(state.draftScope === 'project'
-                ? { draft_project_id: state.draftProjectId || state.session.project_id } : {}),
+              draft_repair_layout: layout.metrics || null,
+              ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
             });
             toast(`Repair round ${rounds} sent`, 'ok');
             await load({ keepScroll: true });
