@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Chat branches now fork the CLI session when the engine can.** `caps["fork"]` is checked
+  at regenerate and *branch from here* time; the new `ChatBranch` carries the source
+  `fork_from_engine_session_id`, the runner sends it as `--fork-session` (Claude),
+  `codex exec fork` or `opencode run --fork`, and stores the branch's own session id after
+  the first turn. A fork is armed only at the leaf of a branch — a CLI copy cannot truncate
+  history — and engines without the cap keep the bounded `with_context_prefix` text seed.
+  Branch summaries report `pending_cli_fork`, and the schema grows by one nullable column.
 - **CI is live and the lint is clean.** `.github/workflows/ci.yml` (moved out of
   `workflows-todo`) runs ruff, pytest, the HTTP smoke test and the drag smoke test on pushes
   to `main` and pull requests; `ruff check .` now passes with zero findings, and the README's
