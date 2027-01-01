@@ -3803,7 +3803,12 @@ function streamHelperModal({ title, kind, data, extraActions = [], onDone, forma
     onMount: async () => {
       let thinkLen = 0;
       let sawDelta = false;
-      const busyLabel = () => head.querySelectorAll('[data-helper-busy]').at(-1);
+      const busyLabel = () => {
+        // Index, not .at(-1): NodeList has no .at in older browsers, and
+        // the throw used to kill the whole stream.
+        const els = head.querySelectorAll('[data-helper-busy]');
+        return els[els.length - 1];
+      };
       try {
         await helperStream(kind, data, (d) => {
           sawDelta = true;
