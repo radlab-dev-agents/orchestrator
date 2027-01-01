@@ -386,6 +386,32 @@ def test_http_delete_cascades_assignments_only(app_env):
     http_run(scenario)
 
 
+def test_http_bulk_delete_takes_the_chosen_tags_only(app_env):
+    async def scenario(client):
+        used, free, kept = [await _make_tag(client, name) for name in ("Used", "Free", "Kept")]
+        agent = await _make_agent(client, "A", tag_ids=[used["id"], kept["id"]])
+        resp = await client.post("/api/tags/bulk-delete",
+                                 json={"ids": [used["id"], free["id"], free["id"], "gone"]})
+        assert resp.status_code == 200 and resp.json() == {"ok": True, "deleted": 2}
+        assert _names({"tags": (await client.get("/api/tags")).json()}) == ["Kept"]
+        assert _names((await client.get(f"/api/agents/{agent['id']}")).json()) == ["Kept"]
+        assert (await client.post("/api/tags/bulk-delete", json={"ids": []})).status_code == 422
+
+    http_run(scenario)
+
+
+def test_http_bulk_delete_of_unused_spares_a_tag_taken_into_use(app_env):
+    async def scenario(client):
+        free, taken = [await _make_tag(client, name) for name in ("Free", "Taken")]
+        await _make_agent(client, "A", tag_ids=[taken["id"]])
+        resp = await client.post("/api/tags/bulk-delete", json={
+            "ids": [free["id"], taken["id"]], "only_unused": True})
+        assert resp.json() == {"ok": True, "deleted": 1}
+        assert _names({"tags": (await client.get("/api/tags")).json()}) == ["Taken"]
+
+    http_run(scenario)
+
+
 # --- generic PUT assignment --------------------------------------------------- #
 def test_http_put_assign_replace_clear(app_env):
     async def scenario(client):

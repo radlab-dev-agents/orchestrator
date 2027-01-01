@@ -1,6 +1,7 @@
 import { api, ApiError } from '../../api.js';
 import {
   esc, modal, toast, confirmAction, emptyState, wireFilter, infoButton, listBar, moreMenu, viewMode, wireViewToggle,
+  icon, wireBulkBar,
 } from '../../ui.js';
 import { fetchTags, invalidateTagsCache, findTagByName, isValidTagColor, createTag, tagChipHtml } from '../../tags.js';
 
@@ -70,13 +71,7 @@ async function lookupTag(name, tags) {
   return tags.find((t) => String(t.name || '').trim().toLowerCase() === wanted) || null;
 }
 
-function chipHtml(tag) {
-  try {
-    const html = tagChipHtml(tag);
-    if (typeof html === 'string' && html.includes(tag.color)) return html;
-  } catch { /* fall through */ }
-  return `<span class="chip" style="background:${esc(tag.color)};color:#fff;border-color:transparent">${esc(tag.name)}</span>`;
-}
+const chipHtml = (tag) => tagChipHtml(tag);
 
 function validColor(value) {
   try { return Boolean(isValidTagColor(value)); } catch { return /^#[0-9a-fA-F]{6}$/.test(value || ''); }
@@ -211,6 +206,34 @@ async function deleteTag(ctx, tag) {
   tagsDefinitionSection(ctx);
 }
 
+const quoted = (tags) => {
+  const names = tags.slice(0, 8).map((tag) => `"${tag.name}"`).join(', ');
+  return tags.length > 8 ? `${names} and ${tags.length - 8} more` : names;
+};
+const countOf = (n) => `${n} ${n === 1 ? 'tag' : 'tags'}`;
+
+/** Delete several tags after one question; `onlyUnused` spares those taken into use since. */
+async function deleteTags(ctx, tags, { onlyUnused = false } = {}) {
+  if (!tags.length) return;
+  const used = tags.reduce((sum, tag) => sum + usageTotal(tag), 0);
+  const message = `Delete ${countOf(tags.length)}: ${quoted(tags)}? `
+    + (used ? `${used} ${used === 1 ? 'assignment' : 'assignments'} will be removed; what they were on is kept.`
+      : 'They are not assigned anywhere.') + ' This cannot be undone.';
+  if (!await confirmAction(message, 'Delete')) return;
+  try {
+    const { deleted } = await api.post('/api/tags/bulk-delete', { ids: tags.map((tag) => tag.id), only_unused: onlyUnused });
+    const left = tags.length - deleted;
+    toast(`Deleted ${countOf(deleted)}${left ? ` · ${left} skipped: in use by now or already gone` : ''}`, 'ok');
+  } catch (err) {
+    toast(err.message || 'Could not delete the tags', 'err');
+    return;
+  }
+  invalidateCache();
+  picked.clear();
+  ctx.view.classList.remove('selecting');
+  tagsDefinitionSection(ctx);
+}
+
 // The chart folds the twelve kinds into four that carry nearly all the tags, plus the
 // rest: more colours than that cannot be told apart in a thin bar. The colour belongs to
 // the kind, never to its rank, and the table view has every kind in a column of its own.
@@ -222,6 +245,7 @@ const PARTS = [
   ['other', 'Everything else', ['project', 'prompt', 'machine', 'provider', 'command']],
 ];
 let tagSort = 'use';
+const picked = new Set();      // ids ticked while "Select" is on; kept when the order or the layout changes
 
 const partsOf = (tag) => {
   const usage = usageOf(tag);
@@ -235,33 +259,88 @@ const spelled = (tag) => {
   return PARTS.flatMap(([, , types]) => types).filter((key) => usage[key]).map((key) => `${names[key]} ${usage[key]}`);
 };
 
-function chartHtml(tags, menu) {
-  const most = Math.max(1, ...tags.map(usageTotal));
-  const present = PARTS.filter((_, i) => tags.some((tag) => partsOf(tag)[i].value));
-  return `<div class="card tag-chart">
-    <div class="viz-legend">${present.map(([key, label]) => `<span><i class="viz-${key}"></i>${esc(label)}</span>`).join('')}</div>
-    ${tags.map((tag) => {
-      const sum = usageTotal(tag);
-      const words = spelled(tag);
-      return `<div class="tag-row" data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0"
-          data-tip="${esc(words.join('\n') || 'Not used yet')}" aria-label="${esc(`${tag.name}: ${words.join(', ') || 'not used yet'}`)}">
-        <span class="tag-row-name">${chipHtml(tag)}</span>
-        <span class="tag-track">${sum ? `<span class="tag-bar" style="width:${(sum / most) * 100}%">${partsOf(tag).filter((part) => part.value)
-          .map((part) => `<i class="viz-${part.key}" style="flex:${part.value}"></i>`).join('')}</span>` : ''}<b>${sum || ''}</b>${sum ? '' : '<span class="tiny faint">not used yet</span>'}</span>
-        ${menu()}</div>`;
-    }).join('')}</div>`;
+const checkHtml = (tag) => `<input type="checkbox" class="bulk-check" data-bulk-id="${esc(tag.id)}"${picked.has(tag.id) ? ' checked' : ''} aria-label="Select ${esc(tag.name)}">`;
+const pickedClass = (tag) => (picked.has(tag.id) ? ' bulk-on' : '');
+const CHECK_ALL = '<input type="checkbox" class="bulk-check-all" title="Select all" aria-label="Select all">';
+const cleanButton = (unused) => (unused.length
+  ? `<button type="button" class="btn small" data-clean-tags>${icon('x', 12)} Remove unused</button>` : '');
+
+/** Two parts: the tags in use with their bars, and the unused ones as a plain cloud. */
+function gridHtml(tags, menu) {
+  const used = tags.filter(usageTotal);
+  const unused = tags.filter((tag) => !usageTotal(tag));
+  const most = Math.max(1, ...used.map(usageTotal));
+  const present = PARTS.filter((_, i) => used.some((tag) => partsOf(tag)[i].value));
+  const row = (tag) => {
+    const sum = usageTotal(tag);
+    const words = spelled(tag);
+    return `<div class="tag-row${pickedClass(tag)}" data-bulk-row data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0"
+        data-tip="${esc(words.join('\n'))}" aria-label="${esc(`${tag.name}: ${words.join(', ')}`)}">
+      <span class="tag-row-name">${checkHtml(tag)}${chipHtml(tag)}</span>
+      <span class="tag-track"><span class="tag-bar" style="width:${(sum / most) * 100}%">${partsOf(tag).filter((part) => part.value)
+        .map((part) => `<i class="viz-${part.key}" style="flex:${part.value}"></i>`).join('')}</span></span>
+      <b class="tag-sum">${sum}</b>${menu()}</div>`;
+  };
+  const item = (tag) => `<span class="tag-item${pickedClass(tag)}" data-bulk-row data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0" title="Edit ${esc(tag.name)}">
+      ${checkHtml(tag)}${chipHtml(tag)}${menu()}</span>`;
+  return `${used.length ? `<section class="card tag-sect">
+      <header>${CHECK_ALL}<h2>In use</h2><span class="faint">${used.length}</span>
+        <div class="viz-legend">${present.map(([key, label]) => `<span><i class="viz-${key}"></i>${esc(label)}</span>`).join('')}</div></header>
+      ${used.map(row).join('')}</section>` : ''}
+    ${unused.length ? `<section class="card tag-sect">
+      <header>${used.length ? '' : CHECK_ALL}<h2>Not used yet</h2><span class="faint">${unused.length}</span><span class="right">${cleanButton(unused)}</span></header>
+      <div class="tag-cloud">${unused.map(item).join('')}</div></section>` : ''}`;
 }
 
 function tableHtml(tags, menu) {
   const kinds = ENTITY_TYPES.filter(([key]) => tags.some((tag) => usageOf(tag)[key]));
   return `<div class="overflow-x-auto"><table class="table">
-    <thead><tr><th>Tag</th>${kinds.map(([, label]) => `<th class="right">${esc(label)}</th>`).join('')}<th class="right">Total</th><th></th></tr></thead>
+    <thead><tr><th class="w-30">${CHECK_ALL}</th><th>Tag</th>${kinds.map(([, label]) => `<th class="right">${esc(label)}</th>`).join('')}<th class="right">Total</th><th></th></tr></thead>
     <tbody>${tags.map((tag) => {
       const usage = usageOf(tag);
-      return `<tr data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0">
-        <td>${chipHtml(tag)}</td>${kinds.map(([key]) => `<td class="right">${usage[key] || '<span class="faint">–</span>'}</td>`).join('')}
+      return `<tr class="${pickedClass(tag)}" data-tag="${esc(tag.id)}" data-filter-name="${esc(tag.name)}" data-card='[data-act="edit"]' tabindex="0">
+        <td>${checkHtml(tag)}</td><td>${chipHtml(tag)}</td>${kinds.map(([key]) => `<td class="right">${usage[key] || '<span class="faint">–</span>'}</td>`).join('')}
         <td class="right"><b>${usageTotal(tag)}</b></td><td class="right nowrap">${menu()}</td></tr>`;
     }).join('')}</tbody></table></div>`;
+}
+
+const percent = (value, whole) => {
+  const share = (value / whole) * 100;
+  return share > 0 && share < 1 ? '<1%' : `${Math.round(share)}%`;
+};
+
+/** Beside the list: what all the tags together are on, and how many of them are in use. */
+function summaryHtml(tags) {
+  const total = tags.reduce((sum, tag) => sum + usageTotal(tag), 0);
+  if (!total) return '';
+  const names = Object.fromEntries(ENTITY_TYPES);
+  const on = (type) => tags.reduce((sum, tag) => sum + usageOf(tag)[type], 0);
+  const parts = PARTS.map(([key, label, types]) => {
+    const kinds = types.map((type) => [names[type], on(type)]).filter(([, value]) => value);
+    return { key, label, value: kinds.reduce((sum, [, value]) => sum + value, 0),
+      tip: kinds.map(([name, value]) => `${name} ${value}`).join('\n') };
+  }).filter((part) => part.value);
+  // The ring is 100 units long; a small gap of the card's own colour parts the slices.
+  const gap = parts.length > 1 ? 0.8 : 0;
+  let at = 0;
+  const ring = parts.map((part) => {
+    const size = (part.value / total) * 100;
+    const arc = `<circle cx="60" cy="60" r="48" pathLength="100" stroke="var(--viz-${part.key})" stroke-dasharray="${Math.max(size - gap, 0.4)} 100"
+      stroke-dashoffset="${-at}" data-tip="${esc(part.tip)}"></circle>`;
+    at += size;
+    return arc;
+  }).join('');
+  const used = tags.filter(usageTotal).length;
+  return `<aside class="tag-side">
+    <section class="card tag-sum-card"><h2>What tags are on</h2>
+      <div class="tag-ring"><svg viewBox="0 0 120 120" role="img" aria-label="${esc(parts.map((part) => `${part.label} ${part.value}`).join(', '))}">${ring}</svg>
+        <div><b>${total}</b><span>${total === 1 ? 'use' : 'uses'}</span></div></div>
+      <ul>${parts.map((part) => `<li data-tip="${esc(part.tip)}"><i class="viz-${part.key}"></i><span>${esc(part.label)}</span><b>${part.value}</b><small>${percent(part.value, total)}</small></li>`).join('')}</ul>
+    </section>
+    <section class="card tag-sum-card"><h2>Tags in use</h2>
+      <p><b>${used}</b> of ${tags.length}<small>${percent(used, tags.length)}</small></p>
+      <div class="tag-meter" aria-hidden="true"><i style="width:${(used / tags.length) * 100}%"></i></div>
+    </section></aside>`;
 }
 
 /** The tooltip of the bars: it follows the pointer, and shows on keyboard focus too. */
@@ -285,7 +364,7 @@ function wireTips(root) {
     row.addEventListener('pointerleave', () => { tip.hidden = true; });
     row.addEventListener('focus', () => {
       if (!row.matches(':focus-visible')) return;
-      const box = row.querySelector('.tag-track').getBoundingClientRect();
+      const box = (row.querySelector('.tag-track') || row).getBoundingClientRect();
       show(row, box.left, box.bottom - 10);
     });
     row.addEventListener('blur', () => { tip.hidden = true; });
@@ -314,7 +393,9 @@ export async function tagsDefinitionSection(ctx) {
   const mode = viewMode('definitions', 'grid');
   wireViewToggle(() => tagsDefinitionSection(ctx));
   const total = tags.reduce((sum, tag) => sum + usageTotal(tag), 0);
-  const unused = tags.filter((tag) => !usageTotal(tag)).length;
+  const unused = tags.filter((tag) => !usageTotal(tag));
+  if (!ctx.view.classList.contains('selecting')) picked.clear();
+  for (const id of [...picked]) if (!tags.some((tag) => tag.id === id)) picked.delete(id);
   const sorted = [...tags].sort((a, b) => (tagSort === 'name' ? 0 : usageTotal(b) - usageTotal(a))
     || a.name.localeCompare(b.name));
   const menu = () => moreMenu([
@@ -325,11 +406,11 @@ export async function tagsDefinitionSection(ctx) {
 
   ctx.view.innerHTML = tags.length
     ? `<div class="tag-page">
-        ${listBar({ key: 'definitions', mode, filters: `<select id="tag-sort" aria-label="Order">
+        ${listBar({ key: 'definitions', mode, select: true, movable: false, filters: `<select id="tag-sort" aria-label="Order">
           <option value="use" ${tagSort === 'use' ? 'selected' : ''}>Most used first</option>
-          <option value="name" ${tagSort === 'name' ? 'selected' : ''}>By name</option></select>` })}
-        ${mode === 'list' ? tableHtml(sorted, menu) : chartHtml(sorted, menu)}
-        <p class="tiny faint">${tags.length} ${tags.length === 1 ? 'tag' : 'tags'} · used ${total} ${total === 1 ? 'time' : 'times'}${unused ? ` · ${unused} not used yet` : ''}</p>
+          <option value="name" ${tagSort === 'name' ? 'selected' : ''}>By name</option></select>${mode === 'list' ? cleanButton(unused) : ''}` })}
+        <div class="tag-cols"><div class="tag-main">${mode === 'list' ? tableHtml(sorted, menu) : gridHtml(sorted, menu)}</div>${summaryHtml(tags)}</div>
+        ${total ? '' : `<p class="tiny faint">${countOf(tags.length)}</p>`}
       </div>`
     : emptyState('No tags yet', 'Coloured labels that help you find things in long lists.',
       { label: 'Create a tag', click: '#new-tag' });
@@ -338,7 +419,12 @@ export async function tagsDefinitionSection(ctx) {
   wireTips(ctx.view);
 
   document.getElementById('new-tag').onclick = () => openCreateForm(ctx, tags);
-  wireFilter(ctx.view, 'definitions');
+  const bulk = wireBulkBar(ctx.view, {
+    selected: picked, onDelete: (ids) => deleteTags(ctx, tags.filter((tag) => ids.includes(tag.id))),
+  });
+  wireFilter(ctx.view, 'definitions', bulk.sync);
+  const clean = ctx.view.querySelector('[data-clean-tags]');
+  if (clean) clean.onclick = () => deleteTags(ctx, unused, { onlyUnused: true });
   ctx.view.querySelectorAll('[data-tag]').forEach((row) => {
     const tag = tags.find((t) => t.id === row.dataset.tag);
     row.querySelector('[data-act="edit"]').onclick = () => openEditForm(ctx, tag);

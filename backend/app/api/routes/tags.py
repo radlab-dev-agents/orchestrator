@@ -26,7 +26,7 @@ from ...services.tags import (
     UnknownTagError,
 )
 from .common import _log
-from .schemas import EntityTagsIn, TagIn, TagPatch
+from .schemas import EntityTagsIn, TagIn, TagPatch, TagsBulkDeleteIn
 
 router = APIRouter()
 
@@ -163,6 +163,25 @@ async def delete_tag(tag_id: str):
         _log(db, "tag.deleted", "tag", tag_id, {})
         await db.flush()
         return {"ok": True}
+
+
+@router.post("/tags/bulk-delete")
+async def bulk_delete_tags(body: TagsBulkDeleteIn):
+    """Delete many tags with their assignments. Ids that are already gone are
+    skipped, not an error; `deleted` says how many tags really went."""
+    async with session_scope() as db:
+        stmt = sa.select(Tag).where(Tag.id.in_(list(dict.fromkeys(body.ids))))
+        if body.only_unused:
+            stmt = stmt.where(~sa.exists().where(tag_svc.EntityTag.tag_id == Tag.id))
+        tags = (await db.execute(stmt)).scalars().all()
+        ids = [tag.id for tag in tags]
+        await db.execute(sa.delete(tag_svc.EntityTag).where(
+            tag_svc.EntityTag.tag_id.in_(ids)))
+        for tag in tags:
+            await db.delete(tag)
+            _log(db, "tag.deleted", "tag", tag.id, {"name": tag.name})
+        await db.flush()
+        return {"ok": True, "deleted": len(ids)}
 
 
 @router.put("/tags/entities/{entity_type}/{entity_id}")
