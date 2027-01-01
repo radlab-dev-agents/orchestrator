@@ -28,10 +28,15 @@ LIVE_STATUSES = frozenset({
 })
 
 __all__ = [
-    "SAFE_BRANCH_PREFIXES", "LIVE_STATUSES",
-    "is_safe_branch", "is_under_data_dir", "is_live",
-    "collect_delete_impact", "collect_delete_impact_async",
-    "purge_artifacts", "execute_purge",
+    "LIVE_STATUSES",
+    "SAFE_BRANCH_PREFIXES",
+    "collect_delete_impact",
+    "collect_delete_impact_async",
+    "execute_purge",
+    "is_live",
+    "is_safe_branch",
+    "is_under_data_dir",
+    "purge_artifacts",
 ]
 
 
@@ -240,8 +245,7 @@ def collect_delete_impact(*, flow_run=None, plan_run=None, turns=(),
 
     # Sharing: only live other runs block a purge.
     shared_ids: list[str] = []
-    for other, kind in [(o, "flow_run") for o in other_flow_runs or ()] + \
-                       [(o, "plan_run") for o in other_plan_runs or ()]:
+    for other in [*(other_flow_runs or ()), *(other_plan_runs or ())]:
         other_id = _norm(_get(other, "id"))
         if not other_id or not is_live(_get(other, "status")):
             continue

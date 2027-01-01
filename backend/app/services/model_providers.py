@@ -15,6 +15,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
+from . import secretbox
+
 KINDS = ("ollama", "openai")
 CONNECT_TIMEOUT = 30.0          # fallback until the Settings default is read
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
@@ -89,8 +91,12 @@ def api_base(provider) -> str:
 
 def _headers(provider) -> dict:
     headers = {"Accept": "application/json"}
-    if provider.kind == "openai" and provider.api_key:
-        headers["Authorization"] = f"Bearer {provider.api_key}"
+    try:
+        key = secretbox.decrypt(getattr(provider, "api_key", "") or "")
+    except ValueError as exc:       # a sealed key whose encryption key changed
+        raise ProviderError(str(exc)) from None
+    if provider.kind == "openai" and key:
+        headers["Authorization"] = f"Bearer {key}"
     return headers
 
 

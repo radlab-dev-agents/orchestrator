@@ -54,7 +54,7 @@ from ..models import (
     Tag,
 )
 
-__all__ = [
+__all__ = [  # noqa: RUF022 — grouped by purpose, aliases next to their names
     "COLOR_PATTERN",
     "ENTITY_MODELS",
     "ENTITY_TYPE_MODELS",
@@ -317,7 +317,7 @@ def normalize_entity_type(entity_type) -> str:
 
 def empty_usage() -> dict[str, int]:
     """Usage with all five keys, zero-filled, in ENTITY_TYPES order."""
-    return {entity_type: 0 for entity_type in ENTITY_TYPES}
+    return dict.fromkeys(ENTITY_TYPES, 0)
 
 
 zero_usage = empty_usage

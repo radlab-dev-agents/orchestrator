@@ -13,8 +13,10 @@ import hashlib
 import hmac
 import logging
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 import sqlalchemy as sa
 
@@ -126,11 +128,39 @@ def parse_cron(expr: str) -> CronSchedule:
         source=expr.strip())
 
 
-def next_matches(schedule: CronSchedule, after: datetime, limit_days: int = 366) -> datetime | None:
-    """First time strictly after `after` that matches (minute resolution)."""
+def normalize_zone(name: str | None) -> str:
+    """Validated IANA zone name; `""` means the computer's own local time."""
+    name = (name or "").strip()
+    if name and name not in available_timezones():
+        raise ValueError(f"unknown timezone: {name}")
+    return name
+
+
+def localizer(name: str | None = None) -> Callable[[datetime], datetime]:
+    """`f(moment) -> the wall clock cron expressions are read in`.
+
+    `moment` is always aware; iterating in UTC and converting for the match keeps
+    DST changes honest (wall-clock arithmetic on a zoned datetime does not).
+    """
+    if not name:
+        return datetime.astimezone          # host local zone, the historical default
+    try:
+        zone = ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return datetime.astimezone          # a stale/imported name never breaks a tick
+    return lambda moment: moment.astimezone(zone)
+
+
+def next_matches(schedule: CronSchedule, after: datetime, limit_days: int = 366,
+                 local: Callable[[datetime], datetime] | None = None) -> datetime | None:
+    """First time strictly after `after` that matches (minute resolution).
+
+    With `local`, `after` is a UTC moment and each probe is converted to the
+    zone whose clock the cron expression reads.
+    """
     probe = after.replace(second=0, microsecond=0) + timedelta(minutes=1)
     for _ in range(limit_days * 24 * 60):
-        if schedule.matches(probe):
+        if schedule.matches(local(probe) if local else probe):
             return probe
         probe += timedelta(minutes=1)
     return None
@@ -436,16 +466,22 @@ async def missed_since_last(db, trigger_ids: list[str]) -> dict[str, int]:
 def missed_times(schedules: dict[str, tuple[CronSchedule, datetime]], until: datetime,
                  local=datetime.astimezone) -> dict[str, tuple[int, datetime, datetime]]:
     """For each schedule, the times after its own `since` and before the minute of `until`:
-    how many, the first and the last. `local` turns a moment into the time cron reads."""
+    how many, the first and the last.
+
+    `local` is either one `moment -> wall clock` function (all triggers share it, as
+    they did before zones were per trigger), or a `{trigger_id: function}` map — each
+    cron then reads the clock of its own zone.
+    """
+    clocks = (dict.fromkeys(schedules, local) if callable(local)
+              else {key: local.get(key, datetime.astimezone) for key in schedules})
     end = until.astimezone(UTC).replace(second=0, microsecond=0)
     starts = {key: max(since.astimezone(UTC), end - LOOK_BACK).replace(second=0, microsecond=0)
               for key, (_, since) in schedules.items()}
     found: dict[str, tuple[int, datetime, datetime]] = {}
     moment = min(starts.values(), default=end) + _MINUTE
     while moment < end:
-        here = local(moment)
         for key, (schedule, _) in schedules.items():
-            if moment > starts[key] and schedule.matches(here):
+            if moment > starts[key] and schedule.matches(clocks[key](moment)):
                 count, first, _last = found.get(key, (0, moment, moment))
                 found[key] = (count + 1, first, moment)
         moment += _MINUTE
@@ -453,7 +489,7 @@ def missed_times(schedules: dict[str, tuple[CronSchedule, datetime]], until: dat
 
 
 async def _note_missed(db, schedules: dict[str, tuple[CronSchedule, datetime]],
-                       now: datetime, local) -> None:
+                       now: datetime, clocks: dict[str, Callable[[datetime], datetime]]) -> None:
     """Writes down the times that passed since the last tick, and that this one happened.
 
     They are only written down, not made up for: a run hours late may do harm, so
@@ -473,7 +509,7 @@ async def _note_missed(db, schedules: dict[str, tuple[CronSchedule, datetime]],
     # a thread: a month of minutes takes a moment, and nothing else may wait for it
     missed = await asyncio.to_thread(
         missed_times, {key: (schedule, max(last, created))
-                       for key, (schedule, created) in schedules.items()}, now, local)
+                       for key, (schedule, created) in schedules.items()}, now, clocks)
     for trigger_id, (count, first, latest) in missed.items():
         log.warning("cron trigger %s missed %s time(s), the last at %s",
                     trigger_id[:8], count, latest)
@@ -485,7 +521,7 @@ async def _note_missed(db, schedules: dict[str, tuple[CronSchedule, datetime]],
 #  Cron scheduler — one tick per minute, deduplicated by last_fired_at
 # --------------------------------------------------------------------------- #
 async def cron_tick(now: datetime | None = None) -> list[str]:
-    """Fires every enabled cron trigger whose schedule matches `now` (local time).
+    """Fires every enabled cron trigger whose schedule matches `now` in its own zone.
 
     A trigger whose plan is switched off is passed over (see `held_triggers`).
 
@@ -502,6 +538,11 @@ async def cron_tick(now: datetime | None = None) -> list[str]:
         held = await held_triggers(db) if rows else {}
         due = []
         watched: dict[str, tuple[CronSchedule, datetime]] = {}
+        # One clock per trigger: an explicit IANA zone, or the host's zone (the
+        # historical default). `cron_tick(now)` from tests pins that default to
+        # `now.tzinfo`, so a tick stays deterministic.
+        clocks: dict[str, Callable[[datetime], datetime]] = {}
+        host_clock = (lambda moment: moment.astimezone(zone)) if zone else datetime.astimezone
         for trigger in (row for row in rows if row.id not in held):
             try:
                 schedule = parse_cron(trigger.schedule)
@@ -511,14 +552,15 @@ async def cron_tick(now: datetime | None = None) -> list[str]:
                 trigger.enabled = False
                 continue
             watched[trigger.id] = (schedule, trigger.created_at)
-            if not schedule.matches(now):
+            clocks[trigger.id] = localizer(trigger.timezone) if trigger.timezone else host_clock
+            if not schedule.matches(clocks[trigger.id](now)):
                 continue
             last = trigger.last_fired_at
             if last and last.astimezone(UTC).replace(second=0, microsecond=0) == \
                     now.astimezone(UTC).replace(second=0, microsecond=0):
                 continue            # already fired this minute
             due.append(trigger.id)
-        await _note_missed(db, watched, now, lambda moment: moment.astimezone(zone))
+        await _note_missed(db, watched, now, clocks)
     for trigger_id in due:
         try:
             await fire(trigger_id, source="cron")
