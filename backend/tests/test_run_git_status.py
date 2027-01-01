@@ -222,6 +222,9 @@ def test_auto_merge_marks_the_run_merged(db, monkeypatch, tmp_path):
         return "abc"                       # target tip unmoved since the fork
     async def fake_merge_branch(*args, **kwargs):
         return "merged ok"
+    async def fake_commit_all(*args, **kwargs):
+        return "abc"                       # `tmp_path` is no repository
+    monkeypatch.setattr(engine_mod.worktrees, "commit_all", fake_commit_all)
     monkeypatch.setattr(engine_mod.worktrees, "resolve_ref", fake_resolve_ref)
     monkeypatch.setattr(engine_mod.worktrees, "merge_branch", fake_merge_branch)
 
