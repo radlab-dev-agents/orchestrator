@@ -5,7 +5,7 @@ import { api, openSocket } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, toast, fmtTime, fmtDuration, emptyState,
   confirmAction, money, viewMode, wireViewToggle, wireFilter, infoButton, wireBulkBar, bulkReport,
-  listBar, makeResizable, moreMenu, refreshButton,
+  listBar, makeResizable, moreMenu,
 } from '../ui.js';
 import { confirmDeleteWithImpact, fetchBulkDeleteImpact, purgeQuery } from '../delete-impact.js';
 import { currentProjectId, getProjects } from '../context.js';
@@ -237,7 +237,7 @@ export async function runsView(args, ctx) {
   const projectId = currentProjectId();
   const qs = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
   const mode = viewMode('runs', 'list');
-  ctx.setChrome('Runs', refreshButton('refresh'),
+  ctx.setChrome('Runs', '',
     infoButton(`A <b>run</b> is one execution of a flow. Open one to see its diagram, the answer of every step and
       the changes it made. A <b>mark</b> is your own note on a run (done, failed, in progress…) — it changes nothing in the run itself.`));
   wireViewToggle(() => runsView(args, ctx));
@@ -406,8 +406,6 @@ export async function runsView(args, ctx) {
       }
     };
   });
-  const refreshBtn = document.getElementById('refresh');
-  if (refreshBtn) refreshBtn.onclick = () => runsView([], ctx);
 }
 
 // --- rerun helpers -----------------------------------------------------------
@@ -658,9 +656,7 @@ async function detail(runId, ctx) {
       && flowVersion.id !== runDefinition.flow.current_version.id;
     ctx.setChrome(`Run of ${flow?.name || 'a deleted flow'}`, `
        ${['running', 'pending'].includes(run.status) ? '<button class="btn danger" id="cancel-run">Stop</button>' : ''}
-       ${flow ? `<a class="btn" href="#/flows/${esc(flow.id)}">Open the flow</a>` : ''}
        ${thingMenu('run', run, [
-    { label: 'Refresh', attrs: 'id="reload-btn"', icon: 'refresh' },
     { label: 'Edit tags', attrs: 'id="edit-run-tags"', icon: 'tag' },
     flowVersion && { label: `The flow as it was (v${flowVersion.version_no}${flowChanged ? ', changed since' : ''})`, attrs: 'id="run-flow-version"', icon: 'history' },
     '-',
@@ -672,7 +668,8 @@ async function detail(runId, ctx) {
   ], { pin: false })}`,
       infoButton(`The diagram shows the flow as it was started, coloured by how each step went. Click a step — there or on
         the list — to read its answer. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.`),
-      `${pinToggle('run', run)}${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}`);
+      `${pinToggle('run', run)}${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}
+       ${flow ? `<a class="badge source-link" href="#/flows/${esc(flow.id)}" title="This is a run of the flow “${esc(flow.name)}” — click to open it">${icon('flow', 11)} Open the flow</a>` : ''}`);
 
     const follow = () => {
       const latest = (test) => orderedNodes.filter(test).at(-1)?.node_key;
@@ -1033,7 +1030,7 @@ async function detail(runId, ctx) {
       });
     }
 
-    document.getElementById('reload-btn').onclick = () => load();
+    ctx.onRefresh = () => load();
     const editRunTagsBtn = document.getElementById('edit-run-tags');
     if (editRunTagsBtn) editRunTagsBtn.onclick = () => openRunTagsModal(run, load);
     wireTagMenus(ctx.view, load);

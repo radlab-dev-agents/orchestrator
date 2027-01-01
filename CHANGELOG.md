@@ -34,9 +34,18 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   makes a link for 5 to 60 minutes on a port of its own, which holds that one flow and closes once it
   has been fetched. The receiving Syqenza reads a link into the own network after you agree to that
   computer. The link this replaces carried `APP_TOKEN`, and with it access to the whole app.
+- **All chats in parts.** *With agents*, *With models* and *From flow runs* are sections that fold
+  with a click, each with its count, and stay the way they were left. A search looks into the
+  folded ones too, while *Select → All* takes only the chats in sight.
+- **Pinned and Archive as tiles or a list**, each remembering its own choice, like the other tabs.
 
 ### Changed
 
+- **Refresh is in the top bar of every page**, in one place. It keeps what is not saved yet: a flow is
+  saved first, the plan canvas asks, and a message being typed stays in its box.
+- **The pin is always in sight** on tiles, in tables and in the list of chats: an outline to pin,
+  filled to unpin. It used to show only on what was pinned already.
+- **A run links to its flow** with the same quiet badge a flow has for the chat it came from.
 - **Agents' git copies are made outside the repository** (`~/.syqenza/worktrees/<id>` in the default
   install, or `SYQENZA_WORKTREES_DIR`). Existing copies stay where they are and keep working.
 - **Tags are quiet pastel pills** instead of solid blocks, readable in both themes whatever colour

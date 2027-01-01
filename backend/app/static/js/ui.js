@@ -223,10 +223,6 @@ export function toolbar(children, cls = 'row') {
   return `<div class="${cls}">${children}</div>`;
 }
 
-/** "Refresh" of the top bar: the same quiet icon on every page that has one. */
-export const refreshButton = (id, label = 'Refresh') =>
-  `<button type="button" class="btn ghost ico-only" id="${id}" title="${esc(label)}" aria-label="${esc(label)}">${icon('refresh', 15)}</button>`;
-
 /**
  * The "⋯" of a card, a row or a toolbar. One main action stays in sight, everything else
  * lives here. `items` are real buttons kept in the DOM, hidden: a view binds them by their

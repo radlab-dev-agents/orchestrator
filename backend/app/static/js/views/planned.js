@@ -1,7 +1,7 @@
 import { api, openSocket } from '../api.js';
 import {
   esc, icon, statusBadge, triggerChip, toast, fmtTime, fmtDuration, jsonBlock, emptyState,
-  confirmAction, promptText, modal, wireFilter, infoButton, card, listBar, moreMenu, refreshButton,
+  confirmAction, promptText, modal, wireFilter, infoButton, card, listBar, moreMenu,
 } from '../ui.js';
 import { patchHtml, statHtml } from '../diff-view.js';
 import { currentProjectId, getProjects, setProjectId } from '../context.js';
@@ -12,7 +12,7 @@ import { mountFlowDiagram, nodeDoublePickTarget } from './flow-diagram.js';
 import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
-import { inSight, pinnedFirst, thingMenu } from '../marks.js';
+import { inSight, pinnedFirst, smallPin, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the Plans section: kept across re-renders so
 // toggling a chip refetches /api/planned-runs with the repeatable tag_ids
@@ -279,7 +279,7 @@ async function planRunView(planRunId, ctx) {
     ctx.navigate('#/planned');
     return;
   }
-  ctx.setChrome('Run of a plan', refreshButton('btn-refresh'));
+  ctx.setChrome('Run of a plan');
 
   const state = { plan: null, busy: false, again: false };
   let timer = null;
@@ -457,7 +457,7 @@ async function planRunView(planRunId, ctx) {
     }
   };
 
-  document.getElementById('btn-refresh').onclick = () => load();
+  ctx.onRefresh = load;
 
   await load();
   // Live progress: the socket only says "something changed", the page re-reads.
@@ -514,9 +514,7 @@ export async function plannedView(args, ctx) {
   const projectId = currentProjectId();
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
   const plannedQs = `?archived=false${qs.replace('?', '&')}${tagFilterQuery(plannedTagFilter)}`;
-  ctx.setChrome('Schedule', `
-    ${refreshButton('refresh')}
-    ${projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : ''}`,
+  ctx.setChrome('Schedule', projectId ? '<button class="btn primary" id="btn-new-plan">+ New plan</button>' : '',
     infoButton(`What starts by itself. A <b>trigger</b> starts one flow: at a set time, when another flow finishes, or from a webhook.
       A <b>plan</b> is a line of flows that run one after another. Plans belong to a project — pick one at the top of the sidebar.`));
   const [data, projects] = await Promise.all([
@@ -554,7 +552,7 @@ export async function plannedView(args, ctx) {
     '-',
     { label: 'Delete', attrs: `data-del="${esc(chain.id)}"`, icon: 'x', danger: true },
   ])}
-          </span>` : ''}
+          </span>` : `<span class="right">${smallPin('plan', chain)}</span>`}
         </div>
         ${chain.description
           ? `<div class="tiny faint mt-4 ml-24 preline">${esc(chain.description)}</div>`
@@ -602,7 +600,6 @@ export async function plannedView(args, ctx) {
     onChange: (ids) => { plannedTagFilter = ids; reload(); },
   });
   wireFilter(ctx.view, 'planned');
-  document.getElementById('refresh').onclick = reload;
   const newPlanBtn = document.getElementById('btn-new-plan');
   if (newPlanBtn) newPlanBtn.onclick = () => ctx.navigate('#/planned/chains/new');
   ctx.view.querySelectorAll('[data-draw]').forEach((el) => {
@@ -1000,6 +997,11 @@ async function editor(ctx, chainId = null) {
     if (canvas.barDirty() && !await confirmAction(LEAVING, 'Leave')) return;
     quiet();
     ctx.navigate(hash);
+  };
+  ctx.onRefresh = async () => {
+    if (canvas.barDirty() && !await confirmAction('Load the plans again and drop the unsaved changes?', 'Refresh')) return;
+    quiet();
+    await editor(ctx, currentId || chainId);
   };
   nav.addEventListener('click', guardNav, true);
   document.addEventListener('keydown', onKeyDown);

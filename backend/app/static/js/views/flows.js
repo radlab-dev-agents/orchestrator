@@ -664,7 +664,7 @@ async function editor(flowId, ctx) {
     infoButton(`Drag steps from the left and join them by pulling an arrow from one step to another; click a step or an
       arrow to change it. Drop something <b>on an arrow</b> to put it in between. Right-click anything for more, Ctrl+Z undoes.`),
     `${pinToggle('flow', flow)}${readonly ? `<button type="button" class="state-btn" id="btn-unlock" title="It cannot be changed — click to make it editable"><span class="badge">${icon('lock', 11)} Read-only</span></button>` : ''}
-    ${flow.source_chat ? `<a class="badge source-chat" href="#/sessions/${esc(flow.source_chat.id)}" title="This flow was made in the chat “${esc(flow.source_chat.title || 'Chat')}” — click to open it">${icon('chat', 11)} From a chat</a>` : ''}
+    ${flow.source_chat ? `<a class="badge source-link" href="#/sessions/${esc(flow.source_chat.id)}" title="This flow was made in the chat “${esc(flow.source_chat.title || 'Chat')}” — click to open it">${icon('chat', 11)} From a chat</a>` : ''}
     <button type="button" class="state-btn" id="flow-state" title="Is this flow ready to run?"></button>`);
 
   const usedIn = [
@@ -1138,12 +1138,24 @@ async function editor(flowId, ctx) {
 
   // Leaving the editor with unsaved changes would throw them away — the node layout the
   // user arranged above all — so the last state is written back as a silent draft.
-  window.addEventListener('hashchange', () => {
+  const close = () => {
+    window.removeEventListener('hashchange', leave);
     document.removeEventListener('keydown', onCtrlS, true);
     tagPicker?.destroy();
     canvas.destroy();
-    if (!readonly && (dirty || flowBoxes.busy())) {
-      save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
-    }
-  }, { once: true });
+  };
+  const unsaved = () => !readonly && (dirty || flowBoxes.busy());
+  function leave() {
+    const keep = unsaved();
+    close();
+    if (keep) save({ silent: true }).catch((err) => toast(err.message || 'Could not save the flow', 'err'));
+  }
+  window.addEventListener('hashchange', leave);
+  // Refresh draws the editor again from the server, so what is on the screen goes there first.
+  ctx.onRefresh = async () => {
+    if (unsaved()) await save({ silent: true });
+    if (ctx.stale) return;
+    close();
+    await editor(flowId, ctx);
+  };
 }

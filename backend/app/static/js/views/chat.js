@@ -3728,6 +3728,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   };
   window.addEventListener('orch:marks', onMarks);
 
+  // Both halves again, with the message being typed and its files left alone.
+  ctx.onRefresh = () => Promise.all([list.reload(), load({ keepScroll: true })]);
+
   await load();
   if (args[1] && !ctx.stale) setTimeout(() => list.openMessage(args[1]), 60);
 }
@@ -4679,6 +4682,13 @@ async function providerChatsMode(listEl, paneEl, { providerChatId, messageId, mo
   };
   input.oninput = syncPchatComposing;
   syncPchatComposing();
+
+  // The message being typed stays; an answer being written shows itself anyway.
+  ctx.onRefresh = async () => {
+    await list.reload();
+    if (!streaming) await refreshTranscript(true);
+    syncPchatComposing();
+  };
 
   // Helper transforms, same pattern as the session composer.
   let pchatUndoText = null;
