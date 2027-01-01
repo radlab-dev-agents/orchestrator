@@ -86,7 +86,8 @@ async def locate(ctx: dict, project_root: str = "") -> tuple[str, str]:
     recorded = ctx.get("worktree_path") or ""
     if not recorded:
         return repo, ""
-    tree = next((str(p) for p in (Path(recorded), settings.worktrees_dir / Path(recorded).name)
+    tree = next((str(p) for p in (Path(recorded), settings.worktrees_dir / Path(recorded).name,
+                                    settings.data_dir / "worktrees" / Path(recorded).name)
                  if p.is_dir()), "")
     if not tree:
         return repo, ""
@@ -169,7 +170,7 @@ class Worktree:
 async def create_worktree(repo: str, run_id: str, base_ref: str = "HEAD",
                           prefix: str = "agent", *, branch: str | None = None,
                           dest: str | Path | None = None) -> Worktree:
-    """Creates a working tree outside the repo (in DATA_DIR/worktrees), on a separate branch.
+    """Creates a working tree outside the repo (in `settings.worktrees_dir`), on a separate branch.
 
     `branch`/`dest` override the defaults derived from `run_id` — needed when
     several worktrees belong to one run (one per agent node), where the slug
@@ -320,6 +321,9 @@ async def commit_all(worktree: str, message: str,
                      committer: tuple[str, str] | None = None) -> str | None:
     """Commits the agent's work in the worktree; returns the SHA, or None when nothing changed.
 
+    Raises GitError when git refused (a hook, a lock): callers go on to merge the branch
+    and remove the copy, so a commit that did not happen must never look like one.
+
     `author` defaults to the project's git user (or Syqenza when the repo has
     none); callers that know a project override pass it explicitly. `git log`
     then shows the human as author and Syqenza as committer.
@@ -327,16 +331,125 @@ async def commit_all(worktree: str, message: str,
     if not worktree or not Path(worktree).is_absolute():
         # "" would mean the current directory: the repository of this very app.
         raise GitError(f"not a worktree path: {worktree!r}")
-    _, status, _ = await _git("status", "--porcelain", cwd=worktree, check=False)
+    _, status, _ = await _git("status", "--porcelain", cwd=worktree)
     if not status.strip():
         return None
-    await _git("add", "-A", cwd=worktree, check=False)
+    await _git("add", "-A", cwd=worktree)
+    code, _, _ = await _git("diff", "--cached", "--quiet", cwd=worktree, check=False)
+    if code == 0 and not await merge_in_progress(worktree):
+        return None                    # e.g. only line endings git normalizes anyway
     if author is None:
         author = await resolve_author(worktree)
-    await _git("commit", "-m", message, cwd=worktree, check=False,
-               env=_identity_env(author, committer))
-    _, sha, _ = await _git("rev-parse", "HEAD", cwd=worktree, check=False)
-    return sha.strip() or None
+    code, out, err = await _git("commit", "-m", message, cwd=worktree, check=False,
+                                env=_identity_env(author, committer))
+    if code != 0:
+        detail = "\n".join(part for part in (err.strip(), out.strip()) if part)
+        raise GitError(f"git did not commit the work in {worktree}: {detail[-1200:]}")
+    _, sha, _ = await _git("rev-parse", "HEAD", cwd=worktree)
+    return sha.strip()
+
+
+async def keep_on_branch(worktree: str, branch: str) -> None:
+    """Make `branch` hold what is checked out in the copy, or raise GitError.
+
+    An agent may switch to a branch of its own in its copy; the merge takes `branch`, so
+    commits made elsewhere would be left behind without a word.
+    """
+    head, tip = await resolve_ref(worktree, "HEAD"), await resolve_ref(worktree, f"refs/heads/{branch}")
+    if not head or head == tip:
+        return
+    if tip:
+        code, _, _ = await _git("merge-base", "--is-ancestor", tip, head, cwd=worktree, check=False)
+        if code != 0:
+            raise GitError(f"the agent left the branch {branch} of its copy for "
+                           f"{await current_branch(worktree)}, and both have commits of their own; "
+                           f"the work is still in {worktree}")
+    await _git("update-ref", f"refs/heads/{branch}", head, cwd=worktree)
+
+
+async def holds_unmerged_work(repo: str, dest: str | Path, branch: str, base: str) -> bool:
+    """Would making a new copy at `dest` on `branch` destroy work that is not in `base`?"""
+    if await resolve_ref(repo, f"refs/heads/{branch}"):
+        code, _, _ = await _git("merge-base", "--is-ancestor", f"refs/heads/{branch}", base,
+                                cwd=repo, check=False)
+        if code != 0:
+            return True
+    return Path(dest).is_dir() and not (await is_clean(str(dest)))[0]
+
+
+def _split(out: str) -> list[str]:
+    return [name for name in out.split("\0") if name]
+
+
+async def commits_since(repo: str, base: str, ref: str = "HEAD") -> tuple[list[dict], list[str]]:
+    """(commits without merges, oldest first; changed files) of `base..ref`."""
+    _, log_out, _ = await _git("log", "--no-merges", "--reverse", "--format=%h%x09%s",
+                               f"{base}..{ref}", "--", cwd=repo, check=False)
+    _, names, _ = await _git("diff", "--name-only", "--no-renames", "-z", base, ref, "--",
+                             cwd=repo, check=False)
+    commits = [dict(zip(("sha", "subject"), line.split("\t", 1), strict=False))
+               for line in log_out.splitlines() if "\t" in line]
+    return commits, _split(names)
+
+
+MAX_SNAPSHOT = 5000
+
+
+async def snapshot(path: str) -> dict:
+    """What a checkout looks like now, for `changed_since`: its commit and a mark per
+    uncommitted file."""
+    _, out, _ = await _git("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+                           cwd=path)
+    files: dict[str, str] = {}
+    for entry in _split(out)[:MAX_SNAPSHOT]:
+        name = entry[3:]
+        try:
+            stat = os.lstat(Path(path) / name)
+            files[name] = f"{stat.st_size}:{stat.st_mtime_ns}"
+        except OSError:
+            files[name] = "gone"
+    return {"head": await resolve_ref(path, "HEAD") or "", "files": files}
+
+
+async def changed_since(path: str, before: dict) -> list[str]:
+    """Files of a checkout that changed after `before`, committed or not."""
+    now = await snapshot(path)
+    old, new = before["files"], now["files"]
+    changed = {name for name in {*old, *new} if old.get(name) != new.get(name)}
+    if before["head"] and now["head"] and before["head"] != now["head"]:
+        changed |= set((await commits_since(path, before["head"], now["head"]))[1])
+    return sorted(changed)
+
+
+# Left behind by tools in any project: nobody misses them in the next step.
+_NOISE = re.compile(r"(^|/)(__pycache__|node_modules|\.?venv|env|dist|build|target|coverage|htmlcov|"
+                    r"\.[\w-]*cache|\.coverage[^/]*|\.idea|\.vscode|\.DS_Store|[^/]+\.egg-info|"
+                    r"[^/]+\.py[co]|[^/]+\.log)(/|$)")
+
+
+def _ignores_itself(folder: Path) -> bool:
+    """A folder of files the app copied in (see `capabilities.keep_out_of_git`)."""
+    try:
+        return (folder / ".gitignore").read_text(encoding="utf-8").strip() == "*"
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+async def ignored_files(worktree: str) -> list[str]:
+    """Files in a copy that git ignores, so no commit carries them on (tool caches left out)."""
+    _, out, _ = await _git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory",
+                           "-z", cwd=worktree, check=False)
+    root = Path(worktree)
+    found = []
+    for name in _split(out):
+        path = root / name
+        folders = [path, *path.parents][:len(Path(name).parts)]
+        if _NOISE.search(name) or any(_ignores_itself(folder) for folder in folders):
+            continue
+        if path.is_dir() and all(child.is_dir() and _ignores_itself(child) for child in path.iterdir()):
+            continue
+        found.append(name)
+    return sorted(found)
 
 
 async def remove_worktree(repo: str, path: str) -> None:

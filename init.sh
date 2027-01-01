@@ -3,7 +3,7 @@
 #
 #   ./init.sh                 # venv + dependencies + .env + empty (no demo data)
 #   ./init.sh --insert-demo   # additionally the playground (demo repo, 3 agents, flow)
-#   ./init.sh --reset         # WARNING: deletes backend/data (database, logs, worktrees)
+#   ./init.sh --reset         # WARNING: deletes backend/data (database, logs, artifacts)
 #   ./init.sh --no-venv       # no venv, use the system python
 set -euo pipefail
 
@@ -41,7 +41,8 @@ PY="$(resolve_python)" || { echo "no python 3 in PATH (set PYTHON=...)" >&2; exi
 echo "-> Python: $("$PY" -V 2>&1) [$PY]"
 
 if [ "$RESET" = 1 ]; then
-  echo "-> cleaning backend/data (database, logs, worktrees, artifacts)"
+  echo "-> cleaning backend/data (database, logs, artifacts)"
+  echo "   (the agents' git copies in ~/.syqenza/worktrees or SYQENZA_WORKTREES_DIR are kept)"
   rm -rf backend/data
 fi
 

@@ -151,7 +151,7 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   projects, env sets, flows, triggers — sections pickable, counts shown) and import it back
   into this or another instance: entities match by id, then by name, every reference is
   remapped, nothing duplicates. Tab **Backup**.
-- **Work isolation** — a chat turn works in its own `git worktree` by default, so agents do
+- **Work isolation** — a chat works in its own `git worktree` by default, so agents do
   not destroy each other's work; at the end you see a diff to review and **merge the branch
   into the repository** with one button (`git merge --no-ff`). The switch is real in both
   directions: turn it off on the agent (or per chat — the **worktree / shared directory**
@@ -207,7 +207,7 @@ burn tokens) → **Open chat**.
 | `./migrate.sh` | Schema migrations: adds the missing tables and columns (`CREATE TABLE`, `ALTER TABLE … ADD COLUMN`) and logs every change in `schema_migrations`. `--dry-run` prints the plan, `--json` gives a machine-readable report. |
 | `./run-worker.sh` | Worker on a **remote** machine (see "Remote machines"). |
 | `./scripts/seed_demo.py` | Playground: the `demo-repo/` repo, 3 agents, a ready flow. |
-| `./scripts/reset-db.sh` | Deletes `backend/data` (database, logs, worktrees, artifacts) after confirmation. |
+| `./scripts/reset-db.sh` | Deletes `backend/data` (database, logs, artifacts) after confirmation; the agents' git copies are kept. |
 | `./scripts/dev.sh` | Shorthand for `init.sh` + `run.sh` in one go. |
 
 Migrations are **non-destructive by design**: they delete nothing and never change types —
@@ -544,6 +544,20 @@ makes chains cheap: a flow started *after another flow* or by a cron trigger doe
 create a worktree per firing. Isolation is still one click away — per run in this dialog,
 and per trigger in the **Triggers** modal (`isolate`, off by default;
 `POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+
+In an isolated run the next step starts only when the work of the one before it is there:
+
+* a step with its own copy counts as done after its work is **committed and merged** into the run.
+  A commit that git refuses (a hook, for example) fails the step and keeps its copy; what steps
+  without a copy of their own did is committed before a copy is made;
+* the prompt says which folder is the step's, and lists the commits and files of the earlier
+  steps, with the files left out because git ignores them;
+* if the agent wrote in the **main folder of the project** instead, the step fails and names the
+  files. Nothing there is moved or undone. Your own edits there during a run do not count,
+  unless the agent's commands name that folder too. Claude Code is also refused edits there by
+  its edit tools, in every permission mode; shell commands are only caught by the check.
+
+The copies live outside the repository: see `SYQENZA_WORKTREES_DIR` in `.env.example`.
 
 ### Ready-made flows and sharing
 
@@ -1091,7 +1105,13 @@ decides nothing, so link previews in chats are harmless. The phone must reach th
   announces it, so the next message continues the same conversation. If the CLI no longer
   has that conversation (stopped before it was saved, or cleaned up by the CLI), the turn
   starts a new one once and says so in the transcript.
-* **Merging a worktree** — a finished turn with isolation shows **merge into repo**.
+* **One copy per conversation** — the next turn goes on in the folder and on the branch of the
+  turn before it, whose work is committed first, so the agent finds what it did and each turn
+  still shows its own changes. A branch or fork of the chat gets a copy that starts from the turn
+  it leaves. Once everything is merged, the copy moves on to the project's current commit; until
+  then it does not see commits made in the project meanwhile. A remote machine still starts
+  every turn from a fresh copy.
+* **Merging a worktree** — merges everything the conversation has done on its branch so far. a finished turn with isolation shows **merge into repo**.
   The orchestrator first commits the agent's work on its branch, checks that the repository
   is clean and runs `git merge --no-ff`. Conflicts are not resolved automatically — you get
   the `git` message and the merge is aborted (`git merge --abort`).
@@ -1393,7 +1413,7 @@ POST /api/transfer/import   {"document": …, "only": [...], "on_match": "update
   (the UI asks for it in Settings). Without a token the application is open to the whole
   network — if you expose it beyond localhost, **always** set a token or an authenticating
   reverse proxy.
-- Every chat turn happens in an isolated worktree (a flow run only when you tick the box);
+- Every chat works in an isolated worktree (a flow run only when you tick the box);
   you see the diff before the merge. A directory outside the configured paths is never run.
 - All decisions (creating an agent, starting a flow, approving a gate) land in `audit_log`.
 - **File links read your files.** `GET /api/turns/{id}/files` serves any file under the turn's
@@ -1448,6 +1468,8 @@ Files worth knowing:
 | `backend/app/flows/engine.py` | DAG execution, node readiness, gates, flow diff |
 | `backend/app/flows/templates.py` | Jinja2 in a sandbox + edge conditions |
 | `backend/app/services/worktrees.py` | git worktree, diff, commit |
+| `backend/app/services/handover.py` | what a flow step leaves for the next; work in the wrong folder |
+| `backend/app/services/chat_worktrees.py` | one copy per conversation |
 | `backend/app/services/transfer.py` | the JSON backup: export / import with reference remapping |
 | `backend/app/api/routes/` | the whole REST API (one module per domain) |
 | `backend/app/static/js/views/*.js` | views: agents, chat, flows, runs, settings, environments, machines, commands, backup |

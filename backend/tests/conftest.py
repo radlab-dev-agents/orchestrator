@@ -8,7 +8,7 @@ import tempfile
 
 os.environ.update({"APP_TOKEN": "", "APP_HOST": "127.0.0.1", "DEMO_ENGINE": "1", "ALLOW_YOLO": "0",
                    "NOTIFY_WEBHOOK_URL": "", "SYQENZA_PUBLIC_URL": "", "SYQENZA_GLOBAL_WORKDIR": "",
-                   "SYQENZA_LAN": "0"})
+                   "SYQENZA_LAN": "0", "SYQENZA_WORKTREES_DIR": ""})
 if "DATA_DIR" not in os.environ:
     _data = tempfile.mkdtemp(prefix="syqenza-tests-")
     os.environ["DATA_DIR"] = _data

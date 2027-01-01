@@ -56,7 +56,15 @@ from .models import (
 )
 from .realtime import bus
 from .sanitize import clean, clean_text
-from .services import agent_files, budgets, run_files, versions, worktrees
+from .services import (
+    agent_files,
+    budgets,
+    chat_worktrees,
+    handover,
+    run_files,
+    versions,
+    worktrees,
+)
 from .services import chat_branches as branches
 from .services.approvals import TOOL_NAME as APPROVAL_TOOL
 from .services.approvals import bridge_payload, write_mcp_config
@@ -682,6 +690,9 @@ class Runner:
             agent_row = await db.get(Agent, agent_snapshot["id"])
             step_files = await run_files.turn_items(db, row, agent_row)
             refs = agent_files.agent_refs(agent_row)
+            moved_from = (row.output or {}).get("moved_from")
+        if moved_from:
+            user_prompt = user_prompt.rstrip() + "\n\n" + chat_worktrees.moved_note(cwd, moved_from)
         # The files of the flow and of the run (already named in the prompt) …
         flow_names, missing = await asyncio.to_thread(run_files.copy_in, step_files, cwd)
         if missing:
@@ -730,6 +741,12 @@ class Runner:
             if fork_ref and getattr(engine, "caps", {}).get("fork"):
                 branch_session_ref = fork_ref
                 opts["fork"] = True
+
+        # Last before the engine starts: from here on a change is the agent's (or the user's).
+        begin = await worktrees.resolve_ref(worktree_path, "HEAD") if worktree_path else None
+        watch = await handover.start(session_scope, turn_id, cwd)
+        if watch:
+            opts["keep_out_of"] = watch.root
 
         request = TurnRequest(
             turn_id=turn_id,
@@ -851,13 +868,14 @@ class Runner:
         diff_stat = ""
         if worktree_path:
             with contextlib.suppress(Exception):
-                diff_stat = await worktrees.diff_stat(worktree_path)
-                patch = await worktrees.diff_patch(worktree_path)
+                diff_stat = await worktrees.diff_stat(worktree_path, begin or "HEAD")
+                patch = await worktrees.diff_patch(worktree_path, begin or "HEAD")
                 if patch.strip():
                     diff_path = settings.artifacts_dir / f"{turn_id}.patch"
                     diff_path.write_text(patch, encoding="utf-8")
                     diff_path = str(diff_path)
 
+        handed = await handover.finish(session_scope, watch) if watch else {}
         await self._finalize(
             turn_id, status, error,
             exit_code=exit_code, cost=state.cost_usd, tokens_in=state.tokens_in,
@@ -867,7 +885,8 @@ class Runner:
                                             "warnings": state.warnings,
                                             "env_keys": env_resolution.keys,
                                             "env_sources": env_resolution.sources,
-                                            "stderr_tail": stderr_tail[-20:]},
+                                            "stderr_tail": stderr_tail[-20:],
+                                            **({"handover": handed} if handed else {})},
             diff_stat=diff_stat, diff_patch_path=diff_path, log_path=str(log_path),
             worktree_path=worktree_path, engine_version=version)
         log.info("turn %s -> %s (%.1fs, exit=%s)", turn_id, status, duration, exit_code)
@@ -1270,14 +1289,20 @@ class Runner:
                      turn_id, base_path)
             return str(base_path), None, ""
         try:
-            wt = await worktrees.create_worktree(str(base_path), turn_id)
+            wt = await chat_worktrees.continue_from(session_scope, turn_id, str(base_path)) \
+                or await worktrees.create_worktree(str(base_path), turn_id)
+            moved_from = getattr(wt, "moved_from", "")
             async with session_scope() as s:
                 turn = await s.get(Turn, turn_id)
                 if turn is not None:
                     turn.worktree_path = wt.path
                     turn.worktree_branch = wt.branch
-                    turn.output = dict(turn.output or {}) | {"base_root": wt.repo_root}
+                    turn.output = dict(turn.output or {}) | {
+                        "base_root": wt.repo_root,
+                        **({"moved_from": moved_from} if moved_from else {})}
             return wt.path, wt.path, ""
+        except chat_worktrees.WorkNotSaved as exc:
+            return None, None, str(exc)
         except worktrees.GitError as exc:
             log.warning("worktree unavailable (%s) — working in the shared directory", exc)
             await bus.publish("global", {"kind": "warning", "turn_id": turn_id,

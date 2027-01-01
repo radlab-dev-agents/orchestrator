@@ -47,7 +47,15 @@ from ..models import (
 )
 from ..realtime import bus
 from ..sanitize import clean, clean_text
-from ..services import commit_msg, pull_requests, run_check, run_files, versions, worktrees
+from ..services import (
+    commit_msg,
+    handover,
+    pull_requests,
+    run_check,
+    run_files,
+    versions,
+    worktrees,
+)
 from ..services.capabilities import prepare_prompt
 from ..services.decide_links import link_for
 from ..services.limits import get_limits
@@ -138,8 +146,8 @@ class FlowSupervisor:
         # rerun possible: "cancel THAT node and nothing else" needs to find it.
         self._node_tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._stopping = False
-        # One integration lock per run: parallel agent nodes finishing at the
-        # same time must merge into the run's worktree one at a time.
+        # One lock per run worktree: parallel agent nodes finishing at the same time
+        # must merge into it one at a time (child runs share the one of their parent).
         # Several agents of one step report into the same row (see `_run_duel`).
         self._row_lock = asyncio.Lock()
         self._integration_locks: dict[str, asyncio.Lock] = {}
@@ -524,7 +532,10 @@ class FlowSupervisor:
     async def _run_pull_request_node(self, node: dict) -> None:
         """Push the branch of the run and open a pull request for it."""
         title = render(node.get("message") or "", node.get("_context") or {}, strict=False)
-        lock = self._integration_locks.setdefault(node["_flow_run_id"], asyncio.Lock())
+        async with session_scope() as s:
+            flow_run = await s.get(FlowRun, node["_flow_run_id"])
+            tree = ((flow_run.context or {}).get("worktree_path") or "") if flow_run else ""
+        lock = self._integration_locks.setdefault(tree, asyncio.Lock())
         try:
             async with lock:            # it commits what the run has: no merge meanwhile
                 done = await pull_requests.create(session_scope, node["_flow_run_id"], title=title,
@@ -592,13 +603,53 @@ class FlowSupervisor:
         if not run_wt or not base:
             raise ValueError("isolated node needs a run worktree, but the run has "
                              f"none ({ctx.get('worktree_error') or 'not a git repository'})")
+        repo = ctx.get("base_root") or run_wt
+
+        def place(name: str) -> dict:
+            return {"branch": f"node/{node_run_id}-{name}",
+                    "dest": settings.worktrees_dir / f"node-{node_run_id[:8]}-{name}"}
         try:
+            # A step run again counts its tries from the start: never on top of a copy whose
+            # work did not get into the run.
+            name, again = tag, 1
+            while await worktrees.holds_unmerged_work(repo, base=base, **place(name)):
+                again += 1
+                name = f"r{again}-{tag}"
             return await worktrees.create_worktree(
-                ctx.get("base_root") or run_wt, node_run_id, base_ref=base,
-                prefix="node", branch=f"node/{node_run_id}-{tag}",
-                dest=settings.worktrees_dir / f"node-{node_run_id[:8]}-{tag}"), base
+                repo, node_run_id, base_ref=base, prefix="node", **place(name)), base
         except worktrees.GitError as exc:
             raise ValueError(f"could not create the node's worktree: {exc}") from exc
+
+    async def _commit_run_tree(self, flow_run_id: str, run_wt: str) -> None:
+        """Commit what steps without a copy of their own left in the run's worktree, so a
+        copy made from it has that work and a merge into it can start. The caller holds
+        the lock of the worktree."""
+        if (await worktrees.is_clean(run_wt))[0] or await worktrees.merge_in_progress(run_wt):
+            return
+        async with session_scope() as s:
+            flow_run = await s.get(FlowRun, flow_run_id)
+            flow = await s.get(Flow, flow_run.flow_id) if flow_run and flow_run.flow_id else None
+            project = await s.get(Project, flow_run.project_id) \
+                if flow_run and flow_run.project_id else None
+            message, author = await commit_msg.build_worktree_commit(
+                s, repo=((flow_run.context or {}).get("base_root") if flow_run else "") or run_wt,
+                project=project, worktree=run_wt, flow_name=flow.name if flow else "",
+                node_label=f"run {flow_run_id[:8]}", node_key="run", run_id=flow_run_id)
+        await worktrees.commit_all(run_wt, message, author=author)
+
+    async def _ready_to_copy(self, flow_run_id: str) -> None:
+        """Before a step gets its own copy: everything done so far is committed."""
+        async with session_scope() as s:
+            flow_run = await s.get(FlowRun, flow_run_id)
+            run_wt = ((flow_run.context or {}).get("worktree_path") or "") if flow_run else ""
+        if not run_wt or not os.path.isdir(run_wt):
+            return                      # `_own_copy` says what is wrong
+        async with self._integration_locks.setdefault(run_wt, asyncio.Lock()):
+            try:
+                await self._commit_run_tree(flow_run_id, run_wt)
+            except worktrees.GitError as exc:
+                raise ValueError("the work of the earlier steps could not be committed, so this "
+                                 f"step would not see it: {exc}") from exc
 
     async def _open_answer(self, s, flow_run: FlowRun, node: dict, agent, version_id: str | None,
                            workdir: str, copy_) -> Turn:
@@ -637,6 +688,10 @@ class FlowSupervisor:
         prompt = prepared.prompt
         if attached:
             prompt = prompt.rstrip() + "\n\n" + "\n".join(attached)
+        if ctx.get("worktree_path"):
+            graph = await versions.graph_for_run(s, flow_run, await s.get(Flow, flow_run.flow_id))
+            prompt = prompt.rstrip() + "\n\n" + await handover.prompt_lines(
+                s, flow_run, graph or {}, node["key"], workdir, bool(agent.runner_id))
         s.add(session)
         await s.flush()
         turn = Turn(session_id=session.id, seq=1, prompt=prompt,
@@ -664,11 +719,16 @@ class FlowSupervisor:
         try:
             async with session_scope() as s:
                 flow_run = await s.get(FlowRun, flow_run_id)
+                own_copy = node_isolated(node, flow_run.context or {})
+            if own_copy:
+                await self._ready_to_copy(flow_run_id)
+            async with session_scope() as s:
+                flow_run = await s.get(FlowRun, flow_run_id)
                 agent, version_id = await self._agent_of_step(s, flow_run, node.get("agent_id"))
                 ctx = flow_run.context or {}
                 workdir = ctx.get("worktree_path") or ctx.get("base_root") or ""
                 agent_wt = None
-                if node_isolated(node, ctx):
+                if own_copy:
                     # The node gets a worktree of its own; `_follow_turn` merges it back
                     # into the run's worktree before the node counts as succeeded.
                     row = await s.get(NodeRun, node_run_id)
@@ -682,7 +742,8 @@ class FlowSupervisor:
                 if node_run:
                     node_run.session_id = turn.session_id
                     node_run.turn_id = turn_id
-                    held = agent_wt is not None or bool((node.get("until") or "").strip())
+                    # in a run with its own worktree: until it is clear the work is there
+                    held = bool(ctx.get("worktree_path")) or bool((node.get("until") or "").strip())
                     node_run.outputs = {**(node_run.outputs or {}), "prompt": turn.prompt[:20000],
                                         **({"held": True} if held else {})}
         except ValueError as exc:      # also a broken template or capability
@@ -703,7 +764,9 @@ class FlowSupervisor:
         """
         flow_run_id, node_run_id = node["_flow_run_id"], node["_node_run_id"]
         copies: list[str] = []
+        ctx: dict = {}
         try:
+            await self._ready_to_copy(flow_run_id)
             async with session_scope() as s:
                 flow_run = await s.get(FlowRun, flow_run_id)
                 row = await s.get(NodeRun, node_run_id)
@@ -757,8 +820,13 @@ class FlowSupervisor:
         entry = await self._entry(node_run_id, slot)
         while entry["status"] == "running":
             status = await self._await_turn(entry["turn_id"])
-            verdict, why = ("failed", f"the agent ended with: {status}") if status != "succeeded" \
-                else await self._check_answer(node_run_id, flow_run_id, entry["turn_id"], slot)
+            if status != "succeeded":
+                verdict, why = "failed", f"the agent ended with: {status}"
+            elif why := await handover.misplaced(session_scope, entry["turn_id"]):
+                verdict = "failed"
+            else:
+                verdict, why = await self._check_answer(
+                    node_run_id, flow_run_id, entry["turn_id"], slot)
             if verdict == "stale":
                 return
             if verdict == "again":
@@ -772,13 +840,16 @@ class FlowSupervisor:
                 changes["text"] = ((turn.result_text or "") if turn else "")[:20000]
             # Committed on its branch now: the choice is made on what is really there, and
             # the answers that lose stay on their branches after the copies are removed.
-            with contextlib.suppress(worktrees.GitError):
+            try:
                 message, author = await self._step_commit(
                     flow_run_id, (row.node_key if row else "") or "",
                     entry["path"], agent_name=entry.get("name") or "",
                     summary=changes.get("text") or "")
                 await worktrees.commit_all(entry["path"], message, author=author)
+                await worktrees.keep_on_branch(entry["path"], entry["branch"])
                 changes["diff_stat"] = await worktrees.diff_stat(entry["path"], base or "HEAD")
+            except worktrees.GitError as exc:       # its work would be lost if it was chosen
+                changes.update(status="failed", error=changes["error"] or str(exc))
             entry = await self._entry(node_run_id, slot, **changes)
             await bus.publish(f"flow:{flow_run_id}", {"kind": "node.answer", "node_run_id": node_run_id})
 
@@ -1010,6 +1081,9 @@ class FlowSupervisor:
             status = await self._await_turn(turn_id)
             if status != "succeeded":
                 break
+            if misplaced := await handover.misplaced(session_scope, turn_id):
+                await self._set_node(node_run_id, flow_run_id, "failed", error=misplaced)
+                return
             verdict, detail = await self._check_answer(node_run_id, flow_run_id, turn_id)
             if verdict == "stale":
                 return
@@ -1026,6 +1100,8 @@ class FlowSupervisor:
                        "structured": ((turn.output or {}).get("structured") if turn else None)}
             node_run = await s.get(NodeRun, node_run_id)
             if node_run:
+                if changed := await handover.changed_by(s, turn):
+                    outputs["handover"] = {"files": changed}
                 node_run.outputs = {**(node_run.outputs or {}), **outputs}
             final = {"succeeded": "succeeded", "cancelled": "cancelled"}.get(status, "failed")
             agent_path = turn.worktree_path if turn else None
@@ -1157,7 +1233,7 @@ class FlowSupervisor:
         worktree is removed (its branch is kept, so a re-follow can still
         verify the ancestor relation); on any other outcome it is kept.
         """
-        lock = self._integration_locks.setdefault(flow_run_id, asyncio.Lock())
+        lock = self._integration_locks.setdefault(run_wt, asyncio.Lock())
         async with lock:
             if not os.path.isdir(agent_path):
                 if await worktrees.branch_is_ancestor(agent_branch, run_wt):
@@ -1171,11 +1247,14 @@ class FlowSupervisor:
             # branch tip usually still equals the base and an early ancestor
             # check would skip the integration entirely.
             try:
-                clean, _dirty = await worktrees.is_clean(agent_path)
+                if left := await worktrees.conflicted_files(agent_path):
+                    raise worktrees.GitError(
+                        f"the agent left a merge with conflicts in {agent_path}: {', '.join(left[:10])}")
                 step_message, author = await self._step_commit(
                     flow_run_id, node_key, agent_path)
-                if not clean:
-                    await worktrees.commit_all(agent_path, step_message, author=author)
+                await worktrees.commit_all(agent_path, step_message, author=author)
+                await worktrees.keep_on_branch(agent_path, agent_branch)
+                await self._note_handover(flow_run_id, node_key, agent_path, run_wt)
             except worktrees.GitError as exc:
                 return "error", str(exc), []
             if await worktrees.branch_is_ancestor(agent_branch, run_wt):
@@ -1186,6 +1265,7 @@ class FlowSupervisor:
                 merge_text = commit_msg.merge_message(
                     flow_name="", run_id=flow_run_id, branch=agent_branch,
                     target="run")
+                await self._commit_run_tree(flow_run_id, run_wt)
                 await worktrees.merge_into_worktree(
                     run_wt, agent_branch, merge_text,
                     keep_conflict=True, author=author)
@@ -1193,9 +1273,26 @@ class FlowSupervisor:
                 return "conflict", str(exc), list(exc.files)
             except worktrees.GitError as exc:
                 return "error", str(exc), []
+            if not await worktrees.branch_is_ancestor(agent_branch, run_wt):
+                return ("error", f"the branch {agent_branch} did not get into the run; the work is "
+                                 f"still in {agent_path}", [])
             with contextlib.suppress(Exception):
                 await worktrees.remove_worktree(base_root or run_wt, agent_path)
             return "ok", "", []
+
+    @staticmethod
+    async def _note_handover(flow_run_id: str, node_key: str, agent_path: str, run_wt: str) -> None:
+        """Write down the step's commits and files for the prompts of the next steps."""
+        head = await worktrees.resolve_ref(run_wt, "HEAD")
+        _, base, _ = await worktrees._git("merge-base", head or "HEAD", "HEAD",
+                                          cwd=agent_path, check=False)
+        commits, files = await worktrees.commits_since(agent_path, base.strip() or "HEAD")
+        ignored = await worktrees.ignored_files(agent_path)
+        if files or ignored:            # nothing new: merged already, keep what was noted then
+            with contextlib.suppress(sa.exc.SQLAlchemyError):
+                await handover.remember(session_scope, flow_run_id, node_key, commits=commits[-20:],
+                                        files=files[:handover.MAX_FILES],
+                                        ignored=ignored[:50])
 
     async def _run_script_node(self, node: dict) -> None:
         flow_run_id = node["_flow_run_id"]
@@ -1860,8 +1957,8 @@ class FlowSupervisor:
                     s, repo=base_root, project=_project, worktree=wt,
                     flow_name=_flow_name, node_label=f"run {flow_run_id[:8]}",
                     node_key="run", run_id=flow_run_id)
-            await worktrees.commit_all(wt, _step_text, author=_author)
             try:
+                await worktrees.commit_all(wt, _step_text, author=_author)
                 await worktrees.merge_branch(
                     base_root, branch,
                     commit_msg.merge_message(flow_name=_flow_name,

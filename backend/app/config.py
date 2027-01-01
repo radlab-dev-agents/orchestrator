@@ -1,6 +1,7 @@
 """Application configuration — no external dependencies (os.environ + a tiny .env parser)."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from dataclasses import dataclass, field
@@ -108,6 +109,9 @@ class Settings:
     # --- paths -------------------------------------------------------------
     data_dir: Path = field(default_factory=lambda: Path(
         os.environ.get("DATA_DIR", str(BASE_DIR / "data"))).resolve())
+    # Folder of the agents' separate copies. Empty = see `worktrees_dir`.
+    worktrees_root: str = field(default_factory=lambda: os.environ.get(
+        "SYQENZA_WORKTREES_DIR", "").strip())
     # Default working directory for everything Global (no project): chat turns
     # of global agents and project-less flow runs fall back to it instead of
     # failing ("no working directory and no project") or using a per-run
@@ -179,7 +183,19 @@ class Settings:
 
     @property
     def worktrees_dir(self) -> Path:
-        return self.data_dir / "worktrees"
+        """Where the separate copies for agents are made.
+
+        Never inside a git repository: with a copy at `<repo>/backend/data/worktrees/x`
+        an agent that shortens the path lands in the main checkout — the same files are
+        there, so nothing tells it — and its work is missing in the next step.
+        """
+        if self.worktrees_root:
+            return Path(self.worktrees_root).expanduser().resolve()
+        if not any((parent / ".git").exists() for parent in (self.data_dir, *self.data_dir.parents)):
+            return self.data_dir / "worktrees"
+        # one folder per installation: several checkouts may share one home
+        tag = hashlib.sha256(str(self.data_dir).encode()).hexdigest()[:8]
+        return Path.home() / ".syqenza" / "worktrees" / tag
 
     @property
     def artifacts_dir(self) -> Path:

@@ -104,7 +104,7 @@ function section(title, glyph, rows, { warn = false } = {}) {
 }
 
 const GONE = { badge: 'already gone', why: 'No longer on the disk' };
-const SHARED = { badge: 'kept', why: 'Still used by another run' };
+const SHARED = { badge: 'kept', why: 'Still used by another run or message' };
 
 export function impactBody(message, impact) {
   const worktrees = (impact.worktrees || []).map((w) =>

@@ -819,9 +819,9 @@ async def merge_plan_run(plan_run_id: str):
                                          run_id=plan_run_id, branch=branch,
                                          target=target)
     committed = None
-    if path and Path(path).is_dir():
-        committed = await worktrees.commit_all(path, step_text, author=author)
     try:
+        if path and Path(path).is_dir():
+            committed = await worktrees.commit_all(path, step_text, author=author)
         output = await worktrees.merge_branch(base, branch, merge_text,
                                               target_branch=target, switch=True,
                                               keep_conflict=resolver_on,

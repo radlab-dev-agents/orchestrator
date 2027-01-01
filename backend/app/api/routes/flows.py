@@ -1872,9 +1872,9 @@ async def merge_flow_run(flow_run_id: str, body: MergeIn | None = None):
     merge_text = payload.message.strip() or commit_msg.merge_message(
         flow_name=flow_name, run_id=flow_run_id, branch=branch, target=target)
     committed = None
-    if worktree_path:
-        committed = await worktrees.commit_all(worktree_path, step_text, author=author)
     try:
+        if worktree_path:
+            committed = await worktrees.commit_all(worktree_path, step_text, author=author)
         output = await worktrees.merge_branch(base_root, branch, merge_text,
                                               squash=payload.squash,
                                               target_branch=target, switch=True,
