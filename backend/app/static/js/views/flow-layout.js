@@ -16,6 +16,23 @@ const BLOCK_GAP = { tb: { gapMain: 64, gapCross: 72 }, lr: { gapMain: 100, gapCr
 const SIDES = ['top', 'right', 'bottom', 'left'];
 const SAMPLES = 14;
 
+/**
+ * The measured size of a card from its label: a multi-line label needs a
+ * taller card than the fixed `NODE_W` × `NODE_H` one, so the layout never
+ * squeezes text into a box drawn for a single line. This is the default
+ * `spanOf` when a caller does not measure cards itself.
+ */
+export function labelSpan(node) {
+  const lines = String(node?.label || node?.key || '').split('\n').length;
+  return { w: NODE_W, h: Math.max(NODE_H, 40 + lines * 16) };
+}
+
+/** A `spanOf(key)` over a node list, measuring each card by its label lines. */
+export function labelSpanOf(nodes) {
+  const byKey = Object.fromEntries((nodes || []).filter(Boolean).map((n) => [n.key, n]));
+  return (key) => labelSpan(byKey[key]);
+}
+
 /** The arrows without the ones that close a loop (found depth-first from the starts). */
 function withoutLoops(keys, edges) {
   const next = new Map(keys.map((key) => [key, []]));
@@ -205,8 +222,9 @@ function placeNotes(notes, edges, rects) {
  * Arrange a flow so that it reads: `positions` (key → top-left corner), `ports` (the
  * sides of every arrow, in the order of `edges`; null for one that leads nowhere),
  * `crossings` between the arrows as drawn, and the `direction` the steps run in.
- * `spanOf(key)` gives the real size of a card; `paneW`/`paneH` decide whether the flow
- * runs down or to the right.
+ * `spanOf(key)` gives the real size of a card (measured from its label lines
+ * when omitted); `paneW`/`paneH` decide whether the flow runs down or to the
+ * right.
  */
 export function autolayoutGraph(nodes, edges, { groups = [], paneW = 1200, paneH = 800,
                                                 spanOf = null } = {}) {
@@ -222,7 +240,7 @@ export function autolayoutGraph(nodes, edges, { groups = [], paneW = 1200, paneH
     return true;
   })).filter((keys) => keys.length);
 
-  const boxOf = (n) => ({ key: n.key, ...(spanOf?.(n.key) || { w: NODE_W, h: NODE_H }) });
+  const boxOf = (n) => ({ key: n.key, ...(spanOf?.(n.key) || labelSpan(n)) });
   const isNote = new Set(list.filter((n) => n.kind === 'note').map((n) => n.key));
   const notes = list.filter((n) => isNote.has(n.key) && !taken.has(n.key)).map(boxOf);
   const cards = Object.fromEntries(list.filter((n) => !isNote.has(n.key) || taken.has(n.key))

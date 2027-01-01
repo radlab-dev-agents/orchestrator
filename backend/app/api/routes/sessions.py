@@ -691,18 +691,41 @@ async def create_turn(session_id: str, body: TurnIn):
         if body.flow_builder:
             if body.draft_scope not in ("project", "global"):
                 raise HTTPException(400, "draft_scope must be 'project' or 'global'")
-            try:
-                section = await flow_draft.section_for_session(
-                    db, session, body.draft_scope, body.draft_project_id)
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from None
-            prompt = prompt.rstrip() + "\n\n" + section
-            if body.draft_repair_problems:
-                # Repair round: the structured problems from the card go back
-                # as their own section (round clamped to the 3-round cap).
+            phase = body.draft_phase or "full"
+            if phase not in flow_draft.DRAFT_PHASES:
+                raise HTTPException(400, "draft_phase must be 'full', 'skeleton' or 'fill'")
+            if phase == "fill" and body.draft_skeleton:
+                # Phase 2 only fills a skeleton the server has validated.
+                skeleton_problems = flow_draft.validate_skeleton(body.draft_skeleton)
+                if skeleton_problems:
+                    raise HTTPException(400, "; ".join(skeleton_problems))
+            # Repair turns with history need only the problems: the model
+            # already has the catalog (and the draft) in the conversation,
+            # so resending it would just burn context. A repair turn with
+            # no history falls back to the full catalog.
+            has_history = (await db.execute(
+                sa.select(sa.func.count()).select_from(Turn)
+                .where(Turn.session_id == session_id))).scalar() > 0
+            if body.draft_repair_problems and has_history:
                 round_no = max(1, min(3, body.draft_repair_round or 1))
                 prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
                     body.draft_repair_problems, round_no=round_no)
+            else:
+                try:
+                    section = await flow_draft.section_for_session(
+                        db, session, body.draft_scope, body.draft_project_id,
+                        phase=phase,
+                        skeleton=body.draft_skeleton if phase == "fill" else None)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+                prompt = prompt.rstrip() + "\n\n" + section
+                if body.draft_repair_problems:
+                    # Repair round: the structured problems from the card go
+                    # back as their own section (round clamped to the
+                    # 3-round cap).
+                    round_no = max(1, min(3, body.draft_repair_round or 1))
+                    prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
+                        body.draft_repair_problems, round_no=round_no)
 
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()
@@ -835,7 +858,9 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
                     raise HTTPException(400, "draft_scope must be 'project' or 'global'")
                 try:
                     section = await flow_draft.section_for_session(
-                        db, session, body.draft_scope, body.draft_project_id)
+                        db, session, body.draft_scope, body.draft_project_id,
+                        phase=body.draft_phase or "full",
+                        skeleton=body.draft_skeleton if body.draft_phase == "fill" else None)
                 except ValueError as exc:
                     raise HTTPException(400, str(exc)) from None
                 prompt = prompt.rstrip() + "\n\n" + section

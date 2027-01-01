@@ -780,3 +780,134 @@ def test_apply_logs_draft_quality_telemetry(env):
         "crossings": 0, "overlaps": 0, "fit_zoom": 1.0,
         "repair_rounds": 1, "first_attempt": False,
     }
+
+
+# -- schema + few-shots, two-phase drafts, repair-only turns, layout check ---
+
+def test_catalog_section_carries_schema_and_fewshots(env):
+    section = flow_draft.catalog_section({
+        "scope": "global", "project_id": None,
+        "agents": [], "commands": [], "flows": [],
+        "engines": ["demo"], "runners": [], "env_sets": [],
+        "permission_presets": ["readonly"]})
+    assert '"$schema"' in section and '"type": "object"' in section
+    assert "JSON Schema" in section
+    for name in ("decision-gate", "repair-loop", "parallel-4", "fan-out"):
+        assert f"Example: {name}" in section
+    assert '"key":"gate"' in section and '"key":"each"' in section
+    assert '"key":"fetch_tree"' in section and "max_iterations" in section
+    assert flow_draft.needs_two_phase(7) is False
+    assert flow_draft.needs_two_phase(8) is True
+
+
+def _skeleton():
+    return {"name": "Big", "description": "", "scope": "global",
+            "inputs": [{"name": "target", "description": "What to scan"}],
+            "nodes": [
+                {"key": "scan", "kind": "agent", "label": "Scan target"},
+                {"key": "gate", "kind": "decision", "label": "Route by findings",
+                 "cases": [{"label": "clean", "when": "nodes.scan.output.critical == 0"},
+                           {"label": "fix", "when": "nodes.scan.output.critical > 0"}]},
+                {"key": "report", "kind": "agent", "label": "Write report"},
+            ],
+            "edges": [
+                {"from": "scan", "to": "gate", "condition": "always"},
+                {"from": "gate", "to": "report", "condition": "clean"},
+                {"from": "gate", "to": "report", "condition": "default"},
+            ]}
+
+
+def test_skeleton_phase_is_shape_only(env):
+    factory = env
+    architect = _agent(factory, "Architect")
+    session_id = _session(factory, architect, None)
+
+    async def scenario():
+        turn = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="draft a big flow", flow_builder=True, draft_scope="global",
+            draft_phase="skeleton"))
+        with pytest.raises(HTTPException) as bad:
+            await sessions_mod.create_turn(session_id, TurnIn(
+                prompt="x", flow_builder=True, draft_scope="global",
+                draft_phase="sideways"))
+        return turn["id"], bad.value
+
+    turn_id, bad = asyncio.run(scenario())
+    prompt = _turn_prompt(factory, turn_id)
+    assert 'phase="skeleton"' in prompt
+    assert "SKELETON PHASE" in prompt
+    assert "Do NOT write prompts" in prompt
+    assert "JSON Schema" in prompt
+    assert '"key":"scan"' in prompt  # skeleton example, not a full draft
+    assert bad.status_code == 400 and "draft_phase" in bad.detail
+
+
+def test_fill_phase_validates_the_skeleton_first(env):
+    factory = env
+    architect = _agent(factory, "Architect")
+    session_id = _session(factory, architect, None)
+
+    async def scenario():
+        with pytest.raises(HTTPException) as bad:
+            await sessions_mod.create_turn(session_id, TurnIn(
+                prompt="fill it", flow_builder=True, draft_scope="global",
+                draft_phase="fill",
+                draft_skeleton={**_skeleton(), "definitions": {"agents": []}}))
+        turn = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="fill it", flow_builder=True, draft_scope="global",
+            draft_phase="fill", draft_skeleton=_skeleton()))
+        return bad.value, turn["id"]
+
+    bad, turn_id = asyncio.run(scenario())
+    assert bad.status_code == 400 and "definitions" in bad.detail
+    prompt = _turn_prompt(factory, turn_id)
+    assert 'phase="fill"' in prompt and "Validated skeleton" in prompt
+    assert '"key":"gate"' in prompt  # the skeleton rides in the fill turn
+
+
+def test_repair_turn_with_history_skips_the_catalog(env):
+    factory = env
+    architect = _agent(factory, "Architect")
+    _agent(factory, "CatalogAgent")
+    session_id = _session(factory, architect, None)
+
+    async def scenario():
+        first = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="draft it", flow_builder=True, draft_scope="global"))
+        repair = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="fix it", flow_builder=True, draft_scope="global",
+            draft_repair_problems=["node 'scan': no agent assigned"],
+            draft_repair_round=1))
+        return first["id"], repair["id"]
+
+    first_id, repair_id = asyncio.run(scenario())
+    assert "CatalogAgent" in _turn_prompt(factory, first_id)
+    prompt = _turn_prompt(factory, repair_id)
+    assert "<flow-draft-repair>" in prompt
+    assert "node 'scan': no agent assigned" in prompt
+    assert "Available agents" not in prompt and "CatalogAgent" not in prompt
+    assert '<flow-draft target=' not in prompt  # no catalog resend
+
+
+def test_apply_rejects_overlapping_and_bad_port_layouts(env):
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][1]["position"] = {"x": 40, "y": 20}
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "overlap" in excinfo.value.detail
+
+    payload = _pentest_payload()
+    payload["flow"]["edges"][0]["from_port"] = "diagonal"
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "from_port" in excinfo.value.detail
+
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][1]["position"] = {"x": 300, "y": 0}
+    payload["flow"]["nodes"][2]["position"] = {"x": 600, "y": 0}
+    result = _apply(payload)
+    nodes = {n["key"]: n for n in result["flow"]["graph"]["nodes"]}
+    assert nodes["a1"]["position"] == {"x": 0, "y": 0}
+    assert nodes["a2"]["position"] == {"x": 300, "y": 0}

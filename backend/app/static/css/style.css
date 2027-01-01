@@ -1824,6 +1824,9 @@ details.tool .tools-body {
   stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4;
   animation: signalFlow 0.85s linear infinite;
 }
+/* A decision's fallback edge: always dashed (even once traversed), so the
+   catch-all way out never reads like a matched case. */
+.fd-edge.default .fd-edge-line { stroke-dasharray: 5 4; }
 @keyframes signalFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
 
 .fd-edge-label {
@@ -1845,6 +1848,13 @@ details.tool .tools-body {
   border-radius: var(--radius); background: var(--bg-card); cursor: pointer; user-select: none;
   box-shadow: var(--node-shadow); transition: border-color .1s, background .1s;
 }
+/* A decision routes instead of running: a heavier decision-coloured frame
+   and tint, so a branch point never reads as just another step. */
+.fd-node.is-decision {
+  border: 2px solid var(--kind-decision);
+  background: color-mix(in srgb, var(--kind-decision) 8%, var(--bg-card));
+}
+.fd-node.is-decision .fd-node-icon { color: var(--kind-decision); }
 .fd-node:hover { border-color: var(--border-strong); }
 .fd-node.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .fd-node-head { display: flex; align-items: center; gap: 5px; }
