@@ -179,7 +179,7 @@ async def list_sessions(agent_id: str | None = None, limit: int = 100,
         # inside a group by updated_at; unmatched sessions go last.
         grouped: dict[str, list[dict]] = {}
         ungrouped: list[dict] = []
-        for row, session in zip(result, rows):
+        for row, session in zip(result, rows, strict=False):
             extra = by_session.get(session.id)
             if extra is None:
                 row.update(flow_run_id=None, flow_id=None, flow_name=None,
@@ -326,7 +326,6 @@ async def get_session(session_id: str):
             .order_by(Flow.created_at.desc()))).all()
         return {
             "flows": [{"id": id_, "name": name} for id_, name in flows],   # made in this chat
-            "session": await tag_svc.with_tags(db, _rows(session), "session", session.id),
             "session": await embed_tags(db, _rows(session), "session", session.id),
             "agent": _rows(agent) if agent else None,
             "turns": rows,

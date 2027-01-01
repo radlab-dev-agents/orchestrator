@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query

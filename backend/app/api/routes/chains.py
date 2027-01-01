@@ -29,7 +29,7 @@ from ...realtime import bus
 from ...services import commit_msg, copilot, merge_conflict, run_check, run_files, worktrees
 from ...services import tags as tag_svc
 from ...services.marks import only_archived, with_marks
-from ...services.triggers import OUTCOMES, CronError, new_secret, parse_cron
+from ...services.triggers import OUTCOMES, CronError, new_secret, normalize_zone, parse_cron
 from .common import _log, _rows
 from .planned import _chain_row, _chain_steps, _planned_payload
 from .schemas import (
@@ -114,16 +114,21 @@ def _clean_steps(body_steps: list[ChainStepIn]) -> list[ChainStepIn]:
             raise HTTPException(400, f"outcome must be one of {', '.join(OUTCOMES)}")
         if step.kind is not None and step.kind not in _KINDS:
             raise HTTPException(400, f"kind must be one of {', '.join(_KINDS)}")
+        zone = ""
         if step.kind == "cron":
             try:
                 parse_cron(step.schedule)
+                zone = normalize_zone(step.timezone)
             except CronError as exc:
                 raise HTTPException(400, f"bad cron expression: {exc}") from exc
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         cleaned.append(step.model_copy(update={
             "flow_id": flow_id,
             "trigger_id": (step.trigger_id or "").strip() or None,
             "name": step.name.strip()[:120],
             "schedule": step.schedule.strip() if step.kind == "cron" else "",
+            "timezone": zone if step.kind == "cron" else None,
             "source_outcome": outcome,
             "position": _position(step.position),
         }))
@@ -436,6 +441,12 @@ async def _kept_trigger(db, step: ChainStepIn, source_flow_id: str | None,
     was_hook = trigger.kind == "webhook"
     trigger.kind = kind
     trigger.schedule = step.schedule if kind == "cron" else ""
+    if kind == "cron":
+        # None = the canvas said nothing about the zone (an older client) — keep it.
+        if step.timezone is not None:
+            trigger.timezone = step.timezone
+    else:
+        trigger.timezone = ""
     trigger.source_outcome = outcome
     trigger.source_flow_id = watched
     # A secret lives only as long as its hook: leaving "webhook" revokes it, and a
@@ -478,7 +489,9 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     await _check_no_cycle(db, step.flow_id, watched)
     outcome = (step.source_outcome or "any") if kind == "flow_run" else "any"
     schedule = step.schedule if kind == "cron" else ""
-    if existing := await _find_trigger(db, step.flow_id, kind, watched, outcome, schedule):
+    zone = step.timezone or "" if kind == "cron" else ""
+    if existing := await _find_trigger(db, step.flow_id, kind, watched, outcome,
+                                       schedule, zone):
         # The arrow is already written — take what the step says explicitly onto it
         # (a name, a switch, inputs, a worktree), and nothing else: a webhook keeps
         # its secret, a switch nobody mentioned stays as it was.
@@ -501,7 +514,8 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     name = step.name or _suggested_name(names, step.flow_id, kind, watched)
     trigger = Trigger(
         id=new_id(), flow_id=step.flow_id, kind=kind, name=name,
-        schedule=schedule, source_flow_id=watched, source_outcome=outcome,
+        schedule=schedule, timezone=zone, source_flow_id=watched,
+        source_outcome=outcome,
         secret_hash=secret_hash, secret_hint=secret_hint,
         enabled=True if step.enabled is None else step.enabled,
         inputs=step.inputs or {}, isolate=bool(step.isolate))
@@ -513,12 +527,12 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
 
 
 async def _find_trigger(db, flow_id: str, kind: str, watched: str | None,
-                        outcome: str, schedule: str) -> Trigger | None:
+                        outcome: str, schedule: str, timezone: str = "") -> Trigger | None:
     """The trigger already saying exactly what this arrow says, if there is one.
 
     Identity is what makes a trigger fire: the flow it starts, its kind, the flow it
-    watches, the outcome it waits for and (for a cron) its schedule. Two triggers
-    with the same identity are twins — firing both starts the flow twice for one
+    watches, the outcome it waits for and (for a cron) its schedule and zone. Two
+    triggers with the same identity are twins — firing both starts the flow twice for one
     event — so a new arrow takes the one that is there. Configuration (name, switch,
     inputs, worktree) is not identity and is left to the step that names it.
     """
@@ -527,7 +541,7 @@ async def _find_trigger(db, flow_id: str, kind: str, watched: str | None,
     return (await db.execute(sa.select(Trigger).where(
         Trigger.flow_id == flow_id, Trigger.kind == kind,
         watched_cond, Trigger.source_outcome == outcome,
-        Trigger.schedule == schedule))).scalars().first()
+        Trigger.schedule == schedule, Trigger.timezone == timezone))).scalars().first()
 
 
 def _suggested_name(names: dict[str, str], flow_id: str, kind: str,

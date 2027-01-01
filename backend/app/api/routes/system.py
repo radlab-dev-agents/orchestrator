@@ -6,6 +6,7 @@ import logging
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import available_timezones
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
@@ -299,6 +300,12 @@ async def system_info():
         # in LAN mode; None (not a loopback address) when it is not.
         "share_base_url": settings.share_base_url or None,
     }
+
+
+@router.get("/system/timezones")
+async def list_timezones():
+    """IANA zones the trigger form accepts (the app uses the system's tzdata)."""
+    return {"timezones": sorted(available_timezones())}
 
 
 @router.get("/system/engines")

@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ...db import session_scope
 from ...models import Flow, FlowChain, Trigger, utcnow
 from ...services import triggers as svc
-from ...services.triggers import CronError, parse_cron
+from ...services.triggers import CronError, normalize_zone, parse_cron
 from .common import _log, _rows
 from .schemas import TriggerIn, TriggerUpdateIn
 
@@ -42,6 +42,14 @@ def _out(row: Trigger, names: dict[str, str] | None = None) -> dict:
 async def _flow_names(db) -> dict[str, str]:
     rows = (await db.execute(sa.select(Flow.id, Flow.name))).all()
     return dict(rows)
+
+
+def _check_zone(name: str) -> str:
+    """An IANA zone name, or "" for the computer's own local time."""
+    try:
+        return normalize_zone(name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def _check_source(flow_id: str, source_flow_id: str | None, outcome: str) -> str:
@@ -104,6 +112,7 @@ async def create_trigger(flow_id: str, body: TriggerIn):
             parse_cron(body.schedule)
         except CronError as exc:
             raise HTTPException(400, f"bad cron expression: {exc}") from exc
+    zone = _check_zone(body.timezone) if body.kind == "cron" else ""
     secret = ""
     secret_hash = ""
     hint = ""
@@ -120,6 +129,7 @@ async def create_trigger(flow_id: str, body: TriggerIn):
         await _check_no_cycle(db, flow_id, source_flow_id)
         row = Trigger(flow_id=flow_id, kind=body.kind, name=body.name,
                       schedule=body.schedule if body.kind == "cron" else "",
+                      timezone=zone,
                       source_flow_id=source_flow_id,
                       source_outcome=(body.source_outcome if body.kind == "flow_run"
                                       else "any"),
@@ -150,6 +160,10 @@ async def update_trigger(trigger_id: str, body: TriggerUpdateIn):
             except CronError as exc:
                 raise HTTPException(400, f"bad cron expression: {exc}") from exc
             row.schedule = body.schedule
+        if body.timezone is not None:
+            if row.kind != "cron":
+                raise HTTPException(400, "only a cron trigger has a timezone")
+            row.timezone = _check_zone(body.timezone)
         if body.name is not None:
             row.name = body.name
         if body.enabled is not None:
