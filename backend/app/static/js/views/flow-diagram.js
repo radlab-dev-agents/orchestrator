@@ -921,11 +921,14 @@ export function fanOut(ends, boxOf) {
 //               arrows) and reports the new position as `onNodeMove(key, {x, y})` on
 //               release, without re-running any layout. Only the draft preview wires
 //               this; run views never do, so their diagrams stay read-only.
+// `planned`   — nothing has run yet: no status on the cards (a draft is not "queued");
+// `edgeText`  — (edge) -> the words of its arrow, instead of the stored condition.
 export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], direction, onPick,
                                         steps = {}, onRerun = null, over = false,
                                         onDoublePick = null, view = null,
                                         onRefreshAgent = null, staleAgents = new Set(),
-                                        fill = false, readable = 0, onNodeMove = null }) {
+                                        fill = false, readable = 0, onNodeMove = null,
+                                        planned = false, edgeText = null }) {
   const nodes = (graph?.nodes || []).filter(Boolean);
   const edges = (graph?.edges || []).filter(Boolean);
   if (!nodes.length) {
@@ -1031,7 +1034,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       // The arrow of a Planned line says what starts its flow — the trigger the chain
       // resolved — so the picture reads the way the schedule does.
       const label = (edge.chain || (edge.condition && edge.condition !== 'always'))
-        ? conditionText(edge.condition) : '';
+        ? (edgeText ? edgeText(edge) : conditionText(edge.condition)) : '';
       const mid = curvePoint(curve, 0.5);
       if (isLink(edge)) {                        // annotation: dashed, no direction
         return `<g class="fd-edge link">
@@ -1108,12 +1111,12 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
     return `<div class="fd-node st-${esc(state)}${node.kind === 'decision' ? ' is-decision' : ''}"
         data-node="${esc(node.key)}" data-kind="${esc(node.kind || 'agent')}"
         style="left:${p.x}px;top:${p.y}px;--c:${meta.color};--st:${status.color}"
-        title="${esc(status.label)}${dblHint}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
+        title="${esc(planned ? node.label || node.key : status.label)}${dblHint}${run?.error ? ` — ${esc(String(run.error).slice(0, 160))}` : ''}">
       <div class="fd-node-head">
         <span class="fd-node-icon">${meta.icon}</span>
-        ${step ? `<span class="fd-node-step" title="step ${step} of the run">${step}</span>` : ''}
+        ${step ? `<span class="fd-node-step" title="step ${step}${planned ? '' : ' of the run'}">${step}</span>` : ''}
         <span class="fd-node-title">${esc(node.label || node.key)}</span>
-        <span class="fd-node-st">${status.icon}</span>
+        ${planned ? '' : `<span class="fd-node-st">${status.icon}</span>`}
         ${canRerun ? `<button type="button" class="fd-rerun" data-rerun="${esc(node.key)}"
             title="Run again from this node — it and everything that depends on it">${icon('rerun', 12)}</button>` : ''}
         ${canRefresh ? `<button type="button" class="fd-refresh" data-refresh-agent="${esc(node.agent_id)}"
@@ -1124,7 +1127,7 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       <div class="fd-node-foot">
         <span class="fd-node-key mono">${esc(node.key)}</span>
         ${effort ? `<span class="fd-node-effort" title="Reasoning effort">${icon('bolt', 9)} ${esc(effort)}</span>` : ''}
-        <span class="fd-node-status">${esc(status.label)}${duration ? ` · ${duration}` : ''}</span>
+        ${planned ? '' : `<span class="fd-node-status">${esc(status.label)}${duration ? ` · ${duration}` : ''}</span>`}
       </div>
     </div>`;
   }).join('');

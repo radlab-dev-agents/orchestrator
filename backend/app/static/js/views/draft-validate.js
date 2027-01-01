@@ -59,7 +59,7 @@ function reachableFrom(start, succs) {
 }
 
 /** Cycle members (SCCs with more than one node) over runnable transitions. */
-function cycleGroups(nodes, edges) {
+export function cycleGroups(nodes, edges) {
   const kinds = Object.fromEntries(nodes.map((n) => [keyOf(n, 0), n.kind || 'agent']));
   const keys = [...new Set(nodes.map((n, i) => keyOf(n, i)))];
   const succs = new Map(keys.map((k) => [k, []]));

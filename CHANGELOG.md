@@ -41,6 +41,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **The card of a draft flow is short and readable.** Steps are one line each, in the order they run
+  and in the groups of the diagram; a click opens the prompt, and a long list starts folded. Agents
+  and commands have names instead of ids, and conditions read *if passed* instead of
+  `nodes.check.output.passed == True`. The diagram shows the whole flow, opens in full screen and
+  leads to a step with a click.
 - **Refresh is in the top bar of every page**, in one place. It keeps what is not saved yet: a flow is
   saved first, the plan canvas asks, and a message being typed stays in its box.
 - **The pin is always in sight** on tiles, in tables and in the list of chats: an outline to pin,
