@@ -1397,7 +1397,8 @@ async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit:
                          mark_status: str | None = None,
                          tag_ids: list[str] | None = Query(default=None),
                          status: list[str] | None = Query(default=None),
-                         latest: bool = False, archived: bool | None = None):
+                         latest: bool = False, archived: bool | None = None,
+                         progress: bool = False):
     """Runs of one flow (or several, `?flow_id=a&flow_id=b`), or of every flow
     of one project (the project filter), optionally narrowed to one human
     mark (`mark_status`, models.MARK_STATUSES), tags (`tag_ids`, OR) and/or
@@ -1407,6 +1408,8 @@ async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit:
     `latest=true` answers with one run per flow, its newest — what the list of
     flows shows. `limit` does not apply then: a flow last run long ago must
     not look like one that never ran.
+
+    `progress=true` adds `steps` to every run that has not ended: how far it got.
 
     `Query(...)` on `flow_id` is load-bearing: a bare `list[str]` annotation is
     taken as a request body by FastAPI, and the parameter then silently
@@ -1439,8 +1442,32 @@ async def list_flow_runs(flow_id: list[str] | None = Query(default=None), limit:
             stmt = stmt.limit(limit)
         rows = (await db.execute(stmt)).scalars().all()
         tags_by_id = await embed_many(db, "run", [r.id for r in rows])
+        steps = await _progress(db, [r for r in rows if r.finished_at is None]) if progress else {}
         return await with_marks(db, "run", [
-            {**_run_row(r), "tags": tags_by_id.get(r.id, [])} for r in rows])
+            {**_run_row(r), "tags": tags_by_id.get(r.id, []),
+             **({"steps": steps.get(r.id, [])} if progress else {})} for r in rows])
+
+
+async def _progress(db, runs: list[FlowRun]) -> dict[str, list[dict]]:
+    """The steps of each run with their names and states: first those that started, as
+    they started, then the ones still to come, as the flow is drawn."""
+    if not runs:
+        return {}
+    by_run: dict[str, list[NodeRun]] = {}
+    for node in (await db.execute(sa.select(NodeRun).where(
+            NodeRun.flow_run_id.in_([r.id for r in runs])))).scalars():
+        by_run.setdefault(node.flow_run_id, []).append(node)
+    out = {}
+    for run in runs:
+        nodes = (await versions.graph_for_run(db, run)).get("nodes") or []
+        place = {n.get("key"): (i, n.get("label") or n.get("key")) for i, n in enumerate(nodes)}
+
+        def order(node, place=place):
+            began = node.started_at or node.finished_at
+            return (began is None, began.timestamp() if began else 0, place.get(node.node_key, (999,))[0])
+        out[run.id] = [{"key": n.node_key, "label": place.get(n.node_key, (0, n.node_key))[1],
+                        "status": n.status} for n in sorted(by_run.get(run.id, []), key=order)]
+    return out
 
 
 async def _cost_row(db, run: FlowRun) -> dict:

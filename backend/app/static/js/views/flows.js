@@ -249,7 +249,7 @@ export async function flowsView(args, ctx) {
  * starts a run now or saves an "after another flow finishes" trigger; both paths keep
  * the same inputs, so a triggered run sees exactly what was typed here.
  */
-async function runFlowModal(flowId, allFlows, ctx) {
+export async function runFlowModal(flowId, allFlows, ctx) {
   const others = inSight(allFlows).filter((f) => f.id !== flowId);   // a flow cannot start after itself
   // Read the flow as it is saved now: the dialog offers one field per input it reads
   // and per [[KEY]] its steps need.

@@ -5,6 +5,7 @@ export const NAV = [
   {
     key: 'home', label: 'Home', icon: 'home', pages: [
       { route: 'home', label: 'Home' },
+      { route: 'dashboard', label: 'Dashboard' },
       { route: 'pinned', label: 'Pinned' },
       { route: 'archive', label: 'Archive' },
     ],

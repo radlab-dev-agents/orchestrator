@@ -3,6 +3,7 @@ import { esc, icon, openMenu, toast } from './ui.js';
 import { initTheme, toggleTheme } from './theme.js';
 import { getProjects, setProjects, currentProjectId, setProjectId } from './context.js';
 import { homeView } from './views/home.js';
+import { dashboardView } from './views/dashboard.js';
 import { openPalette, pressWhenReady } from './palette.js';
 import { NAV, sectionOf } from './nav.js';
 import { agentsView } from './views/agents.js';
@@ -67,6 +68,7 @@ export const ctx = { navigate: (hash) => { location.hash = hash; } };
 
 const routes = {
   home: homeView,
+  dashboard: dashboardView,
   projects: projectsView,
   agents: agentsView,
   sessions: chatView,     // the renamed Chats view
@@ -356,7 +358,15 @@ window.addEventListener('hashchange', () => {
   document.getElementById('refresh').removeAttribute('aria-busy');   // that was the page before
   route();
 });
-route();
+// Opened without an address the app starts on Home, or on the Dashboard of somebody who
+// chose that. Any link and every later click goes where it says.
+(async () => {
+  if (!location.hash) {
+    const start = await api.get('/api/dashboard').then((d) => d.start_page, () => false);
+    if (start && !location.hash) history.replaceState(null, '', '#/dashboard');
+  }
+  route();
+})();
 refreshProjects();          // fills the project switcher as soon as the API answers
 bootFooter();
 

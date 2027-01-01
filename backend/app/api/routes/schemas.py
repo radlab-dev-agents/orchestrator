@@ -1,6 +1,7 @@
 """Input schemas (pydantic models) accepted by the REST API."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Literal
 
@@ -776,6 +777,27 @@ class ChatFlowIn(BaseModel):
     steps: list[ChatFlowStepIn] = Field(min_length=1, max_length=30)
     check: str = Field(default="", max_length=4000)
     ask_task: bool = False
+
+
+class DashboardTileIn(BaseModel):
+    """One tile of the Dashboard: what it shows, how wide it is (columns) and its options."""
+    id: str = Field(min_length=1, max_length=40)
+    type: str = Field(min_length=1, max_length=40, pattern=r"^[a-z_]+$")
+    size: int = Field(default=1, ge=1, le=3)
+    options: dict[str, str | int | bool | list[str] | None] = Field(default_factory=dict, max_length=12)
+
+    @field_validator("options")
+    @classmethod
+    def _short(cls, value: dict) -> dict:
+        if len(json.dumps(value)) > 6000:
+            raise ValueError("the options of a tile are too long")
+        return value
+
+
+class DashboardIn(BaseModel):
+    """A field left out keeps its value; `tiles: null` returns to the default ones."""
+    tiles: list[DashboardTileIn] | None = Field(default=None, max_length=40)
+    start_page: bool = False
 
 
 class NotificationsIn(BaseModel):

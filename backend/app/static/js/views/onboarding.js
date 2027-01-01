@@ -109,7 +109,7 @@ const STEPS = [
   {
     id: 'sessions', icon: 'chat', illustration: ILLUS.sessions,
     title: 'Tell it what to do',
-    subtitle: 'Type a task on Home and press Start.',
+    subtitle: 'Pick “Ask an agent” on Home, type a task and press Start.',
     points: [
       'The agent answers in a chat; Changes shows what it did to your files.',
       'When it needs your approval, a number lights up next to Home.',
@@ -124,7 +124,7 @@ const STEPS = [
     points: [
       'Join agents, scripts and approvals with arrows.',
       'Run it by hand, on a schedule or after another flow.',
-      'Or describe it in a chat: Draft flow lets an agent draw it for you.',
+      'Or describe it: “Draft a flow” on Home lets an agent draw it for you.',
     ],
     cta: { label: 'Open Flows', route: '#/flows' },
     demo: 'flow',
@@ -132,9 +132,10 @@ const STEPS = [
   {
     id: 'done', icon: 'check', illustration: ILLUS.done,
     title: 'You are all set',
-    subtitle: 'Two shortcuts worth remembering.',
+    subtitle: 'Three things worth remembering.',
     points: [
       'Ctrl+K finds any page, flow, agent or chat.',
+      'Home → Dashboard is a page you put together yourself.',
       'The “⋯” button on a card or an answer holds everything else you can do with it.',
       'See this tour again from Settings → General.',
     ],
