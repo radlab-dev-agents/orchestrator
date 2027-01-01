@@ -12,10 +12,10 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.db import Base  # noqa: E402
-from app.models import Runner  # noqa: E402
-from app.runners import installs as installs_mod  # noqa: E402
-from app.runners.hub import RunnerConn, RunnerHub  # noqa: E402
+from app.db import Base
+from app.models import Runner
+from app.runners import installs as installs_mod
+from app.runners.hub import RunnerConn, RunnerHub
 
 
 class FakeWS:
@@ -37,9 +37,8 @@ def install_body(engines, **extra):
 async def scenario_db(tmp_path, monkeypatch):
     """A fresh database for the application (like app_harness, minus the queue);
     the module globals are monkeypatched so every other test keeps its own DB."""
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
     from app import db as db_mod
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'runners.db'}")
     monkeypatch.setattr(db_mod, "engine", engine)
     monkeypatch.setattr(db_mod, "SessionLocal",

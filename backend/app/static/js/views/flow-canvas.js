@@ -2266,6 +2266,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         step.trigger ? {
           kind: step.trigger.kind || 'flow_run',
           schedule: step.trigger.schedule || '',
+          timezone: step.trigger.timezone || '',
           source_outcome: step.trigger.source_outcome || 'any',
         } : { kind: 'flow_run', source_outcome: 'any' },
         step.from_port,
@@ -2370,7 +2371,9 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     const trigger = step.trigger;
     if (!trigger) return 'any';
     if (trigger.kind === 'flow_run') return trigger.source_outcome || 'any';
-    if (trigger.kind === 'cron') return trigger.schedule || 'cron';
+    if (trigger.kind === 'cron') {
+      return `${trigger.schedule || 'cron'}${trigger.timezone ? ` (${trigger.timezone})` : ''}`;
+    }
     if (trigger.kind === 'webhook') return 'webhook';
     return 'any';
   }
@@ -5236,6 +5239,18 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
   }
 
+  // Cron triggers read their own IANA zone; blank means the computer's clock.
+  let zoneList = [];
+  if (plannedMode) {
+    api.get('/api/system/timezones')
+      .then((r) => { zoneList = r.timezones || []; }).catch(() => {});
+  }
+  const zoneField = (id, value) => field('Timezone',
+    `<input type="text" id="${id}" list="fc-zones" class="mono"
+       value="${esc(value || '')}" placeholder="this computer's local time">`,
+    'An IANA name, e.g. Europe/Warsaw.')
+    + `<datalist id="fc-zones">${zoneList.map((z) => `<option value="${esc(z)}"></option>`).join('')}</datalist>`;
+
   /** A field holding several controls (no <label>: a click would jump to the first). */
   function group(label, inner, hint = '') {
     return `<div class="field"><span class="lbl">${label}</span>${inner}${
@@ -5472,6 +5487,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         <div id="fc-head-cron" style="${headKind === 'cron' ? '' : 'display:none'}">
           ${field('Cron', `<input type="text" id="fc-head-cron-in" class="mono"
             value="${esc(headTrig.schedule || '')}" placeholder="0 3 * * *">`)}
+          ${zoneField('fc-head-zone', headTrig.timezone)}
         </div>` : ''}
         <label class="row gap-8 items-center mt-6 mb-12">
           <input type="checkbox" id="fc-chain-enabled" ${chain.enabled ? 'checked' : ''} class="w-auto">
@@ -5578,6 +5594,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           drawEdges();
         };
       }
+      const headZoneIn = inspector.querySelector('#fc-head-zone');
+      if (headZoneIn && headStep) {
+        const applyZone = () => {
+          headStep.trigger = { ...(headStep.trigger || {}), timezone: headZoneIn.value.trim() };
+          chainChange?.(headZoneIn);
+        };
+        headZoneIn.oninput = applyZone;
+        headZoneIn.onchange = applyZone;
+      }
       const enabledIn = inspector.querySelector('#fc-chain-enabled');
       if (enabledIn) {
         enabledIn.onchange = () => {
@@ -5653,6 +5678,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             ${field('Cron', `<input type="text" id="fc-arrow-cron-in" class="mono"
               value="${esc(trigger.schedule || '')}" placeholder="0 3 * * *">`,
               'Five fields: minute hour day month weekday.')}
+            ${zoneField('fc-arrow-zone', trigger.timezone)}
           </div>
           <div class="fc-insp-actions">
             <button class="btn small danger" id="fc-del-arrow">Delete the arrow</button>
@@ -5693,6 +5719,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         cronIn.onchange = (event) => {
           apply({ kind: 'cron', schedule: event.target.value.trim() }, false, cronIn);
         };
+        const zoneIn = inspector.querySelector('#fc-arrow-zone');
+        if (zoneIn) {
+          const applyZone = () => apply({ kind: 'cron', timezone: zoneIn.value.trim() },
+            false, zoneIn);
+          zoneIn.oninput = applyZone;
+          zoneIn.onchange = applyZone;
+        }
         const moreBtn = document.createElement('button');
         moreBtn.className = 'btn small ghost';
         moreBtn.textContent = 'More…';
@@ -5801,6 +5834,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
               ${field('Cron', `<input type="text" id="fc-node-cron-in" class="mono"
                 value="${esc(trig.schedule || '')}" placeholder="0 3 * * *">`,
                 'Five fields: minute hour day month weekday.')}
+              ${zoneField('fc-node-zone', trig.timezone)}
             </div>
           ` : `
             <p class="tiny faint mt-0 mb-8">
@@ -5822,6 +5856,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
               ${field('Cron', `<input type="text" id="fc-node-cron-in" class="mono"
                 value="${esc(trig.schedule || '')}" placeholder="0 3 * * *">`,
                 'Five fields: minute hour day month weekday.')}
+              ${zoneField('fc-node-zone', trig.timezone)}
             </div>
           `}
         ` : `
@@ -5897,6 +5932,15 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           chainChange?.(cronIn);
           drawEdges();
         };
+      }
+      const nodeZoneIn = inspector.querySelector('#fc-node-zone');
+      if (nodeZoneIn && step) {
+        const applyZone = () => {
+          step.trigger = { ...(step.trigger || {}), timezone: nodeZoneIn.value.trim() };
+          chainChange?.(nodeZoneIn);
+        };
+        nodeZoneIn.oninput = applyZone;
+        nodeZoneIn.onchange = applyZone;
       }
       const selArrow = inspector.querySelector('#fc-sel-in-arrow');
       if (selArrow && chain) {

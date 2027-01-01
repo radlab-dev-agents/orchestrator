@@ -73,6 +73,22 @@ def encrypt(value: str) -> str:
     return _PREFIX + fernet().encrypt(value.encode("utf-8")).decode("ascii")
 
 
+def is_sealed(value: str) -> bool:
+    """Whether `value` is one of our Fernet tokens (as opposed to legacy plaintext)."""
+    return value.startswith(_PREFIX)
+
+
+def seal(value: str) -> str:
+    """Encrypt a secret before it goes into the database.
+
+    Idempotent: a token that is already sealed (an older export that carried one)
+    passes through untouched.
+    """
+    if not value or is_sealed(value):
+        return value
+    return encrypt(value)
+
+
 def decrypt(stored: str) -> str:
     if not stored:
         return ""

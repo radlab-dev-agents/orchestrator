@@ -95,7 +95,8 @@ function describeNext(item) {
   if (item.kind === 'webhook') return 'on demand';
   if (item.plan_off?.length) return '—';              // its plan is switched off
   const next = (item.next_times || [])[0];
-  return next ? fmtTime(next) : (item.schedule ? `every ${item.schedule}` : '—');
+  const zone = item.timezone ? ` (${item.timezone})` : '';
+  return next ? fmtTime(next) : (item.schedule ? `every ${item.schedule}${esc(zone)}` : '—');
 }
 
 /** The steps of a chain as one line: `A → B → C`, each step with what starts it. */
@@ -905,6 +906,7 @@ async function editor(ctx, chainId = null) {
               trigger_id: step.trigger_id || null,
               kind: step.trigger?.kind || 'flow_run',
               schedule: step.trigger?.schedule || '',
+              timezone: step.trigger?.timezone ?? null,
               source_outcome: step.trigger?.source_outcome || 'any',
               from_port: step.from_port || null,
               to_port: step.to_port || null,
@@ -1043,7 +1045,10 @@ async function detail(triggerId, ctx) {
         <span class="muted tiny right">last fired: ${item.last_fired_at ? fmtTime(item.last_fired_at) : 'never'}</span>
       </div>
       <div class="tiny mt-8">
-        ${item.kind === 'cron' ? `schedule <code>${esc(item.schedule)}</code>` : ''}
+        ${item.kind === 'cron'
+          ? `schedule <code>${esc(item.schedule)}</code> in ${item.timezone
+            ? `<b>${esc(item.timezone)}</b>` : "this computer's local time"}`
+          : ''}
         ${item.kind === 'flow_run'
           ? (item.source_flow_id
             ? `starts when a run of ${item.source_flow_name

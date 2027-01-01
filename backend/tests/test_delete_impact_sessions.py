@@ -231,7 +231,7 @@ def test_delete_turn_cascade_purge_removes_later_turns(db, tmp_path):
     repo = make_repo(tmp_path)
 
     async def scenario():
-        chat_id, first_id, wt, log, patch = await _chat_with_turn(
+        chat_id, first_id, wt, log, _patch = await _chat_with_turn(
             db, repo, run_id="casc-1")
         async with db() as s:
             s.add(Turn(session_id=chat_id, seq=2, prompt="later", status="succeeded",

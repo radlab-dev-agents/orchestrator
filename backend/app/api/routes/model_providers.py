@@ -13,12 +13,25 @@ from ...db import session_scope
 from ...models import ModelProvider, ProviderChat, ProviderMessage
 from ...services import model_providers as providers
 from ...services.marks import only_archived, with_marks
+from ...services.secretbox import decrypt, preview, seal
 from .common import _log, _rows
 from .schemas import BulkDeleteIn, ModelProviderIn, ModelProviderPatchIn, ProviderTestIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
 
 router = APIRouter()
 log = logging.getLogger("syqenza.model_providers")
+
+
+def _out(provider) -> dict:
+    """Never send the key itself: a masked hint is enough for the form and the list."""
+    row = _rows(provider)
+    key = provider.api_key or ""
+    try:
+        hint = preview(decrypt(key)) if key else ""
+    except ValueError:
+        hint = "••••(unreadable)"  # the encryption key changed: don't break the list
+    row["api_key"] = hint
+    return row
 
 
 def _validate_kind(kind: str) -> str:
@@ -44,7 +57,7 @@ async def list_model_providers(tag_ids: list[str] | None = Query(default=None),
         tags_by_id = await embed_many(db, "provider", [provider.id for provider in rows])
         out = []
         for provider in rows:
-            item = _rows(provider)
+            item = _out(provider)
             item["chats"] = counts.get(provider.id, 0)
             item["tags"] = tags_by_id.get(provider.id, [])
             out.append(item)
@@ -59,7 +72,7 @@ async def create_model_provider(body: ModelProviderIn):
         provider = ModelProvider(
             name=body.name.strip(), kind=_validate_kind(body.kind),
             base_url=providers.normalize_host(body.base_url),
-            api_key=body.api_key.strip(),
+            api_key=seal(body.api_key.strip()),
             default_model=body.default_model.strip(),
             timeout_s=max(0.0, body.timeout_s))
         db.add(provider)
@@ -68,7 +81,7 @@ async def create_model_provider(body: ModelProviderIn):
         await db.flush()
         if body.tag_ids is not None:
             await set_entity_tags(db, "provider", provider.id, body.tag_ids)
-        return await embed_tags(db, _rows(provider), "provider", provider.id)
+        return await embed_tags(db, _out(provider), "provider", provider.id)
 
 
 @router.get("/model-providers/{provider_id}")
@@ -77,7 +90,7 @@ async def get_model_provider(provider_id: str):
         provider = await db.get(ModelProvider, provider_id)
         if not provider:
             raise HTTPException(404, "provider does not exist")
-        return await embed_tags(db, _rows(provider), "provider", provider.id)
+        return await embed_tags(db, _out(provider), "provider", provider.id)
 
 
 @router.patch("/model-providers/{provider_id}")
@@ -96,7 +109,7 @@ async def update_model_provider(provider_id: str, body: ModelProviderPatchIn):
         if "base_url" in fields and body.base_url is not None:
             provider.base_url = providers.normalize_host(body.base_url)
         if "api_key" in fields and body.api_key is not None:
-            provider.api_key = body.api_key.strip()
+            provider.api_key = seal(body.api_key.strip())
         if "default_model" in fields and body.default_model is not None:
             provider.default_model = body.default_model.strip()
         if "timeout_s" in fields and body.timeout_s is not None:
@@ -106,7 +119,7 @@ async def update_model_provider(provider_id: str, body: ModelProviderPatchIn):
         _log(db, "model_provider.updated", "model_provider", provider.id,
              {"fields": sorted(fields)})
         await db.flush()
-        return await embed_tags(db, _rows(provider), "provider", provider.id)
+        return await embed_tags(db, _out(provider), "provider", provider.id)
 
 
 @router.delete("/model-providers/{provider_id}")
@@ -208,7 +221,10 @@ async def test_provider_connection(body: ProviderTestIn):
             if not provider:
                 raise HTTPException(404, "provider does not exist")
             if api_key is None:
-                api_key = provider.api_key
+                try:
+                    api_key = decrypt(provider.api_key or "")
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc), "models": []}
             if not timeout_s:
                 timeout_s = provider.timeout_s or 0
         view = SimpleNamespace(

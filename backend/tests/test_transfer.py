@@ -81,7 +81,7 @@ async def _seed(maker, *, engine_name: str = "claude", agent_name: str = "Builde
         db.add(GroupTemplate(id="g-1", name="Build+test", description="a piece of CI",
                              nodes=GRAPH["nodes"], edges=GRAPH["edges"]))
         db.add(Trigger(id="t-1", flow_id="f-1", kind="cron", name="nightly",
-                       schedule="0 2 * * *"))
+                       schedule="0 2 * * *", timezone="Europe/Warsaw"))
         db.add(Flow(id="f-2", name="CI second", graph=GRAPH))
         await db.flush()
         db.add(Trigger(id="t-2", flow_id="f-2", kind="flow_run", name="after CI",
@@ -120,7 +120,8 @@ async def _snapshot(maker) -> dict:
             "group_nodes": sorted((n["key"], n.get("agent_id") or "", n.get("command_id") or "")
                                   for n in ((await first(GroupTemplate)).nodes or []))
             if await first(GroupTemplate) else None,
-            "trigger": tup(await first(Trigger), "id", "flow_id", "kind", "schedule"),
+            "trigger": tup(await first(Trigger), "id", "flow_id", "kind", "schedule",
+                           "timezone"),
             "chain": tup(await first(FlowChain), "id", "name", "enabled"),
             "chain_steps": [(step.get("flow_id"), step.get("trigger_id"))
                             for step in ((await first(FlowChain)).steps or [])]
@@ -153,6 +154,7 @@ def test_export_document_shape(tmp_path):
     assert variables["API_TOKEN"]["value"] == "tok-123"    # plain in the file
     assert document["sections"]["runners"][0]["secret_hash"] == "hash-1"
     assert document["sections"]["triggers"][0]["schedule"] == "0 2 * * *"
+    assert document["sections"]["triggers"][0]["timezone"] == "Europe/Warsaw"
 
 
 def test_import_into_a_fresh_instance(tmp_path):
@@ -182,7 +184,7 @@ def test_import_into_a_fresh_instance(tmp_path):
     assert snapshot["graph"]["nodes"][1]["command_id"] == "c-1"
     assert snapshot["group"] == ("g-1", "Build+test", "a piece of CI")
     assert snapshot["group_nodes"] == [("build", "a-1", ""), ("test", "", "c-1")]
-    assert snapshot["trigger"] == ("t-1", "f-1", "cron", "0 2 * * *")
+    assert snapshot["trigger"] == ("t-1", "f-1", "cron", "0 2 * * *", "Europe/Warsaw")
     assert snapshot["chain"] == ("k-1", "The line", True)
     assert snapshot["chain_steps"] == [("f-1", "t-1"), ("f-2", "t-2")]
 
@@ -528,7 +530,7 @@ def test_providers_prompts_and_settings_round_trip(tmp_path):
                 "settings": {row.key: row.value for row in (await db.execute(
                     sa.select(AppSetting))).scalars().all()},
             }
-            provider.api_key = "local-key"
+            provider.api_key = encrypt("local-key")
             await db.execute(sa.update(AppSetting)
                              .where(AppSetting.key == "concurrency")
                              .values(value={"max_agents": 3}))
@@ -553,11 +555,12 @@ def test_providers_prompts_and_settings_round_trip(tmp_path):
         "created": 1, "updated": 0, "skipped": 0, "failed": 0, "errors": []}
     assert report["sections"]["chat_prompts"]["created"] == 2
     assert report["sections"]["settings"]["created"] == 2
-    assert snap["provider"] == ("Ollama", "ollama", "http://h:11434",
-                                "secret-key", "qwen2.5:7b", 45.0)
+    assert snap["provider"][:3] == ("Ollama", "ollama", "http://h:11434")
+    assert decrypt(snap["provider"][3]) == "secret-key"   # sealed, not plaintext
+    assert snap["provider"][4:] == ("qwen2.5:7b", 45.0)
     assert snap["prompts"] == [("global body", None), ("project body", "p-9")]
     assert snap["settings"] == {"concurrency": {"max_agents": 7},
                                 "model_providers": {"timeout_s": 90.0}}
     assert report2["sections"]["model_providers"]["updated"] == 1
-    assert snap["key_after_secretless"] == "local-key"     # never wiped by a key-less file
+    assert decrypt(snap["key_after_secretless"]) == "local-key"  # never wiped by a key-less file
     assert snap["concurrency_after"] == {"max_agents": 7}  # settings take the file's values

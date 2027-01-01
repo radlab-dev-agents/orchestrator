@@ -1,7 +1,6 @@
 """Data models. Types portable between SQLite and PostgreSQL."""
 from __future__ import annotations
 
-import random
 import uuid
 from datetime import UTC, datetime
 
@@ -724,6 +723,8 @@ class Trigger(Base, TimestampMixin):
     kind: Mapped[str] = mapped_column(sa.String(16))        # cron | webhook | flow_run
     name: Mapped[str] = mapped_column(sa.String(120), default="")
     schedule: Mapped[str] = mapped_column(sa.String(120), default="")  # cron expression
+    # IANA zone the cron expression reads ("" = the computer's own local time).
+    timezone: Mapped[str] = mapped_column(sa.String(64), default="")
     # `flow_run` only: which flow is watched and which finish counts.
     source_flow_id: Mapped[str | None] = mapped_column(
         sa.ForeignKey("flows.id", ondelete="CASCADE"), nullable=True, index=True)

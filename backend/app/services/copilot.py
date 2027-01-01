@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from ..flows.templates import RESERVED_CONDITIONS, validate_condition
 from ..models import AppSetting, ModelProvider
-from . import flow_draft
+from . import flow_draft, secretbox
 from .model_providers import EFFORTS, stream_chat_events
 
 KEY = "copilot"
@@ -800,7 +800,8 @@ async def _resolve(db, settings: dict):
             "Helper has no model — choose one in Settings → Helper model")
     view = SimpleNamespace(
         id=provider.id, kind=provider.kind, name=provider.name,
-        base_url=provider.base_url, api_key=provider.api_key,
+        base_url=provider.base_url,
+        api_key=secretbox.decrypt(provider.api_key or ""),
         timeout_s=provider.timeout_s, default_model=provider.default_model)
     return view, settings["model"]
 

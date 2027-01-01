@@ -1518,11 +1518,11 @@ WS   /ws/turns/{id}?since=N, /ws/flows/{id}, /ws/global
 ## Tests
 
 ```bash
-cd backend && python -m pytest tests -q         # 117 tests: parsers, templates, conditions, DAG,
-                                                # secrets, the MCP bridge, worktree merge, turn
-                                                # resume, the directory browser, "unlimited",
-                                                # thinking blocks, predefined commands, the JSON
-                                                # backup round-trip
+cd backend && python -m pytest tests -q         # parsers, templates, conditions, DAG, secrets,
+                                                # the MCP bridge, worktree merge, turn resume,
+                                                # the directory browser, "unlimited", thinking
+                                                # blocks, predefined commands, provider secrets,
+                                                # cron zones, the JSON backup round-trip
 python scripts/e2e_smoke.py                     # the whole flow over HTTP (demo engine)
 python tests/ui_smoke.py                        # Playwright: agent → chat → flow → gate → canvas
                                                 # → environments → machines → themes
@@ -1560,16 +1560,26 @@ regressions.
 The full, prioritized roadmap lives in **[plans/roadmap.md](plans/roadmap.md)**. In short:
 
 - **Remote machines**: no tunneling (the worker connects over `ws://`/`wss://` — on a public
-  network use HTTPS behind a reverse proxy), no file transfer other than the diff, no
+  network use HTTPS behind a reverse proxy), no bounded file sync beyond the diff, and no
   server-side merge of a remote worktree (you merge where the repository lives).
 - **The approval bridge** currently covers Claude Code (`--permission-prompt-tool`). Codex has
   no counterpart in `exec` mode — there the permission preset and the sandbox remain.
-  The "remember" rule is per session; its rules are managed in the chat (⋯ → *What I always allow*).
+  The "remember" rule is per session; its rules are managed in the chat (⋯ → *What I always allow*),
+  but the agent card does not count them yet.
 - **Migrations**: `./migrate.sh` adds tables and columns but does not change types or drop
   columns — those changes are done by hand after a review (Alembic is not needed as long as
   the schema only grows).
-- The editor draws no arrows back; a step repeats with *Repeat until this command passes*
-  (a loop over several steps can come only from a drafted or imported flow, through a
-  condition). A sub-flow that would lead back to its caller is refused, and a completed turn's prompt cannot be edited — the engine-side transcript is already built
-  around it (see plans/roadmap.md). Full-text search, sub-flows, fan-out and approval-rule
-  management are in — see the sections above.
+- **Search** covers chat turns (FTS5 on SQLite, `ILIKE` on PostgreSQL), not a run's timeline;
+  on PostgreSQL a `tsvector`/GIN index would replace the scan at larger scale.
+- **Loops**: the editor draws no arrows back except conditional loops with `max_iterations`;
+  a step repeats with *Repeat until this command passes*, and fan-out has an item cap. A plain
+  "run this N times" *repeat* node and an explicit engine-session fork path are still open.
+  A sub-flow that would lead back to its caller is refused. A finished turn's prompt cannot be
+  changed in place, but **Regenerate** accepts an edited prompt on a new branch (the old answer
+  stays).
+- **Missed cron windows** are written down and shown (see Firing history), never made up for;
+  whether to offer an explicit catch-up action is still open.
+
+Done and no longer gaps: CI (`ruff` + pytest + the two smoke jobs), firing history, an IANA
+timezone per cron trigger, the fan-out item cap, encrypted provider keys, normal-looking agent
+commits with a live git identity, full-text search, sub-flows and approval-rule management.

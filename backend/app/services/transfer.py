@@ -65,8 +65,8 @@ from ..models import (
     utcnow,
 )
 from . import agent_files, versions
-from .secretbox import decrypt, encrypt, preview
-from .triggers import CronError, parse_cron
+from .secretbox import decrypt, encrypt, preview, seal
+from .triggers import CronError, normalize_zone, parse_cron
 
 FORMAT = "agent-orchestrator.transfer"
 FORMAT_VERSION = 1
@@ -235,7 +235,7 @@ async def _export_node_groups(db: AsyncSession) -> list[dict]:
 
 async def _export_triggers(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Trigger).order_by(Trigger.created_at))).scalars().all()
-    return [_rows(item, "id", "flow_id", "kind", "name", "schedule",
+    return [_rows(item, "id", "flow_id", "kind", "name", "schedule", "timezone",
                   "source_flow_id", "source_outcome", "isolate",
                   "secret_hash", "secret_hint", "enabled", "inputs") for item in rows]
 
@@ -255,6 +255,11 @@ async def _export_model_providers(db: AsyncSession, include_secrets: bool) -> li
                       "default_model", "timeout_s")
         if not include_secrets:
             entry["api_key"] = ""      # the key travels only with secret values on
+        else:
+            try:                        # the database holds a sealed token; the
+                entry["api_key"] = decrypt(item.api_key or "")   # file holds the key
+            except ValueError:
+                entry["api_key"] = ""  # unreadable on this instance — travels without one
         out.append(entry)
     return out
 
@@ -736,11 +741,15 @@ async def _import_triggers(db, item, on_match, id_map):
     if kind not in ("cron", "webhook", "flow_run"):
         raise TransferError(f"unknown trigger kind: {kind}")
     schedule = _text(item, "schedule")
+    zone = ""
     if kind == "cron":
         try:
             parse_cron(schedule)
+            zone = normalize_zone(_text(item, "timezone"))
         except CronError as exc:
             raise TransferError(f"bad cron expression: {exc}") from exc
+        except ValueError as exc:
+            raise TransferError(str(exc)) from exc
     flow_id = await _ref(db, id_map, "flows", Flow, item.get("flow_id"))
     if not flow_id:
         raise TransferError("the flow this trigger belongs to is missing")
@@ -751,6 +760,7 @@ async def _import_triggers(db, item, on_match, id_map):
         source_flow_id = await _ref(db, id_map, "flows", Flow, item.get("source_flow_id"))
     data = {"flow_id": flow_id, "kind": kind, "name": _text(item, "name"),
             "schedule": schedule if kind == "cron" else "",
+            "timezone": zone,
             "source_flow_id": source_flow_id,
             "source_outcome": (_text(item, "source_outcome", "any") or "any")
             if kind == "flow_run" else "any",
@@ -837,9 +847,9 @@ async def _import_model_providers(db, item, on_match, id_map):
         for key, value in data.items():
             setattr(row, key, value)
         if api_key:       # a secret-less export keeps the key stored locally
-            row.api_key = api_key
+            row.api_key = seal(api_key)
         return "updated", row.id
-    provider = ModelProvider(id=item.get("id") or new_id(), api_key=api_key, **data)
+    provider = ModelProvider(id=item.get("id") or new_id(), api_key=seal(api_key), **data)
     db.add(provider)
     await db.flush()
     return "created", provider.id

@@ -37,6 +37,7 @@ from app.api.routes.schemas import (
 )
 from app.models import ModelProvider, ProviderChat, ProviderMessage
 from app.services import model_providers as svc
+from app.services.secretbox import decrypt, is_sealed, preview, seal
 from app_harness import app_env_fixture, run_app  # noqa: F401
 
 
@@ -58,6 +59,20 @@ def test_api_base_and_normalize_host():
         == "https://gw.example/v1"                      # never doubled
 
 
+def test_api_keys_are_sealed_at_rest_and_legacy_plaintext_still_reads():
+    """The DB holds a Fernet token; the HTTP layer sees the key, older rows still work."""
+    token = seal("k-123")
+    assert is_sealed(token) and decrypt(token) == "k-123"
+    assert seal(token) == token                       # importing a sealed row twice is safe
+    assert seal("") == ""
+    assert svc._headers(_provider(kind="openai", api_key=token))["Authorization"] \
+        == "Bearer k-123"
+    assert svc._headers(_provider(kind="openai", api_key="legacy"))["Authorization"] \
+        == "Bearer legacy"                            # written before encryption existed
+    assert svc._headers(_provider(kind="openai", api_key="")) == {"Accept": "application/json"}
+    assert preview("k-123") == "••••123"
+
+
 # --- a fresh install starts with no providers --------------------------------------- #
 def test_fresh_install_has_no_providers(app_env, monkeypatch):
     async def scenario(queue, supervisor):
@@ -73,6 +88,7 @@ def test_provider_crud_and_key_patch_semantics(app_env, monkeypatch):
         created = await mp_routes.create_model_provider(ModelProviderIn(
             name="My Ollama", kind="ollama", base_url="nas:11434", api_key="secret"))
         assert created["base_url"] == "http://nas:11434"     # scheme added for you
+        assert created["api_key"] == "••••ret"               # never the key itself
         pid = created["id"]
 
         with pytest.raises(HTTPException) as exc:
@@ -82,11 +98,16 @@ def test_provider_crud_and_key_patch_semantics(app_env, monkeypatch):
 
         # omitting the key keeps it; "" clears it; a new value replaces it
         kept = await mp_routes.update_model_provider(pid, ModelProviderPatchIn(name="Renamed"))
-        assert kept["name"] == "Renamed" and kept["api_key"] == "secret"
+        assert kept["name"] == "Renamed" and kept["api_key"] == "••••ret"
+        async with db_mod.session_scope() as db:
+            stored = await db.get(ModelProvider, pid)
+            assert is_sealed(stored.api_key) and decrypt(stored.api_key) == "secret"
         cleared = await mp_routes.update_model_provider(pid, ModelProviderPatchIn(api_key=""))
         assert cleared["api_key"] == ""
         reset = await mp_routes.update_model_provider(pid, ModelProviderPatchIn(api_key=" k2 "))
-        assert reset["api_key"] == "k2"
+        assert reset["api_key"] == preview("k2")
+        async with db_mod.session_scope() as db:
+            assert decrypt((await db.get(ModelProvider, pid)).api_key) == "k2"
 
         listed = await mp_routes.list_model_providers()
         assert listed[0]["chats"] == 0

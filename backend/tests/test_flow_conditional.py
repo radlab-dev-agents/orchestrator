@@ -23,6 +23,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from datetime import UTC
+
 from app.db import Base
 from app.flows import engine as engine_mod
 from app.flows.engine import _cycle_entries, _cycle_groups, _cycle_ignore, _readiness
@@ -325,7 +327,7 @@ def test_a_loop_that_never_converges_stops_at_max_iterations(temp_db, monkeypatc
 #  Regression: the double `finished_at` write must not restart a linear graph
 # --------------------------------------------------------------------------- #
 def test_set_node_keeps_first_finished_at(temp_db, monkeypatch):
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     async def seed():
         async with temp_db() as db:
@@ -335,7 +337,7 @@ def test_set_node_keeps_first_finished_at(temp_db, monkeypatch):
             run = FlowRun(flow_id=flow.id, status="running", inputs={}, context={})
             db.add(run)
             await db.flush()
-            first = datetime(2026, 12, 27, 11, 41, 15, tzinfo=timezone.utc)
+            first = datetime(2026, 12, 27, 11, 41, 15, tzinfo=UTC)
             row = NodeRun(flow_run_id=run.id, node_key="a", kind="agent",
                           status="running", attempt=1, finished_at=first)
             db.add(row)
@@ -361,14 +363,14 @@ def test_set_node_keeps_first_finished_at(temp_db, monkeypatch):
 
 
 def test_linear_graph_is_not_reset_by_newer_predecessor(temp_db, monkeypatch):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     graph = {
         "nodes": [{"key": "a", "kind": "script"}, {"key": "b", "kind": "script"}],
         "edges": [{"from": "a", "to": "b"}],
     }
     run_id = asyncio.run(_seed(temp_db, graph))
-    base = datetime(2026, 12, 27, 11, 41, 15, tzinfo=timezone.utc)
+    base = datetime(2026, 12, 27, 11, 41, 15, tzinfo=UTC)
     nodes = {n["key"]: n for n in graph["nodes"]}
     states = {
         "a": {"status": "succeeded", "outputs": {}, "kind": "script", "attempt": 1,

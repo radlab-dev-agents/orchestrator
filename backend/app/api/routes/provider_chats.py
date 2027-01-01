@@ -18,6 +18,7 @@ from ...models import ModelProvider, Project, ProviderChat, ProviderMessage
 from ...services import tags as tag_svc
 from ...services.marks import only_archived, with_marks
 from ...services.model_providers import EFFORTS, ProviderError, stream_chat_events
+from ...services.secretbox import decrypt
 from .common import _log, _rows
 from .schemas import ActivateVariantIn, BulkDeleteIn, ProviderChatIn, ProviderChatPatchIn, ProviderMessageIn
 from .tags import embed_many, embed_tags, filter_by_tags, purge_entity_tags, require_tag_ids, set_entity_tags
@@ -257,7 +258,8 @@ async def _load(db, chat_id: str):
 
 def _provider_view(provider) -> SimpleNamespace:
     return SimpleNamespace(id=provider.id, name=provider.name, kind=provider.kind,
-                           base_url=provider.base_url, api_key=provider.api_key,
+                           base_url=provider.base_url,
+                           api_key=decrypt(provider.api_key or ""),
                            timeout_s=getattr(provider, "timeout_s", 0) or 0)
 
 

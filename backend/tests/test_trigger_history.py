@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy as sa
 from app import db as db_mod
 from app.api.routes.planned import _next_times
+from app.api.routes.schemas import TriggerIn, TriggerUpdateIn
+from app.api.routes.triggers import create_trigger, update_trigger
 from app.config import settings
 from app.models import Flow, FlowRun, Trigger
 from app.services import triggers
 from app.services.triggers import cron_tick, missed_times, parse_cron
 from app_harness import app_env_fixture, make_flow, run_app  # noqa: F401
+from fastapi import HTTPException
 from test_decide_links import client
 
 NOON = datetime(2026, 12, 25, 12, 0, 20, tzinfo=UTC)
@@ -152,5 +156,60 @@ def test_times_come_back_from_the_database_with_their_zone(app_env, monkeypatch)
         async with client() as http:
             for flow in (await http.get("/api/flows")).json():
                 assert flow["created_at"].endswith("+00:00")
+
+    run_app(monkeypatch, scenario)
+
+
+# --- a zone of its own for every cron ------------------------------------------------ #
+def test_a_cron_fires_on_the_clock_of_its_own_zone(app_env, monkeypatch):
+    async def scenario(_queue, _supervisor):
+        warsaw = await cron("0 12 * * *", timezone="Europe/Warsaw")
+        utc = await cron("0 12 * * *", timezone="UTC")
+        # 12:00 UTC = 13:00 in Warsaw (winter); 11:00 UTC = 12:00 there.
+        assert await cron_tick(NOON) == [utc]
+        assert await cron_tick(NOON - timedelta(hours=1)) == [warsaw]
+
+    run_app(monkeypatch, scenario)
+
+
+def test_missed_times_take_a_clock_per_trigger():
+    clocks = {"a": lambda moment: moment.astimezone(ZoneInfo("Europe/Warsaw")),
+              "b": lambda moment: moment.astimezone(UTC)}
+    since = NOON - timedelta(days=2)
+    found = missed_times({"a": (parse_cron("0 9 * * *"), since),
+                          "b": (parse_cron("0 9 * * *"), since)}, NOON, clocks)
+    assert (found["a"][0], found["b"][0]) == (2, 2)
+    assert found["a"][2] == datetime(2026, 12, 25, 8, 0, tzinfo=UTC)   # 9:00 in Warsaw
+    assert found["b"][2] == datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
+
+
+def test_next_times_are_told_in_the_trigger_zone():
+    times = [datetime.fromisoformat(t) for t in _next_times("0 9 * * *", "Europe/Warsaw")]
+    assert len(times) == 5
+    assert all(t.hour == 9 and t.utcoffset() in (timedelta(hours=1), timedelta(hours=2))
+               for t in times)
+
+
+def test_a_zone_is_validated_and_kept_by_the_api(app_env, monkeypatch):
+    async def scenario(_queue, _supervisor):
+        flow = await make_flow("Z", {"nodes": [], "edges": []})
+        with pytest.raises(HTTPException) as bad:
+            await create_trigger(flow, TriggerIn(kind="cron", schedule="0 9 * * *",
+                                                 timezone="Mars/Olympus"))
+        assert bad.value.status_code == 400
+        made = await create_trigger(flow, TriggerIn(kind="cron", schedule="0 9 * * *",
+                                                    timezone="Europe/Warsaw"))
+        assert made["timezone"] == "Europe/Warsaw"
+        async with client() as http:
+            items = {i["id"]: i for i in (await http.get("/api/planned-runs")).json()["items"]}
+            assert all(datetime.fromisoformat(t).hour == 9
+                       for t in items[made["id"]]["next_times"])
+        utc = await update_trigger(made["id"], TriggerUpdateIn(timezone="UTC"))
+        assert utc["timezone"] == "UTC"
+        local = await update_trigger(made["id"], TriggerUpdateIn(timezone=""))
+        assert local["timezone"] == ""
+        with pytest.raises(HTTPException) as bad2:
+            await update_trigger(made["id"], TriggerUpdateIn(timezone="Nope/Nope"))
+        assert bad2.value.status_code == 400
 
     run_app(monkeypatch, scenario)

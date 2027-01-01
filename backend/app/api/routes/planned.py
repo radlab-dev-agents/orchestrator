@@ -17,7 +17,7 @@ lives next to the chain endpoints it draws together with.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
 
@@ -32,24 +32,26 @@ from .triggers import _out
 _ACTIVE = ("pending", "running")
 
 
-def _next_times(schedule: str) -> list[str]:
-    """The next ~5 firing times of a cron expression (ISO strings).
+def _next_times(schedule: str, timezone: str = "") -> list[str]:
+    """The next ~5 firing times of a cron expression, in the trigger's own zone.
 
     A stored schedule that no longer parses (edited by hand, imported from an older
     backup) must not take the whole endpoint down — it simply gets no next times, and
-    the view shows the expression itself.
+    the view shows the expression itself. An empty zone means the computer's local
+    time, so an older trigger keeps behaving exactly as it did.
     """
     try:
         parsed = parse_cron(schedule)
     except (CronError, ValueError):
         return []
+    clock = svc.localizer(timezone)
     times: list[str] = []
-    moment = datetime.now()          # cron reads the clock of this computer, like cron_tick
+    moment = datetime.now(UTC)
     for _ in range(5):
-        moment = svc.next_matches(parsed, moment)
+        moment = svc.next_matches(parsed, moment, local=clock)
         if moment is None:
             break
-        times.append(moment.astimezone().isoformat())
+        times.append(clock(moment).isoformat())
     return times
 
 
@@ -96,9 +98,10 @@ def _summary_of(flow_id: str, per_flow: dict[str, list[Trigger]], flow_names: di
                 parsed = parse_cron(trigger.schedule)
             except (CronError, ValueError):
                 return trigger.schedule or "scheduled"
-            moment = svc.next_matches(parsed, now)
+            clock = svc.localizer(trigger.timezone)
+            moment = svc.next_matches(parsed, now, local=clock)
             if moment is not None:
-                return f"next {moment.isoformat()[:16].replace('T', ' ')}"
+                return f"next {clock(moment).isoformat()[:16].replace('T', ' ')}"
             return trigger.schedule or "scheduled"
         if trigger.kind == "webhook":
             return "via webhook"
@@ -213,7 +216,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         item["project_id"] = flows[trigger.flow_id].project_id \
             if trigger.flow_id in flows else None
         item["plan_off"] = held.get(trigger.id, [])
-        item["next_times"] = (_next_times(trigger.schedule)
+        item["next_times"] = (_next_times(trigger.schedule, trigger.timezone)
                               if trigger.kind == "cron" and not item["plan_off"] else [])
         item["missed"] = missed.get(trigger.id, 0)       # times, since it last fired
         item["last_run"] = _run_out(_latest_run_of(runs, trigger.flow_id))
@@ -299,7 +302,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         and trigger.source_flow_id in graph_flow_ids and trigger.flow_id in graph_flow_ids]
 
     nodes = [{"key": flow_id, "kind": "flow", "label": flows[flow_id].name,
-              "summary": _summary_of(flow_id, per_flow, flow_names, datetime.now())}
+              "summary": _summary_of(flow_id, per_flow, flow_names, datetime.now(UTC))}
              for flow_id in sorted(graph_flow_ids, key=lambda fid: flows[fid].name.lower())]
 
     # --- node_runs: colour each flow node with its latest run ------------------------

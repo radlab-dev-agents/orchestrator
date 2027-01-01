@@ -4,9 +4,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models import AuditLog
 

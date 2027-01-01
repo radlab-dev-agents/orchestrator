@@ -86,21 +86,6 @@ class ProjectPatchIn(BaseModel):
         return _clean_website(value)
 
 
-class TagIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)   # trimmed + validated in the route/service
-    color: str | None = None                          # omitted/null = palette; else #RRGGBB
-
-
-class TagPatch(BaseModel):
-    name: str | None = None
-    color: str | None = None
-    # null or omitted = unchanged for both fields
-
-
-class EntityTagsIn(BaseModel):
-    tag_ids: list[str]                                # required; null/missing = 422
-
-
 class AgentIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     tag_ids: list[str] | None = None                  # None = no tags (create) / unchanged (PATCH)
@@ -840,6 +825,8 @@ class TriggerIn(BaseModel):
     # kind=flow_run — start this flow when a run of `source_flow_id` finishes
     source_flow_id: str | None = None
     source_outcome: str = "any"             # any | succeeded | failed
+    # cron only: IANA zone (e.g. Europe/Warsaw); "" = the computer's local time
+    timezone: str = Field(default="", max_length=64)
     enabled: bool = True
     inputs: dict = Field(default_factory=dict)          # merged into the run
     isolate: bool = False                   # give each fired run its own worktree?
@@ -850,6 +837,7 @@ class TriggerUpdateIn(BaseModel):
     schedule: str | None = Field(default=None, max_length=120)
     source_flow_id: str | None = None
     source_outcome: str | None = None
+    timezone: str | None = Field(default=None, max_length=64)  # cron only, "" = host zone
     enabled: bool | None = None
     inputs: dict | None = None
     isolate: bool | None = None
@@ -869,6 +857,7 @@ class ChainStepIn(BaseModel):
     kind: str | None = None                  # cron | webhook | flow_run
     name: str = Field(default="", max_length=120)
     schedule: str = Field(default="", max_length=120)
+    timezone: str | None = None               # None = leave the trigger's zone alone
     source_outcome: str = "any"              # any | succeeded | failed
     enabled: bool | None = None              # the trigger's own switch
     isolate: bool | None = None              # its worktree switch
