@@ -244,6 +244,23 @@ async def git_config_user(repo: str | Path) -> tuple[str, str]:
     return name.strip(), email.strip()
 
 
+async def git_config_origins(repo: str | Path) -> dict[str, str]:
+    """Where `user.name` / `user.email` came from (`~/.gitconfig`, `.git/config`, …).
+
+    Diagnostics for the project form: `git config` merges local, global and
+    system config, so an identity is not necessarily stored in the repo.
+    """
+    out: dict[str, str] = {}
+    if not repo or not Path(repo).is_dir():
+        return {"name": "", "email": ""}
+    for key, short in (("user.name", "name"), ("user.email", "email")):
+        _, text, _ = await _git("config", "--show-origin", "--get", key,
+                                cwd=repo, check=False)
+        origin = text.splitlines()[0].split("\t", 1)[0].strip() if text.strip() else ""
+        out[short] = origin.removeprefix("file:") if origin.startswith("file:") else origin
+    return out
+
+
 def _project_field(project, key: str) -> str:
     if project is None:
         return ""
@@ -261,8 +278,9 @@ async def resolve_author(repo: str | Path, project=None) -> tuple[str, str]:
     if name and email:
         return name, email
     cfg_name, cfg_email = await git_config_user(repo)
-    if cfg_name and cfg_email:
-        return cfg_name, cfg_email
+    # A half-filled override is completed from the repo's config, not thrown away.
+    name = name or cfg_name
+    email = email or cfg_email
     if name or email:
         return name or SYQENZA_NAME, email or SYQENZA_EMAIL
     return SYQENZA_IDENTITY

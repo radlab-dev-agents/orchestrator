@@ -496,7 +496,7 @@ function projectFormModal(project, ctx, onDone = null) {
         </div>
         <span class="hint" id="p-git-hint"></span>
         <button type="button" class="btn tiny mt-8" id="p-git-use">Use detected identity</button>
-        <span class="hint">Empty = the git user of this repository. Syqenza &lt;syqenza@local&gt; is always the committer.</span>
+        <span class="hint">Empty = the git identity that git config user.name / user.email returns here (repo config, ~/.gitconfig or system). Syqenza &lt;syqenza@local&gt; is always the committer.</span>
       </div>
       <label class="field"><span class="lbl">Commit message template (optional)</span>
         <textarea id="p-commit-template" rows="3" class="mono"
@@ -514,34 +514,70 @@ function projectFormModal(project, ctx, onDone = null) {
       const gitName = overlay.querySelector('#p-git-name');
       const gitEmail = overlay.querySelector('#p-git-email');
       const hint = overlay.querySelector('#p-git-hint');
-      let detected = { name: project?.git_detected_name || '', email: project?.git_detected_email || '' };
+      // The backend runs `git config user.name/user.email` with cwd = this folder:
+      // that reads .git/config, ~/.gitconfig and system config (and includes).
+      let detected = { name: project?.git_detected_name || '', email: project?.git_detected_email || '',
+        exists: !!editing, is_git: false, name_from: '', email_from: '', checked: false };
+      const setHint = (text, warn = false) => {
+        if (!hint) return;
+        hint.textContent = text;
+        hint.className = warn ? 'hint warn' : 'hint';
+      };
       const showDetected = () => {
-        if (hint) hint.textContent = detected.name || detected.email
-          ? `Detected in this repository: ${detected.name} <${detected.email}>. Leave the fields empty to use it.`
-          : 'No git user.name / user.email in this folder — leave empty to let Syqenza use its own.';
+        const has = !!(detected.name || detected.email);
+        if (has) {
+          const from = [detected.name_from, detected.email_from].filter(Boolean);
+          setHint(`Detected: ${detected.name || '(no name)'} <${detected.email || '(no email)'}>${
+            from.length ? ` (git config: ${[...new Set(from)].join(', ')})` : ''}. Empty fields use this identity.`);
+        } else if (detected.checked && detected.exists && detected.is_git) {
+          setHint('Git repository found, but git has no user.name / user.email. Set them with '
+            + 'git config --global user.name "Your Name" and git config --global user.email "you@example.com" '
+            + '(or without --global, inside this repository). Syqenza <syqenza@local> is used until then.', true);
+        } else if (detected.checked && detected.exists) {
+          setHint('Not a git repository, and no global git identity either. '
+            + 'A project folder needs its own git repo; ~/.git is not required.', true);
+        } else if (detected.checked) {
+          setHint('Folder not found on the machine running Syqenza.', true);
+        } else {
+          setHint('Checking git config for this folder…');
+        }
         if (gitName) gitName.placeholder = detected.name || 'from git config';
         if (gitEmail) gitEmail.placeholder = detected.email || 'from git config';
       };
-      const detect = async (fill) => {
+      let timer = null;
+      const detect = async (fill = false) => {
         const path = pathInput.value.trim();
-        if (!path) return;
+        if (!path) { setHint('Pick a folder first to read its git identity.'); return; }
         try {
-          detected = await api.get(`/api/projects/git-identity?path=${encodeURIComponent(path)}`) || {};
+          detected = { ...(await api.get(`/api/projects/git-identity?path=${encodeURIComponent(path)}`) || {}),
+            checked: true };
           showDetected();
-          if (fill && gitName && gitEmail) {
-            gitName.value = detected.name || '';
-            gitEmail.value = detected.email || '';
+          if (!fill) return;
+          if (detected.name || detected.email) {
+            if (gitName) gitName.value = detected.name || '';
+            if (gitEmail) gitEmail.value = detected.email || '';
+            toast('Git identity filled in', 'ok');
+          } else {
+            toast('git has no user.name / user.email here — set them in the repo or in ~/.gitconfig', 'err');
           }
-        } catch { /* no git repo (yet): the fields simply stay as they are */ }
+        } catch (err) {
+          setHint(`Could not read git config: ${err.message || err}`, true);
+        }
+      };
+      const scheduleDetect = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => detect(false), 350);
       };
       wireDirPicker(overlay, pathInput, (path) => {
         if (!name.value.trim()) name.value = path.split('/').filter(Boolean).pop() || '';
-        if (!editing) detect(false);
+        detect(false);
       });
       pathInput.addEventListener('change', () => detect(false));
+      pathInput.addEventListener('input', scheduleDetect);
       const use = overlay.querySelector('#p-git-use');
-      if (use) use.onclick = () => detect(true);
+      if (use) use.onclick = () => { clearTimeout(timer); detect(true); };
       showDetected();
+      if (pathInput.value.trim()) detect(false);
     },
     onClose: () => tagPicker?.destroy(),
     actions: [

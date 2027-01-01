@@ -526,6 +526,7 @@ label.field > span.lbl, div.field > span.lbl {
   color: var(--text-dim); margin-bottom: 5px;
 }
 label.field .hint, div.field .hint { display: block; font-size: var(--fs-1); color: var(--text-faint); margin-top: 4px; }
+label.field .hint.warn, div.field .hint.warn { color: var(--amber); }
 input:not([type]), input[type=text], input[type=number], input[type=password], input[type=search], input[type=url], input[type=email], select, textarea {
   width: 100%; padding: 7px 10px; background: var(--bg-card); color: var(--text);
   border: 1px solid var(--border); border-radius: var(--radius); outline: none;
