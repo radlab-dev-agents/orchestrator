@@ -27,6 +27,13 @@ class TagPatch(BaseModel):
     color: str | None = None
 
 
+class TagsBulkDeleteIn(BaseModel):
+    """Several tags at once. With `only_unused` a tag that got assigned since the
+    list was read is left alone: the user agreed to lose unused ones only."""
+    ids: list[str] = Field(min_length=1, max_length=1000)
+    only_unused: bool = False
+
+
 class EntityTagsIn(BaseModel):
     """The generic tag-assignment write path (PUT /api/tags/entities/...)."""
     tag_ids: list[str]                      # required; null/missing = 422

@@ -11,6 +11,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **Tags are quiet pastel pills** instead of solid blocks, readable in both themes whatever colour
+  a tag has. Settings → Tags shows the tags in use with their bars and, apart from them, the ones
+  not used yet. Beside them: a ring of what tags are on (flows, runs, chats…) and how many are in use.
+- **Several tags can be deleted at once:** *Select* on the Tags page, and *Remove unused*, which
+  spares a tag somebody put on something in the meantime.
 - **Chat branches now fork the CLI session when the engine can.** `caps["fork"]` is checked
   at regenerate and *branch from here* time; the new `ChatBranch` carries the source
   `fork_from_engine_session_id`, the runner sends it as `--fork-session` (Claude),

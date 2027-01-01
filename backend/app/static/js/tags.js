@@ -103,9 +103,10 @@ export function tagDotHtml(tag) {
   return `<span class="tag-dot" aria-hidden="true"${style}></span>`;
 }
 
-/** One colored chip (spec §10): the tag's `color` as the chip background
- *  with white bold text — not merely a colored dot. A malformed color
- *  falls back to the neutral chip styling, so it can never inject CSS.
+/** One colored chip: only the tag's hue is used. The stylesheet makes the
+ *  quiet tint, border and text of each theme from `--tag`, so any color a
+ *  tag was given stays readable. A malformed color falls back to the
+ *  neutral chip styling, so it can never inject CSS.
  *  With `removable`, an × button carrying `data-tag-remove="<id>"`
  *  (the picker wires it; other callers can delegate on the same
  *  attribute). */
@@ -113,13 +114,13 @@ export function tagChipHtml(tag, { removable = false } = {}) {
   const name = esc(tag?.name ?? '');
   const valid = isValidTagColor(tag?.color);
   const style = valid
-    ? ` style="background:${esc(tag.color)};color:#fff;font-weight:700;border-color:transparent"`
+    ? ` style="--tag:${esc(tag.color)}"`
     : '';
   const x = removable
-    ? `<button type="button" class="tag-chip-x${valid ? ' text-white' : ''}" data-tag-remove="${esc(tag?.id ?? '')}" `
+    ? `<button type="button" class="tag-chip-x" data-tag-remove="${esc(tag?.id ?? '')}" `
       + `aria-label="Remove tag ${name}" title="Remove">${icon('x', 11)}</button>`
     : '';
-  return `<span class="chip tag-chip"${style}><span class="chip-lbl">${name}</span>${x}</span>`;
+  return `<span class="chip tag-chip${valid ? ' tinted' : ''}"${style}><span class="chip-lbl">${name}</span>${x}</span>`;
 }
 
 /** Colored chips for a list of tags (the embedded `tags` on an entity, or

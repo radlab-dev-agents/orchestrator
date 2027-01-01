@@ -722,7 +722,7 @@ export function wireBulkBar(root, { selected, projects = [], onDelete, onMove } 
       if (!cur || (!all && !cb)) return;
       const mark = (box, on) => {
         box.checked = on;
-        box.closest('.card, tr')?.classList.toggle('bulk-on', on);
+        box.closest('.card, tr, [data-bulk-row]')?.classList.toggle('bulk-on', on);
       };
       if (all) {
         visibleBoxes().forEach((box) => {
@@ -733,7 +733,7 @@ export function wireBulkBar(root, { selected, projects = [], onDelete, onMove } 
       } else {
         if (cb.checked) cur.selected.add(cb.dataset.bulkId);
         else cur.selected.delete(cb.dataset.bulkId);
-        cb.closest('.card, tr')?.classList.toggle('bulk-on', cb.checked);
+        cb.closest('.card, tr, [data-bulk-row]')?.classList.toggle('bulk-on', cb.checked);
       }
       cur.sync();
     });
