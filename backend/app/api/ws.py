@@ -13,6 +13,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ..config import settings
 from ..db import SessionLocal
+from ..engines.base import THINKING_TICK
 from ..models import RunEvent, Turn, utcnow
 from ..realtime import bus
 
@@ -67,7 +68,8 @@ async def ws_turn(ws: WebSocket, turn_id: str) -> None:
     status = None
     async with SessionLocal() as session:
         rows = (await session.execute(
-            sa.select(RunEvent).where(RunEvent.turn_id == turn_id, RunEvent.seq > since)
+            sa.select(RunEvent).where(RunEvent.turn_id == turn_id, RunEvent.seq > since,
+                                       RunEvent.raw_type != THINKING_TICK)
             .order_by(RunEvent.seq))).scalars().all()
         events = [{"kind": "event", "turn_id": turn_id, "seq": r.seq, "type": r.type,
                    "payload": r.payload, "ts": r.ts.isoformat()} for r in rows]

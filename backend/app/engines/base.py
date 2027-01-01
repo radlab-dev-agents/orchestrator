@@ -26,6 +26,10 @@ PERMISSION_PRESETS: dict[str, dict[str, str]] = {
 #   claude -> `--effort <level>` (v2.1.x+) plus CLAUDE_CODE_EFFORT_LEVEL in the env, so a
 #             build without the flag still honours the level
 #   codex  -> `-c model_reasoning_effort=<level>` (a global flag, before `resume`)
+# Claude Code says this while it thinks, thousands of times in a long answer and without a word
+# of what it thinks (that comes as "reasoning"). Not stored; older chats still hold them.
+THINKING_TICK = "system/thinking_tokens"
+
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
 EFFORT_CODEX_KEY = "model_reasoning_effort"

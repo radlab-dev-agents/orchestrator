@@ -4,6 +4,8 @@ import {
   confirmAction, infoButton, openMenu, moreOptions, moreMenu,
 } from '../ui.js';
 import { md } from '../md.js';
+import { patchHtml } from '../patch.js';
+import { clock, groupWork, nowHtml, workHtml } from './turn-work.js';
 import { diffHtml, statHtml } from '../diff-view.js';
 import { openChatFlow } from '../chat-flow.js';
 import { forgetFiles, linkFiles } from '../file-links.js';
@@ -487,6 +489,9 @@ export async function chatView(args, ctx) {
     draftMode: false,       // "Draft flow" composer toggle (persisted per session)
     draftScope: null,       // target scope: "project" | "global" (defaulted on load)
     draftProjectId: null,   // chosen project when scope is "project" (any project)
+    folds: new Map(),             // `turn:block` -> opened or closed by the reader
+    unseen: false,                // something new below what is on the screen
+    draftShown: new Set(),        // uids of replaced drafts opened again
     draftFolds: new Map(),        // card uid -> what is open in its list of steps
     draftCatalog: null,     // {agents, commands, flows} id -> name, for draft cards
     draftPrompts: null,     // predefined Draft-flow prompts cache for the picker
@@ -721,6 +726,11 @@ export async function chatView(args, ctx) {
           title="Show only pinned messages">${icon('pin', 12)} Pinned</button>
       </div>
       <div class="transcript" id="transcript"></div>
+      <div class="chat-jump" id="chat-jump" role="group" aria-label="Move in the chat" hidden>
+        <button type="button" class="btn small ico-only" data-jump="prev" title="Previous message" aria-label="Previous message">${icon('chevronUp', 14)}</button>
+        <button type="button" class="btn small ico-only" data-jump="next" title="Next message" aria-label="Next message">${icon('chevronDown', 14)}</button>
+        <button type="button" class="btn small" data-jump="end" title="To the newest" aria-label="To the newest">${icon('arrowDown', 14)}<span data-jump-new hidden>New</span></button>
+      </div>
       <div class="composer">
         <div class="composer-dock">
           <div id="drop-overlay" class="drop-overlay" hidden>Drop files to attach</div>
@@ -802,6 +812,7 @@ export async function chatView(args, ctx) {
     }
 
     bind();
+    wireJump();
     renderSide();
     state.turns.filter((t) => ACTIVE.includes(t.status)).forEach((t) => openSocket(t));
     watchQueue();
@@ -813,19 +824,70 @@ export async function chatView(args, ctx) {
     return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 120;
   }
 
+  /** The buttons over the message box: there only when the chat is longer than the screen. */
+  function paintJump() {
+    const transcript = paneEl.querySelector('#transcript');
+    const bar = paneEl.querySelector('#chat-jump');
+    if (!transcript || !bar) return;
+    const atEnd = isNearBottom();
+    if (atEnd) state.unseen = false;
+    bar.hidden = transcript.scrollHeight < transcript.clientHeight * 1.5;
+    bar.querySelector('[data-jump=end]').hidden = atEnd;
+    bar.querySelector('[data-jump-new]').hidden = !state.unseen;
+    const { above, below } = turnsAround(transcript);
+    bar.querySelector('[data-jump=prev]').hidden = !above;
+    bar.querySelector('[data-jump=next]').hidden = !below;
+  }
+
+  /** The nearest messages that begin above and below the top edge of the view. */
+  function turnsAround(transcript) {
+    const top = transcript.getBoundingClientRect().top;
+    const starts = [...transcript.querySelectorAll(':scope > [data-turn]')]
+      .map((el) => ({ el, y: el.getBoundingClientRect().top - top }));
+    const end = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 2;
+    return { above: starts.filter(({ y }) => y < -4).at(-1)?.el,
+             below: end ? undefined : starts.find(({ y }) => y > 28)?.el };
+  }
+
+  function wireJump() {
+    const transcript = paneEl.querySelector('#transcript');
+    const bar = paneEl.querySelector('#chat-jump');
+    if (!transcript || !bar) return;
+    transcript.onscroll = paintJump;
+    bar.onclick = (event) => {
+      const way = event.target.closest('[data-jump]')?.dataset.jump;
+      if (way === 'end') transcript.scrollTo({ top: transcript.scrollHeight, behavior: 'smooth' });
+      else if (way) turnsAround(transcript)[way === 'prev' ? 'above' : 'below']?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    };
+    paintJump();
+  }
+
+  // The seconds of "Running … 0:42".
+  const tickClocks = () => paneEl.querySelectorAll('[data-since]').forEach((el) => {
+    el.textContent = clock(Number(el.dataset.since));
+  });
+  const ticking = setInterval(() => {
+    if (ctx.stale || !paneEl.isConnected) clearInterval(ticking);
+    else tickClocks();
+  }, 1000);
+
   // --- Inspector panel: draft state, conversation files, session memory ----
 
   function latestDraft() {
     // Draft cards are gated on the current Draft flow toggle: with the mode
     // off, historical drafts stay hidden until it is re-enabled.
     if (!state.draftMode) return null;
-    let last = null;
-    for (const [uid, d] of state.draftCards) {
-      if ((state.turns || []).some((t) => t.id === uid.split(':')[0])) {
-        last = { uid, draft: state.draftOverrides.get(uid) || d };
-      }
-    }
-    return last;
+    const last = orderedDrafts().at(-1);
+    return last ? { uid: last.uid, draft: state.draftOverrides.get(last.uid) || last.draft } : null;
+  }
+
+  /** The drafts of this chat, oldest first. Answers load in any order, so the map cannot tell. */
+  function orderedDrafts() {
+    const place = new Map((state.turns || []).map((turn, i) => [turn.id, i]));
+    return [...state.draftCards].map(([uid, draft]) => {
+      const cut = uid.lastIndexOf(':');
+      return { uid, draft, turn: place.get(uid.slice(0, cut)), index: Number(uid.slice(cut + 1)) };
+    }).filter((d) => d.turn !== undefined).sort((a, b) => a.turn - b.turn || a.index - b.index);
   }
 
   function sideDraftSection() {
@@ -1259,7 +1321,7 @@ ${turn.result_text || ''}`.toLowerCase();
         since = lastSeq;
       }
       // merged, not replaced: the socket may already have delivered newer ones
-      mergeEvents(turn.id, events.map((e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
+      mergeEvents(turn.id, events.map((e) => ({ type: e.type, payload: e.payload, seq: e.seq, at: e.ts })));
       renderTurnBody(el, turn);
     } catch (err) {
       el.innerHTML = `<div class="notice err">Failed to load the events: ${esc(err.message)}</div>`;
@@ -1655,10 +1717,16 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const events = state.events.get(turn.id) || [];
     const transcript = paneEl.querySelector('#transcript');
     const stick = isNearBottom();
-    el.querySelectorAll('[data-att-thumb]').forEach((img) => {
-      if (img.src?.startsWith('blob:')) URL.revokeObjectURL(img.src);
-    });
-    el.innerHTML = turnHtml(turn, events);
+    const live = ACTIVE.includes(turn.status);
+    if (live) {
+      // Many times a second: only what changed is drawn, so a block being read stays put.
+      patchHtml(el, turnHtml(turn, events), '.msg, .bubble, .turn-flow, .work, .work-list');
+    } else {
+      el.querySelectorAll('[data-att-thumb]').forEach((img) => {
+        if (img.src?.startsWith('blob:')) URL.revokeObjectURL(img.src);
+      });
+      el.innerHTML = turnHtml(turn, events);
+    }
     // The live reasoning block follows its own stream: pinned to the newest
     // lines instead of sitting at the top of the block.
     const liveThink = el.querySelector('.think.live .think-body');
@@ -1674,6 +1742,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     // files are looked for once the turn is over: until then they may not be there yet
     if (!ACTIVE.includes(turn.status)) linkFiles(el, turn.id);
     if (stick && transcript) transcript.scrollTop = transcript.scrollHeight;
+    else if (live) state.unseen = true;
+    tickClocks();
+    paintJump();
   }
 
   /** Fill the thumbnail placeholders of a turn's attachment chips. Staged
@@ -1681,6 +1752,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
    *  from the turn's directories — both fetched with the token header. */
   async function hydrateAttachmentThumbs(el, turn) {
     for (const img of el.querySelectorAll('[data-att-thumb]')) {
+      if (img.dataset.asked) continue;          // a live message keeps its pictures between redraws
+      img.dataset.asked = '1';
       const fetchUrl = img.dataset.uploadId
         ? `/api/sessions/${sessionId}/uploads/${encodeURIComponent(img.dataset.uploadId)}/raw`
         : `/api/turns/${turn.id}/files/raw?path=${encodeURIComponent(img.dataset.path || '')}`;
@@ -1833,7 +1906,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     pull_request: { icon: 'pull', color: 'var(--kind-pull)' },
   };
 
-  function draftStreamingSplit(text, inDraftTurn) {
+  function draftStreamingSplit(text, inDraftTurn, turnId) {
     // Gated on the current toggle: while Draft flow is off, a streaming
     // draft block stays plain text instead of becoming a streaming card.
     if (!state.draftMode) return null;
@@ -1865,7 +1938,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       </div>
       ${stepPills.length ? `<div class="draft-stream-pills">${stepPills.join('<span class="draft-stream-arrow">→</span>')}</div>` : ''}
       ${defPills.length ? `<div class="draft-stream-defs">${defPills.join('')}</div>` : ''}
-      <details class="draft-stream-raw"><summary class="tiny faint">Raw JSON</summary><pre>${esc(jsonPart.trim())}</pre></details>
+      <details class="draft-stream-raw" data-fold="raw"${state.folds.get(`${turnId}:raw`) ? ' open' : ''}><summary class="tiny faint">Raw JSON</summary><pre>${esc(jsonPart.trim())}</pre></details>
     </div>`;
     return { before, afterFence, card };
   }
@@ -1956,7 +2029,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     // queued with (agents forget the field; the prompt section knows).
     const scope = (draft.scope === 'project' || draft.scope === 'global')
       ? draft.scope : (draftTargetOf(turn) || 'global');
+    const isNew = !state.draftCards.has(uid);
     state.draftCards.set(uid, { ...draft, scope, project_id: draftProjectIdOf(turn) });
+    const drafts = orderedDrafts();
+    if (isNew && drafts.length > 1) redrawDraftsSoon();       // the others fold, count and compare anew
     // The order the steps run in, from the graph itself (notes out).
     const run = runOrder(draft);
     const { order, edges } = run;
@@ -2052,12 +2128,26 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const blocking = validation.errors.length > 0;
     // Across repair rounds every card stays visible; mark the best so far
     // (fewest blocking problems) instead of silently discarding the rest.
-    const bestUid = state.draftCards.size > 1
-      ? pickBestDraft([...state.draftCards.entries()].map(([k, v]) => {
+    const bestUid = drafts.length > 1
+      ? pickBestDraft(drafts.map(({ uid: k, draft: v }) => {
           const r = validateDraft(v);
           return { uid: k, errors: r.errors.length, warnings: r.warnings.length };
         })) : null;
     const repairRounds = state.draftRepairRounds.get(uid) || 0;
+    const newest = drafts.at(-1);
+    const replaced = newest && newest.uid !== uid
+      // The newest one cannot be saved and this one is the best there is: keep it in sight.
+      && !(bestUid === uid && validateDraft(newest.draft).errors.length);
+    const draftNo = drafts.findIndex((d) => d.uid === uid) + 1;
+    if (replaced && !state.draftShown.has(uid)) {
+      return `<div class="draft-card is-replaced" data-draft-card="${esc(uid)}">
+        ${icon('flow', 14)} <b>Draft ${draftNo}</b>
+        <span class="draft-old-text">${esc(draft.name || 'Untitled flow')} · ${order.length} step${order.length === 1 ? '' : 's'} · ${
+          savedId ? 'saved' : 'replaced by a newer one'}</span>
+        ${savedId ? `<a class="btn tiny ghost" href="#/flows/${esc(savedId)}">Open in editor</a>` : ''}
+        <button type="button" class="btn tiny ghost right" data-draft-show>Show</button>
+      </div>`;
+    }
     const issuesHtml = (blocking || validation.warnings.length || dropped.length)
       ? `<div class="draft-issues">
         ${validation.errors.map((e) => `<div class="draft-issue err">✗ ${esc(e)}</div>`).join('')}
@@ -2098,10 +2188,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       : (inputs.length ? `<div class="tiny faint draft-inputs">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : '');
     const diffHtml = (() => {
       let prev = null;
-      for (const [k2, v2] of state.draftCards) {
-        if (k2 === uid) break;
-        prev = state.draftOverrides.get(k2) || v2;
-      }
+      const before = drafts[drafts.findIndex((d) => d.uid === uid) - 1];
+      if (before) prev = state.draftOverrides.get(before.uid) || before.draft;
       if (!prev) return '';
       const lines = [];
       const pNodes = Object.fromEntries((prev.nodes || []).map((n) => [String(n.key), n]));
@@ -2183,13 +2271,14 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           <div class="draft-title-row">
             ${icon('flow', 15)}
             <b>${esc(draft.name || 'Untitled flow')}</b>
+            ${drafts.length > 1 ? `<span class="chip">draft ${draftNo} of ${drafts.length}</span>` : ''}
             ${bestUid === uid ? '<span class="chip ok">best draft so far</span>' : ''}
             ${scopeChip}
             <span class="badge">${order.length} step${order.length === 1 ? '' : 's'}</span>
           </div>
           ${draft.description ? `<div class="tiny muted draft-desc">${esc(draft.description)}</div>` : ''}
         </div>
-        <span class="draft-head-act">${savedId
+        <span class="draft-head-act">${replaced ? '<button type="button" class="btn small ghost" data-draft-hide>Fold</button>' : ''}${savedId
           ? `<a class="btn small" href="#/flows/${esc(savedId)}">Open in editor</a>`
           : `<button class="btn small primary" data-act="draft-save" data-turn="${turn.id}" data-draft="${esc(uid)}"${blocking ? ' disabled title="Fix the blocking problems first"' : ''}>${hasDefs ? 'Create missing & save flow' : 'Save as flow'}</button>`}
           ${(blocking || layoutFeedbackList.length) && !savedId ? `<button class="btn small" data-act="draft-repair" data-turn="${turn.id}" data-draft="${esc(uid)}"${repairRounds >= 3 || state.draftRepairing.has(uid) ? ' disabled' : ''}${repairRounds >= 3 ? ' title="Repair rounds exhausted"' : ''}>${state.draftRepairing.has(uid) ? '<span class="spinner"></span> Asking the model…' : `Ask model to fix (${repairRounds}/3)`}</button>` : ''}</span>
@@ -2226,7 +2315,6 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const changes = [];
     let anyText = false;
     let thinkStep = 0;
-    let lastThink = -1;
     // A partial stream repeats its text as a full `message` event too — when
     // deltas exist, only they build the text (the same rule as before).
     const hasDeltas = events.some((e) => e.type === 'message.delta');
@@ -2257,17 +2345,16 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const last = flow[flow.length - 1];
         if (last && last.kind === 'think') last.text += thought;
         else flow.push({ kind: 'think', text: thought, step: thinkStep++ });
-        lastThink = flow.length - 1;
       } else if (event.type === 'tool.call') {
-        const card = { tool: payload.tool || 'tool', input: payload.input, result: null, isError: false };
+        const card = { tool: payload.tool || 'tool', input: payload.input, result: null, isError: false, at: event.at };
         flow.push({ kind: 'tool', card });
         if (payload.call_id) byCall[payload.call_id] = card;
       } else if (event.type === 'tool.result') {
         // The result belongs to its call — it shows up inside the card, at the
         // place where the call was made, not at the end of the message.
         const card = byCall[payload.call_id];
-        if (card) { card.result = payload.text; card.isError = payload.is_error; }
-        else flow.push({ kind: 'tool', card: { tool: 'result', input: null, result: payload.text, isError: payload.is_error } });
+        if (card) { card.result = payload.text ?? ''; card.isError = payload.is_error; }
+        else flow.push({ kind: 'tool', card: { tool: 'result', input: null, result: payload.text ?? '', isError: payload.is_error } });
       } else if (event.type === 'file.change') {
         changes.push(payload);
       } else if (event.type === 'error') {
@@ -2294,21 +2381,33 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const hasDraft = state.draftMode && !isActive && flow.some((item) => item.kind === 'text'
       && draftParse(item.text, turn).length);
     const shownPrompt = md(userTextOf(turn.prompt));
-    const lastEvent = events[events.length - 1];
-    const thinkingNow = !thinkHidden() && isActive && !!lastEvent && lastEvent.type === 'reasoning';
-    const lastIdx = flow.length - 1;
+    const lastItem = flow[flow.length - 1];
+    const roots = [turn.worktree_path, turn.working_dir, (projects || []).find((p) => p.id === state.session.project_id)?.root_path];
+    const isOpen = (key, usual = false) => state.folds.get(`${turn.id}:${key}`) ?? usual;
 
-    const flowHtml = flow.map((item, index) => {
+    const thinkHtml = (item) => {
+      const live = isActive && item === lastItem;
+      return `<details class="think ${live ? 'live' : ''}" data-fold="r${item.step}"${isOpen(`r${item.step}`) ? ' open' : ''}>
+        <summary>${icon('brain', 14)} ${live ? 'thinking' : 'reasoning'}
+          <span class="meta">${item.text.length} ch.${item.step ? ` · step ${item.step + 1}` : ''}</span>
+          ${live ? '<span class="dots"><span>.</span><span>.</span><span>.</span></span>' : ''}
+        </summary>
+        <div class="think-body">${esc(capThink(item.text))}</div>
+      </details>`;
+    };
+
+    const flowHtml = groupWork(thinkHidden() ? flow.filter((item) => item.kind !== 'think') : flow).map((item) => {
+      const writing = item === lastItem ? ' cursor' : '';
       if (item.kind === 'text') {
         // Only the segment that is still receiving deltas gets the blinking cursor.
         if (isActive) {
-          const split = draftStreamingSplit(item.text, isDraftTurn);
+          const split = draftStreamingSplit(item.text, isDraftTurn, turn.id);
           if (split) {
             return `${split.before ? `<div class="body-text">${md(split.before)}</div>` : ''}`
               + split.card
-              + `${split.afterFence ? `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(split.afterFence)}</div>` : ''}`;
+              + `${split.afterFence ? `<div class="body-text${writing}">${md(split.afterFence)}</div>` : ''}`;
           }
-          return `<div class="body-text ${index === lastIdx ? 'cursor' : ''}">${esc(item.text)}</div>`;
+          return `<div class="body-text${writing}">${md(item.text)}</div>`;
         }
         if (state.draftMode) {
           const { drafts, prose } = extractDraftBlocks(item.text, turn);
@@ -2319,34 +2418,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         }
         return `<div class="body-text">${md(item.text)}</div>`;
       }
-      if (item.kind === 'think') {
-        if (thinkHidden()) return '';
-        // The last block keeps pulsing while the turn runs — proof that the agent is thinking.
-        const live = isActive && index === lastThink;
-        const open = live;   // collapsed by default; only the running turn's current block shows
-        return `<details class="think ${live ? 'live' : ''}" ${open ? 'open' : ''}>
-          <summary>${icon('brain', 14)} ${live ? 'thinking' : 'reasoning'}
-            <span class="meta">${item.text.length} ch.${item.step ? ` · step ${item.step + 1}` : ''}</span>
-            ${live ? '<span class="dots"><span>.</span><span>.</span><span>.</span></span>' : ''}
-          </summary>
-          <div class="think-body">${esc(capThink(item.text))}</div>
-        </details>`;
-      }
-      if (item.kind === 'tool') {
-        const card = item.card;
-        return `<details class="tool">
-          <summary>${icon('tool', 13)} <b>${esc(card.tool)}</b>
-            <span class="faint mono fs-1">${esc(summarizeInput(card.input))}</span>
-          </summary>
-          <div class="tools-body">${esc(prettyInput(card.input))}${card.result ? `\n\n── result ──\n${esc(card.result)}` : ''}</div>
-        </details>`;
-      }
+      if (item.kind === 'work') return workHtml(item.parts, { isOpen, roots, live: isActive, thinkHtml });
       if (item.kind === 'attached') return `<div class="notice">${attachedLine(item.names)}</div>`;
       return `<div class="notice ${item.level}">${esc(item.message)}</div>`;
     }).join('');
-
-    const waitingHtml = thinkingNow
-      ? '<div class="thinking">the agent is thinking…</div>' : '';
 
     const userChips = (opts) => {
       const chips = [
@@ -2419,7 +2494,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           <div class="turn-flow">
             ${flowHtml}
             ${state.draftMode && isDraftTurn && !isActive && !hasDraft ? `<div class="notice warn mt-8">No flow draft in this reply — the agent did not print a draft block. Ask it to print the full draft now (and check the target catalog has usable agents/commands).</div>` : ''}
-            ${isActive && !anyText ? (waitingHtml || `<div class="thinking">${
+            ${isActive ? nowHtml(flow, { roots, showThinking: !thinkHidden() }) || (anyText ? '' : `<div class="thinking">${
               turn.status === 'queued' ? 'waiting to start…' : 'agent is working…'}</div>`) : ''}
           </div>
           ${changes.length ? `<div class="tiny faint mt-8">file changes: ${changes.length}</div>` : ''}
@@ -2518,11 +2593,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       turn = state.turns.find((t) => t.id === turnId) || turn;
       if (data.kind === 'replay') {
         mergeEvents(turn.id, (data.events || []).map(
-          (e) => ({ type: e.type, payload: e.payload, seq: e.seq })));
+          (e) => ({ type: e.type, payload: e.payload, seq: e.seq, at: e.ts })));
         if (data.status) turn.status = data.status;
         scheduleRender(turn);
       } else if (data.kind === 'event') {
-        mergeEvents(turn.id, [{ type: data.type, payload: data.payload, seq: data.seq }]);
+        mergeEvents(turn.id, [{ type: data.type, payload: data.payload, seq: data.seq, at: new Date().toISOString() }]);
         if (turn.status === 'queued') turn.status = 'running';
         scheduleRender(turn);
       } else if (data.kind === 'approval.requested' || data.kind === 'approval.decided') {
@@ -2588,6 +2663,15 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         const code = btn.closest('pre')?.querySelector('code')?.textContent || '';
         if (await copyText(code)) toast('Code copied', 'ok');
         else toast('Copy failed', 'err');
+      });
+    }
+    if (!paneEl._foldsBound) {
+      paneEl._foldsBound = true;
+      // A click (or Enter) on a block says what the reader wants; drawn again, it stays so.
+      paneEl.addEventListener('click', (ev) => {
+        const block = ev.target.closest('summary')?.parentElement;
+        const turnId = block?.dataset.fold && block.closest('[data-turn]')?.dataset.turn;
+        if (turnId) state.folds.set(`${turnId}:${block.dataset.fold}`, !block.open);
       });
     }
     const input = paneEl.querySelector('#prompt');
@@ -3140,6 +3224,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   }
 
 
+  let draftsTimer = null;
+  function redrawDraftsSoon() {
+    clearTimeout(draftsTimer);
+    draftsTimer = setTimeout(() => { if (!ctx.stale) redrawDraftCards(); }, 60);
+  }
+
   /** Draws the cards again in place: the rest of the chat, and what is being typed, stays. */
   function redrawDraftCards() {
     paneEl.querySelectorAll('.draft-card').forEach((old) => {
@@ -3219,6 +3309,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   function bindDraftCard(card) {
     const uid = card.dataset.draftCard;
     const draft = state.draftCards.get(uid);
+    const swap = card.querySelector('[data-draft-show], [data-draft-hide]');
+    if (swap) swap.onclick = () => {
+      if (swap.matches('[data-draft-show]')) state.draftShown.add(uid);
+      else state.draftShown.delete(uid);
+      redrawDraftCards();
+    };
+    if (card.matches('.is-replaced')) return;
     const host = card.querySelector('[data-draft-preview]');
     let list = null;
     const diagram = host && mountDraftDiagram(host, uid, { onPick: (key) => list?.show(key) });
@@ -3780,18 +3877,6 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
 
   await load();
   if (args[1] && !ctx.stale) setTimeout(() => list.openMessage(args[1]), 60);
-}
-
-function summarizeInput(input) {
-  if (!input) return '';
-  const text = typeof input === 'string' ? input : JSON.stringify(input);
-  return text.length > 90 ? `${text.slice(0, 90)}…` : text;
-}
-
-function prettyInput(input) {
-  if (!input) return '';
-  if (typeof input === 'string') return input;
-  return JSON.stringify(input, null, 2);
 }
 
 // --- Helper modals, shared by the agent chat and the provider chats ---------

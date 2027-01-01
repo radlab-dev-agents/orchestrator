@@ -454,7 +454,8 @@ the save, warnings (long labels, a consumed result without
 `output_schema`, a decision without a `default` edge) do not. Dropped
 nodes/edges are reported, never hidden. **Ask model to fix** sends the
 blocking problems back as a structured repair round (max 3 — the best
-draft so far is marked, all cards stay visible); **Tidy** transforms are
+draft so far is marked). A newer draft folds the older ones into a line with
+*Show*, unless the newest cannot be saved and an older one is the best; **Tidy** transforms are
 validated before they apply and can be undone. Saving always goes
 through `POST /api/flow-draft/apply`, even without new definitions, and
 is followed by a post-save `validate` report on the card.

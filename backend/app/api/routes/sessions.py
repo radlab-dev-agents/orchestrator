@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 
 from ...config import settings
 from ...db import session_scope
+from ...engines.base import THINKING_TICK
 from ...flows.engine import RerunError, apply_rerun
 from ...models import (
     Agent,
@@ -1192,7 +1193,8 @@ async def get_turn(turn_id: str):
 async def get_events(turn_id: str, since: int = 0, limit: int = 5000):
     async with session_scope() as db:
         rows = (await db.execute(sa.select(RunEvent)
-                                 .where(RunEvent.turn_id == turn_id, RunEvent.seq > since)
+                                 .where(RunEvent.turn_id == turn_id, RunEvent.seq > since,
+                                        RunEvent.raw_type != THINKING_TICK)
                                  .order_by(RunEvent.seq).limit(limit))).scalars().all()
         return [_rows(e) for e in rows]
 

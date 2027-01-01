@@ -41,6 +41,14 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **An agent's answer is easier to read.** All it did between two things it said is one folded line,
+  *Thought, ran 11 commands, read 6 files*, that opens into its thinking and calls in plain words, with
+  a mark on those that failed. While the agent works the line stays folded, one below it says what it
+  thinks or runs now and for how long, the text is formatted as it comes, and an opened block stays open.
+- **Moving in a long chat:** buttons for the previous and next message and for the newest, which says
+  *New* when something came in below. Older drafts of a flow fold into one line.
+- **Long chats with Claude open faster:** the empty `thinking_tokens` events, often half of all, are no
+  longer stored, nor sent from older chats.
 - **The card of a draft flow is short and readable.** Steps are one line each, in the order they run
   and in the groups of the diagram; a click opens the prompt, and a long list starts folded. Agents
   and commands have names instead of ids, and conditions read *if passed* instead of
