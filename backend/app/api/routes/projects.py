@@ -86,9 +86,22 @@ async def _enrich(item: dict) -> dict:
 
 @router.get("/projects/git-identity")
 async def git_identity(path: str = ""):
-    """What `git config user.*` says in a folder — used to prefill the project form."""
-    name, email = await worktrees.git_config_user(Path(path).expanduser()) if path else ("", "")
-    return {"name": name, "email": email}
+    """What `git config user.*` says for a folder — used to prefill the project form.
+
+    `git config` merges the repo's own `.git/config`, the app user's
+    `~/.gitconfig` (or XDG / system config) and `--global` includes; there is
+    no requirement for a `.git` folder in HOME. `is_git` and the origins are
+    diagnostics so the form can say *why* nothing was detected.
+    """
+    folder = Path(path).expanduser() if path else None
+    if folder is None or not folder.is_dir():
+        return {"name": "", "email": "", "exists": False, "is_git": False,
+                "name_from": "", "email_from": ""}
+    name, email = await worktrees.git_config_user(folder)
+    origins = await worktrees.git_config_origins(folder)
+    root = await worktrees.repo_root(folder)
+    return {"name": name, "email": email, "exists": True, "is_git": bool(root),
+            "name_from": origins["name"], "email_from": origins["email"]}
 
 
 # --------------------------------------------------------------------------- #
