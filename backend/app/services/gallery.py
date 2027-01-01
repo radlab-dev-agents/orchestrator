@@ -194,6 +194,41 @@ def inspect(doc: dict) -> dict:
 # --------------------------------------------------------------------------- #
 #  A link
 # --------------------------------------------------------------------------- #
+class NearLink(GalleryError):
+    """The link leads to another computer of the own network: the user has to agree."""
+
+    def __init__(self, near: str) -> None:
+        super().__init__(f"the link leads to a computer in your private network ({near})")
+        self.near = near
+
+
+def _place(address: str) -> str:
+    """host:port of a link, as it is shown and agreed to."""
+    parts = urlsplit(address)
+    return f"{(parts.hostname or '').lower()}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+
+
+def _resolve(address: str) -> list:
+    parts = urlsplit(address)
+    found = socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80),
+                               type=socket.SOCK_STREAM)
+    return [ipaddress.ip_address(info[4][0].split("%")[0]) for info in found]
+
+
+def _is_near(address: str) -> bool:
+    """An address in the own network. `localhost`, and the addresses a cloud keeps its
+    secrets at, are never it: a link there is not somebody sharing a flow."""
+    try:
+        parts = urlsplit(address)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+            return False
+        return all(not ip.is_global and not (ip.is_loopback or ip.is_link_local or ip.is_multicast
+                                             or ip.is_unspecified or ip.is_reserved)
+                   for ip in _resolve(address))
+    except (OSError, ValueError):
+        return False
+
+
 def _allowed_schemes() -> tuple[str, ...]:
     """https only, unless the app itself sits on the network (SYQENZA_LAN=1),
     when a plain http link to a machine of that network is wanted too."""
@@ -217,35 +252,40 @@ def raw_address(address: str) -> str:
     return parts._replace(fragment="").geturl()
 
 
-def _public(address: str) -> None:
+def _public(address: str, near: str = "") -> None:
     """Refuse a link into this computer or its network: a page of a router or of another
     local service must not be read because somebody shared a link to it. In LAN mode
     (SYQENZA_LAN=1) the app itself is exposed on that network, so http links and
-    addresses inside it are allowed — the user asked for this machine to be reachable."""
+    addresses inside it are allowed — the user asked for this machine to be reachable.
+    `near` is the one computer there the user agreed to."""
+    if near and _place(address) == near and _is_near(address):
+        return
     parts = urlsplit(address)
     if parts.scheme not in _allowed_schemes() or not parts.hostname:
         raise GalleryError("the link leads to an address without "
                            + ("https" if not settings.lan else "http or https"))
     try:
-        found = socket.getaddrinfo(parts.hostname,
-                                   parts.port or (443 if parts.scheme == "https" else 80),
-                                   type=socket.SOCK_STREAM)
+        found = _resolve(address)
     except OSError as exc:
         raise GalleryError(f"there is no such address: {parts.hostname}") from exc
-    if not settings.lan and not all(
-            ipaddress.ip_address(info[4][0].split("%")[0]).is_global for info in found):
+    if not settings.lan and not all(ip.is_global for ip in found):
         raise GalleryError("the link leads to a private network, not to the internet")
 
 
 class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    near = ""
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _public(urljoin(req.full_url, newurl))
+        _public(urljoin(req.full_url, newurl), self.near)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _download(address: str) -> bytes:
-    _public(address)
-    opener = urllib.request.build_opener(_CheckedRedirects)
+def _download(address: str, near: str = "") -> bytes:
+    _public(address, near)
+    redirects = _CheckedRedirects()
+    redirects.near = near
+    # A proxy would look for a computer of this network somewhere else.
+    opener = urllib.request.build_opener(redirects, *([urllib.request.ProxyHandler({})] if near else []))
     request = urllib.request.Request(address, headers={
         "User-Agent": "syqenza", "Accept": "application/json, text/plain, */*"})
     try:
@@ -260,8 +300,19 @@ def _download(address: str) -> bytes:
     return data
 
 
-async def fetch(address: str) -> dict:
-    data = await asyncio.to_thread(_download, raw_address(address))
+async def fetch(address: str, near: str = "") -> dict:
+    """The flow behind a link. One into the own network raises `NearLink` until the user has
+    agreed to that very computer (`near`)."""
+    address = address.strip()
+    if near and near == _place(address):
+        data = await asyncio.to_thread(_download, urlsplit(address)._replace(fragment="").geturl(), near)
+    else:
+        try:
+            data = await asyncio.to_thread(_download, raw_address(address))
+        except GalleryError:
+            if not settings.lan and await asyncio.to_thread(_is_near, address):
+                raise NearLink(_place(address)) from None
+            raise
     try:
         return read(json.loads(data))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:

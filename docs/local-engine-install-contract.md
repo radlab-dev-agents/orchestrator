@@ -30,12 +30,13 @@ backend's privileges. It is therefore **off by default**.
 - Accepted truthy values (same parsing as `ALLOW_YOLO`, see `config._flag`):
   `1`, `true`, `yes`, `on` (case-insensitive, surrounding whitespace ignored).
   Anything else, including `0`, `false`, and empty, means off.
-- The flag is read at process start (like `settings.allow_yolo`). Changing it
-  requires restarting the backend. The backend must not re-read
-  `os.environ` per request for this flag.
+- The flag is read at process start (like `settings.allow_yolo`) and holds until
+  another value is saved in **Settings → Risky options**
+  (`services/this_computer.py`), which applies at once. Changing `.env` itself
+  takes a restart: the backend must not re-read `os.environ` per request.
 - When off:
-  - `POST /api/system/engines/install` → **403** with a message naming the
-    flag (`ALLOW_LOCAL_INSTALL=1`) and saying a restart is required.
+  - `POST /api/system/engines/install` → **403** with a message naming both
+    ways to allow it (Settings, or `ALLOW_LOCAL_INSTALL=1` and a restart).
   - `GET /api/system/engines` still works and reports
     `"allow_local_install": false`.
 - When on: the POST behaves as specified in §2.

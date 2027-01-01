@@ -61,6 +61,11 @@ def _host_from_env() -> str:
     return "0.0.0.0" if _flag("SYQENZA_LAN", False) else "127.0.0.1"
 
 
+def inside_repository(path: Path) -> bool:
+    """Does `path` (which may not exist yet) lie in a git checkout?"""
+    return any((folder / ".git").exists() for folder in (path, *path.parents))
+
+
 _lan_public_url_warned = False
 
 
@@ -106,12 +111,16 @@ class Settings:
     lan: bool = field(default_factory=lambda: _flag("SYQENZA_LAN", False))
     host: str = field(default_factory=_host_from_env)
     port: int = field(default_factory=lambda: _int("APP_PORT", 8080))
+    # Opened only while a link to a flow is out (services/share_links.py)
+    share_port: int = field(default_factory=lambda: _int("SYQENZA_SHARE_PORT", 8081))
     # --- paths -------------------------------------------------------------
     data_dir: Path = field(default_factory=lambda: Path(
         os.environ.get("DATA_DIR", str(BASE_DIR / "data"))).resolve())
     # Folder of the agents' separate copies. Empty = see `worktrees_dir`.
     worktrees_root: str = field(default_factory=lambda: os.environ.get(
         "SYQENZA_WORKTREES_DIR", "").strip())
+    # Where copies were made before the folder was changed in Settings; still ours.
+    old_worktrees: tuple[str, ...] = ()
     # Default working directory for everything Global (no project): chat turns
     # of global agents and project-less flow runs fall back to it instead of
     # failing ("no working directory and no project") or using a per-run
@@ -191,7 +200,7 @@ class Settings:
         """
         if self.worktrees_root:
             return Path(self.worktrees_root).expanduser().resolve()
-        if not any((parent / ".git").exists() for parent in (self.data_dir, *self.data_dir.parents)):
+        if not inside_repository(self.data_dir):
             return self.data_dir / "worktrees"
         # one folder per installation: several checkouts may share one home
         tag = hashlib.sha256(str(self.data_dir).encode()).hexdigest()[:8]

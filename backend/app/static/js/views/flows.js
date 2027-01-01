@@ -1,9 +1,9 @@
 import { saveFlowFile } from './gallery.js';
-import { api, token } from '../api.js';
+import { api } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction,
   emptyState, viewMode, wireViewToggle, wireFilter, closeModal, infoButton, wireBulkBar,
-  bulkReport, listBar, moreOptions, copyText,
+  bulkReport, listBar, moreOptions,
 } from '../ui.js';
 import { confirmDeleteWithImpact, fetchBulkDeleteImpact, purgeQuery } from '../delete-impact.js';
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
@@ -17,6 +17,7 @@ import { loadHelper, helperFeature, helperComplete } from '../helper.js';
 import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
+import { openShareDialog } from '../share-link.js';
 import { inSight, pinnedFirst, pinToggle, readonlyBadge, setMarks, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
@@ -59,16 +60,12 @@ export async function flowsView(args, ctx) {
     infoButton(`A flow is a set of steps you can run again and again: one agent finishes, the next one starts.
       A <b>global</b> flow has no project of its own — you pick one when you run it.`));
   wireViewToggle(() => flowsView(args, ctx));
-  const [found, runs, projects, pending, systemInfo] = await Promise.all([
+  const [found, runs, projects, pending] = await Promise.all([
     api.get(`/api/flows${flowQs}`), api.get(`/api/flow-runs?latest=true${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`), api.get('/api/projects'),
     // everything still waiting on a human — grouped per flow for the chip
     api.get(`/api/approvals/pending${qs}`),
     loadHelper(),
-    // LAN mode gates the Share entry (a loopback link helps nobody else);
-    // a failed probe just hides it, never the list.
-    api.get('/api/system').catch(() => null),
   ]);
-  const lanOn = Boolean(systemInfo?.lan);
   if (ctx.stale) return;
   const allFlows = pinnedFirst(found);
   const lastRun = {};
@@ -96,7 +93,7 @@ export async function flowsView(args, ctx) {
     { label: 'Start automatically…', attrs: `data-triggers="${flow.id}"`, icon: 'clock' },
     { label: 'Versions', attrs: `data-versions="${flow.id}"`, icon: 'history' },
     { label: 'Duplicate', attrs: `data-dup="${flow.id}"`, icon: 'copy' },
-    lanOn && { label: 'Share…', attrs: `data-share-link="${flow.id}"`, icon: 'link' },
+    { label: 'Share…', attrs: `data-share-link="${flow.id}"`, icon: 'link' },
     { label: 'Save as a file', attrs: `data-share="${flow.id}"`, icon: 'download' },
     '-',
     { label: 'Delete', attrs: `data-del="${flow.id}"`, icon: 'x', danger: true },
@@ -243,53 +240,6 @@ export async function flowsView(args, ctx) {
       toast('Flow deleted', 'ok');
       flowsView([], ctx);
     };
-  });
-}
-
-/**
- * A ready link to the flow's share document, for another machine on the LAN.
- * Host and port come from the address this page was opened with (as in
- * machines.js), so the link works from whatever address the user reached
- * this instance by — never a guessed loopback. The token travels in the
- * query string because the guard accepts `?token=` like the header.
- */
-function shareLinkUrl(flowId) {
-  const host = window.location.hostname || 'localhost';
-  const port = window.location.port ? `:${window.location.port}` : '';
-  return `http://${host}${port}/api/flows/${flowId}/share?token=${encodeURIComponent(token())}`;
-}
-
-/**
- * The Share dialog: read-only link plus a Copy button, modelled on the
- * New machine / secret dialog in machines.js. Shown only in LAN mode
- * (the menus gate on `GET /api/system` → `lan`).
- */
-function openShareDialog(flowId, flowName) {
-  modal({
-    title: flowName ? `Share “${flowName}”` : 'Share flow',
-    wide: true,
-    body: `<div class="notice warn mb-12">
-        This link carries the instance token (<span class="mono">APP_TOKEN</span>).
-        Anyone who has it can access <b>this whole instance</b>, not just this flow —
-        treat it like a password and share it only with people you trust on your network.
-      </div>
-      <label class="field"><span class="lbl">Link to this flow</span>
-        <input type="text" id="share-link" readonly class="mono" value="${esc(shareLinkUrl(flowId))}">
-        <span class="hint">Open it on another machine on the same network to look at and import this flow.</span>
-      </label>`,
-    actions: [
-      {
-        label: 'Copy link', kind: 'primary',
-        onClick: async (overlay) => {
-          const field = overlay.querySelector('#share-link');
-          field.select();
-          if (await copyText(field.value)) toast('Copied to clipboard', 'ok');
-          else toast('Copy failed — select the link and copy it by hand', 'err');
-          return false;   // the window stays open, like the machine secret dialog
-        },
-      },
-      { label: 'Close', kind: 'ghost' },
-    ],
   });
 }
 
@@ -667,14 +617,11 @@ async function editor(flowId, ctx) {
   const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id, ...(n.rivals || [])]));
   const usable = (item) => used.has(item.id)
     || (!item.archived && (Boolean(flowProject) || !item.project_id));
-  const [agents, projects, runs, commands, allFlows, allPlans, allRunners, systemInfo] = await Promise.all([
+  const [agents, projects, runs, commands, allFlows, allPlans, allRunners] = await Promise.all([
     api.get(`/api/agents${scope}`), api.get('/api/projects'),
     api.get(`/api/flow-runs?flow_id=${flowId}`), api.get(`/api/commands${scope}`),
     api.get('/api/flows'), api.get('/api/flow-chains'), api.get('/api/runners'),
-    // LAN mode gates the Share entry in the top-bar menu (see flowsView).
-    api.get('/api/system').catch(() => null),
   ]);
-  const lanOn = Boolean(systemInfo?.lan);
   const groupLibrary = flowProject
     ? await api.get(`/api/node-groups?project_id=${encodeURIComponent(flowProject)}`)
     : (await api.get('/api/node-groups')).filter((g) => !g.project_id);
@@ -703,7 +650,7 @@ async function editor(flowId, ctx) {
     { label: 'Start automatically…', attrs: 'id="btn-triggers"', icon: 'clock' },
     { label: 'Check for problems', attrs: 'id="btn-validate"', icon: 'check' },
     { label: 'Versions', attrs: 'id="btn-versions"', icon: 'history' },
-    lanOn && { label: 'Share…', attrs: 'id="btn-share-link"', icon: 'link' },
+    { label: 'Share…', attrs: 'id="btn-share-link"', icon: 'link' },
     { label: 'Save as a file', attrs: 'id="btn-share"', icon: 'download' },
     '-',
     { label: 'Autolayout', attrs: 'data-layout="autolayout"', icon: 'flow', sub: 'Arrange the steps' },

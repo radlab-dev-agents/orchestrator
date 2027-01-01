@@ -8,7 +8,7 @@ export function setToken(value) {
 }
 
 export class ApiError extends Error {
-  constructor(message, status) { super(message); this.status = status; }
+  constructor(message, status, detail = null) { super(message); this.status = status; this.detail = detail; }
 }
 
 async function request(method, path, body) {
@@ -29,7 +29,7 @@ async function request(method, path, body) {
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
   if (!res.ok) {
     const detail = (data && (data.detail || data.message)) || res.statusText;
-    throw new ApiError(typeof detail === 'string' ? detail : JSON.stringify(detail), res.status);
+    throw new ApiError(typeof detail === 'string' ? detail : detail.message || JSON.stringify(detail), res.status, detail);
   }
   return data;
 }

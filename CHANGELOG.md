@@ -20,6 +20,21 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   without the uncommitted work of the last one. A conversation now keeps one copy; branches
   and forks start from the turn they leave.
 
+### Added
+
+- **Settings → Folders:** the folder for work outside of projects and the one for agents' separate
+  copies can be changed in the app, at once and without a restart. What is saved there wins over
+  `SYQENZA_GLOBAL_WORKDIR` and `SYQENZA_WORKTREES_DIR` in `.env`, and *Undo* returns to them. A folder
+  for copies inside a git repository is refused. A backup leaves these settings out.
+- **Settings → Risky options:** agents without limits (`ALLOW_YOLO`) and installing engines from the app
+  (`ALLOW_LOCAL_INSTALL`) can be allowed without editing `.env`. Allowing one takes a one-time code
+  that the server writes in its terminal, so an agent cannot do it with a request of its own, and the
+  question names the agents that are let loose. Blocking is always one click.
+- **Share a flow with somebody on your network** without LAN mode, a token or a restart. ⋯ → *Share…*
+  makes a link for 5 to 60 minutes on a port of its own, which holds that one flow and closes once it
+  has been fetched. The receiving Syqenza reads a link into the own network after you agree to that
+  computer. The link this replaces carried `APP_TOKEN`, and with it access to the whole app.
+
 ### Changed
 
 - **Agents' git copies are made outside the repository** (`~/.syqenza/worktrees/<id>` in the default

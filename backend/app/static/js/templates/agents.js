@@ -18,7 +18,7 @@ export const PRESets = {
   readonly: { label: 'Read only', desc: 'Looks around, changes nothing.' },
   'safe-edit': { label: 'Edit files', desc: 'Changes files in its folder and runs safe commands.' },
   network: { label: 'Edit files + internet', desc: 'Also installs packages and downloads.' },
-  autonomous: { label: 'No limits', warn: true, desc: 'Does anything without asking. Needs ALLOW_YOLO=1 in .env.' },
+  autonomous: { label: 'No limits', warn: true, desc: 'Does anything without asking. Works once it is allowed in Settings → Risky options.' },
 };
 
 /** Everything an agent can do besides talking — the same menu on a card and in a row. */

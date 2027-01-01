@@ -22,6 +22,7 @@ from .db import dispose_db, init_db
 from .flows.engine import supervisor
 from .flows.plans import supervisor as plan_supervisor
 from .runner import runner
+from .services import share_links
 from .services.triggers import scheduler_loop
 
 logging.basicConfig(
@@ -177,6 +178,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 — branches backfill must never block startup
         log.warning("main-branch backfill failed: %s", exc)
     try:
+        from .db import session_scope as _computer_scope
+        from .services import this_computer
+        async with _computer_scope() as _db:
+            await this_computer.load(_db)
+    except Exception as exc:  # noqa: BLE001 — what .env says still works
+        log.warning("reading the settings of this computer failed: %s", exc)
+    try:
         from .db import session_scope as _notify_scope
         from .services import notifications
         async with _notify_scope() as _db:
@@ -197,6 +205,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        share_links.stop_all()
         for task in (retention, cron_scheduler):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

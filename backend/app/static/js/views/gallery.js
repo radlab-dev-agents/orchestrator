@@ -3,7 +3,7 @@ import { api } from '../api.js';
 import { currentProjectId, getProjects } from '../context.js';
 import { inSight } from '../marks.js';
 import { PRESets } from '../templates/agents.js';
-import { emptyState, esc, formRow, icon, infoButton, modal, moreOptions, toast } from '../ui.js';
+import { confirmAction, emptyState, esc, formRow, icon, infoButton, modal, moreOptions, toast } from '../ui.js';
 
 const KIND_ICON = { agent: 'agent', approval: 'approval', script: 'script', subflow: 'subflow',
   foreach: 'repeat', decision: 'decision', pull_request: 'pull' };
@@ -11,12 +11,12 @@ const KIND_ICON = { agent: 'agent', approval: 'approval', script: 'script', subf
 export async function galleryView(_args, ctx) {
   ctx.setChrome('Ready-made flows', '<button class="btn" id="gallery-file">Open a file</button>',
     infoButton('A flow to start from. Before it is added you see every command it runs. A flow from somebody else '
-      + 'comes as a link or a file; to share yours, open its ⋯ menu and choose <b>Save as a file</b>.'));
+      + 'comes as a link or a file; to share yours, open its ⋯ menu and choose <b>Share…</b> (somebody on your network) or <b>Save as a file</b>.'));
   const flows = await api.get('/api/gallery');
   if (ctx.stale) return;
   ctx.view.innerHTML = `
     <form class="row gap-8 mb-16" id="gallery-link">
-      <input type="url" class="flex1" id="gallery-url" required placeholder="Or paste a link to a shared flow: https://…"
+      <input type="url" class="flex1" id="gallery-url" required placeholder="Or paste a link to a shared flow"
         aria-label="Link to a shared flow" autocomplete="off" spellcheck="false">
       <button class="btn" type="submit">Look</button>
     </form>
@@ -33,7 +33,13 @@ export async function galleryView(_args, ctx) {
     if (button) button.disabled = true;
     try {
       await openLook(await api.post('/api/gallery/look', body), ctx, !body.id);
-    } catch (err) { toast(err.message || 'Could not read the flow', 'err'); }
+    } catch (err) {
+      // A link to a computer of this network is read only once the user agreed to that one.
+      const near = !body.near && err.detail?.near;
+      if (near && await confirmAction(`This link leads to a computer in your own network (${near}). Open it only if somebody there shared a flow with you.`, 'Open', 'primary')) {
+        await look({ ...body, near });
+      } else if (!near) toast(err.message || 'Could not read the flow', 'err');
+    }
     if (button) button.disabled = false;
   };
   ctx.view.querySelectorAll('[data-look]').forEach((btn) => {

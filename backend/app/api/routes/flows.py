@@ -565,8 +565,8 @@ async def flow_draft_apply(body: DraftApplyIn):
             preset = a.permission_preset
             if preset == "autonomous" and not settings.allow_yolo:
                 preset = "safe-edit"
-                warnings.append(f"agent '{a.name}': preset 'autonomous' needs ALLOW_YOLO "
-                                "— created as 'safe-edit'")
+                warnings.append(f"agent '{a.name}': \"No limits\" is not allowed (Settings → "
+                                "Risky options) — created as 'safe-edit'")
             refs: list[dict] = []
             seen_refs: set[tuple[str, str]] = set()
 

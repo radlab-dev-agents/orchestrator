@@ -64,7 +64,7 @@ from ..models import (
     new_id,
     utcnow,
 )
-from . import agent_files, versions
+from . import agent_files, this_computer, versions
 from .secretbox import decrypt, encrypt, preview, seal
 from .triggers import CronError, normalize_zone, parse_cron
 
@@ -276,7 +276,8 @@ async def _export_settings(db: AsyncSession) -> list[dict]:
     # one item per stored key (concurrency limits, the provider timeout, …);
     # values are JSON already, so the file carries them verbatim
     rows = (await db.execute(
-        sa.select(AppSetting).order_by(AppSetting.key))).scalars().all()
+        sa.select(AppSetting).where(AppSetting.key != this_computer.KEY)
+        .order_by(AppSetting.key))).scalars().all()
     return [{"key": row.key, "value": copy.deepcopy(row.value)} for row in rows]
 
 
@@ -891,6 +892,8 @@ async def _import_settings(db, item, on_match, id_map):
     key = _text(item, "key").strip()
     if not key:
         raise TransferError("a setting needs a key")
+    if key == this_computer.KEY:            # folders and permissions of another computer
+        return "skipped", key
     row = await db.get(AppSetting, key)
     if row is not None:
         if on_match == "skip":
@@ -1013,6 +1016,8 @@ async def section_counts(db: AsyncSession) -> dict[str, int]:
               "chat_prompts": ChatPrompt, "settings": AppSetting}
     out: dict[str, int] = {}
     for name, model in models.items():
-        out[name] = (await db.execute(
-            sa.select(sa.func.count()).select_from(model))).scalar_one()
+        query = sa.select(sa.func.count()).select_from(model)
+        if model is AppSetting:
+            query = query.where(AppSetting.key != this_computer.KEY)
+        out[name] = (await db.execute(query)).scalar_one()
     return out

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ...engines.base import clean_effort
 from ...services.agent_files import clean_refs
 from ...services.limits import MAX_LIMIT
+from ...services.share_links import MAX_MINUTES
 
 
 # --------------------------------------------------------------------------- #
@@ -704,6 +705,23 @@ class LimitsIn(BaseModel):
     max_flows: int | None = Field(default=None, ge=0, le=MAX_LIMIT)            # 0 = none
 
 
+class FoldersIn(BaseModel):
+    """Settings → Folders; a field left out keeps its value, an empty one returns to .env."""
+    global_workdir: str | None = Field(default=None, max_length=1024)
+    worktrees_dir: str | None = Field(default=None, max_length=1024)
+
+
+class UnlockIn(BaseModel):
+    code: str = Field(max_length=40)
+
+
+class RiskyIn(BaseModel):
+    """Settings → Risky options; one left out keeps its value, null returns to .env."""
+    allow_yolo: bool | None = None
+    allow_local_install: bool | None = None
+    key: str = Field(default="", max_length=200)       # from the unlock; turning off needs none
+
+
 class EnginePriceIn(BaseModel):
     """Dollars per million tokens, for an engine that reports no cost."""
     model_config = ConfigDict(populate_by_name=True)
@@ -722,11 +740,16 @@ class BudgetDecisionIn(BaseModel):
     decision: str = Field(pattern="^(allow|stop)$")
 
 
+class ShareLinkIn(BaseModel):
+    minutes: int = Field(default=10, ge=1, le=MAX_MINUTES)
+
+
 class GalleryLookIn(BaseModel):
     """One of: a flow of the gallery, a link, the content of a file."""
     id: str = Field(default="", max_length=60)
     url: str = Field(default="", max_length=2000)
     document: dict | None = None
+    near: str = Field(default="", max_length=300)     # the computer in the own network that was agreed to
 
 
 class GalleryAddIn(BaseModel):

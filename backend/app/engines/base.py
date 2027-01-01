@@ -15,7 +15,7 @@ PERMISSION_PRESETS: dict[str, dict[str, str]] = {
     "readonly": {"label": "Read only", "desc": "The agent reads the repo, it cannot change anything."},
     "safe-edit": {"label": "Edit in directory", "desc": "Writes inside the workspace, commands from an allowlist."},
     "network": {"label": "Edit + network", "desc": "As above, plus network access for commands."},
-    "autonomous": {"label": "No questions (risky)", "desc": "No permission sandbox — requires ALLOW_YOLO=1."},
+    "autonomous": {"label": "No questions (risky)", "desc": "No permission sandbox — must be allowed in Settings → Risky options."},
 }
 
 # Reasoning effort — how hard the model thinks ("effort level"). One level per agent,

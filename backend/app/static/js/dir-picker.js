@@ -20,8 +20,12 @@ export const dirPickerPanel = () => `<div class="dir-picker" id="dir-picker" hid
         </div>
       </div>`;
 
+/** What a folder is good for, as an agent's place of work: [text, fine?]. */
+const asWorkplace = (data) => [[data.is_git ? 'git repository' : 'no git — agents cannot work on a separate copy',
+  data.writable ? 'writable' : 'not writable'].join(' · '), data.is_git && data.writable];
+
 /** Wire both under `overlay`; the chosen path lands in `input`, then `onPick(path)` runs. */
-export function wireDirPicker(overlay, input, onPick) {
+export function wireDirPicker(overlay, input, onPick, judge = asWorkplace) {
   const picker = overlay.querySelector('#dir-picker');
   const listEl = overlay.querySelector('#dir-list');
   const pathEl = overlay.querySelector('#dir-path');
@@ -60,9 +64,9 @@ export function wireDirPicker(overlay, input, onPick) {
       });
       overlay.querySelector('#dir-up').disabled = !data.parent;
       overlay.querySelector('#dir-up').onclick = () => data.parent && load(data.parent);
-      statusEl.textContent = [data.is_git ? 'git repository' : 'no git — agents cannot work on a separate copy',
-        data.writable ? 'writable' : 'not writable'].join(' · ');
-      statusEl.className = `tiny flex1 ${data.is_git && data.writable ? 'faint' : 'warn'}`;
+      const [text, fine] = judge(data);
+      statusEl.textContent = text;
+      statusEl.className = `tiny flex1 ${fine ? 'faint' : 'warn'}`;
     } catch (err) {
       listEl.innerHTML = `<p class="notice err m-8">${esc(err.message || 'failed to load')}</p>`;
     }

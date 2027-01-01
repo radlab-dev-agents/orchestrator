@@ -777,7 +777,7 @@ class Runner:
                 Path(opts["last_message_path"]).unlink(missing_ok=True)
 
         if agent_snapshot["permission_preset"] == "autonomous" and not settings.allow_yolo:
-            warnings.append("Preset 'autonomous' blocked (ALLOW_YOLO=0) — limited permissions used instead.")
+            warnings.append("\"No limits\" is not allowed (Settings → Risky options) — limited permissions used instead.")
 
         await bus.publish(f"turn:{turn_id}", {
             "kind": "started", "turn_id": turn_id,
@@ -1267,7 +1267,7 @@ class Runner:
                 base = project.root_path if project else ""
         if not base and settings.global_workdir:
             # Global agent/session without a project: the deployment-wide
-            # default from .env (SYQENZA_GLOBAL_WORKDIR) is its working directory.
+            # default (Settings → Folders, SYQENZA_GLOBAL_WORKDIR) is its working directory.
             base = settings.global_workdir
         if not base:
             return None, None, (

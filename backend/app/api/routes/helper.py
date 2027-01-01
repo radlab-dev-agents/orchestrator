@@ -254,8 +254,8 @@ async def helper_apply_step(body: HelperApplyStepIn):
                     preset = defn["permission_preset"]
                     if preset == "autonomous" and not settings.allow_yolo:
                         preset = "safe-edit"
-                        warnings.append("preset 'autonomous' needs "
-                                        "ALLOW_YOLO — created as 'safe-edit'")
+                        warnings.append("\"No limits\" is not allowed (Settings → "
+                                        "Risky options) — created as 'safe-edit'")
                     slug = _slugify(defn["name"])
                     if (await db.execute(sa.select(Agent).where(
                             Agent.slug == slug))).scalars().first():
