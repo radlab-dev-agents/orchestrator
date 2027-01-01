@@ -25,7 +25,7 @@ from app.config import settings
 from app.db import Base
 from app.models import Agent, ChatBranch, ChatSession, Turn
 from app.services import capabilities as caps_mod
-from app.services.chat_branches import clean_prompt, context_text
+from app.services.chat_branches import clean_prompt, context_text, engine_can_fork, fork_ref_of
 
 
 class FakeRunner:
@@ -79,9 +79,9 @@ def env(tmp_path, monkeypatch):
     asyncio.run(engine.dispose())
 
 
-async def _agent(factory) -> str:
+async def _agent(factory, engine: str = "demo") -> str:
     async with factory() as s:
-        agent = Agent(name="Demo", slug=f"br-{uuid4().hex[:10]}", engine="demo")
+        agent = Agent(name="Demo", slug=f"br-{uuid4().hex[:10]}", engine=engine)
         s.add(agent)
         await s.commit()
         return agent.id
@@ -457,4 +457,106 @@ def test_export_markdown_strips_the_draft_catalog(env):
         assert "<branch-context>" not in doc["content"]
         assert "hello" in doc["content"] and "the answer" in doc["content"]
         assert "## Turn #1" in doc["content"]
+    asyncio.run(scenario())
+
+
+# --- caps["fork"]: the CLI session takes the place of the text seed ----------------------- #
+
+def test_fork_helpers_read_the_engine_caps():
+    assert engine_can_fork("claude") and engine_can_fork("codex")
+    assert engine_can_fork("opencode")
+    assert not engine_can_fork("demo") and not engine_can_fork("no-such-engine")
+    assert not engine_can_fork(None)
+    assert fork_ref_of(None) is None
+    assert fork_ref_of(ChatBranch(session_id="s", branch_id="b",
+                                  fork_from_engine_session_id="sess-1")) == "sess-1"
+    assert fork_ref_of(ChatBranch(session_id="s", branch_id="b",
+                                  fork_from_engine_session_id="sess-1",
+                                  engine_session_id="sess-2")) is None
+
+
+def test_regenerate_forks_the_cli_session_when_the_engine_can(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory, engine="claude"))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="A1")
+        t2 = await _say(factory, sid, "q2")
+        await _finish(factory, t2["id"], result="A2", engine_session_id="sess-1")
+
+        res = await sessions_mod.regenerate_turn(t2["id"], RegenerateIn(prompt="q2 edited"))
+        assert res["turn"]["prompt"] == "q2 edited"      # the CLI already holds the history
+        async with factory() as s:
+            row = await s.get(ChatBranch, (sid, res["branch_id"]))
+            assert row.fork_from_engine_session_id == "sess-1"
+            assert row.engine_session_id is None
+        data = await sessions_mod.get_session(sid)
+        assert next(b for b in data["branches"]
+                    if b["id"] == res["branch_id"])["pending_cli_fork"] is True
+    asyncio.run(scenario())
+
+
+def test_an_engine_without_fork_keeps_the_context_seed(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory))     # demo: caps["fork"] = False
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="A1")
+        t2 = await _say(factory, sid, "q2")
+        await _finish(factory, t2["id"], result="A2", engine_session_id="sess-1")
+
+        res = await sessions_mod.regenerate_turn(t2["id"], RegenerateIn(prompt="q2 edited"))
+        assert "<branch-context>" in res["turn"]["prompt"] and "A1" in res["turn"]["prompt"]
+        async with factory() as s:
+            row = await s.get(ChatBranch, (sid, res["branch_id"]))
+            assert row.fork_from_engine_session_id is None
+        assert not next(b for b in (await sessions_mod.get_session(sid))["branches"]
+                        if b["id"] == res["branch_id"])["pending_cli_fork"]
+    asyncio.run(scenario())
+
+
+def test_a_cli_fork_is_armed_only_at_the_leaf_of_its_branch(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory, engine="claude"))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="A1")
+        t2 = await _say(factory, sid, "q2")
+        await _finish(factory, t2["id"], result="A2", engine_session_id="sess-1")
+        t3 = await _say(factory, sid, "q3")
+        await _finish(factory, t3["id"], result="A3", engine_session_id="sess-1")
+
+        # Forking the CLI would copy q3 too — use the bounded text seed instead.
+        res = await sessions_mod.regenerate_turn(t2["id"], RegenerateIn(prompt="q2 edited"))
+        assert "<branch-context>" in res["turn"]["prompt"]
+        async with factory() as s:
+            assert (await s.get(ChatBranch, (sid, res["branch_id"])))\
+                .fork_from_engine_session_id is None
+    asyncio.run(scenario())
+
+
+def test_branch_from_here_arms_the_fork_for_its_first_turn(env):
+    factory = env
+
+    async def scenario():
+        sid = await _chat(factory, await _agent(factory, engine="claude"))
+        t1 = await _say(factory, sid, "q1")
+        await _finish(factory, t1["id"], result="A1", engine_session_id="sess-1")
+        t2 = await _say(factory, sid, "q2")
+        await _finish(factory, t2["id"], result="A2", engine_session_id="sess-1")
+
+        summaries = await sessions_mod.create_session_branch(
+            sid, BranchIn(from_turn_id=t2["id"], name="alt"))
+        bid = next(b["id"] for b in summaries if b["is_active"])
+        assert next(b for b in summaries if b["id"] == bid)["pending_cli_fork"] is True
+
+        t3 = await _say(factory, sid, "continue")
+        assert t3["prompt"] == "continue"       # no <branch-context> seed
+        async with factory() as s:
+            row = await s.get(ChatBranch, (sid, bid))
+            assert row.fork_from_engine_session_id == "sess-1"
+            assert row.engine_session_id is None
     asyncio.run(scenario())
