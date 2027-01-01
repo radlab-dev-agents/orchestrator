@@ -503,3 +503,131 @@ export function applyLayout(nodes, edges, { groups = [], paneW = 1200, paneH = 8
     metrics: { ...layoutMetrics(list, edges, positions, { paneW, paneH }), crossings },
   };
 }
+
+// ---- deterministic auto-fixes (the card's "Fix obvious issues" Tidy) ----
+// Pure and idempotent: the same draft always fixes to the same draft, with
+// no model involved. Only fixes that are mechanical and safe — inputs a
+// prompt already uses get declared, cycle members get the default bound,
+// and the node list is ordered so producers come before consumers.
+// Anything that needs a guess (a default edge target, an output_schema)
+// stays with the model repair loop.
+
+const DEFAULT_MAX_ITERATIONS = 10;
+
+function usedInputNames(nodes) {
+  const used = new Set();
+  for (const node of nodes || []) {
+    for (const field of ['prompt', 'command']) {
+      for (const m of String(node?.[field] || '').matchAll(/\{\{\s*inputs\.([\w-]+)/g)) {
+        used.add(m[1]);
+      }
+    }
+  }
+  return used;
+}
+
+/** Stable, cycle-tolerant topological order: producers before consumers,
+ *  ties broken by the draft's own order, cycle leftovers in that order. */
+function sortNodesTopologically(nodes, edges) {
+  const entries = nodes.map((node, i) => ({ node, key: keyOf(node, i), index: i }));
+  const byKey = new Map(entries.map((e) => [e.key, e]));
+  const indegree = new Map(entries.map((e) => [e.key, 0]));
+  const succs = new Map(entries.map((e) => [e.key, []]));
+  for (const e of edges || []) {
+    const from = String(e?.from ?? ''), to = String(e?.to ?? '');
+    if (!byKey.has(from) || !byKey.has(to) || from === to) continue;
+    if (succs.get(from).includes(to)) continue;   // duplicate edge
+    succs.get(from).push(to);
+    indegree.set(to, indegree.get(to) + 1);
+  }
+  const ready = entries.filter((e) => indegree.get(e.key) === 0);
+  const sorted = [];
+  const placed = new Set();
+  while (ready.length) {
+    const entry = ready.shift();
+    if (placed.has(entry.key)) continue;
+    placed.add(entry.key);
+    sorted.push(entry.node);
+    for (const nextKey of succs.get(entry.key)) {
+      indegree.set(nextKey, indegree.get(nextKey) - 1);
+      if (indegree.get(nextKey) === 0) {
+        const next = byKey.get(nextKey);
+        const pos = ready.findIndex((r) => r.index > next.index);
+        if (pos === -1) ready.push(next); else ready.splice(pos, 0, next);
+      }
+    }
+  }
+  for (const entry of entries) {
+    if (!placed.has(entry.key)) sorted.push(entry.node);   // cycle: keep order
+  }
+  return sorted;
+}
+
+export function autoFixDraft(draft) {
+  if (!draft || typeof draft !== 'object') return draft;
+  const fixed = JSON.parse(JSON.stringify(draft));
+  const nodes = Array.isArray(fixed.nodes) ? fixed.nodes : [];
+  if (!nodes.length) return fixed;
+  // 1. Declare every input a prompt or command already uses.
+  const declared = new Set(
+    (Array.isArray(fixed.inputs) ? fixed.inputs : []).map((i) => String(i?.name ?? i)));
+  const missing = [...usedInputNames(nodes)].filter((n) => !declared.has(n)).sort();
+  if (missing.length) {
+    fixed.inputs = [...(Array.isArray(fixed.inputs) ? fixed.inputs : []),
+      ...missing.map((name) => ({ name }))];
+  }
+  // 2. Bound every cycle member that has no max_iterations yet.
+  const byKey = new Map(nodes.map((n, i) => [keyOf(n, i), n]));
+  for (const comp of cycleGroups(nodes, fixed.edges || [])) {
+    for (const key of comp) {
+      const node = byKey.get(key);
+      if (node && (node.max_iterations === undefined || node.max_iterations === null)) {
+        node.max_iterations = DEFAULT_MAX_ITERATIONS;
+      }
+    }
+  }
+  // 3. Order the nodes topologically.
+  fixed.nodes = sortNodesTopologically(nodes, fixed.edges);
+  return fixed;
+}
+
+/** Alias for the "Fix obvious issues" Tidy action. */
+export const fixObviousIssues = autoFixDraft;
+
+// ---- layout quality feedback (L4) ----
+// Suggestions, never blocking: a messy drawing is worth a nudge on the card
+// and a line in the repair payload, not a refusal to save.
+
+export const LAYOUT_CROSSING_LIMIT = 2;
+export const LAYOUT_MIN_FIT_ZOOM = 0.55;
+
+export function layoutFeedback(metrics) {
+  if (!metrics || typeof metrics !== 'object') return [];
+  const suggestions = [];
+  if (typeof metrics.crossings === 'number' && metrics.crossings > LAYOUT_CROSSING_LIMIT) {
+    suggestions.push(`the layout has ${metrics.crossings} edge crossings — add groups `
+      + 'to separate independent branches, or split the flow into a subflow '
+      + 'so each part is drawn on its own');
+  }
+  if (typeof metrics.fitZoom === 'number' && metrics.fitZoom < LAYOUT_MIN_FIT_ZOOM) {
+    suggestions.push(`the layout only fits at ${Math.round(metrics.fitZoom * 100)}% zoom `
+      + '— add groups to organise the steps, or split the flow into a subflow '
+      + 'so the drawing stays readable');
+  }
+  return suggestions;
+}
+
+export const layoutQualityFeedback = layoutFeedback;
+
+// ---- repair-loop warning selection ----
+// Most warnings are card decoration; only these two are worth a repair
+// round — a decision with no way to fall through, and a consumed result
+// nobody declared a schema for. The model can fix both by editing the
+// draft; the others it would just re-break.
+
+export function repairWarnings(warnings) {
+  return (warnings || []).filter((w) => typeof w === 'string'
+    && (/'default' outgoing edge/.test(w) || /output_schema/.test(w)));
+}
+
+export const selectRepairWarnings = repairWarnings;
