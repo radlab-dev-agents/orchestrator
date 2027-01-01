@@ -11,6 +11,19 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Changed
 
+- **CI is live and the lint is clean.** `.github/workflows/ci.yml` (moved out of
+  `workflows-todo`) runs ruff, pytest, the HTTP smoke test and the drag smoke test on pushes
+  to `main` and pull requests; `ruff check .` now passes with zero findings, and the README's
+  Known gaps and `plans/roadmap.md` describe the code as it is.
+- **Provider API keys are encrypted at rest.** `ModelProvider.api_key` holds a Fernet token
+  (`SYQENZA_SECRET_KEY` or `DATA_DIR/secret.key`), with plaintext fallback for rows written
+  before this change. The API returns only a masked preview (`••••abc`), the edit form shows it
+  as the placeholder, and an export carries the real key only with secret values on.
+- **Each cron trigger has its own timezone.** An IANA name (e.g. `Europe/Warsaw`) is validated
+  with `ZoneInfo`, offered in the Triggers modal and the Planned canvas, and used for the cron
+  match, the next firing times, the missed windows and the firing-history bookkeeping. Blank
+  keeps the computer's local time, so existing triggers do not move. The zone travels in
+  backups and chain steps.
 - **The window that asks before a delete is readable with many files.** What is left on the disk is
   in lists that fold, with the name first and its folder beside it. Only the lists scroll: the
   *Also delete from the disk* box stays in sight, says how much it removes, and the button

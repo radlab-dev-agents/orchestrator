@@ -2,7 +2,8 @@
 
 The README's [Known gaps](../README.md#known-gaps-next-steps) is the short version; this is
 the full one, in the order the work should happen. Nothing here is scheduled — it is the
-honest list of what the app does not do yet.
+honest list of what the app does not do yet. Items closed since the last rewrite are listed
+at the bottom so nobody re-plans them.
 
 ## 1. Migrations: types and drops
 
@@ -14,7 +15,8 @@ a column must change, one of:
 - evaluate Alembic for the destructive cases only.
 
 Non-destructive by default stays the rule either way: the startup auto-migration and
-`./migrate.sh` must keep working on a database that already holds data.
+`./migrate.sh` must keep working on a database that already holds data. Adding
+`triggers.timezone` (VARCHAR(64), default `''`) is exactly this kind of change.
 
 ## 2. Remote machines: file transfer, merge, tunneling
 
@@ -46,17 +48,19 @@ covers Claude Code. `codex exec` has no counterpart, so on Codex the permission 
 the sandbox remain the answer. When the CLI grows an equivalent, the bridge should be
 engine-agnostic enough to switch on with one adapter change — until then this stays open.
 
-## 5. Loops in flows — fan-out done, repeat still open
+## 5. Loops in flows — fan-out done, a plain repeat still open
 
-A flow is a DAG: a cycle is refused where it is drawn and the engine never revisits a
-node. The **fan-out node** is in (one child run per item of a list, iteration state in
-the database like every other node, a restart resumes mid-loop, nesting capped at three
-levels). What is still missing:
+A flow is a DAG: a cycle is refused where it is drawn except for conditional loops, which
+must carry `max_iterations` (and the engine has a run-wide execution cap). The **fan-out
+node** is in: one child run per item of a list, iteration state in the database like every
+other node, a restart resumes mid-loop, nesting capped at three levels, and the item count
+bounded by `max_items` (default 100, at most 1000). A step can also repeat until its check
+passes (`until` / `until_tries`).
 
-- a **repeat** node — the same body N times (fan-out needs a list; a plain "run it five
-  times" should not require inventing one),
-- a hard cap on the *item count* of a fan-out (today the list's own length is the only
-  bound — a runaway expression could spawn thousands of child runs).
+What is still missing:
+
+- a **repeat** node — the same body N times without inventing a list (a `times` variant of
+  the foreach node, with the same mirrors in the canvas, draft validation and tests).
 
 The graph stays acyclic — the loop is a node, not a back edge.
 
@@ -76,21 +80,47 @@ Still open:
 
 ## 7. Trigger follow-ups
 
-Triggers fire; what surrounds the firing is thin:
+Firing history and per-trigger zones are in: `TriggerFiring` records started/refused/missed
+firings (`GET /api/triggers/{id}/firings`, `missed` in Planned), and a cron trigger carries
+an IANA `timezone` evaluated with `ZoneInfo` — blank keeps the computer's own clock, so old
+triggers behave as before. The same zone drives the next firing times, the missed windows
+and the Planned canvas.
 
-- **firing history** — only `last_fired_at` survives: record what fired, when, with which
-  inputs and which run it started (Planned shows the *next* cron firing, not the past),
-- **timezone policy** — cron is evaluated in the server's local time; make that explicit
-  per trigger instead of implicit,
-- **missed windows** — a firing whose window passed while the app was down is silently
-  skipped; decide and show whether that stays the answer.
+Still open:
 
-## 8. Editing a completed turn
+- **missed windows** — a firing whose window passed while the app was down is written
+  down and shown, never made up for (a run hours late may do harm). Decide whether an
+  explicit "catch up" action should exist, or keep the current answer,
+- narrow a rule-like policy for what a trigger may start when it wakes up after a long
+  outage (today only `held_triggers` and `enabled` gate it).
 
-A queued turn's prompt can be edited (`PATCH /api/turns/{id}`); a finished one cannot,
-and the reason is structural: the engine-side transcript (`--resume` / `resume`) was
-built around the original input, so a changed prompt would make the CLI's memory and the
-database disagree. Doing it properly means forking the engine session at edit time —
-start a new engine session whose first turn is the edited prompt (keeping the old one for
-the record), which every engine adapter must support explicitly. Until then the honest
-answer for "I mistyped the last message" is **run again** with the correction.
+## 8. In-place edits of a finished turn
+
+A queued turn's prompt can be edited (`PATCH /api/turns/{id}`); a finished one cannot be
+*changed in place*, and the reason is structural: the engine-side transcript (`--resume` /
+`resume`) was built around the original input, so a changed prompt would make the CLI's
+memory and the database disagree. The working answer is already there:
+`POST /api/turns/{id}/regenerate` accepts an edited `prompt` and starts a **new chat
+branch** with the ancestors replayed as a context prefix (`with_context_prefix`), keeping
+the old answer on its branch. Forking the engine session at edit time is still open (point
+9 of the closed-items list below explains the related capability gap).
+
+## 9. Optional engine-session forking
+
+`caps["fork"]` is advertised for Claude/Codex/OpenCode but only the Claude adapter passes
+`--fork-session`; `regenerate`/`create_session_branch` do not revive an engine session, and
+`ChatBranch` has no `engine_session_id`. A generic fallback through `with_context_prefix`
+is available, but an explicit fork path is not wired.
+
+## Closed since the last rewrite
+
+- **CI is live.** `.github/workflows/ci.yml` runs ruff, pytest, `e2e_smoke.py` and
+  `drag_smoke.py` on pushes to `main` and pull requests; `ruff check .` is clean.
+- **Agent commits read like normal commits** (project/git identity resolution, `Files:`
+  and `Syqenza-*` trailers, `Co-authored-by`, merge messages, opt-in helper subjects and a
+  per-project commit template).
+- **Provider API keys are encrypted at rest** (Fernet in `services/secretbox.py`, with
+  `SYQENZA_SECRET_KEY` or `DATA_DIR/secret.key`, plaintext fallback for old rows); the API
+  returns only a masked preview, and backups carry the key only with secret values on.
+- **Cron triggers carry their own timezone** (see 7).
+- **The fan-out item cap and conditional-loop `max_iterations`** (see 5).
