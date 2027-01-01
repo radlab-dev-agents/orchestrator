@@ -3289,7 +3289,15 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         .map((e) => ({ from: String(e.from), to: String(e.to),
                        ...(e.condition ? { condition: e.condition } : {}) }));
       edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
-      mountFlowDiagram(host, { graph: { nodes, edges, groups: draft.groups || [] }, readable: 0.55 });
+      mountFlowDiagram(host, {
+        graph: { nodes, edges, groups: draft.groups || [] }, readable: 0.55,
+        // Dragging a preview card only moves it: the stored layout positions
+        // (what the save writes) follow, without re-running the layout.
+        onNodeMove: (key, position) => {
+          const stored = state.draftLayouts.get(uid);
+          if (stored?.positions?.[key]) stored.positions[key] = { ...position };
+        },
+      });
     });
   }
 

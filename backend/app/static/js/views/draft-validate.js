@@ -7,14 +7,12 @@
 // warnings never do. Database-backed reference checks stay on the server
 // (POST /flow-draft/validate, POST /flow-draft/apply).
 
-import { autolayoutGraph } from './flow-layout.js';
+import { autolayoutGraph, labelSpan, labelSpanOf } from './flow-layout.js';
 
 export const KNOWN_KINDS = new Set(
   ['agent', 'script', 'approval', 'subflow', 'decision', 'foreach', 'pull_request', 'note']);
 
 const MAX_LABEL_WORDS = 5;
-const NODE_W = 210;
-const NODE_H = 78;
 
 function keyOf(node, index) {
   const key = String(node?.key || '').trim();
@@ -414,10 +412,14 @@ function segmentCrosses(a, b, c, d) {
 }
 
 /** L4 quality metrics for one placed drawing. */
-export function layoutMetrics(nodes, edges, positions, { paneW = 1200, paneH = 800 } = {}) {
+export function layoutMetrics(nodes, edges, positions,
+                              { paneW = 1200, paneH = 800, spanOf = null } = {}) {
   const byKey = Object.fromEntries((nodes || []).map((n) => [n.key, n]));
+  // Measured like the layout itself: a multi-line label makes a taller card,
+  // and its centre, overlaps and extent follow the drawn size, not a fixed one.
+  const sizeOf = (key) => spanOf?.(key) || labelSpan(byKey[key]);
   const centre = (key) => positions[key]
-    ? { x: positions[key].x + NODE_W / 2, y: positions[key].y + NODE_H / 2 } : null;
+    ? { x: positions[key].x + sizeOf(key).w / 2, y: positions[key].y + sizeOf(key).h / 2 } : null;
   const flowEdges = (edges || []).filter((e) => byKey[e.from] && byKey[e.to]
     && e.from !== e.to && byKey[e.from].kind !== 'note' && byKey[e.to].kind !== 'note');
   let crossings = 0;
@@ -466,14 +468,15 @@ export function layoutMetrics(nodes, edges, positions, { paneW = 1200, paneH = 8
   for (let i = 0; i < placed.length; i++) {
     for (let j = i + 1; j < placed.length; j++) {
       const a = placed[i][1], b = placed[j][1];
-      if (a.x < b.x + NODE_W && b.x < a.x + NODE_W
-        && a.y < b.y + NODE_H && b.y < a.y + NODE_H) overlaps++;
+      const sa = sizeOf(placed[i][0]), sb = sizeOf(placed[j][0]);
+      if (a.x < b.x + sb.w && b.x < a.x + sa.w
+        && a.y < b.y + sb.h && b.y < a.y + sa.h) overlaps++;
     }
   }
   let width = 0, height = 0;
-  for (const p of placed) {
-    width = Math.max(width, p[1].x + NODE_W);
-    height = Math.max(height, p[1].y + NODE_H);
+  for (const [key, p] of placed) {
+    width = Math.max(width, p.x + sizeOf(key).w);
+    height = Math.max(height, p.y + sizeOf(key).h);
   }
   const fitZoom = (width && height)
     ? Math.min(1, paneW / Math.max(1, width), paneH / Math.max(1, height)) : 1;
@@ -491,16 +494,22 @@ export function layoutMetrics(nodes, edges, positions, { paneW = 1200, paneH = 8
  * save both go through this, so what the user accepts is what gets stored — `positions`
  * per step and `ports` (the sides an arrow leaves and enters by) per edge.
  */
-export function applyLayout(nodes, edges, { groups = [], paneW = 1200, paneH = 800 } = {}) {
+export function applyLayout(nodes, edges,
+                            { groups = [], paneW = 1200, paneH = 800, spanOf = null } = {}) {
   const list = Array.isArray(nodes) ? nodes : [];
   if (!list.length) return { positions: {}, ports: [], strategy: null, metrics: null };
+  // Cards are measured from their label lines, not assumed to be the fixed
+  // 210×78 one — the layout and its metrics both use the same `spanOf`, so
+  // what the preview shows is what the save stores.
+  const measure = spanOf || labelSpanOf(list);
   const { positions, ports, crossings, direction } = autolayoutGraph(list, edges || [],
-    { groups: Array.isArray(groups) ? groups : [], paneW, paneH });
+    { groups: Array.isArray(groups) ? groups : [], paneW, paneH, spanOf: measure });
   return {
     positions, ports,
     strategy: { strategy: 'autolayout', direction, label: 'Autolayout' },
     // The arrows are routed round the cards, so count the crossings of the drawn curves.
-    metrics: { ...layoutMetrics(list, edges, positions, { paneW, paneH }), crossings },
+    metrics: { ...layoutMetrics(list, edges, positions, { paneW, paneH, spanOf: measure }),
+               crossings },
   };
 }
 
