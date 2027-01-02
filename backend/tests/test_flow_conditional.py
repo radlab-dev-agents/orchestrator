@@ -571,3 +571,140 @@ def test_a_failed_check_repairs_only_its_own_loop_and_then_goes_on(
     assert sorted(seen[3:5]) == ["full", "verify"]
     assert seen[5:] == ["commit"]
     assert rows["fix_rest"].status == "skipped"
+
+
+# --------------------------------------------------------------------------- #
+#  Regression: what comes after a loop waits until the loop is over
+# --------------------------------------------------------------------------- #
+def _timed_run(temp_db, monkeypatch, graph, *, bad=None, slow=None):
+    """Run the graph; `bad`: key -> how many first rounds say {"ok": False}, `slow`: key -> s.
+
+    Returns (rows, run status, log of ("start" | "end", key))."""
+    log, rounds = [], {}
+
+    async def fake(node):
+        key = node["key"]
+        rounds[key] = rounds.get(key, 0) + 1
+        log.append(("start", key))
+        await asyncio.sleep((slow or {}).get(key, 0))
+        log.append(("end", key))
+        await engine_mod.supervisor._set_node(
+            node["_node_run_id"], node["_flow_run_id"], "succeeded",
+            outputs={"structured": {"ok": rounds[key] > (bad or {}).get(key, 0)}})
+
+    monkeypatch.setattr(engine_mod.supervisor, "_run_script_node", fake)
+    run_id = asyncio.run(_seed(temp_db, graph))
+
+    async def go():
+        await asyncio.wait_for(engine_mod.supervisor._run(run_id), timeout=60)
+
+    asyncio.run(go())
+    rows, status = asyncio.run(_rows(temp_db, run_id))
+    return rows, status, log
+
+
+def _epics_graph(last_edge="default"):
+    """Two parts side by side, each checked and repaired in a loop, then one step for both."""
+    nodes, edges = [{"key": "plan", "kind": "script"}], []
+    for name in ("a", "b"):
+        nodes += [{"key": f"{name}_{step}", "kind": "script"}
+                  for step in ("impl", "verify", "fix", "commit")]
+        nodes.append({"key": f"{name}_gate", "kind": "decision", "cases": [
+            {"label": "pass", "when": f"nodes.{name}_verify.output.ok"},
+            {"label": "fail", "when": f"not nodes.{name}_verify.output.ok"}]})
+        edges += [{"from": f"{name}_{x}" if x != "plan" else x, "to": f"{name}_{y}",
+                   "condition": c} for x, y, c in (
+            ("plan", "impl", "always"), ("impl", "verify", "always"),
+            ("verify", "gate", "always"), ("gate", "commit", "pass"), ("gate", "fix", "fail"),
+            ("gate", "commit", last_edge), ("fix", "verify", "always"))]
+        edges.append({"from": f"{name}_commit", "to": "join", "condition": "always"})
+    nodes += [{"key": "join", "kind": "script"}, {"key": "after", "kind": "script"}]
+    edges.append({"from": "join", "to": "after"})
+    return {"nodes": nodes, "edges": edges}
+
+
+def test_the_step_after_two_branches_waits_for_the_repair_in_one_of_them(temp_db, monkeypatch):
+    """The gate said "fail", so the commit was passed over and the join started without it."""
+    rows, status, log = _timed_run(temp_db, monkeypatch, _epics_graph(), bad={"a_verify": 2})
+    assert status == "succeeded"
+    started = [key for what, key in log if what == "start"]
+    assert started.count("a_verify") == 3 and started.count("a_fix") == 2
+    assert [started.count(k) for k in ("a_commit", "b_commit", "join", "after")] == [1, 1, 1, 1]
+    assert started[-3:] == ["a_commit", "join", "after"]
+    assert rows["b_fix"].status == "skipped"
+
+
+def test_a_loop_goes_around_while_another_branch_still_works(temp_db, monkeypatch):
+    rows, status, log = _timed_run(temp_db, monkeypatch, _epics_graph(),
+                                   bad={"a_verify": 1}, slow={"b_impl": 6})
+    assert status == "succeeded"
+    assert rows["a_verify"].attempt == 2
+    last_check = max(i for i, entry in enumerate(log) if entry == ("end", "a_verify"))
+    assert last_check < log.index(("end", "b_impl"))
+
+
+def test_a_loop_goes_around_while_a_human_is_asked_elsewhere(temp_db, monkeypatch):
+    graph = _epics_graph()
+    for node in graph["nodes"]:
+        if node["key"] == "b_impl":
+            node["kind"] = "approval"
+
+    async def nobody(*_args):
+        return None
+
+    async def fake(node):
+        seen.append(node["key"])
+        await engine_mod.supervisor._set_node(
+            node["_node_run_id"], node["_flow_run_id"], "succeeded",
+            outputs={"structured": {"ok": seen.count("a_verify") > 1}})
+
+    seen = []
+    monkeypatch.setattr(engine_mod.supervisor, "_ask_human", nobody)
+    monkeypatch.setattr(engine_mod.supervisor, "_run_script_node", fake)
+    run_id = asyncio.run(_seed(temp_db, graph))
+
+    async def go():
+        task = asyncio.create_task(engine_mod.supervisor._run(run_id))
+        for _ in range(200):
+            await asyncio.sleep(0.1)
+            if "a_commit" in seen:
+                break
+        await asyncio.sleep(1.5)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(go())
+    rows, _ = asyncio.run(_rows(temp_db, run_id))
+    assert seen.count("a_verify") == 2 and seen.count("a_commit") == 1
+    assert rows["b_impl"].status == "waiting" and "join" not in seen
+
+
+def test_a_loop_that_gives_up_lets_the_run_end(temp_db, monkeypatch):
+    graph = _epics_graph()
+    for node in graph["nodes"]:
+        if node["key"] == "a_verify":
+            node["max_iterations"] = 2
+    rows, status, _ = _timed_run(temp_db, monkeypatch, graph, bad={"a_verify": 9})
+    assert status == "failed"
+    assert "max_iterations" in rows["a_verify"].error
+    assert rows["a_commit"].status == "skipped"
+
+
+def test_a_step_fed_from_inside_a_loop_runs_once_when_the_loop_is_over(temp_db, monkeypatch):
+    graph = {"nodes": [*({"key": k, "kind": "script"} for k in ("impl", "check", "docs")),
+                       {"key": "gate", "kind": "decision",
+                        "cases": [{"label": "ok", "when": "nodes.check.output.ok"}]}],
+             "edges": [{"from": "impl", "to": "check"}, {"from": "check", "to": "gate"},
+                       {"from": "gate", "to": "impl", "condition": "default"},
+                       {"from": "impl", "to": "docs"}]}
+    _, status, log = _timed_run(temp_db, monkeypatch, graph, bad={"check": 1})
+    assert status == "succeeded"
+    assert [k for what, k in log if what == "start"] == ["impl", "check", "impl", "check", "docs"]
+
+
+def test_join_any_does_not_take_the_word_of_an_unfinished_round():
+    edges = [{"from": "a", "to": "x"}, {"from": "b", "to": "x"}]
+    st = states(a={}, b={"status": "running"})
+    context = build_context({}, st, {})
+    assert _readiness(edges, st, context, "any") == (True, False, "")
+    assert _readiness(edges, st, context, "any", frozenset(), frozenset("a")) == (False, False, "")

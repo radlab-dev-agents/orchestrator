@@ -67,6 +67,7 @@ from .validate import DEFAULT_ITEMS
 log = logging.getLogger("syqenza.flows")
 
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
+ACTIVE = {"pending", "running", "waiting"}
 # Conditional cycles: a node may run again when a predecessor produced a newer
 # execution (see _apply_loop_demands). Per-node executions are capped so a loop
 # whose exit condition never turns true stops instead of spinning forever; the
@@ -246,16 +247,15 @@ class FlowSupervisor:
                         await self._prepare(flow_run_id)
                     continue
 
-                busy = any(st["status"] in ("pending", "running", "waiting")
-                           for st in states.values())
-                # 1) schedule newly ready nodes
+                # 1) a loop whose steps have all ended may demand another round. First, so
+                # that a loop seen below with nothing left to do really is over.
+                if await self._apply_loop_demands(flow_run_id, nodes, edges, states):
+                    continue
+                busy = any(st["status"] in ACTIVE for st in states.values())
+                # 2) schedule newly ready nodes
                 started_any = await self._start_ready(flow_run_id, nodes, edges, states)
 
                 if not busy and not started_any:
-                    # 2) conditional cycles may demand another round of a settled node
-                    if await self._apply_loop_demands(flow_run_id, nodes, edges, states):
-                        await asyncio.sleep(0.6)
-                        continue
                     # 3) close the run
                     await self._finish(flow_run_id, states)
                     return
@@ -397,7 +397,8 @@ class FlowSupervisor:
         started = False
         waiting: list[tuple[str, dict]] = []       # steps that now ask a human
         to_run: list[dict] = []                    # steps that get a task of their own
-        entries = _cycle_entries(nodes, edges, _cycle_groups(nodes, edges))
+        groups = _cycle_groups(nodes, edges)
+        entries = _cycle_entries(nodes, edges, groups)
         now = utcnow()      # one stamp for all: steps started together saw no result of each other
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
@@ -440,7 +441,8 @@ class FlowSupervisor:
                 incoming = incoming_edges(nodes, edges, key)
                 ignore = _cycle_ignore(key, states, entries)
                 ready, skip, error = _readiness(incoming, states, context,
-                                                str(node.get("join") or "all"), ignore)
+                                                str(node.get("join") or "all"), ignore,
+                                                _open_loops(key, incoming, states, groups))
                 if error:
                     node_run = await _get_node_run(s, flow_run_id, key)
                     if node_run:
@@ -1727,8 +1729,14 @@ class FlowSupervisor:
         node's max_iterations and a run-wide execution cap. Returns True when
         anything changed — the run is not finished.
         """
+        groups = _cycle_groups(nodes, edges)
+        quiet = _settled(states, states)
+        if not groups or not (quiet or any(_settled(g, states) for g in groups.values())):
+            return False
         total = sum(int(st.get("attempt") or 0) for st in states.values())
         if total > MAX_TOTAL_EXECUTIONS:
+            if not quiet:                   # no further round; what works now may end
+                return False
             await self._fail(
                 flow_run_id,
                 f"execution limit ({MAX_TOTAL_EXECUTIONS} node executions) exceeded — "
@@ -1741,7 +1749,6 @@ class FlowSupervisor:
                 return False
             context = build_context(flow_run.inputs or {}, states,
                                     {"id": flow_run.id, "status": flow_run.status})
-            groups = _cycle_groups(nodes, edges)
             entries = _cycle_entries(nodes, edges, groups)
             # A settled node may be reset only when a cycle member (re-)ran
             # upstream of it: cycle members themselves, plus everything
@@ -1751,6 +1758,10 @@ class FlowSupervisor:
             # merely finished after its successor started (the second
             # `finished_at` write racing the next poll) must never restart
             # an already settled node.
+            #
+            # A loop goes around as soon as its own steps have ended, whatever the rest
+            # of the run is doing. Steps after a loop wait for its end (`_open_loops`),
+            # so they are looked at only when the whole run is quiet.
             affected = set(groups)
             frontier = list(affected)
             while frontier:
@@ -1766,6 +1777,8 @@ class FlowSupervisor:
                 if node is None:
                     continue
                 if key not in affected:
+                    continue
+                if not (quiet if key not in groups else _settled(groups[key], states)):
                     continue
                 if (state.get("outputs") or {}).get("loop_exhausted"):
                     continue
@@ -1813,7 +1826,7 @@ class FlowSupervisor:
                 if not ready or skip:
                     continue
                 row = await s.get(NodeRun, state["node_run_id"])
-                if row is None:
+                if row is None or row.status != state["status"]:    # run again by hand just now
                     continue
                 cap = node.get("max_iterations")
                 cap = cap if isinstance(cap, int) and not isinstance(cap, bool) \
@@ -2207,6 +2220,24 @@ def _cycle_entries(nodes: dict[str, dict], edges: list[dict],
     return entries
 
 
+def _settled(keys, states: dict[str, dict]) -> bool:
+    """None of these steps is waiting for its turn, working or asking a human."""
+    return not any((states.get(key) or {}).get("status") in ACTIVE for key in keys)
+
+
+def _open_loops(key: str, incoming: list[dict], states: dict[str, dict],
+                groups: dict[str, set[str]]) -> frozenset[str]:
+    """The predecessors of `key` in a loop that still goes around, `key` being outside it.
+
+    What such a step says now is the word of one round: "failed" here usually means that
+    a repair is next. Nothing leaves the loop before it is over, or the steps after it
+    would be passed over, or start without its work."""
+    return frozenset(
+        source for source in (edge.get("from") for edge in incoming)
+        if source in groups and key not in groups[source]
+        and not _settled(groups[source], states))
+
+
 def _cycle_ignore(key: str, states: dict[str, dict],
                   entries: dict[str, frozenset[str]]) -> frozenset[str]:
     """The way back into a cycle must not hold the FIRST execution of its entry.
@@ -2245,13 +2276,16 @@ def _edge_taken(edge: dict, src: dict, context: dict) -> bool:
 
 def _readiness(incoming: list[dict], states: dict[str, dict],
                context: dict, join: str = "all",
-               ignore_from: frozenset[str] = frozenset()) -> tuple[bool, bool, str]:
+               ignore_from: frozenset[str] = frozenset(),
+               unfinished: frozenset[str] = frozenset()) -> tuple[bool, bool, str]:
     """Can the node run / must it be skipped / is there an error.
 
     `join` describes what a node with multiple inputs waits for:
       * "all" (default) — the terminal state of ALL branches (classic join),
       * "any" — the first settled branch is enough; the rest may still be running
         (useful for racing two approaches or a fast fallback route).
+
+    `unfinished` are the sources that ended but may still run again (`_open_loops`).
     """
     incoming = [e for e in incoming if e.get("from") not in ignore_from]
     if not incoming:
@@ -2265,7 +2299,7 @@ def _readiness(incoming: list[dict], states: dict[str, dict],
         src = states.get(edge.get("from"))
         if src is None:
             continue
-        if src["status"] not in TERMINAL:
+        if src["status"] not in TERMINAL or edge.get("from") in unfinished:
             all_terminal = False
             continue
         try:
