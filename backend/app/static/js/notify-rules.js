@@ -8,7 +8,7 @@ const RUNS = ['start', 'end', 'step_start', 'step_end'];
 /** What can be told at each level. */
 export const TOLD = {
   settings: [...RUNS, 'chat_end'], project: [...RUNS, 'chat_end'], flow: RUNS, plan: RUNS,
-  trigger: RUNS, run: RUNS, plan_run: RUNS, session: ['chat_end'],
+  trigger: RUNS, block: RUNS, run: RUNS, plan_run: RUNS, session: ['chat_end'],
 };
 const WORDS = {
   start: 'When a run starts', end: 'When a run ends', step_start: 'When each step starts',
@@ -16,13 +16,14 @@ const WORDS = {
 };
 const ONE = {
   run: { start: 'When the run starts', end: 'When the run ends' },
+  block: { start: 'When the flow starts', end: 'When the flow ends' },
   plan: { start: 'When the plan starts', end: 'When the plan ends' },
   plan_run: { start: 'When the plan starts', end: 'When the plan ends' },
   session: { chat_end: 'When an answer is ready' },
 };
 const ABOVE = {
   project: 'Settings', flow: 'the project and Settings', plan: 'the project and Settings',
-  trigger: 'the flow', run: 'the flow', plan_run: 'the plan', session: 'the project and Settings',
+  trigger: 'the flow', block: 'the flow', run: 'the flow', plan_run: 'the plan', session: 'the project and Settings',
 };
 const SWITCHES = new Set(['start', 'step_start']);
 const isOn = (value) => value === true || value === 'always' || value === 'failed';
@@ -136,7 +137,7 @@ export function wireRule(root, state, kind, onChange = () => {}) {
     redraw();
   });
   return {
-    read: () => said(readFields(box), state.inherited, state.channels),
+    read: (above = state.inherited) => said(readFields(box), above, state.channels),
     tick: (f, on) => {
       if (touched.has(f)) return;
       box.querySelector(`[data-told="${f}"]`).checked = on;

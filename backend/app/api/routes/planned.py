@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Trigger
+from ...services import run_settings
 from ...services import tags as tag_svc
 from ...services import triggers as svc
 from ...services.marks import with_marks
@@ -147,6 +148,7 @@ async def _chain_steps(db, raw_steps: list, names: dict[str, str] | None = None)
             "position": step.get("position"),
             "trigger_id": trigger.id if trigger else None,
             "trigger": _out(trigger, names) if trigger else None,
+            "settings": await run_settings.block_of(db, trigger) if trigger else None,
         })
     return views
 
@@ -187,6 +189,11 @@ async def read_plan_summaries(db, plans: list[PlanRun]) -> list[dict]:
         current = (running or (rows[plan.position] if plan.position < len(rows) else None))
         out.append(_plan_summary(plan, current.flow_name if current else ""))
     return out
+
+
+async def shares_copy(db, chain_id: str) -> bool:
+    """Do the flows of this plan share one copy when it is run as a plan?"""
+    return bool((await run_settings.read(db, "plan", chain_id)).get("one_copy"))
 
 
 def _chain_row(chain: FlowChain, steps: list[dict]) -> dict:
@@ -244,6 +251,7 @@ async def _planned_payload(db, flows: dict[str, Flow], triggers: list[Trigger],
         chain_items.append({"id": chain.id, "name": chain.name,
                             "description": chain.description or "",
                             "enabled": chain.enabled,
+                            "one_copy": await shares_copy(db, chain.id),
                             "project_id": chain.project_id,
                             "tags": tags_by_id.get(chain.id, []),
                             "steps": steps,

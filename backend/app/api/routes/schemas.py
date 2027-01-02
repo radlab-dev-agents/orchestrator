@@ -517,6 +517,14 @@ class ProviderTestIn(BaseModel):
     timeout_s: float | None = None   # the form's value; null/0 = stored, then global
 
 
+class SafeCopyIn(BaseModel):
+    """Safe copy and merging (services/run_settings.py); left out = as the flow says."""
+    isolate: bool | None = None              # work on a copy of the project
+    isolate_agents: bool | None = None       # … and every agent on its own, joined after its step
+    merge_on_finish: bool | None = None      # merge into the branch when the run succeeds
+    target_branch: str | None = Field(default=None, max_length=200)
+
+
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     tag_ids: list[str] | None = None                  # None = no tags (create) / unchanged (PATCH)
@@ -533,6 +541,8 @@ class FlowIn(BaseModel):
     files: list[dict] | None = None
     # Default branch an isolated run forks from and merges back into; "" = current HEAD.
     target_branch: str = Field(default="", max_length=200)
+    # What its runs do unless their start says otherwise; left out = keep. The branch is above.
+    safe_copy: SafeCopyIn | None = None
     # The most one run may cost before it asks: null = the limit from Settings, 0 = none.
     max_cost_usd: float | None = Field(default=None, ge=0, le=1e6)
     # Tags by id: null/omitted = no tags on create, unchanged on PATCH; a list
@@ -874,17 +884,17 @@ class FlowRunPatchIn(BaseModel):
 
 
 class FlowRunIn(BaseModel):
-    """Start a flow run. `isolate` is opt-in: by default the run works in the project's
-    own tree, so a chain of runs never piles up worktrees."""
+    """Start a flow run. The switches of the copy left out are as the flow says; without a
+    word from either the run works in the project's own tree."""
     inputs: dict = Field(default_factory=dict)
-    isolate: bool = False
+    isolate: bool | None = None
     # Give every agent node its own worktree, merged back into the run's
     # worktree before the next node starts. Implies `isolate`.
-    isolate_agents: bool = False
+    isolate_agents: bool | None = None
     # Merge the run's worktree into `target_branch` automatically when the run
     # succeeds (gated: clean repo on the target, target tip unchanged). Implies
     # `isolate`; requires a target branch.
-    merge_on_finish: bool = False
+    merge_on_finish: bool | None = None
     # Branch the run's worktree forks from and merges back into; empty = the
     # flow's default target_branch, and empty there too = current HEAD.
     target_branch: str = Field(default="", max_length=200)
@@ -946,6 +956,7 @@ class TriggerIn(BaseModel):
     enabled: bool = True
     inputs: dict = Field(default_factory=dict)          # merged into the run
     isolate: bool = False                   # give each fired run its own worktree?
+    safe_copy: SafeCopyIn | None = None     # the whole section; left out = as the flow
 
 
 class TriggerUpdateIn(BaseModel):
@@ -957,6 +968,25 @@ class TriggerUpdateIn(BaseModel):
     enabled: bool | None = None
     inputs: dict | None = None
     isolate: bool | None = None
+
+
+class BlockIn(BaseModel):
+    """What a block of a plan sets for its flow (services/run_settings.py), as a whole:
+    anything left out is as in the flow."""
+    inputs: dict = Field(default_factory=dict)
+    safe_copy: SafeCopyIn = Field(default_factory=SafeCopyIn)
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)        # as in FlowRunIn
+    files: list[dict] = Field(default_factory=list)                      # as in FlowIn
+    notify: NotifyRuleIn = Field(default_factory=NotifyRuleIn)
+
+
+class BlockFormIn(BaseModel):
+    """What the panel of a block asks the server: the flow, and what was typed so far."""
+    flow_id: str
+    chain_id: str | None = None
+    first: bool = True                       # no flow before it: nothing comes as `upstream`
+    inputs: dict = Field(default_factory=dict)
+    vars: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class ChainStepIn(BaseModel):
@@ -978,6 +1008,7 @@ class ChainStepIn(BaseModel):
     enabled: bool | None = None              # the trigger's own switch
     isolate: bool | None = None              # its worktree switch
     inputs: dict | None = None               # merged into the run it starts
+    settings: BlockIn | None = None          # everything set on the block; None = leave it
     # The canvas sides the arrow leaves and enters (geometry only, as on a flow edge).
     from_port: str | None = None
     to_port: str | None = None
@@ -992,6 +1023,7 @@ class FlowChainIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = ""
     steps: list[ChainStepIn] = Field(min_length=1, max_length=50)
+    one_copy: bool = False                   # run as a plan, all its flows share one copy
     enabled: bool = True
     # A plan lives in a project (falls back to the X-Project-Id context header;
     # the route refuses to create one without a project either way).
@@ -1006,6 +1038,7 @@ class FlowChainPatchIn(BaseModel):
     description: str | None = None
     enabled: bool | None = None
     steps: list[ChainStepIn] | None = None
+    one_copy: bool | None = None
     # Tags by id: null/omitted = unchanged; a list replaces exactly ([] clears).
     tag_ids: list[str] | None = None
 
@@ -1015,11 +1048,12 @@ class PlanRunIn(BaseModel):
 
     `inputs` reach every step (and `inputs.upstream` carries the result of the flow
     before); `isolate` gives the whole line a single git worktree, so the second flow
-    sees what the first one changed and the plan is one branch to merge. `files`
+    sees what the first one changed and the plan is one branch to merge. Without it every
+    flow works as its block or the flow itself says; None = as the plan says. `files`
     reach every step too.
     """
     inputs: dict = Field(default_factory=dict)
-    isolate: bool = False
+    isolate: bool | None = None
     files: RunFilesIn | None = None
     vars: dict[str, dict[str, str]] = Field(default_factory=dict)     # as in FlowRunIn
     notify: NotifyRuleIn | None = None                                # as in FlowRunIn

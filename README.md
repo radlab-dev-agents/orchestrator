@@ -153,8 +153,8 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   listed in every project, it runs in the project you start it in.
 - **Plans** — a drawn chain of flows, executable as one unit: **▶ Run** walks the line flow
   after flow, each arrow deciding whether the next one starts, the result of the flow that
-  finished handed to the next one as `inputs.upstream`, one git worktree for the whole plan
-  (and therefore one branch to merge), a cancel that stops the flow in flight and a restart
+  finished handed to the next one as `inputs.upstream`, each flow with its own inputs, files,
+  copy and notifications or one git worktree for the whole plan (one branch to merge), a cancel that stops the flow in flight and a restart
   that resumes. A plan never fires the triggers of its own chain, so nothing runs twice; an
   arrow that would close a loop between two flows is refused where it is drawn.
 - **Predefined commands** — a library of named shell commands (text, timeout and the
@@ -169,9 +169,9 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   into the repository** with one button (`git merge --no-ff`). The switch is real in both
   directions: turn it off on the agent (or per chat — the **worktree / shared directory**
   button in the chat header) and the agent works directly in the project directory, on the
-  branch you have checked out. A **flow run** is the other way round — **opt-in**: the Run
-  dialog keeps *Isolate the whole run in a git worktree* unchecked, because a chain of runs
-  would otherwise leave one worktree behind per hop.
+  branch you have checked out. A **flow run** is the other way round — **opt-in**: *Work on a
+  separate copy* is off until you turn it on, for every run in *Settings of the flow* or for one
+  in its Run window, because a chain of runs would otherwise leave one worktree behind per hop.
 - **Per-tool approvals** — Claude Code asks you to approve a specific call
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
   goes back to the CLI through the MCP bridge. You can also "remember for this session" —
@@ -563,12 +563,12 @@ still lists `plan` first.
 **Run** — the button on a flow card and in the editor's toolbar — opens a dialog with two
 honest defaults: **Inputs** is one field per `{{ inputs.… }}` name the flow reads (add
 more with *+ add variable*; empty fields are not sent, and `[…]`, `{…}`, `true` or `42`
-are passed as JSON values, anything else as text), and **Isolate the whole run in a git
-worktree** is **unchecked**, so the run works in the project's own directory. That is what
-makes chains cheap: a flow started *after another flow* or by a cron trigger does not
-create a worktree per firing. Isolation is still one click away — per run in this dialog,
-and per trigger in the **Triggers** modal (`isolate`, off by default;
-`POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+are passed as JSON values, anything else as text), and **Safe copy and merging** starts as
+*Settings of the flow* say: unless turned on there, the run works in the project's own
+directory. That is what makes chains cheap: a flow started *after another flow* or by a cron
+trigger does not create a worktree per firing. A change in this dialog holds for the one run
+(`POST /api/flows/{id}/runs` takes `isolate`, `isolate_agents`, `merge_on_finish` and
+`target_branch`; what is left out is as in the flow).
 
 In an isolated run the next step starts only when the work of the one before it is there:
 
@@ -878,10 +878,9 @@ well. They are not made up for by themselves, since a run hours late may do harm
 starts one. Cron reads the clock of the computer the app runs on.
 
 Every kind merges the trigger's own `inputs` with the call's inputs and starts a normal flow run
-(statuses, approvals — everything the same as pressing **Run**). Each trigger also has its own
-**worktree** switch (`isolate`, **off** by default): switched off, the runs it starts work in
-the project's directory; switched on, every fired run gets its own worktree (the list then
-shows a `worktree` chip). The run's context
+(statuses, approvals — everything the same as pressing **Run**). Its runs work
+on the copy and the branch that *Safe copy and merging* of the flow says, unless the trigger has
+its own (`safe_copy`; `isolate: true` alone still gives every fired run a worktree). The run's context
 records where it came from (`trigger.source`: `cron` / `hook` / `manual` / `flow_run`). The
 **Fire** button in the modal runs a trigger immediately (authenticated like the rest of
 `/api`). A run that misses a [`[[KEY]]` value](#files-for-a-run) is still recorded, as failed:
@@ -1000,14 +999,19 @@ What the executor (`backend/app/flows/plans.py`) promises:
   The review said: {{ inputs.upstream.result.nodes.review.text }}
   ```
 
-  Same shape as the run detail shows, cut to 2 000 characters of text per node. A step also
-  keeps the `inputs` of its own trigger, so a line that was scheduled before still sees what
-  that trigger was configured to pass.
-- **One tree.** With *Isolate the whole plan in one git worktree* the line gets a **single**
+  Same shape as the run detail shows, cut to 2 000 characters of text per node.
+- **Blocks.** Click a block to set, for its flow in this plan, what its Run window has: inputs,
+  `[[KEY]]` values, files, *Safe copy and merging*, *Notifications*. What you leave is as in the
+  flow. A block is the trigger that starts its flow, so this also holds when a cron, a webhook or
+  the flow before it starts it. Two plans with the same arrow start the flow once while their
+  blocks set the same, and once each when they differ.
+- **One tree.** With *all flows share one separate copy* (the panel of the plan, or its Run
+  window) the line gets a **single**
   worktree and every flow inside it works there — so the reviewing flow sees what the coding
   flow changed, and the plan is **one branch to merge** (the plan view has *Show the diff* and
-  *Merge the branch*). Without it, everything happens in the project directory, as a plain run
-  does.
+  *Merge the branch*). Without it every flow works as its block or the flow itself says, and sees
+  the changes of the one before only when that one merges into the branch it starts from; the
+  editor warns when it would not. A step waits until the run before it has merged.
 - **Cancel.** Stopping a plan cancels the flow that is in flight (its turns included) and the
   rest of the line never starts — nothing is left saying `running`.
 - **Durability.** The step rows are written when the plan starts (a snapshot: editing the
@@ -1036,7 +1040,8 @@ chain** when such a run finishes (`services/triggers.plan_owned_triggers`) — w
 outside the chain are still fired, so a plan's flows feed whatever else waits for them.
 
 ```
-POST /api/flow-chains/{id}/run               run the line now ({inputs, isolate}); 409 when
+POST /api/flow-chains/{id}/run               run the line now ({inputs, isolate}; isolate left out
+                                             = as the plan says); 409 when
                                              the same chain is already in flight
 GET  /api/plan-runs[?chain_id=&limit=]       the plans that ran, newest first
 GET  /api/plan-runs/{id}                     one plan with its steps

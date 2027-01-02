@@ -11,6 +11,7 @@ import { autolayoutGraph } from './flow-layout.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
+import { mountBlockSettings, planGaps } from '../block-settings.js';
 import { stepNotify, stepNotifyNotes, wireStepNotify } from '../notify-rules.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
@@ -340,7 +341,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     removedChainIds.clear();
     graph.chains = chainList.map((chain) => ({
       id: chain.id, name: chain.name, description: chain.description || '',
-      enabled: chain.enabled !== false,
+      enabled: chain.enabled !== false, one_copy: Boolean(chain.one_copy),
       steps: (chain.steps || []).map((step) => ({
         flow_id: step.flow_id, trigger_id: step.trigger_id || null,
         from_port: step.from_port || null, to_port: step.to_port || null,
@@ -351,6 +352,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         // What the arrow says comes with the step — the server resolved it, so the
         // canvas can show it (and change it) before the next save.
         trigger: step.trigger ? { ...step.trigger } : { kind: 'flow_run', source_outcome: 'any' },
+        // What is set on the block for its flow; null = nothing was touched yet.
+        settings: step.settings || null,
       })),
       edges: [],
     }));
@@ -2276,13 +2279,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         step.from_port,
         step.to_port,
       ));
+      steps.at(-1).settings = step.settings ? structuredClone(step.settings) : null;
     });
     const fresh = {
       id: `new:${slug(chain.name || 'chain', 'chain')}_${Date.now()}`,
       name: `${chain.name} (copy)`,
       description: chain.description || '',
       steps,
-      enabled: chain.enabled,
+      enabled: chain.enabled, one_copy: chain.one_copy,
       edges: [],
     };
     graph.chains.push(fresh);
@@ -4423,7 +4427,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   function chainsOut() {
     return graph.chains.map((chain) => ({
       id: chain.id, name: chain.name, description: chain.description || '',
-      enabled: chain.enabled,
+      enabled: chain.enabled, one_copy: chain.one_copy,
       edges: [...(chain.edges || [])],
       steps: chainStepsOut(chain),
     }));
@@ -4468,6 +4472,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           if (remote && remote.flow_id === step.flow_id) {
             step.trigger_id = remote.trigger_id || null;
             step.trigger = remote.trigger ? { ...remote.trigger } : step.trigger;
+            step.settings = remote.settings || step.settings;
           }
         });
         if (lastChain?.id === oldId) lastChain = local;
@@ -5125,7 +5130,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           id: `new:${slug(names[0] || 'plan', 'plan')}_${Date.now()}_${spawned.length}`,
           name: names.length > 2 ? `${names[0]} + ${names.length - 1}` : names.join(' → '),
           steps: chunk,
-          enabled: chain.enabled,
+          enabled: chain.enabled, one_copy: chain.one_copy,
           edges: [],
         });
       });
@@ -5536,6 +5541,14 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           <input type="checkbox" id="fc-chain-enabled" ${chain.enabled ? 'checked' : ''} class="w-auto">
           <span class="tiny">Enabled <span class="faint">(its triggers fire)</span></span>
         </label>
+        ${field('When you run the plan', `<select id="fc-chain-copy">
+          <option value="">every flow works as its block says</option>
+          <option value="one" ${chain.one_copy ? 'selected' : ''}>all flows share one separate copy</option>
+        </select>`, chain.one_copy
+          ? 'Each flow sees what the ones before it changed. The plan is one branch to merge.'
+          : 'Where a flow works and whether it merges: click its block.')}
+        ${chain.one_copy ? '' : planGaps(steps, flowsById).map(({ index, text }) =>
+          `<p class="notice warn tiny"><b>${index + 1}. ${esc(flowsById[steps[index].flow_id]?.name || 'Flow')}:</b> ${esc(text)}</p>`).join('')}
         <p class="fc-arrow-kind">
           ${steps.length} ${steps.length === 1 ? 'flow' : 'flows'}
           ${chain.enabled ? '' : ' · <span class="fc-badge">off</span>'}
@@ -5646,6 +5659,11 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         headZoneIn.oninput = applyZone;
         headZoneIn.onchange = applyZone;
       }
+      inspector.querySelector('#fc-chain-copy').onchange = (event) => {
+        chain.one_copy = event.target.value === 'one';
+        chainChange?.();
+        renderInspector();
+      };
       const enabledIn = inspector.querySelector('#fc-chain-enabled');
       if (enabledIn) {
         enabledIn.onchange = () => {
@@ -5908,6 +5926,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             flow to connect it (or remove it before saving).
           </p>
         `}
+        ${step ? '<div id="fc-block"></div>' : ''}
         <div class="fc-insp-actions">
           ${chain && stepIdx > 0 ? '<button class="btn small ghost" id="fc-sel-in-arrow">Select arrow</button>' : ''}
           ${openFlowButton(node.flow_id)}
@@ -5927,12 +5946,20 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
           step.flow_id = nextId;
           // Old trigger belonged to the previous flow — clear so backend creates/binds cleanly.
           step.trigger_id = null;
+          step.settings = null;          // they were about the other flow
           if (chain && isAutoChainName(chain)) chain.name = suggestChainName(chainStepNodes(chain));
         }
         rebuildChainEdges();
         chainChange?.();
         render();
       };
+      if (step) {
+        mountBlockSettings(inspector.querySelector('#fc-block'), {
+          step, chain, flow: flowsById[node.flow_id], first: stepIdx === 0, oneCopy: chain.one_copy,
+          gap: () => planGaps(chain.steps, flowsById).find((g) => g.index === stepIdx)?.text || '',
+          boxes: fileBoxes, onChange: (typing) => chainChange?.(typing),
+        });
+      }
       const jump = inspector.querySelector('#fc-jump-chain');
       if (jump && chain) {
         jump.onclick = (event) => { event.preventDefault(); select({ type: 'chain', id: chain.id }); };

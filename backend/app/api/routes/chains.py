@@ -24,14 +24,25 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import commit_msg, helper, merge_conflict, notify_rules, run_check, run_files, worktrees
+from ...services import (
+    commit_msg,
+    helper,
+    merge_conflict,
+    notify_rules,
+    run_check,
+    run_files,
+    run_settings,
+    worktrees,
+)
 from ...services import tags as tag_svc
 from ...services.marks import only_archived, with_marks
 from ...services.triggers import OUTCOMES, CronError, new_secret, normalize_zone, parse_cron
 from .common import _log, _rows
 from .merge_stream import MergeHelp, merge_help_stream
-from .planned import _chain_row, _chain_steps, _planned_payload
+from .notify_rules import channels_out
+from .planned import _chain_row, _chain_steps, _planned_payload, shares_copy
 from .schemas import (
+    BlockFormIn,
     ChainStepIn,
     FlowChainIn,
     FlowChainPatchIn,
@@ -159,6 +170,7 @@ async def _chain_out(db, chain: FlowChain) -> dict:
     keeps its place, so a damaged chain can be repaired instead of vanishing.)
     """
     out = _chain_row(chain, await _chain_steps(db, chain.steps or []))
+    out["one_copy"] = await shares_copy(db, chain.id)
     return await tag_svc.with_tags(db, out, "plan", chain.id)
     return await embed_tags(db, _chain_row(chain, await _chain_steps(db, chain.steps or [])),
                             "plan", chain.id)
@@ -191,6 +203,7 @@ async def _chains_out(db, project_id: str | None = None,
     for row in rows:
         item = _chain_row(row, await _chain_steps(db, row.steps or []))
         item["tags"] = tags_by_id.get(row.id, [])
+        item["one_copy"] = await shares_copy(db, row.id)
         out.append(item)
     return await with_marks(db, "plan", out)
 
@@ -255,6 +268,7 @@ async def create_chain(body: FlowChainIn):
         if body.tag_ids is not None:
             await set_entity_tags(db, "plan", chain.id, body.tag_ids)
         _, secrets = await _write_steps(db, chain, steps, await _flow_names(db))
+        await run_settings.write(db, "plan", chain.id, {"one_copy": body.one_copy})
         if body.tag_ids is not None:
             await tag_svc.set_entity_tags(db, "plan", chain.id, body.tag_ids)
         _log(db, "chain.created", "chain", chain.id,
@@ -293,7 +307,7 @@ async def _delete_orphan_triggers(db, trigger_ids: set[str], *,
         if trigger is None:
             continue
         await db.delete(trigger)
-        await notify_rules.set_rule(db, "trigger", trigger_id, None)
+        await run_settings.forget_trigger(db, trigger_id)
         _log(db, "trigger.deleted", "trigger", trigger_id,
              {"chain": reason_chain_id} if reason_chain_id else {})
         deleted += 1
@@ -329,6 +343,8 @@ async def update_chain(chain_id: str, body: FlowChainPatchIn):
                                               reason_chain_id=chain_id)
         else:
             secrets = {}
+        if body.one_copy is not None:
+            await run_settings.write(db, "plan", chain.id, {"one_copy": body.one_copy})
         if body.tag_ids is not None:
             await tag_svc.set_entity_tags(db, "plan", chain.id, body.tag_ids)
         _log(db, "chain.updated", "chain", chain_id)
@@ -397,6 +413,9 @@ async def _write_steps(db, chain: FlowChain, steps: list[ChainStepIn],
         else:
             trigger_id, secret = await _made_trigger(db, chain, step, names, position,
                                                      source_flow_id=source_id)
+        if step.settings is not None:
+            trigger_id, made = await _with_block(db, chain, trigger_id, step.settings.model_dump())
+            secret = made or secret
         resolved.append(step.model_copy(update={"trigger_id": trigger_id}))
         if secret:
             secrets[trigger_id] = secret
@@ -490,8 +509,9 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     outcome = (step.source_outcome or "any") if kind == "flow_run" else "any"
     schedule = step.schedule if kind == "cron" else ""
     zone = step.timezone or "" if kind == "cron" else ""
+    wanted = step.settings.model_dump() if step.settings is not None else None
     if existing := await _find_trigger(db, step.flow_id, kind, watched, outcome,
-                                       schedule, zone):
+                                       schedule, zone, chain_id=chain.id, block=wanted):
         # The arrow is already written — take what the step says explicitly onto it
         # (a name, a switch, inputs, a worktree), and nothing else: a webhook keeps
         # its secret, a switch nobody mentioned stays as it was.
@@ -526,8 +546,45 @@ async def _made_trigger(db, chain: FlowChain, step: ChainStepIn, names: dict[str
     return trigger.id, secret
 
 
+async def _with_block(db, chain: FlowChain, trigger_id: str, block: dict) -> tuple[str, str]:
+    """Puts what is set on a block onto its trigger; answers (trigger, new webhook secret).
+
+    Another plan may use the same trigger. When the two want different things, this one gets a
+    trigger of its own — and goes back to sharing once they want the same again, so that the
+    flow is not started twice with the same settings.
+    """
+    trigger = await db.get(Trigger, trigger_id)
+    wanted = run_settings.clean_block(block)
+    shared = trigger_id in await _referenced_trigger_ids(db, exclude_chain_id=chain.id)
+    if await run_settings.block_of(db, trigger) == wanted:
+        return trigger_id, ""
+    twin = None
+    if trigger.kind != "webhook":              # a webhook has an address of its own
+        twin = await _find_trigger(
+            db, trigger.flow_id, trigger.kind, trigger.source_flow_id, trigger.source_outcome,
+            trigger.schedule, trigger.timezone, chain_id=chain.id, block=wanted, equal=True)
+    if twin is not None and twin.id != trigger_id and twin.enabled == trigger.enabled:
+        return twin.id, ""
+    secret = ""
+    if shared:
+        own = Trigger(id=new_id(), **{name: getattr(trigger, name) for name in (
+            "flow_id", "kind", "name", "schedule", "timezone", "source_flow_id",
+            "source_outcome", "enabled")})
+        if own.kind == "webhook":
+            secret, own.secret_hash, own.secret_hint = new_secret()
+        db.add(own)
+        await db.flush()
+        _log(db, "trigger.created", "trigger", own.id,
+             {"kind": own.kind, "flow": own.flow_id, "chain": chain.id, "from": trigger_id})
+        trigger = own
+    await run_settings.set_block(db, trigger, wanted)
+    return trigger.id, secret
+
+
 async def _find_trigger(db, flow_id: str, kind: str, watched: str | None,
-                        outcome: str, schedule: str, timezone: str = "") -> Trigger | None:
+                        outcome: str, schedule: str, timezone: str = "", *,
+                        chain_id: str | None = None, block: dict | None = None,
+                        equal: bool = False) -> Trigger | None:
     """The trigger already saying exactly what this arrow says, if there is one.
 
     Identity is what makes a trigger fire: the flow it starts, its kind, the flow it
@@ -535,13 +592,26 @@ async def _find_trigger(db, flow_id: str, kind: str, watched: str | None,
     triggers with the same identity are twins — firing both starts the flow twice for one
     event — so a new arrow takes the one that is there. Configuration (name, switch,
     inputs, worktree) is not identity and is left to the step that names it.
+
+    Only what the blocks of two plans set can keep them apart: a trigger another plan uses is
+    taken when it has the same settings (`block`; None = this step sets nothing). With `equal`
+    only such a one is, used by another plan or not.
     """
     watched_cond = (Trigger.source_flow_id.is_(None) if watched is None
                     else Trigger.source_flow_id == watched)
-    return (await db.execute(sa.select(Trigger).where(
+    rows = (await db.execute(sa.select(Trigger).where(
         Trigger.flow_id == flow_id, Trigger.kind == kind,
         watched_cond, Trigger.source_outcome == outcome,
-        Trigger.schedule == schedule, Trigger.timezone == timezone))).scalars().first()
+        Trigger.schedule == schedule, Trigger.timezone == timezone)
+        .order_by(Trigger.created_at))).scalars().all()
+    if not rows:
+        return None
+    wanted = run_settings.clean_block(block)
+    elsewhere = await _referenced_trigger_ids(db, exclude_chain_id=chain_id)
+    for row in rows:
+        if await run_settings.block_of(db, row) == wanted and (not equal or row.id in elsewhere):
+            return row
+    return None if equal else next((row for row in rows if row.id not in elsewhere), None)
 
 
 def _suggested_name(names: dict[str, str], flow_id: str, kind: str,
@@ -639,25 +709,48 @@ async def _plan_out(db, plan: PlanRun) -> dict:
 
 
 async def _plan_flows(db, chain: FlowChain) -> list[tuple[Flow, dict]]:
-    """The flows of the chain's steps, in order, with their trigger's inputs."""
+    """The flows of the chain's steps, in order, each with what its block sets."""
     out = []
     for step in chain.steps or []:
         flow = await db.get(Flow, str((step or {}).get("flow_id") or ""))
         if flow is not None:
-            trigger = await db.get(Trigger, step.get("trigger_id") or "")
-            out.append((flow, dict((trigger.inputs or {}) if trigger else {})))
+            out.append((flow, await run_settings.block_of(
+                db, await db.get(Trigger, step.get("trigger_id") or ""))))
     return out
 
 
-async def _plan_refusal(db, chain: FlowChain, inputs: dict, typed: dict) -> str:
-    """Why this plan must not start: [[KEY]] values some of its steps miss."""
+async def _plan_refusal(db, chain: FlowChain, inputs: dict, typed: dict, one_copy: bool) -> str:
+    """Why this plan must not start: [[KEY]] values some of its steps miss, or a merge with no
+    branch to merge into."""
     missing = []
-    for index, (flow, own) in enumerate(await _plan_flows(db, chain)):
-        found = await run_check.steps(db, flow, {**own, **inputs}, typed,
-                                      unknown={"upstream"} if index else set())
+    for index, (flow, block) in enumerate(await _plan_flows(db, chain)):
+        problem = run_settings.merge_problem(run_settings.copy_for(flow, block["safe_copy"]))
+        if problem and not one_copy:
+            return f"«{flow.name}»: {problem}"
+        found = await run_check.steps(db, flow, {**block["inputs"], **inputs}, typed,
+                                      unknown={"upstream"} if index else set(),
+                                      preset=block["vars"])
         if text := run_check.describe_missing(found):
             missing.append(f"«{flow.name}»: {text}")
     return f"Missing [[KEY]] values — {'; '.join(dict.fromkeys(missing))}" if missing else ""
+
+
+@router.post("/flow-chains/block-form")
+async def block_form(body: BlockFormIn):
+    """What the panel of a block shows: the form of a Run window for its flow, and what would
+    be told about it when the block says nothing (`inherited`; outside the plan `alone`)."""
+    async with session_scope() as db:
+        flow = await db.get(Flow, body.flow_id)
+        if flow is None:
+            raise HTTPException(404, "flow does not exist")
+        levels = [notify_rules.notifications.general_rule(),
+                  await notify_rules.rule_of(db, "project", flow.project_id),
+                  await notify_rules.rule_of(db, "flow", flow.id)]
+        plan_rule = await notify_rules.rule_of(db, "plan", body.chain_id)
+        return {**await run_check.form(db, [(flow, {})], body.inputs,
+                                       run_check.clean_vars(body.vars), first=body.first),
+                "notify": {"inherited": notify_rules.in_plan(levels, [plan_rule]),
+                           "alone": notify_rules.merge(*levels), "channels": channels_out()}}
 
 
 @router.post("/flow-chains/{chain_id}/run-form")
@@ -701,10 +794,12 @@ async def run_chain(chain_id: str, body: PlanRunIn | None = None):
         except run_files.RunFilesError as exc:
             raise HTTPException(400, str(exc)) from None
         typed = run_check.clean_vars(payload.vars)
-        if problem := await _plan_refusal(db, chain, payload.inputs, typed):
+        one_copy = payload.isolate if payload.isolate is not None \
+            else await shares_copy(db, chain.id)
+        if problem := await _plan_refusal(db, chain, payload.inputs, typed, one_copy):
             raise HTTPException(400, problem)
         plan = await plans.create_plan_run(db, chain, inputs=payload.inputs,
-                                           isolate=payload.isolate, source="ui", files=files,
+                                           isolate=one_copy, source="ui", files=files,
                                            typed=typed)
         if payload.notify:
             await notify_rules.set_rule(db, "plan_run", plan.id, payload.notify.said())

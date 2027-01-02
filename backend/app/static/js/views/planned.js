@@ -206,15 +206,15 @@ async function runChainDialog(chain) {
         ${keys.length || !listed ? `<div class="field"><span class="lbl">Inputs (optional)</span>
           ${kvEditor('plan-run-inputs', {
     keys, typed: true, files: form.takes_files, add: !listed })}
-          <span class="hint">Given to every flow of the plan; empty ones are not sent.</span></div>` : ''}
+          <span class="hint">Given to every flow of the plan, over what its block has. Empty ones are not sent.</span></div>` : ''}
         ${keysHtml(form)}
         ${flowFilesHtml(form, 'From the flows of the plan')}
         ${form.takes_files ? runFilesHtml() : ''}
         <label class="row gap-8 items-center mt-8">
-          <input type="checkbox" id="plan-run-isolate">
-          <span class="tiny">Isolate the whole plan in one git worktree
-            <span class="faint">— every flow works in the same tree, so the second one
-            sees what the first one changed; the plan is one branch to merge.</span></span>
+          <input type="checkbox" id="plan-run-isolate" ${chain.one_copy ? 'checked' : ''}>
+          <span class="tiny">One separate copy for the whole plan
+            <span class="faint">— each flow sees what the ones before it changed, and the plan
+            is one branch to merge. Unticked, every flow works as its block says.</span></span>
         </label>
         ${tell.html}${EMPTY_INPUTS_BOX}`,
       actions: [
@@ -908,6 +908,7 @@ async function editor(ctx, chainId = null) {
             name: (chain.name || '').trim() || 'Plan',
             description: chain.description ?? '',
             enabled: chain.enabled !== false,
+            one_copy: Boolean(chain.one_copy),
             // New plans join the current project (PATCH keeps the one it has).
             ...(fresh ? { project_id: currentProjectId() || null } : {}),
             steps: (chain.steps || []).map((step) => ({
@@ -920,6 +921,7 @@ async function editor(ctx, chainId = null) {
               from_port: step.from_port || null,
               to_port: step.to_port || null,
               position: step.position || null,
+              settings: step.settings || null,
             })),
           };
           if (singlePlan && tagPicker) {

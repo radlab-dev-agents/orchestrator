@@ -24,6 +24,7 @@ from app.api.routes.schemas import FlowRunIn, TriggerIn
 from app.db import Base
 from app.flows import engine as engine_mod
 from app.models import Flow, FlowRun, NodeRun, Trigger
+from app.services import run_settings
 from app.services import triggers as svc
 
 
@@ -206,8 +207,9 @@ def test_a_trigger_can_still_ask_for_a_worktree(db):
 
 
 def test_a_manual_run_is_not_isolated_unless_asked():
-    """The Run dialog sends nothing special any more — the default is the shared tree."""
-    assert FlowRunIn().isolate is False
+    """Nothing said is as the flow says, and a flow that says nothing uses the shared tree."""
+    assert FlowRunIn().isolate is None
+    assert run_settings.copy_for(Flow(name="F", graph={}), {})["isolate"] is False
     assert FlowRunIn(isolate=True).isolate is True
 
 

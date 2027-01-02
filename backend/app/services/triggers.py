@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from ..db import session_scope
 from ..models import AppSetting, Flow, FlowChain, FlowRun, Trigger, TriggerFiring, utcnow
 from ..realtime import bus
-from . import run_check, versions
+from . import run_check, run_settings, versions
 
 log = logging.getLogger("syqenza.triggers")
 
@@ -233,8 +233,8 @@ async def fire(trigger_id: str, inputs: dict | None = None,
         flow = await db.get(Flow, trigger.flow_id)
         if flow is None:
             raise ValueError("the flow of this trigger no longer exists")
-        merged = {**(trigger.inputs or {}), **(inputs or {})}
-        target = (flow.target_branch or "").strip()
+        block = await run_settings.block_of(db, trigger)
+        merged = {**block["inputs"], **(inputs or {})}
         # A global flow chained after another one works where that run worked.
         project_id = flow.project_id
         upstream_id = ((context or {}).get("upstream") or {}).get("flow_run_id")
@@ -243,16 +243,20 @@ async def fire(trigger_id: str, inputs: dict | None = None,
             project_id = upstream.project_id if upstream else None
         run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                       inputs=merged, context={**(context or {}),
-                                              "isolate": bool(trigger.isolate),
+                                              # as in the Run window of the flow,
+                                              # unless this trigger says otherwise
+                                              **run_settings.copy_context(run_settings.copy_for(
+                                                  flow, block["safe_copy"])),
+                                              **({"vars": block["vars"]} if block["vars"] else {}),
+                                              **({"block_files": block["files"]}
+                                                 if block["files"] else {}),
                                               "trigger": {"id": trigger.id,
                                                           "kind": trigger.kind,
-                                                          "source": source},
-                                              # the flow's own branch, as in the Run window
-                                              **({"target_branch": target} if target else {})},
+                                                          "source": source}},
                       started_at=utcnow())
         # Nobody is here to type missing [[KEY]] values: the run is failed from the
         # start, so it shows up with the reason.
-        if problem := await run_check.refusal(db, flow, merged):
+        if problem := await run_check.refusal(db, flow, merged, block["vars"]):
             run.status, run.finished_at = "failed", utcnow()
             run.error = f"Run not started. {problem}"
             run.context = {**run.context, "result": {"nodes": {}, "status": "failed"}}

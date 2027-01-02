@@ -23,7 +23,8 @@ export function flowFilesHtml(form, label = 'From the flow') {
 const where = (step) => `${step.flow ? `«${step.flow}» → ` : ''}step «${step.node}»`;
 
 /** One field per [[KEY]] a step needs, grouped by agent and step. */
-export function keysHtml(form) {
+export function keysHtml(form, hint = `Prefilled with the values set on the steps — what you change applies
+      to this run only.`) {
   if (!form.steps.length) return '';
   return `<div class="field" data-run-keys><span class="lbl">[[KEY]] values</span>
     ${form.steps.map((step) => `<div class="run-step" data-run-step="${esc(step.step)}">
@@ -36,8 +37,7 @@ export function keysHtml(form) {
         <span class="run-key-state" data-state></span>
       </label>`).join('')}
     </div>`).join('')}
-    <span class="hint">Prefilled with the values set on the steps — what you change applies
-      to this run only.</span></div>`;
+    <span class="hint">${hint}</span></div>`;
 }
 
 /** The values changed in the window: `{step: {KEY: value}}`, the `vars` of the run. */
@@ -84,14 +84,14 @@ export async function inputsConfirmed(root, url, body) {
 /** Where `inputsConfirmed` speaks; put it at the end of the window. */
 export const EMPTY_INPUTS_BOX = '<div class="notice warn mt-12" data-empty-inputs role="alert" hidden></div>';
 
-function paint(root, form) {
+function paint(root, form, changed) {
   for (const step of form.steps) {
     const box = root.querySelector(`[data-run-step="${CSS.escape(step.step)}"]`);
     for (const item of step.keys) {
       const field = box?.querySelector(`[data-key="${CSS.escape(item.key)}"]`);
       const state = field?.parentElement.querySelector('[data-state]');
       if (!state) continue;
-      let text = field.value === field.dataset.own ? 'from the flow' : 'this run';
+      let text = field.value === field.dataset.own ? 'from the flow' : changed;
       if (item.missing) text = '⚠ missing';
       else if (!field.value) text = '';
       state.textContent = text;
@@ -104,8 +104,8 @@ function paint(root, form) {
  * Keep the marks right while the window is filled in: the server answers as it will
  * on START. `body()` is what the window holds now; `onForm` gets every answer.
  */
-export function wireRunForm(root, url, form, body, onForm) {
-  paint(root, form);
+export function wireRunForm(root, url, form, body, onForm, changed = 'this run') {
+  paint(root, form, changed);
   onForm?.(form);
   if (!form.steps.length) return () => {};
   let timer = 0;
@@ -116,7 +116,7 @@ export function wireRunForm(root, url, form, body, onForm) {
     const mine = ++asked;
     const fresh = await api.post(url, sent).catch(() => null);
     if (!fresh || mine !== asked || !root.isConnected) return;
-    paint(root, fresh);
+    paint(root, fresh, changed);
     onForm?.(fresh);
   };
   const soon = () => { clearTimeout(timer); timer = setTimeout(refresh, 250); };

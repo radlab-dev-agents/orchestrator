@@ -77,6 +77,7 @@ from ...services import (
     run_check,
     run_cleanup,
     run_files,
+    run_settings,
     versions,
     worktrees,
 )
@@ -248,7 +249,7 @@ def _clean_inputs(inputs: list | None) -> list[dict]:
 
 
 def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None,
-           inputs: list | None = None) -> dict:
+           inputs: list | None = None, safe_copy: dict | None = None) -> dict:
     clean_nodes = []
     for node in nodes:
         key = (node.get("key") or "").strip()
@@ -300,8 +301,9 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
                 if edge.get(field) in ("top", "right", "bottom", "left"):
                     clean[field] = edge[field]
             clean_edges.append(clean)
+    switches = run_settings.flow_switches(safe_copy)
     return {"nodes": clean_nodes, "edges": clean_edges, "groups": _groups(groups or [], keys),
-            "inputs": _clean_inputs(inputs)}
+            "inputs": _clean_inputs(inputs), **({"safe_copy": switches} if switches else {})}
 
 
 @router.get("/flows")
@@ -352,7 +354,8 @@ async def _insert_flow(db, body: FlowIn, *, source_session_id: str | None = None
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
-                graph=_graph(nodes, body.edges, body.groups, body.inputs), files=files,
+                graph=_graph(nodes, body.edges, body.groups, body.inputs,
+                             body.safe_copy.model_dump() if body.safe_copy else None), files=files,
                 target_branch=(body.target_branch or "").strip()[:200],
                 max_cost_usd=body.max_cost_usd, source_session_id=source_session_id)
     db.add(flow)
@@ -979,7 +982,9 @@ async def update_flow(flow_id: str, body: FlowIn):
         # An omitted `inputs` key keeps the declarations the flow already has.
         flow.graph = _graph(nodes, body.edges, body.groups,
                             body.inputs if "inputs" in body.model_fields_set
-                            else (flow.graph or {}).get("inputs"))
+                            else (flow.graph or {}).get("inputs"),
+                            body.safe_copy.model_dump() if body.safe_copy
+                            else (flow.graph or {}).get("safe_copy"))
         if body.tag_ids is not None:
             await tag_svc.set_entity_tags(db, "flow", flow.id, body.tag_ids)
         _log(db, "flow.updated", "flow", flow.id)
@@ -1234,7 +1239,8 @@ async def duplicate_flow(flow_id: str):
         flow = Flow(name=copy_name(source.name, taken, 160),
                     description=source.description, project_id=source.project_id,
                     graph=copy.deepcopy(source.graph or {}),
-                    files=copy.deepcopy(source.files or []))
+                    files=copy.deepcopy(source.files or []),
+                    target_branch=source.target_branch or "")     # its runs may merge into it
         db.add(flow)
         await db.flush()
         await notify_rules.set_rule(db, "flow", flow.id,
@@ -1471,21 +1477,13 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         typed = run_check.clean_vars(body.vars)
         if problem := await run_check.refusal(db, flow, body.inputs, typed):
             raise HTTPException(400, problem)
-        # A run-level target branch wins; otherwise the flow's default applies.
-        target_branch = (body.target_branch or "").strip() or \
-            (flow.target_branch or "").strip()
-        if body.merge_on_finish and not target_branch:
-            raise HTTPException(400, "merge_on_finish needs a target branch "
-                                     "(set one on the flow or in the Run dialog)")
-        # Per-agent isolation and auto-merge both need a run worktree, so they
-        # imply whole-run isolation — enforced here, not only in the dialog.
+        safe_copy = run_settings.copy_for(flow, body.model_dump(include={
+            *run_settings.SWITCHES, "target_branch"}))
+        if problem := run_settings.merge_problem(safe_copy):
+            raise HTTPException(400, problem)
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs,
-                           context={"isolate": bool(body.isolate or body.isolate_agents
-                                                    or body.merge_on_finish)}
-                           | ({"isolate_agents": True} if body.isolate_agents else {})
-                           | ({"merge_on_finish": True} if body.merge_on_finish else {})
-                           | ({"target_branch": target_branch} if target_branch else {})
+                           context=run_settings.copy_context(safe_copy)
                            | ({"files": files} if files else {})
                            | ({"vars": typed} if typed else {}),
                            started_at=utcnow())

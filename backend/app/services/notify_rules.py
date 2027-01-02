@@ -3,15 +3,18 @@
 One rule has the same shape everywhere (`FIELDS`), and every level says only what it wants
 different. The closest one wins:
 
-    Settings → project → flow → plan → trigger → this run (or this run of a plan)
+    Settings → project → flow → plan → this run of the plan → trigger → this run
     Settings → project → this chat
 
 A step of a flow can have its own (`node["notify"]`), and that wins over the run it is in.
 
 Two things do not depend on any of it. What waits for a human is always told — a rule only
 picks the channels — because a run nobody answers stands still. And a run inside another one
-(a sub-flow, one item of a list, one flow of a plan) says nothing of its own but that: the
-whole is told once.
+(a sub-flow, one item of a list) says nothing of its own but that: the whole is told once.
+
+A block of a plan is the trigger that starts its flow, so its rule is the trigger's. Within a
+plan the start and the end of a flow are told as the flow and its block say: "start" and "end"
+of the plan are about the plan.
 """
 from __future__ import annotations
 
@@ -108,16 +111,26 @@ async def set_rule(db, kind: str, entity_id: str, rule: dict | None) -> dict:
     return wanted
 
 
-async def _above_run(db, run: FlowRun) -> list[dict]:
-    """The levels over a run, the weakest first. A run of a plan also has the plan's."""
+def in_plan(flow_levels: list[dict], plan_levels: list[dict], block: dict | None = None) -> dict:
+    """What holds for a flow of a plan. Its own start and end never follow the plan's."""
+    alone = merge(*flow_levels, block)
+    return {**merge(*flow_levels, *plan_levels, block), "start": alone["start"], "end": alone["end"]}
+
+
+async def _above_run(db, run: FlowRun) -> dict:
+    """What holds for a run that says nothing itself."""
     context = run.context or {}
     levels = [notifications.general_rule(), await rule_of(db, "project", run.project_id),
               await rule_of(db, "flow", run.flow_id)]
-    if plan_run_id := context.get("plan_run_id"):
-        plan = await db.get(PlanRun, plan_run_id)
-        levels += [await rule_of(db, "plan", plan.chain_id if plan else None),
-                   await rule_of(db, "plan_run", plan_run_id)]
-    return [*levels, await rule_of(db, "trigger", (context.get("trigger") or {}).get("id"))]
+    plan_run_id = context.get("plan_run_id")
+    if not plan_run_id:
+        return merge(*levels, await rule_of(db, "trigger", (context.get("trigger") or {}).get("id")))
+    plan = await db.get(PlanRun, plan_run_id)
+    blocks = ((plan.context or {}).get("blocks") or []) if plan else []     # as the plan started
+    position = (context.get("plan_step") or {}).get("position")
+    block = blocks[position] if isinstance(position, int) and position < len(blocks) else {}
+    return in_plan(levels, [await rule_of(db, "plan", plan.chain_id if plan else None),
+                            await rule_of(db, "plan_run", plan_run_id)], block.get("notify"))
 
 
 async def above(db, kind: str, row) -> dict:
@@ -126,7 +139,7 @@ async def above(db, kind: str, row) -> dict:
     if kind == "project":
         return merge(general)
     if kind == "run":
-        return merge(*await _above_run(db, row))
+        return await _above_run(db, row)
     if kind == "plan_run":
         chain = await db.get(FlowChain, row.chain_id) if row.chain_id else None
         return merge(general, await rule_of(db, "project", chain.project_id if chain else None),
@@ -140,8 +153,6 @@ async def above(db, kind: str, row) -> dict:
 
 async def in_force(db, kind: str, row) -> dict:
     """The rule of this thing with everything above it."""
-    if kind == "run":
-        return merge(*await _above_run(db, row), await rule_of(db, "run", row.id))
     inherited = await above(db, kind, row)
     return {**inherited, **clean(await rule_of(db, kind, row.id))}
 
@@ -288,29 +299,35 @@ def _why(run: FlowRun) -> str:
     return ""
 
 
+def _called(run: FlowRun, flow: Flow | None) -> str:
+    """«Flow», or «Plan» → «Flow» for a flow of a plan."""
+    name = f"«{flow.name if flow else run.id}»"
+    plan_name = (run.context or {}).get("plan_name")
+    return f"«{plan_name}» → {name}" if plan_name else f"Flow {name}"
+
+
 async def _run_started(flow_run_id: str) -> None:
     async with session_scope() as db:
         run = await db.get(FlowRun, flow_run_id)
         if run is None or run.parent_run_id:
             return
         plan_run_id = (run.context or {}).get("plan_run_id")
-        if plan_run_id:
-            plan = await db.get(PlanRun, plan_run_id)
-            if plan is None or (plan.context or {}).get("start_told"):
-                return
+        plan = await db.get(PlanRun, plan_run_id) if plan_run_id else None
+        if plan is not None and not (plan.context or {}).get("start_told"):
             plan.context = {**(plan.context or {}), "start_told": True}
-            rule = await in_force(db, "plan_run", plan)
-            kind, title = "plan.started", f"Plan «{plan.chain_name or 'Plan'}» started"
-            data = {"plan_run_id": plan.id, "message": f"{plan.total} flows, one after another"}
-            link = _plan_link(plan.id)
-        else:
-            flow = await db.get(Flow, run.flow_id)
-            rule = await in_force(db, "run", run)
-            kind, title = "flow.started", f"Flow «{flow.name if flow else run.id}» started"
-            data = {"flow_run_id": run.id, "flow_id": run.flow_id, "message": _why(run)}
-            link = _run_link(run.id)
+            whole = await in_force(db, "plan_run", plan)
+            if whole["start"]:
+                notifications.notify_soon(
+                    "plan.started", f"Plan «{plan.chain_name or 'Plan'}» started",
+                    {"plan_run_id": plan.id, "message": f"{plan.total} flows, one after another"},
+                    _plan_link(plan.id), channels=whole.get("channels"))
+        rule = await in_force(db, "run", run)
+        flow = await db.get(Flow, run.flow_id)
+        title = f"{_called(run, flow)} started"
+        data = {"flow_run_id": run.id, "flow_id": run.flow_id, "message": _why(run)}
     if rule["start"]:
-        notifications.notify_soon(kind, title, data, link, channels=rule.get("channels"))
+        notifications.notify_soon("flow.started", title, data, _run_link(flow_run_id),
+                                  channels=rule.get("channels"))
 
 
 def run_ended(flow_run_id: str) -> None:
@@ -322,20 +339,22 @@ async def _run_ended(flow_run_id: str) -> None:
     await _flush(flow_run_id)                   # its last steps are told before its end
     async with session_scope() as db:
         run = await db.get(FlowRun, flow_run_id)
-        if run is None or run.parent_run_id or (run.context or {}).get("plan_run_id") \
-                or run.status not in ("succeeded", "failed"):
+        if run is None or run.parent_run_id or run.status not in ("succeeded", "failed"):
             return                              # part of a whole, or run again meanwhile
         rule = await in_force(db, "run", run)
         failed = run.status == "failed"
         if not _wanted(rule["end"], failed):
             return
         flow = await db.get(Flow, run.flow_id)
-        name, context = flow.name if flow else run.id, run.context or {}
+        called, context = _called(run, flow), run.context or {}
         steps = [r.status for r in (await db.execute(sa.select(NodeRun).where(
             NodeRun.flow_run_id == run.id, NodeRun.kind.in_(STEP_KINDS)))).scalars()]
         done = sum(s == "succeeded" for s in steps)
         cost = (await run_cost(db, run.id))["cost_usd"]
         ready = not failed and run.git_status == "ready-to-merge"
+        if ready and context.get("plan_run_id"):        # one copy for the plan is merged as a whole
+            plan = await db.get(PlanRun, context["plan_run_id"])
+            ready = not (plan and (plan.context or {}).get("worktree_branch"))
         lines = [_facts(f"{done} of {len(steps)} steps done" if steps else "",
                         _took(run.started_at, run.finished_at), _money(cost)),
                  _first_line(run.error) if failed else "",
@@ -347,11 +366,11 @@ async def _run_ended(flow_run_id: str) -> None:
                 "message": "\n".join(line for line in lines if line)}
     app_link = _run_link(flow_run_id)
     if ready:
-        notifications.notify_soon("flow.ready_to_merge", f"Flow «{name}» is ready to merge", data,
+        notifications.notify_soon("flow.ready_to_merge", f"{called} is ready to merge", data,
                                   link_for("merge_run", flow_run_id), app_link=app_link,
                                   channels=rule.get("channels"))
     else:
-        notifications.notify_soon("flow.finished", f"Flow «{name}» {run.status}", data, app_link,
+        notifications.notify_soon("flow.finished", f"{called} {run.status}", data, app_link,
                                   channels=rule.get("channels"))
 
 

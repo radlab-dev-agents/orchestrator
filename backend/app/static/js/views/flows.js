@@ -19,6 +19,7 @@ import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { openShareDialog } from '../share-link.js';
 import { flowRule, runRule } from '../notify-rules.js';
+import { copyFields, copyFor, copySaid, copyWords, wireCopy } from '../safe-copy.js';
 import { inSight, pinnedFirst, pinToggle, readonlyBadge, setMarks, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
@@ -269,6 +270,8 @@ export async function runFlowModal(flowId, allFlows, ctx) {
   }
   if (ctx.stale) return;
   const keys = inputKeys(flow.graph, commands);
+  const asFlow = copyFor(flow);
+  let copy = null;                  // the safe copy section
   let files = null;
   let told = null;                  // the notifications section
   let sending = false;              // closing must not drop the files of a run on its way
@@ -288,18 +291,8 @@ export async function runFlowModal(flowId, allFlows, ctx) {
           ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === currentProjectId() ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>`}
       ${form.takes_files ? `<div id="r-files">${runFilesHtml()}</div>` : ''}
-      ${moreOptions('Safe copy and merging', `<label class="field flex gap-8 items-center">
-        <input type="checkbox" id="r-isolate" class="w-auto">
-        <span>Work on a separate copy <span class="muted tiny">(git worktree — your files stay untouched)</span></span></label>
-      <label class="field flex gap-8 items-center">
-        <input type="checkbox" id="r-isolate-agents" class="w-auto">
-        <span>Give every agent its own copy <span class="muted tiny">(joined after each step)</span></span></label>
-      <label class="field flex gap-8 items-center">
-        <input type="checkbox" id="r-merge-on-finish" class="w-auto">
-        <span>Merge the result when the run succeeds <span class="muted tiny">(only if the branch has not moved)</span></span></label>
-      <label class="field" id="r-target-row">
-        <span class="lbl">Branch to start from and merge into</span>
-        <input type="text" id="r-target-branch" placeholder="${esc(flow.target_branch || 'the current one')}"></label>`)}
+      <div id="r-copy">${moreOptions('Safe copy and merging',
+    copyFields('r', asFlow, { placeholder: flow.target_branch }), [copyWords(asFlow)])}</div>
       ${tell.html}
       ${moreOptions('Start later', `      <div class="field">
         <span class="lbl">When</span>
@@ -343,17 +336,14 @@ export async function runFlowModal(flowId, allFlows, ctx) {
               kind: 'flow_run', name: `after ${allFlows.find((f) => f.id === sourceId)?.name || ''}`,
               inputs, source_flow_id: sourceId,
               source_outcome: overlay.querySelector('#r-outcome').value,
-              isolate: overlay.querySelector('#r-isolate').checked,
+              safe_copy: copySaid(copy.read(), asFlow),
             });
             if (Object.keys(notify).length) await api.put(`/api/notify-rules/trigger/${trigger.id}`, notify);
             toast(`Saved — this flow starts when a run of “${trigger.source_flow_name}” finishes`);
             return;
           }
           const body = {
-            inputs, isolate: overlay.querySelector('#r-isolate').checked,
-            isolate_agents: overlay.querySelector('#r-isolate-agents')?.checked || false,
-            merge_on_finish: overlay.querySelector('#r-merge-on-finish')?.checked || false,
-            target_branch: overlay.querySelector('#r-target-branch')?.value.trim() || '',
+            inputs, ...copy.read(),
             project_id: overlay.querySelector('#r-project')?.value || null,
             files: files.payload(inputs), vars: typedVars(overlay), notify: told.read(),
           };
@@ -374,16 +364,9 @@ export async function runFlowModal(flowId, allFlows, ctx) {
     onMount: (overlay) => {
       files = wireRunFiles(overlay);
       told = tell.wire(overlay);
-      // Per-agent isolation needs a run worktree to merge into, so it forces
-      // whole-run isolation; unchecking it hands the decision back.
-      const runIsolate = overlay.querySelector('#r-isolate');
-      const agentIsolate = overlay.querySelector('#r-isolate-agents');
-      if (runIsolate && agentIsolate) {
-        agentIsolate.onchange = () => {
-          runIsolate.checked = agentIsolate.checked || runIsolate.checked;
-          runIsolate.disabled = agentIsolate.checked;
-        };
-      }
+      copy = wireCopy(overlay, 'r', (now) => {
+        overlay.querySelector('#r-copy summary > small').textContent = copyWords(copyFor(flow, copySaid(now, asFlow)));
+      });
       const whenEl = overlay.querySelector('#r-when');
       const afterEl = overlay.querySelector('#r-after');
       const srcEl = overlay.querySelector('#r-src');
@@ -701,9 +684,6 @@ async function editor(flowId, ctx) {
           <option value="" ${flow.project_id ? '' : 'selected'}>Every project</option>
           ${projects.map((p) => `<option value="${p.id}" ${flow.project_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>
-      <label class="field"><span class="lbl">Branch</span>
-        <input type="text" id="f-target-branch" value="${esc(flow.target_branch || '')}" placeholder="the current one" class="flex1">
-        <span class="hint">Runs on a separate copy start from it and merge into it.</span></label>
       <label class="field"><span class="lbl">Cost limit of one run (USD)</span>
         <input type="number" id="f-max-cost" min="0" step="any" value="${flow.max_cost_usd ?? ''}" placeholder="as in Settings" class="flex1">
         <span class="hint">At the limit the run waits and asks you. 0 = no limit.</span></label>
@@ -714,6 +694,8 @@ async function editor(flowId, ctx) {
       <div class="field fc-files"><span class="lbl">Files</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
+      <div id="f-copy">${moreOptions('Safe copy and merging', copyFields('f', copyFor(flow), {
+    branch: flow.target_branch || '', hint: 'Every run starts with these: from the Run window, a trigger or a plan. Each can change them for itself.' }), [copyWords(copyFor(flow))])}</div>
       ${tell.html}
       <label class="field"><span class="lbl">Settings of a step</span>
         <span><input type="checkbox" id="f-hide-properties"> Do not open them when a step is clicked</span></label>
@@ -824,8 +806,12 @@ async function editor(flowId, ctx) {
     remove: (gone) => { flowFiles = flowFiles.filter((ref) => !gone.includes(ref)); markDirty(); },
   });
   wireFlowFiles();
+  const copy = wireCopy(ctx.view, 'f', (now) => {
+    ctx.view.querySelector('#f-copy summary > small').textContent = copyWords(now);
+    markDirty();
+  });
   tell.wire(ctx.view, markDirty);
-  ctx.view.querySelectorAll('#f-name, #f-desc, #f-project').forEach((el) => el.addEventListener('input', markDirty));
+  ctx.view.querySelectorAll('#f-name, #f-desc, #f-project, #f-max-cost').forEach((el) => el.addEventListener('input', markDirty));
   // Both meta buttons spin while their helper call runs.
   const setMetaBtnBusy = (btn, on) => {
     if (!btn) return;
@@ -993,9 +979,10 @@ async function editor(flowId, ctx) {
   function payload() {
     const data = canvas.getGraph();
     const limit = ctx.view.querySelector('#f-max-cost')?.value.trim() ?? '';
+    const { target_branch, ...safe_copy } = copy.read();
     const out = {
       name: ctx.view.querySelector('#f-name').value.trim() || 'Flow',
-      target_branch: ctx.view.querySelector('#f-target-branch')?.value.trim() || '',
+      target_branch, safe_copy,
       max_cost_usd: limit === '' ? null : Number(limit),
       description: ctx.view.querySelector('#f-desc').value.trim(),
       project_id: ctx.view.querySelector('#f-project').value || null,   // null = global

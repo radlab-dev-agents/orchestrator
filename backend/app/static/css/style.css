@@ -1410,9 +1410,10 @@ details.tool .tools-body {
 .fc-details > header { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--border); }
 .fc-details > header .btn { margin-left: auto; }
 .fc-meta { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; padding: 16px; }
-.fc-meta > .field, .fc-meta > #f-notify { flex-shrink: 0; }
+.fc-meta > .field, .fc-meta > #f-copy, .fc-meta > #f-notify { flex-shrink: 0; }
 #f-notify { margin-bottom: 12px; }
-#f-notify .options-body { padding-left: 0; }
+#f-copy .options, #fc-block > div:not(:last-child) > .options { border-bottom: 0; margin-bottom: 0; }
+#f-copy .options-body, #f-notify .options-body, #fc-block .options-body { padding-left: 0; }
 .fc-desc textarea { font-family: inherit; font-size: var(--fs-2); min-height: 92px; }
 .fc-files [data-af] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .fc-files .hint.warn { color: var(--amber); }

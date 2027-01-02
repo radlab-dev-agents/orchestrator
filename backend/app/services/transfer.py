@@ -64,7 +64,7 @@ from ..models import (
     new_id,
     utcnow,
 )
-from . import agent_files, notifications, this_computer, versions
+from . import agent_files, notifications, run_settings, this_computer, versions
 from .secretbox import decrypt, encrypt, preview, seal
 from .triggers import CronError, normalize_zone, parse_cron
 
@@ -135,6 +135,8 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
     for flow in sections.get("flows") or []:
         refs += agent_files.flow_files(flow.get("files"),
                                        (flow.get("graph") or {}).get("nodes"))[0]
+    for trigger in sections.get("triggers") or []:
+        refs += agent_files.clean_refs(trigger["settings"].get("files"))
     for group in sections.get("node_groups") or []:
         refs += agent_files.node_refs(group.get("nodes"))
     if refs:
@@ -237,13 +239,14 @@ async def _export_triggers(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(Trigger).order_by(Trigger.created_at))).scalars().all()
     return [_rows(item, "id", "flow_id", "kind", "name", "schedule", "timezone",
                   "source_flow_id", "source_outcome", "isolate",
-                  "secret_hash", "secret_hint", "enabled", "inputs") for item in rows]
+                  "secret_hash", "secret_hint", "enabled", "inputs")
+            | {"settings": await run_settings.read(db, "trigger", item.id)} for item in rows]
 
 
 async def _export_flow_chains(db: AsyncSession) -> list[dict]:
     rows = (await db.execute(sa.select(FlowChain).order_by(FlowChain.created_at))).scalars().all()
-    return [_rows(item, "id", "name", "description", "steps", "enabled",
-                  "project_id") for item in rows]
+    return [_rows(item, "id", "name", "description", "steps", "enabled", "project_id")
+            | {"settings": await run_settings.read(db, "plan", item.id)} for item in rows]
 
 
 async def _export_model_providers(db: AsyncSession, include_secrets: bool) -> list[dict]:
@@ -771,6 +774,20 @@ async def _import_node_groups(db, item, on_match, id_map):
     return "created", template.id
 
 
+async def _import_block(db, trigger_id: str, item: dict, id_map: dict) -> None:
+    """The rest of what a trigger sets; absent in older backups = it keeps its own."""
+    if not isinstance(item.get("settings"), dict):
+        return
+    block = run_settings.clean_block(item["settings"])
+    flows = id_map.get("flows", {})
+    typed = {}
+    for step, values in block["vars"].items():          # named "<flow id>:<step>"
+        flow_id, _, key = step.partition(":")
+        typed[f"{flows.get(flow_id, flow_id)}:{key}"] = values
+    await run_settings.write(db, "trigger", trigger_id, {
+        "safe_copy": block["safe_copy"], "vars": typed, "files": block["files"]})
+
+
 async def _import_triggers(db, item, on_match, id_map):
     kind = _text(item, "kind", "cron")
     if kind not in ("cron", "webhook", "flow_run"):
@@ -810,10 +827,12 @@ async def _import_triggers(db, item, on_match, id_map):
             return "skipped", row.id
         for key, value in data.items():
             setattr(row, key, value)
+        await _import_block(db, row.id, item, id_map)
         return "updated", row.id
     trigger = Trigger(id=item.get("id") or new_id(), **data)
     db.add(trigger)
     await db.flush()
+    await _import_block(db, trigger.id, item, id_map)
     return "created", trigger.id
 
 
@@ -847,16 +866,22 @@ async def _import_flow_chains(db, item, on_match, id_map):
     data = {"name": name, "description": _text(item, "description"),
             "steps": steps, "enabled": bool(item.get("enabled", True)),
             "project_id": project_id}
+    shared = item.get("settings")               # absent in older backups
+    one_copy = {"one_copy": bool(shared.get("one_copy"))} if isinstance(shared, dict) else None
     row = await _find(db, FlowChain, item)
     if row is not None:
         if on_match == "skip":
             return "skipped", row.id
         for key, value in data.items():
             setattr(row, key, value)
+        if one_copy is not None:
+            await run_settings.write(db, "plan", row.id, one_copy)
         return "updated", row.id
     chain = FlowChain(id=item.get("id") or new_id(), **data)
     db.add(chain)
     await db.flush()
+    if one_copy is not None:
+        await run_settings.write(db, "plan", chain.id, one_copy)
     return "created", chain.id
 
 

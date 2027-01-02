@@ -211,6 +211,12 @@ class FlowSupervisor:
         self._tasks[flow_run_id] = task
         task.add_done_callback(lambda done: self._ended(flow_run_id, done))
 
+    def is_busy(self, flow_run_id: str) -> bool:
+        """Is anything still being done for this run? It has its final status a moment before
+        its result is stored and its changes are merged."""
+        task = self._tasks.get(flow_run_id)
+        return task is not None and not task.done()
+
     def _ended(self, flow_run_id: str, task: asyncio.Task) -> None:
         if self._tasks.get(flow_run_id) is task:
             del self._tasks[flow_run_id]

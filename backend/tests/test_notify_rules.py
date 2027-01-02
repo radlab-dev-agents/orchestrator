@@ -481,10 +481,13 @@ def test_a_step_channel_gets_the_question(app_env, monkeypatch, sent):
     run_app(monkeypatch, scenario)
 
 
-def test_a_plan_is_told_once_as_a_whole(app_env, monkeypatch, sent):
+def test_a_plan_is_told_once_and_its_flows_as_they_say(app_env, monkeypatch, sent):
     async def scenario(*_):
         await make_agent(app_env, "A")
         flows = [await make_flow(n, line(script("one"))) for n in ("First", "Second")]
+        for flow_id, rule in zip(flows, ({"end": "never"}, {"start": True}), strict=True):
+            async with client() as http:
+                await http.put(f"/api/notify-rules/flow/{flow_id}", json=rule)
         async with db_mod.session_scope() as s:
             chain = FlowChain(name="Night", steps=[{"flow_id": i} for i in flows])
             s.add(chain)
@@ -496,7 +499,9 @@ def test_a_plan_is_told_once_as_a_whole(app_env, monkeypatch, sent):
                 "notify": {"step_end": "always", "channels": ["a"]}})
             assert answer.status_code < 300, answer.text
             await over(answer.json()["plan_run_id"], PlanRun)
-        assert [k for k in kinds(sent) if k != "step.update"] == ["plan.started", "plan.finished"]
+        assert [b["title"] for w, b in sent if w == "a" and b["kind"] != "step.update"] == [
+            "Plan «Night» started", "«Night» → «Second» started", "«Night» → «Second» succeeded",
+            "Plan «Night» succeeded"]
         assert kinds(sent)[-1] == "plan.finished" and not kinds(sent, "b")
         assert "«Night» → «First»" in next(b["title"] for _, b in sent if b["kind"] == "step.update")
 

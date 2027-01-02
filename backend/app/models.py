@@ -788,6 +788,15 @@ class NotifyRule(Base):
     rule: Mapped[dict] = mapped_column(JSONType, default=dict)
 
 
+class RunSettings(Base):
+    """How runs are started from one place (services/run_settings.py). `trigger`, which is also
+    a block of a plan: {safe_copy, vars, files}; `plan`: {one_copy}. Keyed like `NotifyRule`."""
+    __tablename__ = "run_settings"
+    entity_type: Mapped[str] = mapped_column(sa.String(20), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSONType, default=dict)
+
+
 class AppSetting(Base):
     """Settings changed from the UI (Settings page) — one JSON object per key."""
     __tablename__ = "app_settings"

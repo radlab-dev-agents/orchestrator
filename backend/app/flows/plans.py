@@ -23,10 +23,15 @@ The rules, in one place — everything here follows them:
   flow: its status and its result (`upstream.result.nodes.<key>.structured|text`). A
   step also keeps the `inputs` of its own trigger, so a line that was scheduled before
   still sees what that trigger was configured to pass.
+* **Blocks.** What is set on a block (inputs, [[KEY]] values, files, the copy it works on,
+  notifications — `services/run_settings.py`) holds for the run of its flow, over what the
+  flow itself says. It is frozen when the plan starts.
 * **One tree.** With `isolate` the plan gets a single git worktree for the whole line
   and every flow run inside it works in that tree — so the reviewing flow sees what the
   coding flow changed, and the whole plan is one branch to merge (see the plan's
-  `/diff` and `/merge`). Without it, everything works in the project directory.
+  `/diff` and `/merge`). Without it, every flow works as its block or the flow itself says:
+  in the project directory, or on a copy of its own — then the next flow sees its changes
+  only once they are merged, which is why a step waits until the run before it has merged.
 * **Durable.** Step rows are written when the plan starts (a snapshot: editing the
   chain mid-run changes nothing) and the position lives in the database, so a restart
   of the app resumes the plan where it was — the flow run in flight is resumed by the
@@ -62,7 +67,7 @@ from ..models import (
     utcnow,
 )
 from ..realtime import bus
-from ..services import notify_rules, run_check, versions, worktrees
+from ..services import notify_rules, run_check, run_settings, versions, worktrees
 from ..services.triggers import outcome_matches
 from .engine import supervisor as flow_supervisor
 
@@ -119,7 +124,9 @@ async def create_plan_run(db, chain: FlowChain, *, inputs: dict | None = None,
     driven = sorted({step["trigger_id"] for step in steps if step.get("trigger_id")})
     plan = PlanRun(chain_id=chain.id, chain_name=chain.name, status="pending",
                    inputs=dict(inputs or {}),
-                   context={"origin": source, "driven_triggers": driven}
+                   context={"origin": source, "driven_triggers": driven,
+                            "blocks": [await run_settings.block_of(
+                                db, triggers.get(step.get("trigger_id") or "")) for step in steps]}
                    | ({"files": files} if files else {})
                    | ({"vars": typed} if typed else {}),
                    isolated=bool(isolate), total=len(steps), position=0)
@@ -257,15 +264,19 @@ class PlanSupervisor:
                 await self._publish(plan_run_id, {"kind": "step.finished", "position": position,
                                                   "status": "failed"})
                 return
-            inputs, upstream = await _step_inputs(db, plan, steps, step)
+            block = await _block(db, plan, step)
+            inputs, upstream = await _step_inputs(db, plan, steps, step, block)
             # A global flow has no project of its own: it runs in the plan's.
             project_id = flow.project_id
             if not project_id and plan.chain_id:
                 chain = await db.get(FlowChain, plan.chain_id)
                 project_id = chain.project_id if chain else None
             tree = await _plan_worktree(db, plan, project_id)
+            # One copy for the plan: it owns the tree, a step never makes one.
+            own_copy = {"isolate": False} if plan.isolated else run_settings.copy_context(
+                run_settings.copy_for(flow, block["safe_copy"]))
             context: dict = {
-                "isolate": False,          # the plan owns the tree, a step never makes one
+                **own_copy,
                 "plan_run_id": plan.id,
                 "plan_name": plan.chain_name,
                 "plan_step": {"position": step.position, "total": plan.total,
@@ -277,7 +288,11 @@ class PlanSupervisor:
             files = (plan.context or {}).get("files")
             if files:                  # every step of the line gets the plan's uploads
                 context["files"] = files
-            if typed := (plan.context or {}).get("vars"):
+            if block["files"]:
+                context["block_files"] = block["files"]
+            typed = (plan.context or {}).get("vars") or {}        # for this run, over the block's
+            if typed := {key: {**(block["vars"].get(key) or {}), **(typed.get(key) or {})}
+                         for key in {**block["vars"], **typed}}:
                 context["vars"] = typed
             if upstream is not None:
                 context["upstream"] = upstream
@@ -330,8 +345,12 @@ class PlanSupervisor:
                     run = await db.get(FlowRun, flow_run_id)
                     if run is None:
                         verdict = ("failed", "the flow run of this step disappeared", None)
-                    elif run.status not in STEP_ACTIVE:
-                        verdict = (run.status, run.error, run.finished_at)
+                    elif run.status not in STEP_ACTIVE and not flow_supervisor.is_busy(flow_run_id):
+                        # the next flow builds on this one: it has to know when that is not there
+                        refused = "" if (run.context or {}).get("merged") \
+                            else (run.context or {}).get("merge_error")
+                        verdict = (run.status, run.error or (f"Not merged: {refused}" if refused
+                                                             else ""), run.finished_at)
             if verdict is None:
                 continue
             status, error, finished_at = verdict
@@ -476,15 +495,19 @@ def _upstream(step: PlanStepRun, run: FlowRun) -> dict:
             "result": {"status": result.get("status") or run.status, "nodes": nodes}}
 
 
-async def _step_inputs(db, plan: PlanRun, steps: list[PlanStepRun],
-                       step: PlanStepRun) -> tuple[dict, dict | None]:
-    """The inputs of one flow run: the trigger's, then the plan's, then the upstream's."""
-    inputs: dict = {}
-    if step.trigger_id:
-        trigger = await db.get(Trigger, step.trigger_id)
-        if trigger is not None:
-            inputs.update(trigger.inputs or {})
-    inputs.update(plan.inputs or {})
+async def _block(db, plan: PlanRun, step: PlanStepRun) -> dict:
+    """What was set on the block of a step when the plan started."""
+    blocks = (plan.context or {}).get("blocks")
+    if blocks and step.position < len(blocks):
+        return blocks[step.position]
+    return await run_settings.block_of(         # a plan started before blocks were frozen
+        db, await db.get(Trigger, step.trigger_id) if step.trigger_id else None)
+
+
+async def _step_inputs(db, plan: PlanRun, steps: list[PlanStepRun], step: PlanStepRun,
+                       block: dict) -> tuple[dict, dict | None]:
+    """The inputs of one flow run: the block's, then the plan's, then the upstream's."""
+    inputs = {**block["inputs"], **(plan.inputs or {})}
     earlier = [item for item in steps
                if item.position < step.position and item.flow_run_id]
     upstream = None

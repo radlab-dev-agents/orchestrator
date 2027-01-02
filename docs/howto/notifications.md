@@ -29,8 +29,9 @@ To open links on the phone, set `SYQENZA_PUBLIC_URL` in `.env` to an address the
 | Each step starts or ends | off |
 | An answer in a chat is ready | off |
 
-Steps that start or end within a few seconds share one message. A flow inside another flow, and a flow of a plan, sends only
-its questions: the whole is told once. Messages never contain what an agent wrote.
+Steps that start or end within a few seconds share one message. A flow inside another flow sends
+only its questions: the whole is told once. In a plan you hear about the plan and, as the flow or its block says, about each
+of its flows. Messages never contain what an agent wrote.
 
 ## Choose for one thing only
 
@@ -42,6 +43,7 @@ The setting closest to the run wins. Each place says only what it wants differen
 - **A flow**: also in **Settings of the flow** (the gear in the editor), saved together with the flow. The Run window then
   starts from these settings, and what you change there holds for that run only.
 - **A project, flow, plan, trigger or chat**: **Notifications…** in its "⋯" menu. **As in …** there takes your changes back.
+- **One flow of a plan**: click its block in the plan and open **Notifications**. What you do not change is as in the flow.
 - **One step**: click it in the flow editor and open **More options**. This wins over the run.
   An approval step can choose the channel it asks through.
 

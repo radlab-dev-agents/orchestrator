@@ -11,6 +11,11 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Every flow of a plan has its own settings.** Click a block: inputs, `[[KEY]]` values, files, *Safe copy and merging* and
+  *Notifications*, as in the Run window. What you do not change is as in the flow. It holds for a run of the plan and when the
+  flow starts by itself. The plan chooses between that and one copy for all its flows, and warns when a flow
+  would not see the changes of the one before.
+- **Safe copy and merging in the settings of a flow.** The Run window, triggers and plans start from it.
 - **Many notification channels.** Settings → Notifications takes any number of ntfy topics, Slack and Discord
   webhooks and plain addresses, each with a name, a switch, a test and its last error. The address saved so far becomes the
   first channel. A channel can have a token, a login and password, or a header of its own. Addresses and tokens are
@@ -21,8 +26,15 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - **Merge from the phone.** A finished run with changes sends *Review & merge*: a page with the changed files and one button.
   A clash leaves nothing half merged. An ntfy channel can carry *Approve* and *Reject* in the message itself.
 
+### Changed
+
+- **A plan tells about the start and the end of its flows** as each flow or its block says. Before, only the plan was told.
+  Untick *When the flow ends* where you do not want it.
+
 ### Fixed
 
+- **The next flow of a plan waits until the one before it has stored its result and merged.** It could start a moment too early.
+- **A changed cost limit or branch of a flow counts as a change**, so leaving the editor no longer drops it.
 - **A flow that waits for another one starts once per run.** When the same run ended again, after a failed step was left out or a
   step was run again, the trigger started a second run. New triggers now wait for success unless you pick another outcome.
 - **A run started by a trigger uses the branch of its flow.** It started from whatever the project was on.
