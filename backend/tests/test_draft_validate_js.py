@@ -14,13 +14,15 @@ JS_DIR = Path(__file__).resolve().parent.parent / "app" / "static" / "js"
 
 HARNESS = """
 import { readFileSync } from 'node:fs';
-import { applyLayout, droppedDraftItems,
-         draftExecutionOrder, layoutMetrics, validateDraft }
+import { applyLayout, autoFixDraft, droppedDraftItems,
+         draftExecutionOrder, layoutMetrics, repairWarnings, validateDraft }
   from './js/views/draft-validate.js';
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
 const out = {};
 if (input.op === 'validate') out.result = validateDraft(input.draft);
+if (input.op === 'autofix') out.result = autoFixDraft(input.draft);
+if (input.op === 'repairWarnings') out.result = repairWarnings(input.warnings);
 if (input.op === 'dropped') out.result = droppedDraftItems(input.draft);
 if (input.op === 'order') out.result = draftExecutionOrder(input.draft);
 if (input.op === 'layout') {
@@ -145,6 +147,59 @@ def test_layout_metrics_count_overlaps_and_crossings(draft_js):
                         "edges": [{"from": "a", "to": "c"}],
                         "positions": {**positions, "c": {"x": 0, "y": 0}}})
     assert stacked["overlaps"] == 1
+
+
+def test_js_semantic_checks_decision_when_against_output_schema(draft_js):
+    scan = agent("scan", output_schema={"type": "object",
+                                        "properties": {"critical": {"type": "integer"}}})
+    gate = {"key": "gate", "kind": "decision", "label": "Gate",
+            "cases": [{"label": "clean", "when": "nodes.scan.output.critical == 0"}]}
+    draft = {"nodes": [scan, gate, agent("report")],
+             "edges": [{"from": "scan", "to": "gate"},
+                       {"from": "gate", "to": "report", "condition": "clean"},
+                       {"from": "gate", "to": "report", "condition": "default"}]}
+    assert draft_js({"op": "validate", "draft": draft})["errors"] == []
+    bad = {"nodes": [scan, {**gate, "cases": [
+        {"label": "clean", "when": "nodes.scan.output.mystery == 0"}]}, agent("report")],
+        "edges": draft["edges"]}
+    assert any("field 'mystery' is not declared" in e
+               for e in draft_js({"op": "validate", "draft": bad})["errors"])
+    ghost = {"nodes": [scan, {**gate, "cases": [
+        {"label": "clean", "when": "nodes.nope.output.critical == 0"}]}, agent("report")],
+        "edges": draft["edges"]}
+    assert any("references unknown node 'nope'" in e
+               for e in draft_js({"op": "validate", "draft": ghost})["errors"])
+
+
+def test_js_warns_about_undeclared_inputs_even_when_none_are_declared(draft_js):
+    result = draft_js({"op": "validate", "draft": {
+        "nodes": [agent("a", prompt="Scan {{ inputs.target }}")], "edges": []}})
+    assert any("input 'target' is used" in w for w in result["warnings"])
+
+
+def test_js_autofix_declares_inputs_bounds_cycles_and_clamps(draft_js):
+    fixed = draft_js({"op": "autofix", "draft": {
+        "nodes": [agent("fix", prompt="Fix {{ inputs.change }}", max_parallel=99),
+                  agent("test", max_iterations=500)],
+        "edges": [{"from": "fix", "to": "test"},
+                  {"from": "test", "to": "fix", "condition": "nodes.fix.output.ok == false"}]}})
+    assert fixed["inputs"] == [{"name": "change"}]
+    assert fixed["nodes"][0]["max_parallel"] == 10
+    assert fixed["nodes"][1]["max_iterations"] == 100
+    assert draft_js({"op": "validate", "draft": fixed})["errors"] == []
+
+
+def test_js_repair_warnings_cover_semantic_and_layout_warnings(draft_js):
+    warnings = [
+        "decision node 'gate' case 'clean': field 'x' is not declared in the "
+        "output_schema of node 'scan'",
+        "input 'target' is used in a prompt but not declared in the draft's inputs",
+        "group 'g1': unknown node 'ghost'",
+        "the layout has 4 edge crossings — add groups",
+        "the layout only fits at 40% zoom — add groups",
+        "node 'a': label 'one two three four five six' has more than 5 words",
+    ]
+    assert draft_js({"op": "repairWarnings", "warnings": warnings}) == warnings[:-1]
 
 
 def test_js_warns_about_always_after_work_as_the_server_does(draft_js):

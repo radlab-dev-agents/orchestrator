@@ -343,6 +343,15 @@ def _agents_by_name(factory):
     return asyncio.run(scenario())
 
 
+def test_apply_persists_draft_inputs_in_the_graph(env):
+    payload = _pentest_payload()
+    payload["flow"]["inputs"] = [{"name": "target", "description": "What to scan"},
+                                 {"name": "", "description": "nameless — dropped"}]
+    result = _apply(payload)
+    assert result["flow"]["graph"]["inputs"] == [
+        {"name": "target", "description": "What to scan"}]
+
+
 def test_apply_creates_definitions_shared_map_and_flow(env):
     factory = env
     result = _apply(_pentest_payload())

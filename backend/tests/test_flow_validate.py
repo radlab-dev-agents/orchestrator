@@ -180,13 +180,71 @@ def test_lint_flags_decision_without_default_and_orphans():
     assert any("unreachable" in w for w in warnings)
 
 
-def test_lint_flags_undeclared_inputs_only_when_inputs_are_declared():
+def test_lint_flags_undeclared_inputs_even_when_none_are_declared():
     graph = {"inputs": [{"name": "target"}],
              "nodes": [agent("a", prompt="Scan {{ inputs.target }} and {{ inputs.extra }}")],
              "edges": []}
     assert any("not declared" in w for w in lint_graph(graph))
-    assert not any("not declared" in w for w in lint_graph(
-        {"nodes": graph["nodes"], "edges": []}))
+    # No `inputs` key at all: every input a prompt uses is undeclared.
+    bare = lint_graph({"nodes": graph["nodes"], "edges": []})
+    assert any("input 'extra' is used" in w for w in bare)
+    assert any("input 'target' is used" in w for w in bare)
+
+
+def _gate_draft(cases, scan_schema=None):
+    scan = agent("scan")
+    if scan_schema is not None:
+        scan["output_schema"] = scan_schema
+    return {"nodes": [scan,
+                      {"key": "gate", "kind": "decision", "label": "Gate",
+                       "cases": cases},
+                      agent("report")],
+            "edges": [{"from": "scan", "to": "gate"},
+                      {"from": "gate", "to": "report", "condition": "clean"},
+                      {"from": "gate", "to": "report", "condition": "default"}]}
+
+
+def test_decision_when_is_checked_against_output_schema():
+    schema = {"type": "object",
+              "properties": {"critical": {"type": "integer"},
+                             "ok": {"type": "boolean"}}}
+    ok = validate_draft(_gate_draft(
+        [{"label": "clean", "when": "nodes.scan.output.critical == 0"}],
+        scan_schema=schema))
+    assert ok["errors"] == []
+    undeclared = validate_draft(_gate_draft(
+        [{"label": "clean", "when": "nodes.scan.output.mystery == 0"}],
+        scan_schema=schema))
+    assert any("field 'mystery' is not declared" in e
+               for e in undeclared["errors"])
+    mistyped = validate_draft(_gate_draft(
+        [{"label": "clean", "when": "nodes.scan.output.critical == 'high'"}],
+        scan_schema=schema))
+    assert any("declared as integer but compared to a string" in e
+               for e in mistyped["errors"])
+    unknown = validate_draft(_gate_draft(
+        [{"label": "clean", "when": "nodes.ghost.output.critical == 0"}],
+        scan_schema=schema))
+    assert any("references unknown node 'ghost'" in e for e in unknown["errors"])
+    # No schema on the producer: nothing decidable — the lint warning covers it.
+    schemaless = validate_draft(_gate_draft(
+        [{"label": "clean", "when": "nodes.scan.output.anything == 0"}]))
+    assert schemaless["errors"] == []
+
+
+def test_groups_are_checked_against_the_nodes():
+    result = validate_draft({
+        "nodes": [agent("a"), agent("b")], "edges": [{"from": "a", "to": "b"}],
+        "groups": [{"id": "g1", "name": "G", "nodes": ["a", "ghost"]},
+                   {"id": "g1", "name": "G2", "nodes": ["b", "a"]},
+                   {"id": "empty", "name": "Empty", "nodes": []}]})
+    assert any("group 'g1': unknown node 'ghost'" in e for e in result["errors"])
+    assert any("duplicate group id 'g1'" in e for e in result["errors"])
+    assert any("more than one group" in e for e in result["errors"])
+    assert any("group 'empty': has no nodes" in e for e in result["errors"])
+    assert validate_draft({
+        "nodes": [agent("a"), agent("b")], "edges": [{"from": "a", "to": "b"}],
+        "groups": [{"id": "g1", "name": "G", "nodes": ["a", "b"]}]})["errors"] == []
 
 
 def test_dropped_items_reports_missing_keys_and_bad_edges():

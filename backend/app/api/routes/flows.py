@@ -228,7 +228,26 @@ def _node_effort(node: dict) -> str | None:
     return clean_effort(value) or None
 
 
-def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None) -> dict:
+def _clean_inputs(inputs: list | None) -> list[dict]:
+    """Draft input declarations ([{name, description}]) as stored in the graph.
+
+    Only entries with a non-empty name survive — a declaration without a
+    name cannot be asked for or referenced as `{{ inputs.<name> }}`.
+    """
+    clean: list[dict] = []
+    for item in inputs or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        clean.append({"name": name,
+                      "description": str(item.get("description") or "").strip()})
+    return clean
+
+
+def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None,
+           inputs: list | None = None) -> dict:
     clean_nodes = []
     for node in nodes:
         key = (node.get("key") or "").strip()
@@ -279,7 +298,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
                 if edge.get(field) in ("top", "right", "bottom", "left"):
                     clean[field] = edge[field]
             clean_edges.append(clean)
-    return {"nodes": clean_nodes, "edges": clean_edges, "groups": _groups(groups or [], keys)}
+    return {"nodes": clean_nodes, "edges": clean_edges, "groups": _groups(groups or [], keys),
+            "inputs": _clean_inputs(inputs)}
 
 
 @router.get("/flows")
@@ -330,7 +350,7 @@ async def _insert_flow(db, body: FlowIn, *, source_session_id: str | None = None
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
-                graph=_graph(nodes, body.edges, body.groups), files=files,
+                graph=_graph(nodes, body.edges, body.groups, body.inputs), files=files,
                 target_branch=(body.target_branch or "").strip()[:200],
                 max_cost_usd=body.max_cost_usd, source_session_id=source_session_id)
     db.add(flow)
@@ -762,7 +782,7 @@ async def flow_draft_apply(body: DraftApplyIn):
         # -- targeted graph validation (the apply is atomic: fail before insert)
         # What normalisation is about to drop is reported, never hidden.
         dropped = dropped_items(rewritten, body.flow.edges)
-        graph = _graph(rewritten, body.flow.edges, body.flow.groups)
+        graph = _graph(rewritten, body.flow.edges, body.flow.groups, body.flow.inputs)
         problems: list[str] = []
         agent_rows: dict[str, Agent] = {}
         aids = {n["agent_id"] for n in graph["nodes"] if n.get("agent_id")}
@@ -820,6 +840,7 @@ async def flow_draft_apply(body: DraftApplyIn):
         flow = await _insert_flow(db, FlowIn(
             name=body.flow.name, description=body.flow.description, project_id=target_pid,
             nodes=rewritten, edges=body.flow.edges, groups=body.flow.groups,
+            inputs=body.flow.inputs,
             files=body.flow.files, target_branch=body.flow.target_branch,
             max_cost_usd=body.flow.max_cost_usd), source_session_id=source.id if source else None)
         # Quality telemetry: only the whitelisted numbers/labels the client
@@ -953,7 +974,10 @@ async def update_flow(flow_id: str, body: FlowIn):
             flow.project_id = await _checked_project(db, body.project_id)
         flow.files, nodes = agent_files.flow_files(
             flow.files if body.files is None else body.files, body.nodes)
-        flow.graph = _graph(nodes, body.edges, body.groups)
+        # An omitted `inputs` key keeps the declarations the flow already has.
+        flow.graph = _graph(nodes, body.edges, body.groups,
+                            body.inputs if "inputs" in body.model_fields_set
+                            else (flow.graph or {}).get("inputs"))
         if body.tag_ids is not None:
             await tag_svc.set_entity_tags(db, "flow", flow.id, body.tag_ids)
         _log(db, "flow.updated", "flow", flow.id)

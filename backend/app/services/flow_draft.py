@@ -623,19 +623,35 @@ def _full_catalog_section(cat: dict) -> str:
 
 
 def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 3,
-                   scope: str = "", project_id: str | None = None, effort: str = "") -> str:
+                   scope: str = "", project_id: str | None = None, effort: str = "",
+                   layout: dict | None = None) -> str:
     """The repair-loop prompt: structured problems back to the model.
 
     Sent as a follow-up draft turn after a draft fails validation. The model
     must return the complete corrected draft (never a diff), keeping every
-    part that was already right.
+    part that was already right. `layout` (the L4 metrics of the draft being
+    repaired, numbers only) names the drawing problem alongside the
+    blocking ones when the layout is part of what needs fixing.
     """
     listed = "\n".join(f"- {p}" for p in problems) or "- (no details)"
+    layout_line = ""
+    if isinstance(layout, dict) and layout:
+        parts = []
+        if isinstance(layout.get("crossings"), (int, float)):
+            parts.append(f"{layout['crossings']} edge crossings")
+        if isinstance(layout.get("overlaps"), (int, float)):
+            parts.append(f"{layout['overlaps']} overlapping cards")
+        if isinstance(layout.get("fitZoom"), (int, float)):
+            parts.append(f"fit zoom {round(layout['fitZoom'] * 100)}%")
+        if parts:
+            layout_line = ("\nThe drawing of the draft being repaired has "
+                           + ", ".join(parts)
+                           + " — organise it with groups or a subflow.\n")
     return (
         f"<flow-draft-repair{_target_attrs(scope, project_id, effort) if scope else ''}>\n"
         f"This is repair round {round_no} of {max_rounds} for the flow draft "
         "above. The draft failed validation with these blocking problems:\n"
-        f"{listed}\n"
+        f"{listed}\n{layout_line}"
         "Return the COMPLETE corrected draft in exactly the same shape as "
         "before (one \"Plan:\" line naming the shape, then one ```flow-draft "
         "JSON block, then at most 2-3 sentences of assumptions) — never a "

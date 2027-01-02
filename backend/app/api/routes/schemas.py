@@ -316,6 +316,9 @@ class TurnIn(BaseModel):
     # listing them, instead of the client embedding them in the prompt text.
     draft_repair_problems: list[str] = Field(default_factory=list)
     draft_repair_round: int = 0
+    # Layout metrics (crossings, overlaps, fit zoom) of the draft being
+    # repaired, so the repair prompt can name the drawing problem too.
+    draft_repair_layout: dict | None = None
     # The effort picked for the whole flow next to the project ("" = not picked).
     draft_effort: EffortLevel = ""
     # Two-phase drafts (flows over 7 nodes): "full" (one phase, the default),
@@ -523,6 +526,9 @@ class FlowIn(BaseModel):
     edges: list[dict] = Field(default_factory=list)
     # Named groups of nodes drawn as frames on the canvas (purely organisational).
     groups: list[dict] = Field(default_factory=list)
+    # Draft inputs ([{name, description}]) the run asks for; persisted in
+    # the graph so prompts using {{ inputs.<name> }} keep their declarations.
+    inputs: list[dict] = Field(default_factory=list)
     # Files of the flow (from /api/agent-files); left out = keep what it has.
     files: list[dict] | None = None
     # Default branch an isolated run forks from and merges back into; "" = current HEAD.

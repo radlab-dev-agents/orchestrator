@@ -22,6 +22,7 @@ top of `validate_graph_structure`.
 """
 from __future__ import annotations
 
+import ast
 import math
 import re
 
@@ -376,6 +377,212 @@ def _keyed_schema_problems(draft: dict) -> list[str]:
     return problems
 
 
+# ---- semantic checks on `nodes.<key>.output.<field>` references ----
+# `validate_condition` only proves a `when` / edge condition parses. The
+# semantic tier below resolves every `nodes.<key>.output.<path>` reference in
+# a decision case (and in edge conditions) against the graph: the node must
+# exist, and when the producer declares an `output_schema` with `properties`,
+# the field path must be declared there and compared against a literal of a
+# compatible type. A producer without a schema is left to the lint warning
+# (it cannot be decided from the draft). The JS mirror in draft-validate.js
+# emits the same messages, so the card and the server block identically.
+
+def _output_chain(node: ast.AST) -> tuple[str, list[str]] | None:
+    """`nodes.<key>.output.<field>...` as (key, fields), else None."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name) or node.id != "nodes" or not parts:
+        return None
+    parts.reverse()
+    if len(parts) < 2 or parts[1] != "output":
+        return None
+    return parts[0], parts[2:]
+
+
+def _literal_kind(value: object) -> str | None:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    if value is None:
+        return "null"
+    return None
+
+
+def _condition_refs(expression: object) -> list[tuple[str, list[str], str | None]]:
+    """(node key, field path, compared literal kind) for every output
+    reference in a condition, de-duplicated. Unparseable conditions yield
+    nothing — `validate_condition` already reports them."""
+    refs: list[tuple[str, list[str], str | None]] = []
+    try:
+        tree = ast.parse(str(expression or "").strip(), mode="eval")
+    except SyntaxError:
+        return refs
+    compared: set[int] = set()
+    for part in ast.walk(tree):
+        if not isinstance(part, ast.Compare):
+            continue
+        operands = [part.left, *part.comparators]
+        for index, operand in enumerate(operands):
+            chain = _output_chain(operand)
+            if not chain:
+                continue
+            compared.add(id(operand))
+            others = operands[:index] + operands[index + 1:]
+            literal = next((_literal_kind(o.value) for o in others
+                            if isinstance(o, ast.Constant)
+                            and _literal_kind(o.value) is not None), None)
+            if (chain[0], tuple(chain[1]), literal) not in {
+                    (r[0], tuple(r[1]), r[2]) for r in refs}:
+                refs.append((*chain, literal))
+    for part in ast.walk(tree):
+        if id(part) in compared:
+            continue
+        chain = _output_chain(part)
+        # One entry per node+field path: a ref already seen in a comparison
+        # keeps the literal it was compared against.
+        if chain and (chain[0], tuple(chain[1])) not in {
+                (r[0], tuple(r[1])) for r in refs}:
+            refs.append((*chain, None))
+    return refs
+
+
+def _schema_field(schema: object, fields: list[str]) -> tuple[bool, str | None]:
+    """(declared, leaf type) for a field path under an output_schema.
+
+    Free-form shapes (an object without `properties`, a bare type) cannot be
+    decided, so they report declared with no leaf type instead of guessing.
+    """
+    current = schema
+    for segment in fields:
+        if isinstance(current, dict) and isinstance(current.get("properties"), dict):
+            if segment not in current["properties"]:
+                return False, None
+            current = current["properties"][segment]
+        elif isinstance(current, dict) and current.get("type") == "array" \
+                and isinstance(current.get("items"), dict):
+            current = current["items"]
+            if isinstance(current, dict) and isinstance(current.get("properties"), dict):
+                if segment not in current["properties"]:
+                    return False, None
+                current = current["properties"][segment]
+            else:
+                return True, None
+        else:
+            return True, None
+    leaf = current.get("type") if isinstance(current, dict) else None
+    return True, leaf if isinstance(leaf, str) else None
+
+
+_LITERAL_COMPATIBLE = {
+    "integer": {"integer"}, "number": {"integer", "number"},
+    "boolean": {"boolean"}, "string": {"string"},
+    "array": {"array"}, "object": {"object"},
+}
+
+
+def _semantic_ref_problems(where: str, expression: object,
+                           by_key: dict[str, dict]) -> list[str]:
+    problems: list[str] = []
+    for key, fields, literal in _condition_refs(expression):
+        producer = by_key.get(key)
+        if producer is None:
+            problems.append(f"{where} references unknown node '{key}'")
+            continue
+        if not fields:
+            continue
+        schema = producer.get("output_schema")
+        if not isinstance(schema, dict):
+            continue  # no declared shape — the lint warning covers it
+        declared, leaf_type = _schema_field(schema, fields)
+        dotted = ".".join(fields)
+        if not declared:
+            problems.append(f"{where}: field '{dotted}' is not declared in the "
+                            f"output_schema of node '{key}'")
+        elif leaf_type and literal and literal not in _LITERAL_COMPATIBLE.get(leaf_type, set()):
+            problems.append(f"{where}: field '{dotted}' of node '{key}' is declared "
+                            f"as {leaf_type} but compared to a {literal}")
+    return problems
+
+
+def _decision_semantic_problems(draft: dict) -> list[str]:
+    """Decision `when` fields and edge-condition references, semantically."""
+    problems: list[str] = []
+    by_key: dict[str, dict] = {}
+    for node in draft.get("nodes") or []:
+        if isinstance(node, dict) and str(node.get("key") or "").strip():
+            by_key.setdefault(str(node["key"]).strip(), node)
+    for node in draft.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("kind") != "decision":
+            continue
+        key = str(node.get("key") or "").strip()
+        for index, case in enumerate(node.get("cases") or []):
+            if not isinstance(case, dict):
+                continue
+            label = str(case.get("label") or f"case{index + 1}").strip()
+            problems.extend(_semantic_ref_problems(
+                f"decision node '{key}' case '{label}'", case.get("when"), by_key))
+    for edge in draft.get("edges") or []:
+        if not isinstance(edge, dict):
+            continue
+        source, target = edge.get("from"), edge.get("to")
+        if source not in by_key or target not in by_key:
+            continue  # unknown endpoints are reported by the edge pass
+        if by_key[source].get("kind") == "decision":
+            continue  # decision edges name case labels, not expressions
+        problems.extend(_semantic_ref_problems(
+            f"edge {source} -> {target}", edge.get("condition"), by_key))
+    return problems
+
+
+def _group_problems(draft: dict) -> list[str]:
+    """Groups that `_groups()` would silently drop or rewrite on save."""
+    problems: list[str] = []
+    groups = draft.get("groups")
+    if not isinstance(groups, list):
+        return problems
+    keys = {str(n["key"]).strip() for n in draft.get("nodes") or []
+            if isinstance(n, dict) and str(n.get("key") or "").strip()}
+    seen_ids: set[str] = set()
+    claimed: dict[str, str] = {}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        display = str(group.get("id") or "").strip() or str(group.get("name") or "").strip() or "?"
+        gid = str(group.get("id") or "").strip()
+        if gid:
+            if gid in seen_ids:
+                problems.append(f"duplicate group id '{gid}'")
+            seen_ids.add(gid)
+        members = group.get("nodes")
+        if not isinstance(members, list) or not members:
+            problems.append(f"group '{display}': has no nodes")
+            continue
+        local: set[str] = set()
+        for member in members:
+            if not isinstance(member, str) or member not in keys:
+                problems.append(f"group '{display}': unknown node '{member}'")
+            elif member in local:
+                problems.append(f"group '{display}': duplicate node '{member}'")
+            elif member in claimed:
+                problems.append(f"node '{member}' is in more than one group "
+                                f"('{claimed[member]}' and '{display}')")
+            else:
+                local.add(member)
+                claimed[member] = display
+    return problems
+
+
 def validate_draft(draft: dict | None) -> dict[str, list[str]]:
     """Blocking errors + quality warnings for a raw draft JSON.
 
@@ -456,6 +663,8 @@ def validate_draft(draft: dict | None) -> dict[str, list[str]]:
     errors.extend(max_iterations_problems(normalised))
     errors.extend(until_problems(normalised))
     errors.extend(rivals_problems(normalised))
+    errors.extend(_decision_semantic_problems(draft))
+    errors.extend(_group_problems(draft))
     warnings.extend(lint_graph(draft))
     return {"errors": errors, "warnings": warnings}
 
@@ -598,15 +807,15 @@ def lint_graph(graph: dict | None) -> list[str]:
                 warnings.append(
                     f"node '{key}': in a cycle without max_iterations — set a bound "
                     "so the loop is guaranteed to stop")
-    # Declared inputs that prompts use but the draft never declares.
+    # Inputs that prompts use but the draft never declares — warned even
+    # when the draft declares no inputs at all (auto-fix declares them).
     declared = {str(i.get("name") if isinstance(i, dict) else i)
                 for i in (graph.get("inputs") or [])}
-    if declared:
-        used: set[str] = set()
-        for node in nodes:
-            for field in ("prompt", "command"):
-                used.update(re.findall(r"\{\{\s*inputs\.([\w]+)", str(node.get(field) or "")))
-        for name in sorted(used - declared):
-            warnings.append(f"input '{name}' is used in a prompt but not declared "
-                            "in the draft's inputs")
+    used: set[str] = set()
+    for node in nodes:
+        for field in ("prompt", "command"):
+            used.update(re.findall(r"\{\{\s*inputs\.([\w]+)", str(node.get(field) or "")))
+    for name in sorted(used - declared):
+        warnings.append(f"input '{name}' is used in a prompt but not declared "
+                        "in the draft's inputs")
     return warnings
