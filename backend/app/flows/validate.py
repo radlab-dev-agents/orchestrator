@@ -116,7 +116,7 @@ FLOW_DRAFT_SCHEMA: dict = {
                     "auto_env": {"type": "boolean"}, "attach_maps": {"type": "boolean"},
                     "max_turns": {"type": "integer", "minimum": 0, "maximum": 10000},
                     "turn_timeout_s": {"type": "integer", "minimum": 30},
-                    "max_budget_usd": {"type": "number", "minimum": 0},
+                    "max_budget_usd": {"type": ["number", "null"], "minimum": 0},
                     "concurrency_limit": {"type": "integer", "minimum": 1, "maximum": 100},
                     "engine_opts": {"type": "object"}, "capabilities": {"type": "object"},
                     "files": {"type": "array", "items": {
