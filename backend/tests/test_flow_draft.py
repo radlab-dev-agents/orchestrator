@@ -1206,3 +1206,46 @@ def test_draft_definitions_reject_duplicate_keys():
     with pytest.raises(ValidationError):
         DraftDefinitionsIn(agents=[{"key": "n", "name": "One", "engine": "demo"},
                                    {"key": "n", "name": "Two", "engine": "demo"}])
+
+
+def test_a_skeleton_repair_stays_a_skeleton(env):
+    """The chat reads the phase back from the prompt, so a repaired shape is
+    still filled after the page is loaded again."""
+    factory = env
+    session_id = _session(factory, _agent(factory, "Architect"), None)
+
+    async def scenario():
+        await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="draft it", flow_builder=True, draft_scope="global", draft_phase="skeleton"))
+        turns = []
+        for phase in ("skeleton", "full"):
+            turns.append((await sessions_mod.create_turn(session_id, TurnIn(
+                prompt="fix it", flow_builder=True, draft_scope="global", draft_phase=phase,
+                draft_repair_problems=["edge to nowhere"], draft_repair_round=2)))["id"])
+        return turns
+
+    shape, whole = (_turn_prompt(factory, t) for t in asyncio.run(scenario()))
+    assert '<flow-draft-repair phase="skeleton" target="global">\nThis is repair round 2' in shape
+    assert "the shape only" in shape
+    assert '<flow-draft-repair target="global">' in whole and "the shape only" not in whole
+
+
+def test_a_one_phase_draft_is_asked_for_whole(env):
+    """Two-phase is the user's switch: without it no size makes half a draft right."""
+    factory = env
+    session_id = _session(factory, _agent(factory, "Architect"), None)
+    turn = asyncio.run(sessions_mod.create_turn(session_id, TurnIn(
+        prompt="draft it", flow_builder=True, draft_scope="global")))
+    prompt = _turn_prompt(factory, turn["id"])
+    assert "Return the whole flow in this reply" in prompt
+    assert "two phases" not in prompt.replace("\n", " ")
+
+
+def test_a_new_agent_without_a_budget_passes_the_check_before_the_save(env):
+    """The check gets every field of the agent, the ones nobody set included."""
+    payload = {"scope": "global", "flow": {
+        "name": "F", "nodes": [{"key": "a", "kind": "agent", "label": "Do it", "prompt": "do",
+                                "agent_key": "worker"}], "edges": []},
+        "definitions": {"agents": [{"key": "worker", "name": "Worker", "engine": "demo"}]}}
+    result = asyncio.run(flows_routes.flow_draft_validate(DraftApplyIn(**payload)))
+    assert result["errors"] == []

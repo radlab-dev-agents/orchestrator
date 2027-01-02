@@ -321,7 +321,7 @@ class TurnIn(BaseModel):
     draft_repair_layout: dict | None = None
     # The effort picked for the whole flow next to the project ("" = not picked).
     draft_effort: EffortLevel = ""
-    # Two-phase drafts (flows over 7 nodes): "full" (one phase, the default),
+    # Two-phase drafts (the composer switch): "full" (one phase, the default),
     # "skeleton" (phase 1: shape only) or "fill" (phase 2: prompts and
     # definitions for the validated `draft_skeleton`).
     draft_phase: str = "full"

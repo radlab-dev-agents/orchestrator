@@ -11,6 +11,16 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Drawings of drafted flows stay when Draft flow is switched off.** The chat showed the raw JSON and no way to
+  save. The switch now decides only what is sent with the next message. A card also has **Show JSON** and, when it is
+  the newest, **Change this draft**.
+- **A draft with a new agent can be saved again.** The check before the save refused every new agent without
+  a budget (*max_budget_usd: must be a number*).
+- **Two-phase shows that it is on and does what it says.** A switched-on button looked the same as one under the
+  mouse; it is now coloured and says *on* or *off*. It was described as meant for drafts over 7 steps, although it
+  applies to every draft. A draft in one phase was told that large flows are made in two, so it could come
+  back without tasks. Repairs of the shape are marked as such, switching Draft flow off no longer
+  leaves a draft half made, and a shape left without its tasks has a button, **Write the tasks**.
 - **What you ask for in Draft flow is really set.** The branch and the budget of a drafted flow were dropped on
   save, a *no step limit* became 40 in *Add step by description*, and after *Ask model to fix* the card forgot its
   project. A draft can no longer write over a value saved in a set of variables. The card now shows what each

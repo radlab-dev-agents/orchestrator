@@ -39,16 +39,17 @@ from ..runners.hub import hub
 MAX_CATALOG_ITEMS = 80        # per kind; the section rides in every draft turn
 _MAX_DESCRIPTION = 200
 _MAX_COMMAND = 400
-# Drafts over this many nodes go two-phase: a skeleton-only first turn
-# (nodes, edges, inputs, groups), server validation, then a fill turn that
-# adds prompts and definitions without touching the shape.
+# Two-phase drafting is the user's choice (the composer switch), made before
+# anyone knows the size: a skeleton-only first turn (nodes, edges, inputs,
+# groups), server validation, then a fill turn that adds prompts and
+# definitions without touching the shape. Above this many nodes it is advised.
 TWO_PHASE_THRESHOLD = 7
 SKELETON_NODE_THRESHOLD = TWO_PHASE_THRESHOLD
 DRAFT_PHASES = ("full", "skeleton", "fill")
 
 
 def needs_two_phase(node_count: int) -> bool:
-    """A draft with more than `TWO_PHASE_THRESHOLD` nodes is drafted in two phases."""
+    """A draft with more than `TWO_PHASE_THRESHOLD` nodes is better drafted in two phases."""
     return node_count > TWO_PHASE_THRESHOLD
 
 
@@ -537,10 +538,8 @@ def _full_catalog_section(cat: dict) -> str:
         "waits on both.",
         '- fan-out: collect -> each(foreach, flow_id of the per-item flow, '
         '"items": "{{ inputs.items }}") -> summarise.',
-        f"Drafts with more than {TWO_PHASE_THRESHOLD} nodes are drafted in two "
-        "phases instead: a skeleton-only first turn (nodes, edges, inputs, "
-        "groups — no prompts, no definitions), server validation, then a fill "
-        "turn that adds the prompts and definitions to the validated skeleton.",
+        "Return the whole flow in this reply, however many nodes it has: every "
+        "prompt and definition included, never only the shape.",
         "Self-check before sending: every edge endpoint is an existing node key; "
         "every cycle passes a conditional/decision edge and its nodes have "
         "max_iterations; every agent step has agent_id from the catalog or "
@@ -624,15 +623,19 @@ def _full_catalog_section(cat: dict) -> str:
 
 def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 3,
                    scope: str = "", project_id: str | None = None, effort: str = "",
-                   layout: dict | None = None) -> str:
+                   layout: dict | None = None, phase: str = "") -> str:
     """The repair-loop prompt: structured problems back to the model.
 
     Sent as a follow-up draft turn after a draft fails validation. The model
     must return the complete corrected draft (never a diff), keeping every
     part that was already right. `layout` (the L4 metrics of the draft being
     repaired, numbers only) names the drawing problem alongside the
-    blocking ones when the layout is part of what needs fixing.
+    blocking ones when the layout is part of what needs fixing. A repair of a
+    `skeleton` says so, for the model and for the chat that reads it back.
     """
+    shape_only = phase == "skeleton"
+    attrs = ((' phase="skeleton"' if shape_only else "")
+             + (_target_attrs(scope, project_id, effort) if scope else ""))
     listed = "\n".join(f"- {p}" for p in problems) or "- (no details)"
     layout_line = ""
     if isinstance(layout, dict) and layout:
@@ -648,7 +651,7 @@ def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 
                            + ", ".join(parts)
                            + " — organise it with groups or a subflow.\n")
     return (
-        f"<flow-draft-repair{_target_attrs(scope, project_id, effort) if scope else ''}>\n"
+        f"<flow-draft-repair{attrs}>\n"
         f"This is repair round {round_no} of {max_rounds} for the flow draft "
         "above. The draft failed validation with these blocking problems:\n"
         f"{listed}\n{layout_line}"
@@ -657,6 +660,8 @@ def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 
         "JSON block, then at most 2-3 sentences of assumptions) — never a "
         "diff, never a partial block. Fix every problem listed; keep every "
         "step, prompt and definition that was already valid.\n"
+        + ("This is still phase 1 of 2, the shape only: no prompts, no "
+           "output_schema and no \"definitions\" block.\n" if shape_only else "") +
         "</flow-draft-repair>"
     )
 
@@ -670,8 +675,7 @@ def _skeleton_section(cat: dict) -> str:
     scope = cat["scope"]
     lines = [
         f'<flow-draft phase="skeleton"{_target_attrs(scope, cat["project_id"], cat.get("effort") or "")}>',
-        "SKELETON PHASE (phase 1 of 2, for drafts with more than "
-        f"{TWO_PHASE_THRESHOLD} nodes): this turn's ONLY deliverable is the "
+        "SKELETON PHASE (phase 1 of 2, whatever the size of the flow): this turn's ONLY deliverable is the "
         "shape of the flow — one \"Plan:\" line, then exactly one ```flow-draft "
         "JSON block with name, description, scope, inputs, nodes, edges and "
         "groups, then at most 2-3 sentences of assumptions.",

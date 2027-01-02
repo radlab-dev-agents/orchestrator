@@ -816,6 +816,9 @@ textarea { font-family: var(--mono); font-size: var(--fs-1); line-height: 1.6; r
   border-radius: var(--r-2) var(--r-2) 0 0;
 }
 .draft-bar .draft-bar-meta { margin-left: auto; }
+/* Switched on must not look like "the mouse is over it". */
+.draft-bar .btn[aria-pressed="true"], .draft-bar .btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
 .msg-chips { margin-top: 8px; gap: 6px; }
 
 .msg { display: flex; gap: 10px; align-items: flex-start; }
@@ -1090,6 +1093,7 @@ details.tool .tools-body {
 
 .draft-diff { border-top: 1px solid var(--border-soft); padding: 9px 14px; }
 .draft-diff > summary { cursor: pointer; user-select: none; font-weight: 500; }
+.draft-json > pre { margin-top: 6px; max-height: 360px; overflow: auto; }
 .draft-diff > summary:hover { color: var(--text); }
 .draft-diff-list { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; font-family: var(--mono); font-size: var(--fs-1); }
 .draft-diff-add { color: var(--green); }
