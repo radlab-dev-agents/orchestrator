@@ -319,6 +319,15 @@ def lint_graph(graph: dict | None) -> list[str]:
             warnings.append(
                 f"decision node '{key}': no 'default' outgoing edge — "
                 "unmatched outputs have nowhere to go")
+    # Work that failed is not handed on: `always` lets the next step go on without it.
+    for edge in edges:
+        source, target = by_key.get(str(edge.get("from"))), by_key.get(str(edge.get("to")))
+        if source and target and (source.get("kind") or "agent") == "agent" \
+                and not source.get("output_schema") and target.get("kind") != "note" \
+                and str(edge.get("condition") or "always").strip() == "always":
+            warnings.append(
+                f"edge {edge['from']} -> {edge['to']}: goes on even when '{edge['from']}' "
+                "fails, without its work — use 'on_success'")
     # Orphans: a runnable node with no edge at all in a multi-node graph.
     if len(by_key) > 1:
         linked = {str(e.get("from")) for e in edges} | {str(e.get("to")) for e in edges}

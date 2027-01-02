@@ -316,6 +316,15 @@ export function validateDraft(draft) {
         + 'outputs have nowhere to go');
     }
   }
+  // Work that failed is not handed on: `always` lets the next step go on without it.
+  for (const edge of edges) {
+    const source = byKey.get(String(edge?.from)), target = byKey.get(String(edge?.to));
+    if (source && target && (source.kind || 'agent') === 'agent' && !source.output_schema
+      && target.kind !== 'note' && String(edge.condition || 'always').trim() === 'always') {
+      warnings.push(`edge ${edge.from} -> ${edge.to}: goes on even when '${edge.from}' `
+        + "fails, without its work — use 'on_success'");
+    }
+  }
   if (byKey.size > 1) {
     const linked = new Set();
     edges.forEach((e) => { linked.add(String(e.from)); linked.add(String(e.to)); });
@@ -629,14 +638,15 @@ export function layoutFeedback(metrics) {
 export const layoutQualityFeedback = layoutFeedback;
 
 // ---- repair-loop warning selection ----
-// Most warnings are card decoration; only these two are worth a repair
-// round — a decision with no way to fall through, and a consumed result
-// nobody declared a schema for. The model can fix both by editing the
+// Most warnings are card decoration; only these three are worth a repair
+// round — a decision with no way to fall through, a consumed result nobody
+// declared a schema for, and work whose failure the next step ignores. The model can fix them by editing the
 // draft; the others it would just re-break.
 
 export function repairWarnings(warnings) {
   return (warnings || []).filter((w) => typeof w === 'string'
-    && (/'default' outgoing edge/.test(w) || /output_schema/.test(w)));
+    && (/'default' outgoing edge/.test(w) || /output_schema/.test(w)
+      || /goes on even when/.test(w)));
 }
 
 export const selectRepairWarnings = repairWarnings;

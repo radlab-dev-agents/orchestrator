@@ -51,6 +51,8 @@ Before you run it:
 - **Settings → General → Parallel work** says how many agents work at once. It is three until you change it; the
   others wait in a queue.
 
+When each part is checked and repaired in a loop, the step that joins them waits until every loop is over.
+
 To give *the same* task to several agents and keep the best answer, see [Several agents on one step](several-agents.md).
 
 ## Correct it
@@ -70,6 +72,9 @@ example **Parallelize independent steps**. What is left you can change in the fl
 - It does not show your secrets to the model: of a set of variables it knows the names only.
 - The steps do not remember your conversation. Each agent gets only the task written in its step and the results you
   pass on, so open a step and check that the important things are there.
+- It should not ask you for things you already agreed on. If the card lists such a thing under *You will be asked
+  for these when you press Run*, write: *"Put it into the tasks of the steps"*. Leave a field empty and the
+  **Run** window warns you first.
 - **Draft with model** (with a Helper) does not read the conversation, only the message you typed.
 
 Do you see code instead of a drawing? Switch on **Draft flow** in that chat and the drawing is back.

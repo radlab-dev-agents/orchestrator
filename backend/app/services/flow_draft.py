@@ -180,7 +180,7 @@ _FEWSHOTS: list[tuple[str, dict]] = [
              "prompt": "Ship {{ inputs.change }}."},
         ],
         "edges": [
-            {"from": "fix", "to": "retest", "condition": "always"},
+            {"from": "fix", "to": "retest", "condition": "on_success"},
             {"from": "retest", "to": "gate", "condition": "always"},
             {"from": "gate", "to": "fix", "condition": "red"},
             {"from": "gate", "to": "ship", "condition": "green"},
@@ -248,6 +248,17 @@ _SKELETON_NODE_FIELDS = (
     "key", "kind", "label", "agent_id", "command_id", "flow_id", "items",
     "max_parallel", "max_items", "cases", "max_iterations", "until",
     "until_tries", "position",
+)
+
+
+# An input is asked for when the flow starts. A step that needs something this very
+# conversation worked out would then run without it, as nobody knows to paste it there.
+_INPUTS_RULE = (
+    "- An input is ONLY for what the user gives anew at every run (a ticket, an address, "
+    "a file), and its description says what to type. What is already known here — the "
+    "findings, the plan, the decisions of this conversation, the branch — is never an "
+    "input: the steps cannot see this conversation, so write it out in the prompts of "
+    "the steps that need it. No such thing to ask for = no inputs."
 )
 
 
@@ -508,12 +519,17 @@ def _full_catalog_section(cat: dict) -> str:
         "done-criterion -> output format. Declare the draft's run data up "
         "front in top-level \"inputs\" ([{name, description}]) — every "
         "`{{ inputs.* }}` used in a prompt must be declared there.",
+        _INPUTS_RULE,
         "- Templates: run data as `{{ inputs.<name> }}`; an earlier node's result "
         "as `{{ nodes.<key>.output.<field> }}`. `output_schema` is REQUIRED on "
         "an agent node whenever a later node consumes its result — the consumer "
         "names fields the schema must declare.",
         '- Edges are {"from": key, "to": key, "condition": ...} with condition one of '
         '"always", "on_success", "on_failure" — set it explicitly on every edge.',
+        "- After an agent step that changes files the edge is \"on_success\": when that "
+        "step fails its work is not handed on, and \"always\" would let the next step "
+        "check, commit or publish without it. \"always\" is for steps whose failure "
+        "does not matter to the next one.",
         "- Branching: a \"decision\" node routes by output — {\"key\": \"gate\", \"kind\": "
         "\"decision\", \"cases\": [{\"label\": \"clean\", \"when\": \"nodes.scan.output.critical "
         "== 0\"}, {\"label\": \"fix\", \"when\": \"nodes.scan.output.critical > 0\"}]}. Its "
@@ -549,7 +565,8 @@ def _full_catalog_section(cat: dict) -> str:
         "agent_key from definitions and a non-empty prompt; every script step has "
         "command_id/command_key or an inline command; every decision has cases "
         "and a \"default\" edge; every consumed result has an output_schema on "
-        "its producer; every `{{ inputs.* }}` is declared in \"inputs\"; labels "
+        "its producer; every `{{ inputs.* }}` is declared in \"inputs\" and is "
+        "something only the user can give at the start; labels "
         "are 2-5 words.",
         f'- "scope" must be exactly "{scope}". Node positions are optional.',
         "",
@@ -680,11 +697,13 @@ def _skeleton_section(cat: dict) -> str:
         "- Labels: 2-5 words, verb + object; keys are snake_case verb_object.",
         "- Edges are {\"from\": key, \"to\": key, \"condition\": ...} with "
         "condition one of \"always\", \"on_success\", \"on_failure\" — set it "
-        "explicitly on every edge. A decision's outgoing edges carry a case "
+        "explicitly on every edge. After an agent step that changes files it is "
+        "\"on_success\". A decision's outgoing edges carry a case "
         "label or \"default\", and every decision needs a \"default\" edge.",
         "- The graph is a DAG by default; a cycle is allowed ONLY through a "
         "conditional edge or a decision branch, and every node in the cycle "
         "carries \"max_iterations\".",
+        _INPUTS_RULE,
         "- Group related steps with top-level \"groups\" "
         "([{id, name, nodes: [keys]}]) when the flow has several themes.",
         f'- "scope" must be exactly "{scope}". Node positions are optional.',

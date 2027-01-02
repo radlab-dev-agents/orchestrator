@@ -17,7 +17,7 @@
      "prompt": "Ship {{ inputs.change }}."}
   ],
   "edges": [
-    {"from": "fix", "to": "retest", "condition": "always"},
+    {"from": "fix", "to": "retest", "condition": "on_success"},
     {"from": "retest", "to": "gate", "condition": "always"},
     {"from": "gate", "to": "fix", "condition": "red"},
     {"from": "gate", "to": "ship", "condition": "green"},

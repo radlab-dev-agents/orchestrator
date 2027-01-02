@@ -11,6 +11,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **Steps after a repair loop wait until the loop is over.** When a check failed, the step after it was
+  passed over at once, so a step joining several branches started without the branch still
+  under repair, and everything after it ran twice. Now nothing leaves a loop before its last round.
+  A loop also goes around at once, not only when the rest of the run is quiet or nobody is being asked.
+  A step meant for every failed round (a message, say) therefore belongs inside the loop.
+- **Inputs left empty no longer go unnoticed.** A flow started with an empty `{{ inputs.… }}` gave the agent
+  a task with a gap, and it made something up. The Run window of a flow or a plan now names the empty
+  inputs and their steps and asks first; the page of a run shows them too, however it was started.
+- **Draft flow does not ask for what the conversation already settled.** Findings, plans and decisions are
+  to be written into the tasks of the steps, not left as inputs nobody fills. After work that changes files
+  a draft goes on only `on_success`; an `always` there is marked and sent along by *Ask model to fix*.
 - **The Helper could cut a long file in a merge.** It was sent only the first 20,000 characters of each
   version and wrote the whole file anew, so saving its proposal in a longer file lost the rest. It now
   answers conflict by conflict and the lines around them stay as they are; a conflict too long to be

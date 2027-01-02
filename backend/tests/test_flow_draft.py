@@ -800,6 +800,21 @@ def test_catalog_section_carries_schema_and_fewshots(env):
     assert flow_draft.needs_two_phase(8) is True
 
 
+@pytest.mark.parametrize("phase", ["full", "skeleton", "fill"])
+def test_every_phase_says_what_an_input_is_and_when_to_go_on(phase):
+    section = flow_draft.catalog_section({
+        "scope": "project", "project_id": "p", "agents": [], "commands": [], "flows": [],
+        "engines": [], "runners": [], "env_sets": [], "permission_presets": []}, phase)
+    assert "An input is ONLY for what the user gives anew" in section
+    assert "agent step that changes files" in section
+
+
+def test_the_examples_follow_the_rules_they_illustrate():
+    from app.flows.validate import lint_graph
+    for name, example in flow_draft._FEWSHOTS:
+        assert not [w for w in lint_graph(example) if "goes on even when" in w], name
+
+
 def _skeleton():
     return {"name": "Big", "description": "", "scope": "global",
             "inputs": [{"name": "target", "description": "What to scan"}],

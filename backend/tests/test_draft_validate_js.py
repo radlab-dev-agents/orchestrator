@@ -145,3 +145,17 @@ def test_layout_metrics_count_overlaps_and_crossings(draft_js):
                         "edges": [{"from": "a", "to": "c"}],
                         "positions": {**positions, "c": {"x": 0, "y": 0}}})
     assert stacked["overlaps"] == 1
+
+
+def test_js_warns_about_always_after_work_as_the_server_does(draft_js):
+    from app.flows.validate import lint_graph
+
+    draft = {"nodes": [agent("impl"), agent("scan", output_schema={"type": "object"}),
+                       agent("end")],
+             "edges": [{"from": "impl", "to": "end", "condition": "always"},
+                       {"from": "impl", "to": "scan", "condition": "on_success"},
+                       {"from": "scan", "to": "end", "condition": "always"}]}
+    flagged = [w for w in draft_js({"op": "validate", "draft": draft})["warnings"]
+               if "goes on even when" in w]
+    assert flagged == [w for w in lint_graph(draft) if "goes on even when" in w]
+    assert len(flagged) == 1 and "impl -> end" in flagged[0]

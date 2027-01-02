@@ -2183,7 +2183,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         </div>` : '';
     const declaredInputs = Array.isArray(draft.inputs) ? draft.inputs : [];
     const inputsHtml = declaredInputs.length
-      ? `<div class="tiny faint draft-inputs">Declared inputs (checklist before the first run): `
+      ? `<div class="tiny faint draft-inputs">You will be asked for these when you press Run: `
         + declaredInputs.map((i) => `<code>{{ inputs.${esc(i?.name ?? i)} }}</code>`
           + (i?.description ? ` — ${esc(i.description)}` : '')).join(' · ') + '</div>'
       : (inputs.length ? `<div class="tiny faint draft-inputs">Run inputs: ${inputs.map((n) => `<code>{{ inputs.${esc(n)} }}</code>`).join(' ')}</div>` : '');
