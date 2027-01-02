@@ -736,7 +736,7 @@ async def create_turn(session_id: str, body: TurnIn):
                 prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
                     body.draft_repair_problems, round_no=round_no, scope=body.draft_scope,
                     project_id=body.draft_project_id or session.project_id,
-                    effort=body.draft_effort)
+                    effort=body.draft_effort, layout=body.draft_repair_layout)
             else:
                 try:
                     section = await flow_draft.section_for_session(
@@ -752,7 +752,8 @@ async def create_turn(session_id: str, body: TurnIn):
                     # 3-round cap).
                     round_no = max(1, min(3, body.draft_repair_round or 1))
                     prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
-                        body.draft_repair_problems, round_no=round_no)
+                        body.draft_repair_problems, round_no=round_no,
+                        layout=body.draft_repair_layout)
 
         last = (await db.execute(sa.select(Turn.seq).where(Turn.session_id == session_id)
                                  .order_by(Turn.seq.desc()).limit(1))).scalar()

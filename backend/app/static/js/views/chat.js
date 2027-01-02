@@ -1692,6 +1692,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         project_id: targetPid,
         nodes, edges,
         ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
+        ...(Array.isArray(current.inputs) ? { inputs: current.inputs } : {}),
       },
       definitions,
       session_id: sessionId,
@@ -1729,6 +1730,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   // helper draft is rejected here — the caller offers one repair re-prompt —
   // instead of reaching apply and failing after the user committed to saving.
   async function saveHelperDraft(draft, scope, { repairRounds = 0 } = {}) {
+    // Same automatic auto-fix as a draft card on receipt.
+    draft = autoFixDraft(draft);
     const local = validateDraft(draft);
     if (local.errors.length) {
       throw new Error('Blocking problems: ' + local.errors.join('; '));
@@ -1766,6 +1769,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         project_id: targetPid,
         nodes, edges,
         ...(Array.isArray(draft.groups) ? { groups: draft.groups } : {}),
+        ...(Array.isArray(draft.inputs) ? { inputs: draft.inputs } : {}),
       },
       definitions,
       effort: state.draftEffort,
@@ -1965,47 +1969,85 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       agentByName: (name) => rows.find((a) => a.name === name) });
   }
 
+  // A draft-shaped JSON object: the nodes/edges contract the card, the
+  // server and the prompt all share. Anything else — even a non-empty
+  // `nodes` payload — is not a draft and enters the repair loop instead
+  // of rendering as a half-draft.
+  function isDraftShaped(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value)
+      && Array.isArray(value.nodes) && value.nodes.length > 0
+      && Array.isArray(value.edges)
+      && value.nodes.every((n) => n && typeof n === 'object');
+  }
+
   function extractDraftBlocks(text, turn) {
     const source = String(text || '');
     // With Draft flow off, never extract: the reply renders as raw text
     // (including any draft JSON block) until the mode is re-enabled.
-    if (!state.draftMode) return { drafts: [], prose: source.trim() };
+    if (!state.draftMode) return { drafts: [], prose: source.trim(), unparsable: [] };
     const drafts = [];
     const spans = [];
+    const unparsable = [];
     const inDraftTurn = !!draftTargetOf(turn);
-    const tryParse = (raw) => {
+    const attempt = (raw) => {
       try {
-        const draft = JSON.parse(String(raw).trim());
-        return draft && Array.isArray(draft.nodes) && draft.nodes.length ? draft : null;
-      } catch { return null; }
+        const value = JSON.parse(String(raw).trim());
+        return isDraftShaped(value) ? { draft: value } : { reason: 'not a draft' };
+      } catch { return { reason: 'invalid JSON' }; }
     };
     for (const match of source.matchAll(/```([A-Za-z-]*)\s*([\s\S]*?)```/g)) {
       const tag = (match[1] || '').toLowerCase();
+      const explicit = tag === 'flow-draft' || tag === 'flow' || tag === 'draft';
       // The explicit tag always counts; looser fences only inside a turn that
       // was queued in draft mode (real agents drift — ```json is common).
       // Only strip fenced blocks that actually parsed as a flow draft, so
       // unrelated code blocks (bash, python, example json) stay visible.
-      if (tag === 'flow-draft' || tag === 'flow' || tag === 'draft'
-          || (inDraftTurn && (tag === 'json' || tag === ''))) {
-        const parsed = tryParse(match[2]);
-        if (parsed) {
-          drafts.push(parsed);
+      if (explicit || (inDraftTurn && (tag === 'json' || tag === ''))) {
+        const result = attempt(match[2]);
+        if (result.draft) {
+          drafts.push(result.draft);
+          spans.push([match.index, match.index + match[0].length]);
+        } else if (explicit || /"nodes"\s*:/.test(match[2])) {
+          // An attempted draft that is not draft-shaped: keep it out of
+          // the prose and surface a repair card instead of dropping it.
+          unparsable.push({ raw: match[2].trim(), reason: result.reason });
           spans.push([match.index, match.index + match[0].length]);
         }
       }
     }
     if (!drafts.length && inDraftTurn) {
-      const start = source.indexOf('{');
-      const end = source.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        const parsed = tryParse(source.slice(start, end + 1));
-        if (parsed) {
-          drafts.push(parsed);
-          spans.push([start, end + 1]);
+      // Last resort only: a bare JSON object printed without fences. Take
+      // balanced-brace candidates (string-aware) one at a time, never a
+      // first-{ to last-} sweep over the whole reply, which would swallow
+      // unrelated braces in the surrounding prose.
+      let searchFrom = 0;
+      for (let attemptCount = 0; attemptCount < 3; attemptCount++) {
+        const start = source.indexOf('{', searchFrom);
+        if (start < 0 || !/"nodes"\s*:/.test(source.slice(start, start + 4000))) break;
+        let depth = 0, inString = false, escaped = false, end = -1;
+        for (let i = start; i < source.length; i++) {
+          const ch = source[i];
+          if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+          } else if (ch === '"') inString = true;
+          else if (ch === '{') depth++;
+          else if (ch === '}' && --depth === 0) { end = i; break; }
         }
+        if (end < 0) break;
+        const result = attempt(source.slice(start, end + 1));
+        if (result.draft) {
+          drafts.push(result.draft);
+          spans.push([start, end + 1]);
+          break;
+        }
+        unparsable.push({ raw: source.slice(start, end + 1), reason: result.reason });
+        spans.push([start, end + 1]);
+        searchFrom = end + 1;
       }
     }
-    if (!spans.length) return { drafts, prose: source.trim() };
+    if (!spans.length) return { drafts, prose: source.trim(), unparsable };
     let prose = '';
     let cursor = 0;
     for (const [s, e] of spans) {
@@ -2013,7 +2055,20 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       cursor = e;
     }
     prose += source.slice(cursor);
-    return { drafts, prose: prose.replace(/\n{3,}/g, '\n\n').trim() };
+    return { drafts, prose: prose.replace(/\n{3,}/g, '\n\n').trim(), unparsable };
+  }
+
+  /** A draft the model attempted but that is not draft-shaped JSON: the
+   *  attempt stays visible, with a one-click repair turn instead of the
+   *  draft silently vanishing into plain text. */
+  function unparsableDraftHtml(turn, item, index) {
+    return `<div class="draft-card draft-unparsable" data-unparsable="${esc(turn.id)}:${index}">
+      ${icon('flow', 14)} <b>Flow draft could not be parsed</b>
+      <span class="tiny faint">the reply contained a draft block, but it is ${esc(item.reason)} — no nodes/edges draft was extracted</span>
+      <details class="draft-stream-raw"><summary class="tiny faint">Attempted draft</summary><pre>${esc(item.raw.slice(0, 4000))}</pre></details>
+      <button type="button" class="btn tiny" data-act="draft-repair-unparsable"
+        data-turn="${esc(turn.id)}" data-index="${index}">Ask for a corrected draft</button>
+    </div>`;
   }
 
   function draftParse(text, turn) {
@@ -2193,6 +2248,17 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     if (!state.draftMode) return '';
     const uid = `${turn.id}:${index}`;
     draft = state.draftOverrides.get(uid) || draft;
+    // Automatic auto-fix on receipt: a freshly received draft gets the
+    // mechanical fixes (declared inputs, cycle bounds, ordering) before
+    // it is validated or shown, not only when "Fix obvious issues" is
+    // clicked. Overrides and transforms are left alone.
+    if (!state.draftCards.has(uid) && !state.draftOverrides.has(uid)) {
+      const fixed = autoFixDraft(draft);
+      if (JSON.stringify(fixed) !== JSON.stringify(draft)) {
+        state.draftOverrides.set(uid, fixed);
+        draft = fixed;
+      }
+    }
     // The card's scope: the draft's own field, else the scope the turn was
     // queued with (agents forget the field; the prompt section knows).
     const scope = (draft.scope === 'project' || draft.scope === 'global')
@@ -2595,10 +2661,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           return `<div class="body-text${writing}">${md(item.text)}</div>`;
         }
         if (state.draftMode) {
-          const { drafts, prose } = extractDraftBlocks(item.text, turn);
-          if (drafts.length) {
+          const { drafts, prose, unparsable } = extractDraftBlocks(item.text, turn);
+          if (drafts.length || unparsable.length) {
             return `${prose ? `<div class="body-text">${md(prose)}</div>` : ''}`
-              + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('');
+              + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('')
+              + unparsable.map((item, i) => unparsableDraftHtml(turn, item, i)).join('');
           }
         }
         return `<div class="body-text">${md(item.text)}</div>`;
@@ -3893,6 +3960,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 project_id: targetPid,
                 nodes, edges,
                 ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
+                ...(Array.isArray(current.inputs) ? { inputs: current.inputs } : {}),
               },
               definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
               effort: draftEffortOf(btn.dataset.draft, state.turns.find((t) => t.id === btn.dataset.turn)),
@@ -3965,7 +4033,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                                maps: defs.maps || [] },
               });
               (serverCheck.errors || []).forEach(pushProblem);
-              repairWarnings(serverCheck.warnings || local.warnings).forEach(pushProblem);
+              // Both warning sets: the server's lint and the card's can
+              // each see problems the other missed.
+              repairWarnings([...(serverCheck.warnings || []), ...local.warnings])
+                .forEach(pushProblem);
             } catch { /* fall through with the client-side problems */ }
             // Layout quality rides along: crossings / fit zoom, plus the
             // groups-or-subflow suggestion when the drawing is messy.
@@ -4009,6 +4080,40 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             state.draftRepairing.delete(uid);
             const fresh = state.turns.find((t) => t.id === btn.dataset.turn);
             if (fresh) scheduleRender(fresh);
+          }
+        } else if (btn.dataset.act === 'draft-repair-unparsable') {
+          // No draft object exists to validate: the repair problem is the
+          // parse failure itself, sent through the same structured repair
+          // path as a validation failure.
+          const turn = state.turns.find((t) => t.id === btn.dataset.turn);
+          const uid = `unparsable:${btn.dataset.turn}:${btn.dataset.index || 0}`;
+          const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
+          if (rounds > 3) { toast('Repair rounds exhausted — ask for the draft again', 'err'); return; }
+          const scope = draftTargetOf(turn) || state.draftScope
+            || (state.session.project_id ? 'project' : 'global');
+          const targetPid = scope === 'project'
+            ? (draftProjectIdOf(turn) || state.draftProjectId || state.session.project_id || null)
+            : null;
+          state.draftRepairRounds.set(uid, rounds);
+          try {
+            await api.post(`/api/sessions/${sessionId}/turns`, {
+              prompt: 'Fix the flow draft from your previous reply: it was not parsable as a flow-draft JSON block.',
+              flow_builder: true,
+              draft_scope: scope,
+              draft_effort: draftEffortOf(uid, turn),
+              draft_repair_problems: ['draft block could not be parsed: return one complete '
+                + '```flow-draft JSON block with a non-empty nodes array and an edges array'],
+              draft_repair_round: rounds,
+              draft_repair_layout: null,
+              ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
+            });
+            toast(`Repair round ${rounds} sent`, 'ok');
+            await load({ keepScroll: true });
+            const transcript = paneEl.querySelector('#transcript');
+            if (transcript) transcript.scrollTop = transcript.scrollHeight;
+          } catch (err) {
+            state.draftRepairRounds.set(uid, rounds - 1);
+            toast(err.message || 'Could not send the repair turn', 'err');
           }
         } else if (btn.dataset.act === 'explain') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);
