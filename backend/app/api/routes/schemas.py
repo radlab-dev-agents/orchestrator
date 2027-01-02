@@ -178,13 +178,14 @@ class MergeCompleteIn(BaseModel):
     message: str = Field(default="", max_length=500)
 
 
-class MergeProposeIn(BaseModel):
-    """Ask the helper for a proposed resolution of one conflicted file.
+class MergeHelpIn(BaseModel):
+    """Ask the Helper about one conflicted file.
 
-    `instruction` is the resolve-by-description mode: what the user wants the
-    merged file to end up containing."""
+    `instruction` is what the user wants the result to be. `hunks` narrows a proposal to
+    some conflicts of the file, numbered from 0; without it every one is answered."""
     path: str = Field(min_length=1, max_length=1024)
     instruction: str = Field(default="", max_length=2000)
+    hunks: list[int] | None = Field(default=None, max_length=2000)
 
 
 class ToolDecisionIn(BaseModel):
@@ -480,12 +481,6 @@ class HelperCompleteIn(BaseModel):
     edges: list | None = None
     insertion: dict | None = None
     current_flow_id: str | None = None
-    # merge_resolve: one conflicted file's three versions
-    path: str | None = None
-    base: str | None = None
-    ours: str | None = None
-    theirs: str | None = None
-    instruction: str | None = None
 
 
 class HelperApplyStepIn(BaseModel):

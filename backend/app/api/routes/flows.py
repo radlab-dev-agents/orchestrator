@@ -12,7 +12,6 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
 from starlette.datastructures import UploadFile
 
 from ...config import settings
@@ -86,6 +85,7 @@ from ...services.costs import run_cost
 from ...services.marks import only_archived, with_marks
 from ...services.secretbox import encrypt, preview
 from .common import _log, _rows, _slugify, copy_name, require_writable
+from .merge_stream import MergeHelp, merge_help_stream
 from .schemas import (
     DecisionIn,
     DraftApplyIn,
@@ -95,7 +95,7 @@ from .schemas import (
     FlowRunPatchIn,
     MergeCompleteIn,
     MergeIn,
-    MergeProposeIn,
+    MergeHelpIn,
     MergeResolveFileIn,
     MergeSideIn,
     PickIn,
@@ -2071,63 +2071,13 @@ async def abort_merge_conflict(flow_run_id: str):
     return {"ok": True}
 
 
-@router.post("/flow-runs/{flow_run_id}/merge-conflict/propose")
-async def propose_merge_conflict(flow_run_id: str, body: MergeProposeIn):
-    async with session_scope() as db:
+@router.post("/flow-runs/{flow_run_id}/merge-conflict/{what}/stream")
+async def help_with_merge_conflict(flow_run_id: str, what: MergeHelp, body: MergeHelpIn):
+    """The Helper on one conflicted file, as it answers (services/merge_help.py)."""
+    async def found(db):
         conflict = await _run_conflict(db, flow_run_id)
-        settings = await helper.get_settings(db)
-        if settings.get("merge_helper") is False:
-            raise HTTPException(409, "the merge helper is disabled in Settings")
-        try:
-            versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
-        except worktrees.GitError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
-                "theirs": versions["theirs"]}
-        if body.instruction.strip():
-            data["instruction"] = body.instruction.strip()
-        try:
-            proposal = await helper.complete_text(db, "merge_resolve", data)
-        except helper.HelperNotConfigured as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except helper.HelperBadRequest as exc:
-            raise HTTPException(400, str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(502, str(exc)) from exc
-    return {"path": body.path, "proposal": proposal}
-
-
-@router.post("/flow-runs/{flow_run_id}/merge-conflict/propose/stream")
-async def propose_merge_conflict_stream(flow_run_id: str, body: MergeProposeIn):
-    """Stream a helper proposal for one conflicted file, delta by delta."""
-
-    def _sse(payload: dict) -> str:
-        return f"data: {json.dumps(payload)}\n\n"
-
-    async def gen():
-        try:
-            async with session_scope() as db:
-                conflict = await _run_conflict(db, flow_run_id)
-                settings = await helper.get_settings(db)
-                if settings.get("merge_helper") is False:
-                    yield _sse({"type": "error",
-                                "message": "the merge helper is disabled in Settings"})
-                    return
-                versions = await merge_conflict.file_versions(
-                    conflict["base_root"], body.path)
-                data = {"path": body.path, "base": versions["base"],
-                        "ours": versions["ours"], "theirs": versions["theirs"]}
-                if body.instruction.strip():
-                    data["instruction"] = body.instruction.strip()
-                async for event in helper.stream_events(db, "merge_resolve", data):
-                    yield _sse(event)
-        except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
-            yield _sse({"type": "error", "message": str(exc)})
-            return
-        yield _sse({"type": "done"})
-
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache"})
+        return conflict, {"run": await db.get(FlowRun, flow_run_id)}
+    return merge_help_stream(session_scope, what, body, found)
 
 
 async def _node_conflict(db, flow_run_id: str, node_run_id: str) -> dict:
@@ -2267,65 +2217,13 @@ async def abort_node_merge_conflict(flow_run_id: str, node_run_id: str):
     return {"ok": True}
 
 
-@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/propose")
-async def propose_node_merge_conflict(flow_run_id: str, node_run_id: str,
-                                      body: MergeProposeIn):
-    async with session_scope() as db:
+@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/{what}/stream")
+async def help_with_node_merge_conflict(flow_run_id: str, node_run_id: str, what: MergeHelp,
+                                        body: MergeHelpIn):
+    async def found(db):
         conflict = await _node_conflict(db, flow_run_id, node_run_id)
-        settings = await helper.get_settings(db)
-        if settings.get("merge_helper") is False:
-            raise HTTPException(409, "the merge helper is disabled in Settings")
-        try:
-            versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
-        except worktrees.GitError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
-                "theirs": versions["theirs"]}
-        if body.instruction.strip():
-            data["instruction"] = body.instruction.strip()
-        try:
-            proposal = await helper.complete_text(db, "merge_resolve", data)
-        except helper.HelperNotConfigured as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except helper.HelperBadRequest as exc:
-            raise HTTPException(400, str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(502, str(exc)) from exc
-    return {"path": body.path, "proposal": proposal}
-
-
-@router.post("/flow-runs/{flow_run_id}/nodes/{node_run_id}/merge-conflict/propose/stream")
-async def propose_node_merge_conflict_stream(flow_run_id: str, node_run_id: str,
-                                             body: MergeProposeIn):
-    """Stream a helper proposal for one conflicted file, delta by delta."""
-
-    def _sse(payload: dict) -> str:
-        return f"data: {json.dumps(payload)}\n\n"
-
-    async def gen():
-        try:
-            async with session_scope() as db:
-                conflict = await _node_conflict(db, flow_run_id, node_run_id)
-                settings = await helper.get_settings(db)
-                if settings.get("merge_helper") is False:
-                    yield _sse({"type": "error",
-                                "message": "the merge helper is disabled in Settings"})
-                    return
-                versions = await merge_conflict.file_versions(
-                    conflict["base_root"], body.path)
-                data = {"path": body.path, "base": versions["base"],
-                        "ours": versions["ours"], "theirs": versions["theirs"]}
-                if body.instruction.strip():
-                    data["instruction"] = body.instruction.strip()
-                async for event in helper.stream_events(db, "merge_resolve", data):
-                    yield _sse(event)
-        except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
-            yield _sse({"type": "error", "message": str(exc)})
-            return
-        yield _sse({"type": "done"})
-
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache"})
+        return conflict, {"node": await db.get(NodeRun, node_run_id)}
+    return merge_help_stream(session_scope, what, body, found)
 
 
 @router.post("/flow-runs/{flow_run_id}/cancel")

@@ -2982,7 +2982,7 @@ div.kv { display: flex; flex-direction: column; gap: 6px; align-items: flex-star
 
 /* Code cells & wrap toggle */
 .mr-cell {
-  display: grid; grid-template-columns: 38px minmax(0, 1fr);
+  display: grid; grid-template-columns: 50px minmax(0, 1fr);
   min-width: 0; font-family: var(--mono); font-size: var(--fs-1); line-height: 1.55;
   align-items: stretch;
 }
@@ -3095,7 +3095,7 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
   font-family: inherit; font-size: var(--fs-1); font-weight: 700; letter-spacing: .04em;
   color: var(--text-faint); padding: 1px 10px 2px;
 }
-.mr-base-ln { display: grid; grid-template-columns: 38px minmax(0, 1fr); color: var(--text-dim); line-height: 1.45; }
+.mr-base-ln { display: grid; grid-template-columns: 50px minmax(0, 1fr); color: var(--text-dim); line-height: 1.45; }
 
 /* 3-column hunk body matching --mr-cols geometry */
 .mr-hunk-body {
@@ -3163,7 +3163,7 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
 }
 .mr-res-ln {
   position: relative;
-  display: grid; grid-template-columns: 38px minmax(0, 1fr);
+  display: grid; grid-template-columns: 50px minmax(0, 1fr);
   align-items: stretch; min-width: 0; line-height: 1.55;
   border-bottom: 1px solid rgba(113, 113, 122, .08);
 }
@@ -3258,11 +3258,20 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
 .mr-hint { font-size: var(--fs-1); color: var(--text-dim); }
 .mr-hint.ok { color: var(--green); font-weight: 500; }
 .mr-hint.warn { color: var(--red); font-weight: 500; }
-.mr-helper { border-top: 1px solid var(--border-soft); padding: 6px 12px; background: var(--bg-soft); max-height: 24vh; overflow: auto; font-size: var(--fs-1); flex: 0 0 auto; }
+.mr-slot { display: contents; }
+.mr-note { display: flex; gap: 6px; align-items: baseline; padding: 6px 12px; font-size: var(--fs-2); background: var(--accent-soft); border-bottom: 1px solid var(--border-soft); }
+.mr-note .svg-ico { flex: none; align-self: center; }
+.mr-note.is-ask { background: var(--bg-soft); box-shadow: inset 4px 0 0 var(--amber); }
+.mr-helper { border-top: 1px solid var(--border-soft); padding: 6px 12px; background: var(--bg-soft); max-height: 40vh; overflow: auto; font-size: var(--fs-1); flex: 0 0 auto; }
 .mr-helper summary { cursor: pointer; color: var(--text-dim); display: flex; gap: 6px; align-items: center; }
 .mr-helper-row { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
 .mr-helper-row input { flex: 1 1 260px; padding: 5px 9px; font-size: var(--fs-1); }
-.mr-out { margin-top: 7px; white-space: pre-wrap; font-size: var(--fs-1); color: var(--text-dim); }
+.mr-working { display: inline-flex; align-items: center; gap: 6px; }
+.mr-out { position: relative; margin-top: 8px; padding-right: 32px; font-size: var(--fs-2); }
+.mr-out p { margin: 0; }
+.mr-out .body-text { max-width: 90ch; }
+.mr-out .body-text > :first-child { margin-top: 0; }
+.mr-out-x { position: absolute; top: -4px; right: 0; }
 .mr-out:empty { display: none; }
 .mr-notice { margin: 14px; padding: 14px 16px; border-radius: var(--r-3); border: 1px solid var(--border); background: var(--bg-soft); }
 .mr-notice.ok { border-color: rgba(21, 128, 61, .35); }
@@ -3590,6 +3599,12 @@ details.fc-legend > summary { cursor: pointer; font-size: var(--fs-1); font-weig
 .start select { width: auto; max-width: 260px; }
 .start-helper { margin-bottom: 12px; }
 .start-examples { margin-top: 12px; }
+.start-flows { margin-bottom: 12px; }
+.start-flows #start-find { margin-bottom: 8px; }
+.start-flows #start-flow-list { display: flex; flex-direction: column; gap: 4px; }
+.start .flow-pick { width: 100%; margin: 0; padding: 6px 10px; text-align: left; border: 1px solid var(--border); border-radius: var(--r-1); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.start .flow-pick + .flow-pick { box-shadow: none; border-top: 1px solid var(--border); }
+.start .flow-pick.on, .start .flow-pick + .flow-pick.on { border-color: var(--accent); background: var(--accent-soft); }
 .start-side { border-left: 1px solid var(--border); padding-left: 24px; display: flex; flex-direction: column; justify-content: center; gap: 12px; min-width: 0; }
 .start-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .sketch { width: 100%; height: auto; }

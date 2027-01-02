@@ -62,8 +62,12 @@ flows until you explicitly apply it:
   Steps, Acceptance criteria), `translate` (Polish ↔ English preserving code and identifiers),
   `explain`, `tasks` (next-step checklist), `summarize`, `title`, `next`, and `error_help`
   (cause explanation + fixed prompt).
-- **Git merge conflicts** — `merge_resolve` proposes a merged file from `BASE` / `OURS` /
-  `THEIRS` and your optional instructions.
+- **Git merge conflicts** — *Propose* decides the open conflicts of a file by what each side was
+  *for*: it is told the goal of the flow, the task and summary of the steps that changed the file,
+  the commits of both sides and, if you write it, what you want. Each conflict gets its own answer
+  with one sentence why; when the two purposes exclude each other it asks you instead. The answers
+  are ordinary decisions in the window: nothing is saved until you save, and *Undo* takes them back.
+  The rest of the file is never sent or rewritten. *Explain* says why the merge stopped.
 
 ![Settings and Helper model](docs/screens/05-settings-helper.png)
 
@@ -84,7 +88,7 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
 - The switch at the top of the sidebar picks the **project** you work in: new things belong to it,
   and lists show its own items plus the *global* ones. *All projects* shows everything.
 - **Home** starts things from one box: *Ask an agent* opens a chat, *Draft a flow* has an agent draw a
-  flow from your description, *Run a flow* starts one you have. With a Helper model picked it can
+  flow from your description, *Run a flow* lists the pinned and the last used ones with how they ended. With a Helper model picked it can
   rewrite, extend or translate what you typed, and *Why?* beside a failed run explains it.
 - **Dashboard** is put together by you: press *Edit*, then drag tiles, pull a corner to resize, add
   or remove them (flows to start with one click, costs, activity, machines, notes…). The layout is

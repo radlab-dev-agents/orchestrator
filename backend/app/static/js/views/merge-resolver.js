@@ -9,12 +9,13 @@
 // ruler. Auto-merged and resolved files open a read-only side-by-side diff.
 // Confirmations stay inside the window (a second modal would close this one).
 import { api, streamChat } from '../api.js';
-import { helperComplete, helperFeature, loadHelper } from '../helper.js';
+import { helperFeature, loadHelper, showWorking } from '../helper.js';
+import { md } from '../md.js';
 import { closeModal, esc, icon, modal, toast } from '../ui.js';
 import {
   buildFileModel, buildResult, buildSideBySideDiff, clonePicks, countHunks,
   describePick, hunkResult, hunkResultSources, isDecided, lineDiff,
-  moveResultLine, parseHunks, pickFor, removeResultLine, setManualHunk,
+  moveResultLine, parseHunks, pickFor, pickForLines, removeResultLine, setManualHunk,
   toggleLine, toggleSide,
 } from './merge-model.js';
 
@@ -88,7 +89,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     : `/api/flow-runs/${id}/merge-conflict`;
   let state;
   try {
-    state = await api.get(base);
+    [state] = await Promise.all([api.get(base), loadHelper()]);
   } catch (err) {
     toast(err.message || 'No open merge conflict', 'err');
     return;
@@ -98,7 +99,6 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     onDone?.();
     return;
   }
-  await loadHelper();
   const helperOn = helperFeature('merge_helper');
 
   const S = {
@@ -106,11 +106,13 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     fileDiffs: {}, diffTab: 'result', loadingDiff: null,
     selected: null, filter: 'all',
     picks: {}, manual: {}, undo: {}, redo: {},
+    notes: {},        // path -> conflict -> what the Helper said about it: { text, ask }
+    outs: {},         // path -> the Helper's words under the file: { text, markdown }
     editHunk: null, editDraft: '',
     folded: {}, focus: null, currentHunk: null,
     showBase: true, wrap: true, maximized: false,
-    message: '', instruction: '', helperOut: '', helperOpen: false,
-    busy: false, confirm: null, resetScroll: false,
+    message: '', instruction: '', helperOpen: true,
+    busy: false, work: null, stop: null, confirm: null, resetScroll: false,
   };
   let root = null;
   let modalEl = null;
@@ -127,7 +129,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     S.models = {};
     S.fileDiffs = {};
     const conflicted = new Set(S.entries.filter((e) => e.status === 'conflict').map((e) => e.path));
-    for (const store of [S.picks, S.manual, S.undo, S.redo]) {
+    for (const store of [S.picks, S.manual, S.undo, S.redo, S.notes, S.outs]) {
       for (const path of Object.keys(store)) if (!conflicted.has(path)) delete store[path];
     }
     if (!S.message) S.message = `Merge branch '${S.branch}' into ${S.target || 'main'}`;
@@ -156,6 +158,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
   const snapshot = (path) => ({
     picks: clonePicks(S.picks[path] || {}),
     manual: S.manual[path] !== undefined ? S.manual[path] : null,
+    notes: { ...S.notes[path] },
   });
 
   const pushUndo = (path) => {
@@ -167,6 +170,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
 
   const applySnapshot = (path, snap) => {
     S.picks[path] = clonePicks(snap.picks);
+    S.notes[path] = { ...snap.notes };
     if (snap.manual === null) delete S.manual[path];
     else S.manual[path] = snap.manual;
     S.editHunk = null;
@@ -465,6 +469,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
   const renderHunk = (block, pick, startResultNo) => {
     const h = block.hunkIdx;
     const state = describePick(block, pick);
+    const note = S.notes[S.selected]?.[h];
     const decided = isDecided(pick);
     const cls = !decided ? 'open' : (state === 'custom' || state === 'manual') ? 'custom' : 'done';
     const pickedSet = (side) => (decided && pick[side] ? pick[side] : new Set());
@@ -512,7 +517,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     return `<section class="mr-hunk is-${cls}${S.focus === h ? ' flash' : ''}" data-hunk="${h}" data-map="hunk-${mapKind}">
       <header class="mr-hunk-bar">
         <span class="mr-hunk-no">Conflict ${h + 1}</span>
-        <span class="mr-state s-${cls}">${esc(STATE_LABEL[state] || state)}</span>
+        <span class="mr-state s-${cls}">${esc(state === 'manual' && note ? 'Written by the Helper' : STATE_LABEL[state] || state)}</span>
         <span class="mr-grow"></span>
         <button class="btn tiny ${isBtnOn('ours') ? 'primary' : 'ghost'}" data-pick="ours" data-hunk="${h}" title="Take only the target branch (ours) lines">Ours »</button>
         <button class="btn tiny ${isBtnOn('both') ? 'primary' : 'ghost'}" data-pick="both" data-hunk="${h}" title="Keep ours first, then theirs">O + T</button>
@@ -522,6 +527,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
         <button class="btn tiny ${isBtnOn('none') ? 'primary' : 'ghost'}" data-pick="none" data-hunk="${h}" title="Drop this conflict entirely (deliberate removal)">× None</button>
         <button class="btn tiny ghost${S.editHunk === h ? ' on' : ''}" data-act="hunk-edit" data-hunk="${h}" title="Edit this conflict's result inline">${SVG.edit} Edit</button>
       </header>
+      ${note ? `<div class="mr-note${note.ask ? ' is-ask' : ''}">${icon('sparkles', 12)} <span>${note.ask ? '<b>You decide:</b> ' : ''}${esc(note.text)}</span></div>` : ''}
       ${renderBaseBand(block)}
       <div class="mr-hunk-body">
         <div class="mr-hunk-side-wrap">
@@ -551,15 +557,28 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
 
   /** Render a read-only side-by-side diff (for auto-merged, resolved, or modify/delete). */
   const renderDiffTable = (leftLabel, rightLabel, leftText, rightText) => {
-    const { rows, added, removed } = buildSideBySideDiff(leftText, rightText);
-    const body = rows.length ? rows.map((r) => {
+    const cache = S.fileDiffs[S.selected] || {};
+    const { rows, added, removed } = ((cache.tables ||= {})[S.diffTab] ||= buildSideBySideDiff(leftText, rightText));
+    const one = (r) => {
       const lCls = r.kind === 'del' || r.kind === 'mod' ? 'is-diff-del' : '';
       const rCls = r.kind === 'add' || r.kind === 'mod' ? 'is-diff-add' : '';
       return `<div class="mr-sbs-row kind-${r.kind}">
         ${r.leftNo !== null ? codeCell(r.leftNo, r.leftText, { cls: lCls, parts: r.leftParts, markCls: 'wd-del' }) : emptyCell()}
         ${r.rightNo !== null ? codeCell(r.rightNo, r.rightText, { cls: rCls, parts: r.rightParts, markCls: 'wd-add' }) : emptyCell()}
       </div>`;
-    }).join('') : '<div class="mr-empty-big mr-empty">Files are identical.</div>';
+    };
+    const runs = [];
+    for (const r of rows) {
+      const same = r.kind === 'eq';
+      if (runs.at(-1)?.same === same) runs.at(-1).rows.push(r); else runs.push({ same, rows: [r] });
+    }
+    const body = runs.map((run, i) => {
+      const key = `${S.selected}@${S.diffTab}#${i}`;
+      if (!run.same || run.rows.length <= FOLD_OVER || S.folded[key]) return run.rows.map(one).join('');
+      return `${run.rows.slice(0, FOLD_KEEP).map(one).join('')}
+        <button class="mr-fold" data-fold="${esc(key)}">⋯ ${run.rows.length - FOLD_KEEP * 2} unchanged lines — click to expand</button>
+        ${run.rows.slice(-FOLD_KEEP).map(one).join('')}`;
+    }).join('') || '<div class="mr-empty-big mr-empty">Files are identical.</div>';
     return `<div class="mr-sbs-stat tiny">
         <span class="mr-stat-add">+${added}</span> <span class="mr-stat-del">−${removed}</span>
       </div>
@@ -690,7 +709,15 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       ${body}`;
   };
 
-  const textViewHtml = (entry) => {
+  const outHtml = (path) => {
+    const out = S.outs[path];
+    if (!out) return '';
+    return `<button class="btn tiny ghost ico-only mr-out-x" data-act="helper-clear" title="Hide" aria-label="Hide the Helper's answer">${icon('x', 12)}</button>
+      ${out.markdown ? `<div class="body-text">${md(out.text)}</div>` : `<p>${esc(out.text)}</p>`}`;
+  };
+
+  /** The parts of a conflicted text file, each drawn on its own (see `drawTextView`). */
+  const textViewParts = (entry) => {
     const path = entry.path;
     const model = modelOf(path);
     const blocks = blocksOf(path);
@@ -708,10 +735,12 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
         ? 'Every conflict is decided. Save to write the file and stage it (Ctrl+S).'
         : `${hunks - decided} conflict(s) still open — use » / « arrows or hunk buttons to decide.`;
 
-    let stageHtml;
+    let blocksHtml = null;
+    let colsHtml = '';
+    let manualHtml = '';
     if (manual != null) {
       const linesCount = manual ? manual.split('\n').length : 0;
-      stageHtml = `<div class="mr-manual">
+      manualHtml = `<div class="mr-manual">
         <div class="mr-manual-head">
           <span class="tiny faint">Full result editor · ${linesCount} line${linesCount === 1 ? '' : 's'}${hasMarkers ? ' · <b class="mr-warn-txt">contains conflict markers</b>' : ''}</span>
           <button class="btn tiny ghost" data-act="manual-off">Discard edits, return to 3-way view</button>
@@ -720,7 +749,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       </div>`;
     } else {
       let resultLineNo = 1;
-      const rendered = model.blocks.map((b) => {
+      blocksHtml = model.blocks.map((b) => {
         if (b.type === 'text') {
           const out = renderTextBlock(path, b, resultLineNo);
           resultLineNo += b.lines.length;
@@ -729,9 +758,10 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
         const out = renderHunk(b, picks[b.hunkIdx], resultLineNo);
         resultLineNo += isDecided(picks[b.hunkIdx]) ? hunkResult(b, picks[b.hunkIdx]).length : 0;
         return out;
-      }).join('') || '<p class="mr-empty mr-empty-big">No conflict markers in this file — it can be saved as it is.</p>';
+      });
+      if (!blocksHtml.length) blocksHtml = ['<p class="mr-empty mr-empty-big">No conflict markers in this file — it can be saved as it is.</p>'];
 
-      stageHtml = `<div class="mr-cols-head">
+      colsHtml = `<div class="mr-cols-head">
           <div class="mr-ch-ours">Ours <span class="mono">${esc(S.target)}</span> <span class="tiny faint">target</span>
             <span class="mr-ch-stat"><b class="mr-stat-add">+${model.oursStat.added}</b> <b class="mr-stat-del">−${model.oursStat.removed}</b></span>
           </div>
@@ -743,26 +773,23 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
           <div class="mr-ch-theirs">Theirs <span class="mono">${esc(S.branch)}</span> <span class="tiny faint">run</span>
             <span class="mr-ch-stat"><b class="mr-stat-add">+${model.theirsStat.added}</b> <b class="mr-stat-del">−${model.theirsStat.removed}</b></span>
           </div>
-        </div>
-        <div class="mr-stage">
-          <div class="mr-scroll${S.wrap ? ' is-wrap' : ' is-nowrap'}">${rendered}</div>
-          <div class="mr-minimap" id="mr-minimap" title="Overview ruler — click a marker to jump"></div>
         </div>`;
     }
 
+    const off = S.busy || manual != null ? 'disabled' : '';
     const helper = helperOn ? `
       <details class="mr-helper" id="mr-helper"${S.helperOpen ? ' open' : ''}>
-        <summary>${icon('sparkles', 12)} AI helper <span class="faint tiny">— suggestions only, nothing is written until you save</span></summary>
+        <summary>${icon('sparkles', 12)} AI helper <span class="faint tiny">— it knows what both sides were for; nothing is written until you save</span></summary>
         <div class="mr-helper-row">
-          <input type="text" id="mr-instruction" value="${esc(S.instruction)}" placeholder="Describe what this file should contain (optional)" ${S.busy ? 'disabled' : ''}>
-          <button class="btn tiny" data-act="resolve" data-helper ${S.busy ? 'disabled' : ''} title="Propose a merged file from your description">${icon('bolt', 12)} Resolve by description</button>
-          <button class="btn tiny" data-act="propose" data-helper ${S.busy ? 'disabled' : ''} title="Propose a merged version of this file">${icon('sparkles', 12)} Propose</button>
-          <button class="btn tiny ghost" data-act="explain" data-helper ${S.busy ? 'disabled' : ''} title="Why this conflict happened and what each side changed">${icon('info', 12)} Explain</button>
+          <input type="text" id="mr-instruction" value="${esc(S.instruction)}" aria-label="What should the result be?" placeholder="What should the result be? (optional)" ${S.busy ? 'disabled' : ''}>
+          ${S.busy ? '<span id="mr-working" class="mr-working tiny" role="status"></span><button class="btn tiny" data-act="helper-stop">Stop</button>' : `
+          <button class="btn tiny primary" data-act="propose" ${off} title="${manual != null ? 'Return to the 3-way view first' : 'Decide the open conflicts by what each side was for'}">${icon('sparkles', 12)} Propose</button>
+          <button class="btn tiny" data-act="explain" title="Why it stopped and what each side wanted">${icon('info', 12)} Explain</button>`}
         </div>
-        <div id="mr-out" class="mr-out">${esc(S.helperOut)}</div>
+        <div id="mr-out" class="mr-out">${outHtml(path)}</div>
       </details>` : '';
 
-    return `<div class="mr-view-head">
+    const head = `<div class="mr-view-head">
         <div class="mr-view-title">
           <span class="mono mr-path" title="${esc(path)}">${esc(path)}</span>
           <span class="badge ${open === 0 && hunks > 0 ? 'ok' : 'warn'} dot">${hunks} conflict${hunks === 1 ? '' : 's'}</span>
@@ -778,13 +805,13 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
             : ''}
         </div>
       </div>
-      ${stageHtml}
-      <div class="mr-savebar">
+`;
+    const save = `<div class="mr-savebar">
         <span class="mr-hint${hasMarkers ? ' warn' : canSave ? ' ok' : ''}">${esc(hint)}</span>
         <button class="btn small primary" data-act="save" ${canSave ? '' : 'disabled'}
           title="${canSave ? 'Write the result to the file and stage it (git add)' : 'Decide every conflict first'}">${icon('download', 12)} Save file &amp; stage</button>
-      </div>
-      ${helper}`;
+      </div>`;
+    return { head, cols: colsHtml, manual: manualHtml, blocks: blocksHtml, save, helper };
   };
 
   const viewHtml = () => {
@@ -793,7 +820,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     if (entry.status !== 'conflict') return renderReadOnlyDiffView(entry);
     if (entry.binary) return renderBinaryView(entry);
     if (entry.ours_missing || entry.theirs_missing) return renderModifyDeleteView(entry);
-    return textViewHtml(entry);
+    return '';                                    // drawn in parts
   };
 
   const footerHtml = () => {
@@ -816,11 +843,44 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     </footer>`;
   };
 
-  const html = () => `<div class="mr">
-      ${headerHtml()}
-      <div class="mr-main">${filesHtml()}<section class="mr-view">${viewHtml()}</section></div>
-      ${footerHtml()}
-    </div>`;
+  // The window is drawn in slots, and a slot is touched only when its HTML is another one:
+  // a click in a file of thousands of lines redraws the one conflict it was about.
+  const drawn = new WeakMap();
+  const put = (el, html) => {
+    if (drawn.get(el) === html) return false;
+    el.innerHTML = html;
+    drawn.set(el, html);
+    return true;
+  };
+  const slot = (name) => `<div class="mr-slot" data-slot="${name}"></div>`;
+  const slotEl = (name) => root.querySelector(`[data-slot="${name}"]`);
+
+  const drawFrame = () => {
+    root.innerHTML = `<div class="mr">${slot('top')}
+      <div class="mr-main">${slot('files')}<section class="mr-view"></section></div>
+      ${slot('foot')}</div>`;
+  };
+
+  /** A conflicted text file; says whether a line of it was drawn again. */
+  const drawTextView = (view, entry) => {
+    const parts = textViewParts(entry);
+    const mode = parts.blocks ? 'blocks' : 'manual';
+    put(view, `<!-- ${esc(entry.path)} ${mode} -->${slot('head')}${parts.blocks ? `${slot('cols')}
+      <div class="mr-stage"><div class="mr-scroll"></div><div class="mr-minimap" id="mr-minimap" title="Overview ruler — click a marker to jump"></div></div>`
+      : slot('manual')}${slot('save')}${slot('helper')}`);
+    for (const name of ['head', 'save', 'helper']) put(slotEl(name), parts[name]);
+    if (!parts.blocks) { put(slotEl('manual'), parts.manual); return false; }
+    put(slotEl('cols'), parts.cols);
+    const scroller = view.querySelector('.mr-scroll');
+    let changed = scroller.classList.contains('is-wrap') !== S.wrap;
+    scroller.classList.toggle('is-wrap', S.wrap);
+    scroller.classList.toggle('is-nowrap', !S.wrap);
+    if (scroller.children.length !== parts.blocks.length) {
+      scroller.innerHTML = parts.blocks.map(() => '<div></div>').join('');
+    }
+    parts.blocks.forEach((html, i) => { if (put(scroller.children[i], html)) changed = true; });
+    return changed;
+  };
 
   /** Populate the clickable overview ruler next to the scrollbar. */
   const buildMinimap = () => {
@@ -855,7 +915,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     const prevMsg = root.querySelector('#mr-msg');
     const prevInstr = root.querySelector('#mr-instruction');
     const activeId = document.activeElement?.id || '';
-    const caret = (activeId === 'mr-msg' || activeId === 'mr-instruction')
+    const caret = ['mr-msg', 'mr-instruction', 'mr-hunk-editor'].includes(activeId)
       ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     if (prevMsg) S.message = prevMsg.value;
     if (prevInstr) S.instruction = prevInstr.value;
@@ -866,7 +926,13 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       commits: root.querySelector('.mr-commits')?.scrollTop || 0,
     };
 
-    root.innerHTML = html();
+    put(slotEl('top'), headerHtml());
+    put(slotEl('files'), filesHtml());
+    put(slotEl('foot'), footerHtml());
+    const view = root.querySelector('.mr-view');
+    const entry = selectedEntry();
+    const lines = isTextConflict(entry) ? drawTextView(view, entry) : put(view, viewHtml());
+    S.work?.paint();
 
     const mainSc = root.querySelector('.mr-scroll');
     const filesSc = root.querySelector('.mr-files-list');
@@ -876,17 +942,18 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     if (commitsSc) commitsSc.scrollTop = S.resetScroll ? 0 : scrollers.commits;
     S.resetScroll = false;
 
-    buildMinimap();
+    if (lines) buildMinimap();
 
     if (S.editHunk !== null) {
       const ed = root.querySelector('#mr-hunk-editor');
       if (ed) {
-        ed.focus();
-        ed.setSelectionRange(ed.value.length, ed.value.length);
+        if (document.activeElement !== ed) ed.focus();
+        const at = activeId === 'mr-hunk-editor' && caret ? caret : [ed.value.length, ed.value.length];
+        ed.setSelectionRange(at[0], at[1]);
       }
     } else if (activeId === 'mr-msg' || activeId === 'mr-instruction') {
       const target = root.querySelector(`#${activeId}`);
-      if (target) {
+      if (target && target !== document.activeElement) {
         target.focus();
         if (caret) target.setSelectionRange(caret[0], caret[1]);
       }
@@ -898,17 +965,6 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       S.focus = null;
       setTimeout(() => root?.querySelector('.mr-hunk.flash')?.classList.remove('flash'), 900);
     }
-  };
-
-  const setOut = (text) => {
-    S.helperOut = text;
-    const out = root?.querySelector('#mr-out');
-    if (out) out.textContent = text;
-  };
-
-  const setBusy = (busy) => {
-    S.busy = busy;
-    root?.querySelectorAll('[data-helper], #mr-instruction').forEach((el) => { el.disabled = busy; });
   };
 
   const toggleMaximize = () => {
@@ -967,6 +1023,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     const next = fn(block, S.picks[path]?.[h]);
     if (next === null) delete picksOf(path)[h];
     else picksOf(path)[h] = next;
+    if (S.notes[path]?.[h]) { S.notes[path] = { ...S.notes[path] }; delete S.notes[path][h]; }
     S.currentHunk = h;
     S.editHunk = null;
     redraw();
@@ -983,6 +1040,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     pushUndo(path);
     const picks = picksOf(path);
     hunks.forEach((block) => { picks[block.hunkIdx] = pickFor(block, choice); });
+    S.notes[path] = {};
     S.editHunk = null;
     redraw();
   };
@@ -1000,7 +1058,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       toast(err.message || 'Could not save the file', 'err');
       return;
     }
-    for (const store of [S.picks, S.manual, S.undo, S.redo]) delete store[path];
+    for (const store of [S.picks, S.manual, S.undo, S.redo, S.notes, S.outs]) delete store[path];
     S.editHunk = null;
     await refresh();
     S.selected = S.entries.some((e) => e.path === path && e.status === 'conflict')
@@ -1027,50 +1085,94 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     redraw();
   };
 
-  const streamProposal = async (instruction) => {
-    const path = S.selected;
-    pushUndo(path);
-    S.manual[path] = '';
-    S.editHunk = null;
+  // ----- the Helper --------------------------------------------------------
+
+  /** One request to the Helper: a spinner with the time, and Stop. Resolves to false when
+   *  it was stopped or failed (the reason is then under the file). */
+  const askHelper = async (what, path, words, body, handlers) => {
+    const control = new AbortController();
     S.busy = true;
-    S.helperOpen = true;
+    S.stop = () => control.abort();
+    delete S.outs[path];
     redraw();
-    setOut('Thinking…');
+    S.work = showWorking(() => root?.querySelector('#mr-working'), words);
+    let failed = null;
     try {
-      await streamChat(`${base}/propose/stream`,
-        { path, ...(instruction ? { instruction } : {}) },
-        {
-          onDelta: (delta) => {
-            S.manual[path] = (S.manual[path] ?? '') + delta;
-            const editor = root?.querySelector('#mr-editor');
-            if (editor) editor.value = S.manual[path];
-          },
-        });
-      setOut('Proposal written into the result editor. Review it, then save. You can Undo to return.');
+      await streamChat(`${base}/${what}/stream`, { path, instruction: S.instruction.trim(), ...body },
+        { ...handlers, signal: control.signal });
     } catch (err) {
-      setOut(err.message || 'The helper failed');
+      failed = err;
     }
-    setBusy(false);
+    S.work.stop();
+    S.work = null;
+    S.stop = null;
+    S.busy = false;
+    if (!failed) return true;
+    if (!control.signal.aborted) S.outs[path] = { text: failed.message || 'The Helper failed' };
+    else if (!S.outs[path]) S.outs[path] = { text: 'Stopped.' };
+    return false;
+  };
+
+  /** The Helper decides the open conflicts of the file (all of them when none is open). Its
+   *  answers are ordinary decisions: one Undo takes them all back, nothing is saved. */
+  const propose = async () => {
+    const path = S.selected;
+    if (S.busy || S.manual[path] != null) return;
+    const blocks = conflictBlocksOf(path);
+    const open = blocks.map((b) => b.hunkIdx).filter((h) => !isDecided(S.picks[path]?.[h]));
+    const wanted = open.length ? open : blocks.map((b) => b.hunkIdx);
+    if (!wanted.length) return;
+    const before = { ...S.picks[path] };
+    const count = wanted.length;
+    const asks = [];
+    let decided = 0;
+    let answered = 0;
+    let kept = false;
+    const words = () => (count > 1 ? `Working out ${count} conflicts, ${answered} done…` : 'Working out what both sides wanted…');
+    const ok = await askHelper('propose', path, words(), { hunks: wanted }, {
+      onEvent: (event) => {
+        if (event.type !== 'hunk') return;
+        answered += 1;
+        S.work?.say(words());
+        const block = conflictBlocksOf(path)[event.index];
+        // Gone, or decided by hand while the Helper was thinking: the human wins.
+        if (!block || S.manual[path] != null || S.picks[path]?.[event.index] !== before[event.index]) return;
+        if (!kept) { pushUndo(path); kept = true; }
+        if (event.ask) asks.push(event.index);
+        else {
+          picksOf(path)[event.index] = pickForLines(block, event.lines);
+          decided += 1;
+        }
+        S.notes[path] = { ...S.notes[path], [event.index]: { text: event.why || 'Both sides are kept.', ask: event.ask } };
+        redraw();
+      },
+    });
+    if (decided || asks.length) {
+      const told = `${decided} of ${count} conflict${count === 1 ? '' : 's'} decided by the Helper${asks.length ? `, ${asks.length} left for you` : ''}. Read what it wrote, then save. Undo takes it back.`;
+      S.outs[path] = { text: ok ? told : `${S.outs[path]?.text || ''} ${told}`.trim() };
+      if (S.selected === path) S.focus = asks[0] ?? wanted[0];
+    }
+    redraw();
   };
 
   const explain = async () => {
     const path = S.selected;
-    const excerpt = conflictBlocksOf(path).slice(0, 4)
-      .map((b) => `--- ours (target) ---\n${b.ours.join('\n')}\n--- theirs (run) ---\n${b.theirs.join('\n')}`)
-      .join('\n\n').slice(0, 6000);
-    setBusy(true);
-    setOut('Thinking…');
-    try {
-      const reply = await helperComplete('explain', {
-        prompt: `Merge conflict in ${path}. Explain why this conflict likely happened and what each side changed.`,
-        answer: excerpt,
-        status: 'conflict',
-      });
-      setOut(typeof reply === 'string' ? reply : (reply.text || JSON.stringify(reply)));
-    } catch (err) {
-      setOut(err.message || 'The helper failed');
-    }
-    setBusy(false);
+    if (S.busy) return;
+    let text = '';
+    let waiting = false;
+    const show = () => {
+      waiting = false;
+      const out = S.selected === path && root?.querySelector('#mr-out');
+      if (out) out.innerHTML = outHtml(path);
+    };
+    await askHelper('explain', path, 'Reading what both sides wanted…', {}, {
+      onDelta: (delta) => {
+        text += delta;
+        S.outs[path] = { text, markdown: true };
+        if (!waiting) { waiting = true; requestAnimationFrame(show); }
+      },
+    });
+    redraw();
   };
 
   const abortMerge = async () => {
@@ -1150,6 +1252,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       case 'reset':
         pushUndo(S.selected);
         S.picks[S.selected] = {};
+        S.notes[S.selected] = {};
         S.currentHunk = null;
         S.editHunk = null;
         return redraw();
@@ -1199,13 +1302,9 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
         pushUndo(S.selected);
         delete S.manual[S.selected];
         return redraw();
-      case 'propose': return streamProposal('');
-      case 'resolve': {
-        const instruction = (root.querySelector('#mr-instruction')?.value ?? S.instruction).trim();
-        S.instruction = instruction;
-        if (!instruction) { setOut('Describe what the merged file should contain first.'); return undefined; }
-        return streamProposal(instruction);
-      }
+      case 'propose': return propose();
+      case 'helper-stop': return S.stop?.();
+      case 'helper-clear': delete S.outs[S.selected]; return redraw();
       case 'explain': return explain();
       case 'abort':
         S.confirm = { tone: 'danger', ok: 'Abort merge', text: 'Abort the merge? The repository returns to the target branch as it was.', onYes: abortMerge };
@@ -1288,6 +1387,11 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       doRedo();
       return;
     }
+    if (event.key === 'Enter' && event.target?.id === 'mr-instruction') {
+      event.preventDefault();
+      propose();
+      return;
+    }
     if (event.key === 'Escape' && S.confirm) {
       event.preventDefault();
       event.stopPropagation();
@@ -1310,7 +1414,11 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
       askLeave();
       return false;
     },
-    onClose: () => document.removeEventListener('keydown', onKey, true),
+    onClose: () => {
+      document.removeEventListener('keydown', onKey, true);
+      S.stop?.();
+      root = null;
+    },
     onMount: (el) => {
       modalEl = el.querySelector('.modal');
       const right = el.querySelector('header .right');
@@ -1323,17 +1431,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
         maxBtn.setAttribute('aria-label', 'Maximize window');
         maxBtn.innerHTML = SVG.max;
         maxBtn.onclick = toggleMaximize;
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'btn small ghost ico-only';
-        closeBtn.title = 'Close';
-        closeBtn.setAttribute('aria-label', 'Close');
-        closeBtn.innerHTML = icon('x', 14);
-        closeBtn.onclick = () => {
-          if (!conflictsLeft()) closeModal();
-          else askLeave();
-        };
-        right.append(maxBtn, closeBtn);
+        right.prepend(maxBtn);
       }
       root = document.createElement('div');
       root.className = 'mr-root';
@@ -1345,6 +1443,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
     },
   });
   load(state);
+  drawFrame();
   redraw();
   return overlay;
 }

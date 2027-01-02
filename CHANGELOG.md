@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **The Helper could cut a long file in a merge.** It was sent only the first 20,000 characters of each
+  version and wrote the whole file anew, so saving its proposal in a longer file lost the rest. It now
+  answers conflict by conflict and the lines around them stay as they are; a conflict too long to be
+  sent is left to you, and says so.
+- **The merge window is fast in big files.** Changes far apart made everything between them count as
+  changed, thousands of lines were drawn, and every click drew them again (over a second in a file
+  of 5,000 lines). Lines are now matched exactly and a click redraws only the conflict it is about.
 - **A flow no longer waits forever for a step that has already ended.** On a busy computer a very
   quick step (a script, a decision) could finish before its start was saved. That save then put it
   back to "running", and the run, with the flow that had called it, never ended.
@@ -30,6 +37,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   and at which step, what starts next, and the last chats and runs, where *Why?* has the Helper
   explain a failed one. *More you can do* leads to schedules, plans, machines and limits, and can be hidden.
   An empty installation shows the first steps and ready-made flows.
+- **The Helper settles merge conflicts by purpose.** *Propose* knows the goal of the flow, the tasks of the
+  steps that changed the file and the commits of both sides, writes one sentence why for each conflict,
+  and asks you when the two sides exclude each other. *Explain* is formatted text. While the Helper
+  works, here and on Home, you see what it does, for how long, and *Stop*.
 - **Dashboard, a page you put together yourself** (Home → Dashboard). Tiles are dragged, resized,
   added and removed, also with the keyboard; it starts with a useful set and *Back to default* returns to it.
   It can be the page the app opens on. The layout travels in a backup.

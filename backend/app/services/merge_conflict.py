@@ -215,6 +215,17 @@ async def commits_for(base_root: str, path: str) -> list[dict]:
     return commits
 
 
+async def commit_notes(base_root: str, path: str, side: str) -> str:
+    """Messages of the commits one side (`HEAD` or `MERGE_HEAD`) made to a file, newest first."""
+    base = await _merge_base(base_root)
+    if not base:
+        return ""
+    _, out, _ = await _git("log", "--no-merges", "-8", "--format=%s%n%b%x1e", f"{base}..{side}",
+                           "--", path, cwd=base_root, check=False)
+    notes = [" ".join(part.split())[:400] for part in out.split("\x1e")]
+    return "\n".join(f"- {note}" for note in notes if note)
+
+
 async def conflict_state(base_root: str) -> dict:
     """What is left to resolve in the open merge, and the state of every file.
 
