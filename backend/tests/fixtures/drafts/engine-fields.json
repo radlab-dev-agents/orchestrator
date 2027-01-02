@@ -1,0 +1,24 @@
+{
+  "name": "Engine fields",
+  "description": "join, rivals, isolate and effort on nodes, plus full definitions item shapes.",
+  "scope": "global",
+  "inputs": [{"name": "target", "description": "What to work on"}],
+  "nodes": [
+    {"key": "plan", "kind": "agent", "label": "Plan work", "agent_id": "a-plan",
+     "prompt": "Plan the work on {{ inputs.target }}.", "effort": "high"},
+    {"key": "code", "kind": "agent", "label": "Write code", "agent_id": "a-code",
+     "prompt": "Write the code for {{ inputs.target }}.", "effort": "__agent__",
+     "rivals": ["a-alt"], "isolate": true, "join": "any"},
+    {"key": "test", "kind": "script", "label": "Run tests", "command_key": "probe",
+     "join": "any"}
+  ],
+  "edges": [
+    {"from": "plan", "to": "code", "condition": "on_success"},
+    {"from": "code", "to": "test", "condition": "on_success"}
+  ],
+  "definitions": {
+    "agents": [{"key": "alt", "name": "Alt", "engine": "demo", "effort": "low"}],
+    "commands": [{"key": "probe", "name": "Probe", "command": "probe", "timeout_s": 30}],
+    "maps": [{"key": "files", "path": "maps/files.md", "entries": {"STATUS": "status.md"}}]
+  }
+}

@@ -99,7 +99,8 @@ INSTRUCTIONS = {
         "You design flows for Syqenza, under the same contract as "
         "the Draft-flow chat mode. Reply with ONLY one JSON object (no code "
         "fences, no commentary) shaped: "
-        '{"name": str, "description": str, '
+        '{"name": str, "description": str, "scope": "global"|"project", '
+        '"target_branch": str, "max_cost_usd": number, '
         '"inputs": [{"name": str, "description": str}], '
         '"nodes": [{"key": str, "kind": "agent"|"script"|"approval"|'
         '"subflow"|"decision"|"foreach"|"pull_request"|"note", "label": str, '
@@ -109,21 +110,48 @@ INSTRUCTIONS = {
         '(a key in your own definitions.commands), "prompt": str, '
         '"message": str (approval nodes), "note": str (note nodes), '
         '"flow_id": str (subflow/foreach), "items": str (foreach), '
+        '"max_parallel": int (foreach, 1-10), "max_items": int (foreach), '
         '"cases": [{"label": str, "when": str}] (decision), '
         '"until": str (agent nodes: a shell command such as the tests; while it '
         'fails the agent gets its output and tries again), "until_tries": int, '
         '"max_iterations": int (every node in a cycle), '
         '"output_schema": object (REQUIRED on an agent node whose result '
-        'another node consumes)}], '
+        'another node consumes), "effort": str (node effort level), '
+        '"join": "all"|"any", "isolate": bool, '
+        '"rivals": [str] (at most 3 more catalog agent IDs doing the same '
+        'task), "timeout_s": int, "map_keys": [str] (shared-map keys)}], '
         '"edges": [{"from": str, "to": str, "condition": '
         '"always"|"on_success"|"on_failure" or a decision case label or '
         '"default"}], '
         '"groups": [{"id": str, "name": str, "nodes": [str]}], '
-        '"definitions": {"agents": [{"key","name","engine"?,"prompt"?}], '
-        '"commands": [{"key","name","command"}], "maps": []}}. '
+        '"definitions": {"agents": [DraftAgentIn items — see below], '
+        '"commands": [DraftCommandIn items — see below], '
+        '"maps": [DraftMapIn items — see below]}}. '
+        "definitions.agents items align exactly with DraftAgentIn: "
+        '{"key": str, "name": str, "description": str, "emoji": str, '
+        '"color": str, "engine": str, "model": str, "effort": str, '
+        '"system_prompt": str, "skill_prompt": str, "working_dir": str, '
+        '"permission_preset": str, "isolate_worktree": bool, '
+        '"max_turns": int, "max_budget_usd": number|null, '
+        '"turn_timeout_s": int, "concurrency_limit": int, '
+        '"engine_opts": object, "env_set_ids": [str] (existing catalog env '
+        'sets), "env_sets": [{"name": str, "vars": [{"key": str, '
+        '"value": str}]}], "auto_env": bool, "runner_id": str|null, '
+        '"approval_bridge": bool, "capabilities": object, '
+        '"files": [{"path": str, "content": str}], "map_keys": [str], '
+        '"attach_maps": bool}. Use system_prompt for the agent\'s enduring '
+        'role (not this step\'s task); put this step\'s task in the node\'s '
+        'prompt. definitions.commands items align with DraftCommandIn: '
+        '{"key": str, "name": str, "description": str, "command": str, '
+        '"timeout_s": int, "runner_id": str|null}. definitions.maps items '
+        'align with DraftMapIn: {"key": str, "path": str, "content": str, '
+        '"entries": {str: str}} — new maps only; a key already in the '
+        'catalog resolves to the stored map. '
         "Reference catalog members by their exact IDs (agent_id / "
         "command_id / flow_id); use agent_key/command_key only for members "
-        "you propose in definitions. Pick the shape first — chain, "
+        "you propose in definitions. The catalog in the user message carries "
+        "each member's description, engine/model, capabilities and runner, "
+        "so pick by fit, not by name alone. Pick the shape first — chain, "
         "branching (independent steps get NO edge between them), decision "
         "(cases + a 'default' edge), fix until it passes (ONE agent node with "
         "\"until\", never a drawn loop for that), repair loop across several "
@@ -227,6 +255,25 @@ INSTRUCTIONS = {
         "flow and step names when they help, but the subject must read "
         "like a normal human commit."),
 }
+
+# The helper's draft_flow contract is the chat draft contract: the same
+# single-source JSON schema (flow_draft.FLOW_DRAFT_SCHEMA, which already
+# carries join/rivals/isolate/effort and the definitions item shapes) and
+# the same few-shot examples, so a helper draft and a chat draft validate
+# identically. Appended here — after the dict — because both live in
+# flow_draft; the prose above names the full DraftAgentIn/DraftCommandIn/
+# DraftMapIn field set that the compact schema abbreviates.
+INSTRUCTIONS["draft_flow"] += (
+    "\n\nJSON Schema for the draft (compact — these field names are the "
+    "contract):\n"
+    + json.dumps(flow_draft.FLOW_DRAFT_SCHEMA, separators=(",", ":"))
+    + "\n\nFew-shot examples — shape only (ids are placeholders, never copy "
+    "them; use catalog ids or your own definitions):\n"
+    + "\n".join(
+        f"Example: {name}\n```json\n{json.dumps(example, separators=(',', ':'))}\n```"
+        for name, example in getattr(flow_draft, "_FEWSHOTS", []))
+    + "\n"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -995,11 +1042,76 @@ async def build_messages(db, kind: str, data: dict, settings: dict) -> list[dict
                     f"command_id / flow_id):\n"
                     f"{json.dumps(payload, ensure_ascii=False)}")
         else:
-            slim = {k: [{"id": r["id"], "name": r["name"]} for r in cat.get(k) or []]
-                    for k in ("agents", "commands", "flows")}
-            user = (f"Goal:\n{data['goal']}\n\nCatalog (reference agents/commands/"
-                    f"flows by their exact ID via agent_id/command_id/flow_id):\n"
-                    f"{json.dumps(slim, ensure_ascii=False)}")
+            # Parity with the chat draft path: full catalog entries, not
+            # id+name. Descriptions and capabilities are how the model picks
+            # a fitting member instead of guessing from a name alone — the
+            # same fields add_step already sends, plus the runners, engines,
+            # permission presets, maps and env sets definitions may use.
+            agents = [{"id": a["id"], "name": a["name"],
+                       "description": a.get("description") or "",
+                       "engine": a.get("engine") or "",
+                       "model": a.get("model") or "",
+                       "effort": a.get("effort") or "",
+                       "capabilities": a.get("capabilities") or [],
+                       "runner_id": a.get("runner_id"),
+                       "project_id": a.get("project_id")}
+                      for a in cat.get("agents") or []]
+            commands = [{"id": c["id"], "name": c["name"],
+                         "description": c.get("description") or "",
+                         "command": c.get("command") or "",
+                         "timeout_s": c.get("timeout_s"),
+                         "runner_id": c.get("runner_id"),
+                         "project_id": c.get("project_id")}
+                        for c in cat.get("commands") or []]
+            flows = [{"id": f["id"], "name": f["name"],
+                      "description": f.get("description") or "",
+                      "project_id": f.get("project_id")}
+                     for f in cat.get("flows") or []]
+            payload = {"agents": agents, "commands": commands,
+                       "flows": flows,
+                       "engines": cat.get("engines") or [],
+                       "runners": cat.get("runners") or [],
+                       "permission_presets":
+                           cat.get("permission_presets") or [],
+                       "maps": [{"key": m["key"], "path": m["path"],
+                                 "entries": m.get("entries") or {},
+                                 "project_id": m.get("project_id")}
+                                for m in cat.get("maps") or []],
+                       "env_sets": [{"id": s["id"], "name": s["name"],
+                                     "vars": s.get("vars") or []}
+                                    for s in cat.get("env_sets") or []]}
+            user = (f"Goal:\n{data['goal']}\n\n"
+                    f"Scope: {scope}"
+                    + (f" (project_id: {project_id})" if project_id else "")
+                    + f"\n\nCatalog (reference agents/commands/flows by their "
+                      f"exact ID via agent_id/command_id/flow_id; descriptions "
+                      f"and capabilities show what each member is for):\n"
+                    f"{json.dumps(payload, ensure_ascii=False)}")
+            # One repair re-prompt: the UI re-asks after a draft fails local
+            # or server validation, carrying the problems and the draft that
+            # failed. The model returns the COMPLETE corrected draft, never
+            # a diff — same rule as the chat repair loop.
+            repair = data.get("repair") if isinstance(data.get("repair"), dict) else {}
+            problems = (data.get("repair_problems") or data.get("problems")
+                        or repair.get("problems") or [])
+            previous_draft = (data.get("previous_draft") or data.get("draft")
+                              or repair.get("previous_draft")
+                              or repair.get("draft"))
+            previous_text = (data.get("previous_text") or data.get("raw_text")
+                             or repair.get("previous_text"))
+            if problems or isinstance(previous_draft, dict) or previous_text:
+                listed = "\n".join(f"- {p}" for p in problems if _s(p)) \
+                    or "- (the previous reply was not a readable draft)"
+                user += ("\n\nRepair: the previous draft failed validation. "
+                         "Return the COMPLETE corrected draft in the same "
+                         "shape as before — never a diff, never a partial "
+                         "draft. Fix every problem listed; keep every step "
+                         "that was already valid.\nProblems:\n" + listed)
+                if isinstance(previous_draft, dict):
+                    user += ("\nPrevious draft:\n"
+                             + json.dumps(previous_draft, ensure_ascii=False))
+                elif previous_text:
+                    user += f"\nPrevious reply:\n{previous_text}"
     else:
         user = _user_text(kind, data)
     return [{"role": "system", "content": system},
@@ -1049,6 +1161,31 @@ def _list_items(text: str) -> list[str]:
     return items
 
 
+def parse_draft_json(text: str) -> dict | None:
+    """A draft-shaped JSON object from a helper reply, or None.
+
+    Draft-shaped means a JSON object with a non-empty ``nodes`` list (and
+    ``edges`` a list when present) — the same bar the chat card's
+    ``extractDraftBlocks`` applies. Fences and surrounding prose are
+    tolerated (first ``{`` to last ``}``), but any other JSON — a name
+    alone, an unrelated object — is not a draft and returns None, so the
+    caller can offer one repair re-prompt instead of saving a non-draft.
+    """
+    parsed = parse_step_json(text)
+    if not isinstance(parsed, dict):
+        return None
+    if not isinstance(parsed.get("nodes"), list) or not parsed["nodes"]:
+        return None
+    if "edges" in parsed and not isinstance(parsed["edges"], list):
+        return None
+    return parsed
+
+
+# Aliases: the draft parser under the names a caller might reach for.
+parse_helper_draft = parse_draft_json
+is_draft_shaped = lambda text: parse_draft_json(text) is not None  # noqa: E731
+
+
 def parse_result(kind: str, text: str) -> dict:
     """Shape a collected reply for the structured (complete) kinds."""
     if kind == "title":
@@ -1057,6 +1194,12 @@ def parse_result(kind: str, text: str) -> dict:
         return {"name": _first_line(text)[:120]}
     if kind == "description":
         return {"description": text.strip()[:1000]}
+    if kind == "draft_flow":
+        # Structured like add_step: a parsed draft (or None when the reply
+        # was not draft-shaped) plus the raw text — never a bare {text}
+        # fall-through, so callers can validate and repair instead of
+        # guessing whether the reply was a draft at all.
+        return {"draft": parse_draft_json(text), "text": text}
     if kind == "add_step":
         parsed = parse_step_json(text)
         step = normalize_step_proposal(parsed) if parsed is not None else None

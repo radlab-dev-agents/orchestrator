@@ -129,6 +129,132 @@ function invalidCondition(expr) {
   return null;
 }
 
+// Semantic tier for `nodes.<key>.output.<field>` references (mirrors
+// `flows/validate.py:_decision_semantic_problems`): the node must exist, and
+// when the producer declares an output_schema with `properties`, the field
+// path must be declared there and compared against a literal of a
+// compatible type. A producer without a schema is left to the lint warning.
+const LITERAL_COMPATIBLE = {
+  integer: new Set(['integer']), number: new Set(['integer', 'number']),
+  boolean: new Set(['boolean']), string: new Set(['string']),
+  array: new Set(['array']), object: new Set(['object']),
+};
+
+function literalKind(token) {
+  if (token === undefined || token === null) return null;
+  if (/^"(?:[^"\\]|\\.)*"$/.test(token) || /^'(?:[^'\\]|\\.)*'$/.test(token)) return 'string';
+  if (token === 'true' || token === 'false' || token === 'True' || token === 'False') return 'boolean';
+  if (token === 'null' || token === 'None') return 'null';
+  if (/^-?\d+$/.test(token)) return 'integer';
+  if (/^-?\d*\.\d+$/.test(token)) return 'number';
+  if (token === '[') return 'array';
+  if (token === '{') return 'object';
+  return null;
+}
+
+function conditionRefs(expression) {
+  const text = String(expression ?? '').trim();
+  if (!text || invalidCondition(text)) return [];
+  const refs = [];
+  const seen = new Set();
+  for (const m of text.matchAll(/nodes\.([A-Za-z0-9_-]+)\.output((?:\.[A-Za-z_][A-Za-z0-9_]*)*)/g)) {
+    const key = m[1];
+    const fields = m[2] ? m[2].slice(1).split('.') : [];
+    const dedupe = `${key}\0${fields.join('.')}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    // The literal compared against: after the ref, or before it.
+    const after = /^\s*(?:==|!=|<=|>=|< |>)\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|true|false|True|False|null|None|-?\d+(?:\.\d+)?|\[|\{)/.exec(text.slice(m.index + m[0].length));
+    const before = !after
+      ? /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|true|false|True|False|null|None|-?\d+(?:\.\d+)?)\s*(?:==|!=|<=|>=|< |>)\s*$/.exec(text.slice(0, m.index)) : null;
+    refs.push([key, fields, literalKind(after?.[1] ?? before?.[1])]);
+  }
+  return refs;
+}
+
+function schemaField(schema, fields) {
+  let current = schema;
+  for (const segment of fields) {
+    if (current && typeof current === 'object' && current.properties
+        && typeof current.properties === 'object') {
+      if (!(segment in current.properties)) return [false, null];
+      current = current.properties[segment];
+    } else if (current && typeof current === 'object' && current.type === 'array'
+        && current.items && typeof current.items === 'object') {
+      current = current.items;
+      if (current.properties && typeof current.properties === 'object') {
+        if (!(segment in current.properties)) return [false, null];
+        current = current.properties[segment];
+      } else {
+        return [true, null];
+      }
+    } else {
+      return [true, null];
+    }
+  }
+  return [true, (current && typeof current === 'object' && typeof current.type === 'string')
+    ? current.type : null];
+}
+
+function semanticRefProblems(where, expression, byKey) {
+  const problems = [];
+  for (const [key, fields, literal] of conditionRefs(expression)) {
+    const producer = byKey.get(key);
+    if (!producer) {
+      problems.push(`${where} references unknown node '${key}'`);
+      continue;
+    }
+    if (!fields.length) continue;
+    const schema = producer.output_schema;
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) continue;
+    const [declared, leafType] = schemaField(schema, fields);
+    const dotted = fields.join('.');
+    if (!declared) {
+      problems.push(`${where}: field '${dotted}' is not declared in the `
+        + `output_schema of node '${key}'`);
+    } else if (leafType && literal && !LITERAL_COMPATIBLE[leafType]?.has(literal)) {
+      problems.push(`${where}: field '${dotted}' of node '${key}' is declared `
+        + `as ${leafType} but compared to a ${literal}`);
+    }
+  }
+  return problems;
+}
+
+function groupProblems(draft, byKey) {
+  const problems = [];
+  if (!Array.isArray(draft.groups)) return problems;
+  const seenIds = new Set();
+  const claimed = new Map();
+  for (const group of draft.groups) {
+    if (!group || typeof group !== 'object') continue;
+    const display = String(group.id || '').trim() || String(group.name || '').trim() || '?';
+    const gid = String(group.id || '').trim();
+    if (gid) {
+      if (seenIds.has(gid)) problems.push(`duplicate group id '${gid}'`);
+      seenIds.add(gid);
+    }
+    if (!Array.isArray(group.nodes) || !group.nodes.length) {
+      problems.push(`group '${display}': has no nodes`);
+      continue;
+    }
+    const local = new Set();
+    for (const member of group.nodes) {
+      if (typeof member !== 'string' || !byKey.has(member)) {
+        problems.push(`group '${display}': unknown node '${member}'`);
+      } else if (local.has(member)) {
+        problems.push(`group '${display}': duplicate node '${member}'`);
+      } else if (claimed.has(member)) {
+        problems.push(`node '${member}' is in more than one group `
+          + `('${claimed.get(member)}' and '${display}')`);
+      } else {
+        local.add(member);
+        claimed.set(member, display);
+      }
+    }
+  }
+  return problems;
+}
+
 export function validateDraft(draft) {
   const errors = [];
   const warnings = [];
@@ -281,6 +407,37 @@ export function validateDraft(draft) {
     }
   }
 
+  // Semantic tier: decision `when` fields and edge-condition references
+  // against the producers' output_schema, plus groups and duplicate
+  // definition keys (mirrors validate_draft's `_decision_semantic_problems`,
+  // `_group_problems` and `_keyed_schema_problems`).
+  for (const [key, node] of byKey) {
+    if (node.kind !== 'decision' || !Array.isArray(node.cases)) continue;
+    node.cases.forEach((c, i) => {
+      if (!c || typeof c !== 'object') return;
+      const label = String(c.label || `case${i + 1}`).trim();
+      errors.push(...semanticRefProblems(
+        `decision node '${key}' case '${label}'`, c.when, byKey));
+    });
+  }
+  for (const edge of edges) {
+    if (!edge || typeof edge !== 'object') continue;
+    const from = String(edge.from ?? ''), to = String(edge.to ?? '');
+    if (!byKey.has(from) || !byKey.has(to)) continue;
+    if (kinds[from] === 'decision') continue;
+    errors.push(...semanticRefProblems(`edge ${from} -> ${to}`, edge.condition, byKey));
+  }
+  errors.push(...groupProblems(draft, byKey));
+  for (const kind of ['agents', 'commands', 'maps']) {
+    const seen = new Set();
+    for (const item of defs[kind] || []) {
+      if (!item || typeof item !== 'object' || !String(item.key || '').trim()) continue;
+      const key = String(item.key).trim();
+      if (seen.has(key)) errors.push(`definitions.${kind}: duplicate key '${key}'`);
+      seen.add(key);
+    }
+  }
+
   // ---- L5 warnings (never blocking) ----
   const seenLabels = new Map();
   for (const [key, node] of byKey) {
@@ -354,8 +511,11 @@ export function validateDraft(draft) {
       }
     }
   }
-  if (Array.isArray(draft.inputs) && draft.inputs.length) {
-    const declared = new Set(draft.inputs.map((i) => String(i?.name ?? i)));
+  // Warned even when the draft declares no inputs at all (auto-fix
+  // declares the ones a prompt already uses).
+  {
+    const declared = new Set((Array.isArray(draft.inputs) ? draft.inputs : [])
+      .map((i) => String(i?.name ?? i)));
     const used = new Set();
     for (const node of nodes) {
       for (const field of ['prompt', 'command']) {
@@ -615,6 +775,20 @@ export function autoFixDraft(draft) {
       }
     }
   }
+  // 2b. Pull out-of-range numeric bounds back into the ranges the engine
+  // accepts (a model that writes max_parallel: 99 meant "as many as it
+  // takes", not a rejection).
+  for (const node of nodes) {
+    const clamp = (field, min, max) => {
+      if (Number.isInteger(node[field]) && (node[field] < min || node[field] > max)) {
+        node[field] = Math.min(max, Math.max(min, node[field]));
+      }
+    };
+    clamp('max_parallel', 1, 10);
+    clamp('max_items', 1, 1000);
+    clamp('max_iterations', 1, 100);
+    clamp('until_tries', 1, 20);
+  }
   // 3. Order the nodes topologically.
   fixed.nodes = sortNodesTopologically(nodes, fixed.edges);
   return fixed;
@@ -650,15 +824,29 @@ export const layoutQualityFeedback = layoutFeedback;
 
 // ---- repair-loop warning selection ----
 // Most warnings are card decoration; only these are worth a repair
-// round — a decision with no way to fall through, a consumed result nobody
-// declared a schema for, work whose failure the next step ignores, and an
-// effort level that does not exist. The model can fix them by editing the
-// draft; the others it would just re-break.
+// round. The model can fix them by editing the draft; the others it would
+// just re-break. That covers the structural warnings (a decision with no
+// way to fall through, a consumed result nobody declared a schema for,
+// work whose failure the next step ignores, an effort level that does not
+// exist), the semantic ones (a `when` naming a node or field that does not
+// exist, a group pointing at a missing node, an input a prompt uses but
+// the draft never declares) and the layout ones (crossings, a drawing that
+// only fits at a tiny zoom).
 
 export function repairWarnings(warnings) {
   return (warnings || []).filter((w) => typeof w === 'string'
     && (/'default' outgoing edge/.test(w) || /output_schema/.test(w)
-      || /goes on even when/.test(w) || /unknown effort/.test(w)));
+      || /goes on even when/.test(w) || /unknown effort/.test(w)
+      || /references unknown node/.test(w)
+      || /is not declared in the output_schema/.test(w)
+      || /but compared to a/.test(w)
+      || /not declared in the draft's inputs/.test(w)
+      || /group '[^']*': (unknown|duplicate|has no nodes)/.test(w)
+      || /in more than one group/.test(w)
+      || /duplicate group id/.test(w)
+      || /in a cycle without max_iterations/.test(w)
+      || /layout has \d+ edge crossings/.test(w)
+      || /only fits at \d+% zoom/.test(w)));
 }
 
 export const selectRepairWarnings = repairWarnings;

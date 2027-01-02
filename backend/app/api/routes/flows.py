@@ -134,6 +134,52 @@ def _position(node: dict) -> dict:
     return {"x": x or 0, "y": y or 0}
 
 
+def _layout_consistency_problems(nodes: list[dict]) -> list[str]:
+    """Client-supplied geometry that `layout_problems` cannot see.
+
+    `layout_problems` judges the positions it understands; the rest of the
+    geometry is normalised away by `_position` without a word. A `position`
+    that is not an object (a `[x, y]` pair, a string) reads as unplaced there
+    and is then stored as (0, 0) — possibly on top of another card. A flat
+    `x`/`y` pair that disagrees with `position` is read first by the diagram
+    (`coord()`) and stored second by the server, so the two sides draw
+    different pictures. Negative coordinates draw off the canvas, which
+    starts at (0, 0) — the editor clamps its own drags there, so a stored
+    negative is never a picture anyone arranged. Ports are covered by
+    `layout_problems`; this helper is the position half of the check.
+    """
+    problems: list[str] = []
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        key = str(node.get("key") or "").strip()
+        stored = node.get("position")
+        if stored is not None and not isinstance(stored, dict):
+            problems.append(f"node '{key}': position must be an object with x and y")
+            continue
+        forms = []
+        if isinstance(stored, dict) and ("x" in stored or "y" in stored):
+            forms.append(stored)
+        if "x" in node or "y" in node:
+            forms.append(node)
+        for form in forms:
+            for axis in ("x", "y"):
+                value = form.get(axis)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) \
+                        and value < 0:
+                    problems.append(
+                        f"node '{key}': position must be on the canvas "
+                        f"(x and y at least 0, got {axis}={value:g})")
+                    break
+        if isinstance(stored, dict) and ("x" in node or "y" in node):
+            for axis in ("x", "y"):
+                if axis in stored and axis in node and stored[axis] != node[axis]:
+                    problems.append(
+                        f"node '{key}': position and x/y disagree on {axis} "
+                        f"({stored[axis]!r} vs {node[axis]!r}) — send one form")
+    return problems
+
+
 def _groups(groups: list[dict], keys: set[str]) -> list[dict]:
     """Named groups of nodes — frames on the canvas, nothing more.
 
@@ -182,7 +228,26 @@ def _node_effort(node: dict) -> str | None:
     return clean_effort(value) or None
 
 
-def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None) -> dict:
+def _clean_inputs(inputs: list | None) -> list[dict]:
+    """Draft input declarations ([{name, description}]) as stored in the graph.
+
+    Only entries with a non-empty name survive — a declaration without a
+    name cannot be asked for or referenced as `{{ inputs.<name> }}`.
+    """
+    clean: list[dict] = []
+    for item in inputs or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        clean.append({"name": name,
+                      "description": str(item.get("description") or "").strip()})
+    return clean
+
+
+def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None,
+           inputs: list | None = None) -> dict:
     clean_nodes = []
     for node in nodes:
         key = (node.get("key") or "").strip()
@@ -233,7 +298,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
                 if edge.get(field) in ("top", "right", "bottom", "left"):
                     clean[field] = edge[field]
             clean_edges.append(clean)
-    return {"nodes": clean_nodes, "edges": clean_edges, "groups": _groups(groups or [], keys)}
+    return {"nodes": clean_nodes, "edges": clean_edges, "groups": _groups(groups or [], keys),
+            "inputs": _clean_inputs(inputs)}
 
 
 @router.get("/flows")
@@ -284,7 +350,7 @@ async def _insert_flow(db, body: FlowIn, *, source_session_id: str | None = None
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
-                graph=_graph(nodes, body.edges, body.groups), files=files,
+                graph=_graph(nodes, body.edges, body.groups, body.inputs), files=files,
                 target_branch=(body.target_branch or "").strip()[:200],
                 max_cost_usd=body.max_cost_usd, source_session_id=source_session_id)
     db.add(flow)
@@ -716,7 +782,7 @@ async def flow_draft_apply(body: DraftApplyIn):
         # -- targeted graph validation (the apply is atomic: fail before insert)
         # What normalisation is about to drop is reported, never hidden.
         dropped = dropped_items(rewritten, body.flow.edges)
-        graph = _graph(rewritten, body.flow.edges, body.flow.groups)
+        graph = _graph(rewritten, body.flow.edges, body.flow.groups, body.flow.inputs)
         problems: list[str] = []
         agent_rows: dict[str, Agent] = {}
         aids = {n["agent_id"] for n in graph["nodes"] if n.get("agent_id")}
@@ -762,6 +828,11 @@ async def flow_draft_apply(body: DraftApplyIn):
         # Explicit geometry: a degenerate or overlapping layout is refused
         # here, not stored (unplaced drafts are laid out by the editor).
         problems.extend(layout_problems(body.flow.nodes, body.flow.edges))
+        # ... and the geometry normalisation would silently rewrite: a
+        # non-object position, disagreeing position/x-y forms, off-canvas
+        # coordinates — the server recomputes nothing, it refuses to store
+        # a picture the client did not actually send.
+        problems.extend(_layout_consistency_problems(body.flow.nodes))
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
@@ -769,6 +840,7 @@ async def flow_draft_apply(body: DraftApplyIn):
         flow = await _insert_flow(db, FlowIn(
             name=body.flow.name, description=body.flow.description, project_id=target_pid,
             nodes=rewritten, edges=body.flow.edges, groups=body.flow.groups,
+            inputs=body.flow.inputs,
             files=body.flow.files, target_branch=body.flow.target_branch,
             max_cost_usd=body.flow.max_cost_usd), source_session_id=source.id if source else None)
         # Quality telemetry: only the whitelisted numbers/labels the client
@@ -809,6 +881,10 @@ async def flow_draft_validate(body: DraftApplyIn):
                              "maps": [m.model_dump() for m in body.definitions.maps]}}
     result = validate_draft(draft)
     errors = list(result["errors"])
+    # The same explicit-geometry rules as apply: the repair loop must see an
+    # overlapping or badly-ported layout before anything is written.
+    errors.extend(layout_problems(body.flow.nodes, body.flow.edges))
+    errors.extend(_layout_consistency_problems(body.flow.nodes))
     async with session_scope() as db:
         target_pid = None
         if body.scope == "project":
@@ -847,6 +923,24 @@ async def flow_draft_validate(body: DraftApplyIn):
             "dropped": dropped_items(body.flow.nodes, body.flow.edges)}
 
 
+@router.post("/flow-draft/skeleton-validate")
+async def flow_draft_skeleton_validate(body: dict):
+    """Read-only phase-1 check for a two-phase draft: shape only, no writes.
+
+    The chat validates the skeleton between the two phases so a bad shape
+    never reaches the fill turn. `flow_draft.validate_skeleton` is the same
+    check `create_turn` runs on a `draft_phase: "fill"` turn, so a skeleton
+    accepted here is accepted there. Accepts `{skeleton: <draft>}` (the
+    `draft_skeleton` shape) or a bare draft object.
+    """
+    skeleton = body.get("skeleton") if isinstance(body, dict) and "skeleton" in body else body
+    problems = flow_draft.validate_skeleton(skeleton)
+    nodes = skeleton.get("nodes") if isinstance(skeleton, dict) else None
+    node_count = len(nodes) if isinstance(nodes, list) else 0
+    return {"ok": not problems, "errors": problems, "node_count": node_count,
+            "needs_two_phase": flow_draft.needs_two_phase(node_count)}
+
+
 @router.get("/flows/{flow_id}")
 async def get_flow(flow_id: str):
     async with session_scope() as db:
@@ -880,7 +974,10 @@ async def update_flow(flow_id: str, body: FlowIn):
             flow.project_id = await _checked_project(db, body.project_id)
         flow.files, nodes = agent_files.flow_files(
             flow.files if body.files is None else body.files, body.nodes)
-        flow.graph = _graph(nodes, body.edges, body.groups)
+        # An omitted `inputs` key keeps the declarations the flow already has.
+        flow.graph = _graph(nodes, body.edges, body.groups,
+                            body.inputs if "inputs" in body.model_fields_set
+                            else (flow.graph or {}).get("inputs"))
         if body.tag_ids is not None:
             await tag_svc.set_entity_tags(db, "flow", flow.id, body.tag_ids)
         _log(db, "flow.updated", "flow", flow.id)

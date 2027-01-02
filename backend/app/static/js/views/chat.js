@@ -33,6 +33,14 @@ function storeSide(open) {
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
 
+// Two-phase drafting threshold — mirrors TWO_PHASE_THRESHOLD in
+// services/flow_draft.py: drafts over this many nodes go skeleton first.
+export const TWO_PHASE_THRESHOLD = 7;
+export const needsTwoPhase = (nodeCount) => Number(nodeCount) > TWO_PHASE_THRESHOLD;
+/** The draft phase a queued turn was sent with, from its `<flow-draft>` section. */
+export const draftPhaseOfPrompt = (prompt) =>
+  /<flow-draft[^>]* phase="(full|skeleton|fill)"/.exec(prompt || '')?.[1] || null;
+
 // How much reasoning text the chats display (Settings → Thinking display):
 // null = unlimited (the default), 0 = hidden entirely, N = only the newest
 // N characters. Display only — full reasoning is always stored server-side.
@@ -508,6 +516,11 @@ export async function chatView(args, ctx) {
     draftUndo: new Map(),      // card uid -> previous draft before a "Tidy" transform
     draftRepairRounds: new Map(), // card uid -> repair rounds already sent (max 3)
     draftRepairing: new Set(),    // card uids with a repair turn being sent
+    draftTwoPhase: false,         // composer toggle: large drafts start as a skeleton (persisted per session)
+    skeletonWatched: new Set(),   // turn ids seen live this visit — only these may auto-advance
+    skeletonHandled: new Set(),   // skeleton turn ids already filled / repaired / given up on
+    skeletonAdvancing: new Set(), // skeleton turn ids with a validation/fill in flight
+    skeletonRounds: new Map(),    // skeleton-chain turn id -> repair rounds already sent for it (max 3)
     sideOpen: sideIsOpen(),    // Inspector panel visibility (hidden unless remembered open)
     convMapNote: '',           // last outcome of "map from conversation" (panel)
     queueTimer: null,  // see watchQueue()
@@ -524,13 +537,14 @@ export async function chatView(args, ctx) {
   try {
     const saved = JSON.parse(localStorage.getItem(draftKey) || 'null');
     if (saved) { state.draftMode = !!saved.on; state.draftScope = saved.scope || null; state.draftProjectId = saved.projectId || null;
-      state.draftEffort = EFFORT_LEVELS.includes(saved.effort) ? saved.effort : ''; }
+      state.draftEffort = EFFORT_LEVELS.includes(saved.effort) ? saved.effort : '';
+      state.draftTwoPhase = !!saved.twoPhase; }
   } catch { /* storage unavailable — the toggle simply starts off */ }
   function persistDraftMode() {
     try {
       localStorage.setItem(draftKey,
         JSON.stringify({ on: state.draftMode, scope: state.draftScope, projectId: state.draftProjectId,
-          effort: state.draftEffort }));
+          effort: state.draftEffort, twoPhase: state.draftTwoPhase }));
     } catch { /* storage unavailable: the toggle lasts for this visit only */ }
   }
   function draftHintText() {
@@ -541,9 +555,12 @@ export async function chatView(args, ctx) {
     if (counts && !counts.agents && !counts.commands) {
       return `Draft flow · ${label}: the catalog is empty — add an agent or command there first, or switch scope.`;
     }
-    return counts
+    const base = counts
       ? `Draft flow · ${label}: ${counts.agents} agents, ${counts.commands} commands in the catalog. Describe the goal — the reply becomes a draft card to save.`
       : 'Draft flow is on: describe the goal — the agent replies with a flow draft to save.';
+    return state.draftTwoPhase
+      ? `${base} Two-phase: large drafts (> ${TWO_PHASE_THRESHOLD} steps) start with a shape-only skeleton, validated before the fill.`
+      : base;
   }
 
   // --- predefined Draft-flow prompts (the Prompts library) -------------------
@@ -770,6 +787,12 @@ export async function chatView(args, ctx) {
               <span class="draft-scope-ico">${icon('bolt', 12)}</span>
               <span class="draft-scope-lbl">${esc(draftEffortLabel())}</span>
               ${icon('chevronDown', 12)}
+            </button>
+            <button class="btn small draft-scope-btn${state.draftTwoPhase ? ' on' : ''}" id="draft-two-phase"
+              title="Two-phase drafting for large flows: the first turn asks for the shape only (skeleton), the server validates it, then a fill turn adds prompts and definitions. Off: one turn drafts the whole flow."
+              aria-label="Two-phase drafting">
+              <span class="draft-scope-ico">${icon('list', 12)}</span>
+              <span class="draft-scope-lbl">Two-phase</span>
             </button>
             ${helperFeature('draft_flow') ? `<button class="btn small ghost" id="btn-draft-helper"
               title="Helper: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
@@ -1669,6 +1692,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         project_id: targetPid,
         nodes, edges,
         ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
+        ...(Array.isArray(current.inputs) ? { inputs: current.inputs } : {}),
       },
       definitions,
       session_id: sessionId,
@@ -1701,7 +1725,29 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   // Save a helper-drafted flow through the same apply path as draft cards —
   // always `apply` (even without definitions), so the draft gets the same
   // server validation either way, and the layout the card would preview.
-  async function saveHelperDraft(draft, scope) {
+  // Parity with draft cards: validateDraft (client) and serverValidateDraft
+  // (the DB-backed half) both run before anything is written, so an invalid
+  // helper draft is rejected here — the caller offers one repair re-prompt —
+  // instead of reaching apply and failing after the user committed to saving.
+  async function saveHelperDraft(draft, scope, { repairRounds = 0 } = {}) {
+    // Same automatic auto-fix as a draft card on receipt.
+    draft = autoFixDraft(draft);
+    const local = validateDraft(draft);
+    if (local.errors.length) {
+      throw new Error('Blocking problems: ' + local.errors.join('; '));
+    }
+    const defs = draft.definitions || {};
+    const definitions = { agents: defs.agents || [], commands: defs.commands || [],
+                          maps: defs.maps || [] };
+    const targetPid = scope === 'project'
+      ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
+      : null;
+    const serverCheck = await serverValidateDraft(draft, {
+      scope, targetPid, definitions,
+    });
+    if (!serverCheck.ok || (serverCheck.errors || []).length) {
+      throw new Error('Server validation: ' + (serverCheck.errors || []).join('; '));
+    }
     const nodes = (draft.nodes || []).map((node, i) => {
       const { x: _x, y: _y, position: _position, ...rest } = node || {};
       return { ...rest, key: String(node?.key || `step${i + 1}`) };
@@ -1714,10 +1760,6 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const layout = applyLayout(nodes, edges, { groups: draft.groups });
     nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
     edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
-    const defs = draft.definitions || {};
-    const targetPid = scope === 'project'
-      ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
-      : null;
     const result = await api.post('/api/flow-draft/apply', {
       scope, project_id: targetPid,
       flow: {
@@ -1727,11 +1769,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         project_id: targetPid,
         nodes, edges,
         ...(Array.isArray(draft.groups) ? { groups: draft.groups } : {}),
+        ...(Array.isArray(draft.inputs) ? { inputs: draft.inputs } : {}),
       },
-      definitions: { agents: defs.agents || [], commands: defs.commands || [],
-                     maps: defs.maps || [] },
+      definitions,
       effort: state.draftEffort,
-      draft_quality: draftQuality(layout, 0),
+      draft_quality: draftQuality(layout, repairRounds),
       session_id: sessionId,
     });
     addMadeFlow(result.flow);
@@ -1762,6 +1804,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       helperHooked.add(turn.id);
       helperAfterTurn(turn);
     }
+    // Two-phase drafts advance only for turns seen live this visit: a
+    // finished skeleton gets validated and filled (or repaired) once.
+    if (ACTIVE.includes(turn.status)) state.skeletonWatched.add(turn.id);
+    else if (turn.status === 'succeeded') void advanceSkeleton(turn);
     bindTurnActions(el);
     hydrateAttachmentThumbs(el, turn);
     renderSide();
@@ -1829,6 +1875,88 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     return /<flow-draft[^>]* effort="([a-z]+)"/.exec((turn && turn.prompt) || '')?.[1] || '';
   }
 
+  /** The phase a draft turn was queued with ('skeleton' | 'fill' | 'full'),
+   *  or null for non-draft turns. Skeleton repair turns carry no phase
+   *  attribute (the repair section replaces the catalog), so they are
+   *  recognised by the chain they were sent for instead. */
+  function draftPhaseOf(turn) {
+    if (!state.draftMode || !turn) return null;
+    return draftPhaseOfPrompt(turn.prompt)
+      || (state.skeletonRounds.has(turn.id) ? 'skeleton' : null);
+  }
+
+  /** Read-only server check for a phase-1 skeleton: the same rules the
+   *  fill turn is gated on, without queueing anything. */
+  function serverValidateSkeleton(skeleton) {
+    return api.post('/api/flow-draft/skeleton-validate', { skeleton });
+  }
+
+  /** Queue a follow-up draft turn (fill / skeleton repair) and reload so the
+   *  new turn renders at the bottom, like the repair button does. */
+  async function queueDraftTurn(payload) {
+    const turn = await api.post(`/api/sessions/${sessionId}/turns`, payload);
+    await load({ keepScroll: true });
+    const transcript = paneEl.querySelector('#transcript');
+    if (transcript) transcript.scrollTop = transcript.scrollHeight;
+    return turn;
+  }
+
+  /** Two-phase advance: when a skeleton turn finishes live, validate its
+   *  skeleton server-side. A valid skeleton gets an automatic fill turn; an
+   *  invalid one gets a skeleton repair turn (max 3 rounds), and only a
+   *  repaired skeleton that then validates is filled. Historical turns —
+   *  never seen live this visit — are left exactly as they were. */
+  async function advanceSkeleton(turn) {
+    if (ctx.stale || !state.draftMode || turn.status !== 'succeeded') return;
+    if (!state.skeletonWatched.has(turn.id) || draftPhaseOf(turn) !== 'skeleton') return;
+    if (state.skeletonHandled.has(turn.id) || state.skeletonAdvancing.has(turn.id)) return;
+    const answer = turnAnswerText(turn);
+    if (!answer) return;   // events not loaded yet — the next render retries
+    const skeleton = draftParse(answer, turn)[0];
+    if (!skeleton) { state.skeletonHandled.add(turn.id); return; }  // no block: the turn's own notice covers it
+    state.skeletonAdvancing.add(turn.id);
+    try {
+      const check = await serverValidateSkeleton(skeleton);
+      const scope = draftTargetOf(turn) || state.draftScope
+        || (state.session.project_id ? 'project' : 'global');
+      const targetPid = scope === 'project'
+        ? (draftProjectIdOf(turn) || state.draftProjectId || state.session.project_id || null)
+        : null;
+      const draftFields = {
+        flow_builder: true, draft_scope: scope, draft_effort: draftEffortOf('', turn),
+        ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
+      };
+      if (check.ok) {
+        state.skeletonHandled.add(turn.id);
+        await queueDraftTurn({
+          prompt: 'Fill in the validated skeleton from your previous reply.',
+          ...draftFields, draft_phase: 'fill', draft_skeleton: skeleton,
+        });
+        toast('Skeleton validated — filling it in…', 'ok');
+        return;
+      }
+      const rounds = (state.skeletonRounds.get(turn.id) || 0) + 1;
+      if (rounds > 3) {
+        state.skeletonHandled.add(turn.id);
+        toast('Skeleton repair rounds exhausted — ask for the draft again', 'err');
+        return;
+      }
+      const repair = await queueDraftTurn({
+        prompt: 'Fix the skeleton from your previous reply.',
+        ...draftFields, draft_phase: 'skeleton',
+        draft_repair_problems: check.errors || [], draft_repair_round: rounds,
+      });
+      if (repair) state.skeletonRounds.set(repair.id, rounds);
+      toast(`Skeleton needs fixing — repair round ${rounds} sent`, 'err');
+    } catch (err) {
+      // Validation/send failed: leave the turn unhandled so the next render
+      // retries; the skeleton card itself stays visible for a manual retry.
+      console.error('[chat] skeleton advance failed', err);
+    } finally {
+      state.skeletonAdvancing.delete(turn.id);
+    }
+  }
+
   const agentSettingsOf = (uid, def) => agentSettings(def, state.draftCatalog?.envSets || [],
     state.draftAgentSets.get(`${uid} ${def.key}`));
 
@@ -1841,47 +1969,85 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       agentByName: (name) => rows.find((a) => a.name === name) });
   }
 
+  // A draft-shaped JSON object: the nodes/edges contract the card, the
+  // server and the prompt all share. Anything else — even a non-empty
+  // `nodes` payload — is not a draft and enters the repair loop instead
+  // of rendering as a half-draft.
+  function isDraftShaped(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value)
+      && Array.isArray(value.nodes) && value.nodes.length > 0
+      && Array.isArray(value.edges)
+      && value.nodes.every((n) => n && typeof n === 'object');
+  }
+
   function extractDraftBlocks(text, turn) {
     const source = String(text || '');
     // With Draft flow off, never extract: the reply renders as raw text
     // (including any draft JSON block) until the mode is re-enabled.
-    if (!state.draftMode) return { drafts: [], prose: source.trim() };
+    if (!state.draftMode) return { drafts: [], prose: source.trim(), unparsable: [] };
     const drafts = [];
     const spans = [];
+    const unparsable = [];
     const inDraftTurn = !!draftTargetOf(turn);
-    const tryParse = (raw) => {
+    const attempt = (raw) => {
       try {
-        const draft = JSON.parse(String(raw).trim());
-        return draft && Array.isArray(draft.nodes) && draft.nodes.length ? draft : null;
-      } catch { return null; }
+        const value = JSON.parse(String(raw).trim());
+        return isDraftShaped(value) ? { draft: value } : { reason: 'not a draft' };
+      } catch { return { reason: 'invalid JSON' }; }
     };
     for (const match of source.matchAll(/```([A-Za-z-]*)\s*([\s\S]*?)```/g)) {
       const tag = (match[1] || '').toLowerCase();
+      const explicit = tag === 'flow-draft' || tag === 'flow' || tag === 'draft';
       // The explicit tag always counts; looser fences only inside a turn that
       // was queued in draft mode (real agents drift — ```json is common).
       // Only strip fenced blocks that actually parsed as a flow draft, so
       // unrelated code blocks (bash, python, example json) stay visible.
-      if (tag === 'flow-draft' || tag === 'flow' || tag === 'draft'
-          || (inDraftTurn && (tag === 'json' || tag === ''))) {
-        const parsed = tryParse(match[2]);
-        if (parsed) {
-          drafts.push(parsed);
+      if (explicit || (inDraftTurn && (tag === 'json' || tag === ''))) {
+        const result = attempt(match[2]);
+        if (result.draft) {
+          drafts.push(result.draft);
+          spans.push([match.index, match.index + match[0].length]);
+        } else if (explicit || /"nodes"\s*:/.test(match[2])) {
+          // An attempted draft that is not draft-shaped: keep it out of
+          // the prose and surface a repair card instead of dropping it.
+          unparsable.push({ raw: match[2].trim(), reason: result.reason });
           spans.push([match.index, match.index + match[0].length]);
         }
       }
     }
     if (!drafts.length && inDraftTurn) {
-      const start = source.indexOf('{');
-      const end = source.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        const parsed = tryParse(source.slice(start, end + 1));
-        if (parsed) {
-          drafts.push(parsed);
-          spans.push([start, end + 1]);
+      // Last resort only: a bare JSON object printed without fences. Take
+      // balanced-brace candidates (string-aware) one at a time, never a
+      // first-{ to last-} sweep over the whole reply, which would swallow
+      // unrelated braces in the surrounding prose.
+      let searchFrom = 0;
+      for (let attemptCount = 0; attemptCount < 3; attemptCount++) {
+        const start = source.indexOf('{', searchFrom);
+        if (start < 0 || !/"nodes"\s*:/.test(source.slice(start, start + 4000))) break;
+        let depth = 0, inString = false, escaped = false, end = -1;
+        for (let i = start; i < source.length; i++) {
+          const ch = source[i];
+          if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+          } else if (ch === '"') inString = true;
+          else if (ch === '{') depth++;
+          else if (ch === '}' && --depth === 0) { end = i; break; }
         }
+        if (end < 0) break;
+        const result = attempt(source.slice(start, end + 1));
+        if (result.draft) {
+          drafts.push(result.draft);
+          spans.push([start, end + 1]);
+          break;
+        }
+        unparsable.push({ raw: source.slice(start, end + 1), reason: result.reason });
+        spans.push([start, end + 1]);
+        searchFrom = end + 1;
       }
     }
-    if (!spans.length) return { drafts, prose: source.trim() };
+    if (!spans.length) return { drafts, prose: source.trim(), unparsable };
     let prose = '';
     let cursor = 0;
     for (const [s, e] of spans) {
@@ -1889,7 +2055,20 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       cursor = e;
     }
     prose += source.slice(cursor);
-    return { drafts, prose: prose.replace(/\n{3,}/g, '\n\n').trim() };
+    return { drafts, prose: prose.replace(/\n{3,}/g, '\n\n').trim(), unparsable };
+  }
+
+  /** A draft the model attempted but that is not draft-shaped JSON: the
+   *  attempt stays visible, with a one-click repair turn instead of the
+   *  draft silently vanishing into plain text. */
+  function unparsableDraftHtml(turn, item, index) {
+    return `<div class="draft-card draft-unparsable" data-unparsable="${esc(turn.id)}:${index}">
+      ${icon('flow', 14)} <b>Flow draft could not be parsed</b>
+      <span class="tiny faint">the reply contained a draft block, but it is ${esc(item.reason)} — no nodes/edges draft was extracted</span>
+      <details class="draft-stream-raw"><summary class="tiny faint">Attempted draft</summary><pre>${esc(item.raw.slice(0, 4000))}</pre></details>
+      <button type="button" class="btn tiny" data-act="draft-repair-unparsable"
+        data-turn="${esc(turn.id)}" data-index="${index}">Ask for a corrected draft</button>
+    </div>`;
   }
 
   function draftParse(text, turn) {
@@ -2069,6 +2248,17 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     if (!state.draftMode) return '';
     const uid = `${turn.id}:${index}`;
     draft = state.draftOverrides.get(uid) || draft;
+    // Automatic auto-fix on receipt: a freshly received draft gets the
+    // mechanical fixes (declared inputs, cycle bounds, ordering) before
+    // it is validated or shown, not only when "Fix obvious issues" is
+    // clicked. Overrides and transforms are left alone.
+    if (!state.draftCards.has(uid) && !state.draftOverrides.has(uid)) {
+      const fixed = autoFixDraft(draft);
+      if (JSON.stringify(fixed) !== JSON.stringify(draft)) {
+        state.draftOverrides.set(uid, fixed);
+        draft = fixed;
+      }
+    }
     // The card's scope: the draft's own field, else the scope the turn was
     // queued with (agents forget the field; the prompt section knows).
     const scope = (draft.scope === 'project' || draft.scope === 'global')
@@ -2327,6 +2517,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             <b>${esc(draft.name || 'Untitled flow')}</b>
             ${drafts.length > 1 ? `<span class="chip">draft ${draftNo} of ${drafts.length}</span>` : ''}
             ${bestUid === uid ? '<span class="chip ok">best draft so far</span>' : ''}
+            ${draftPhaseOf(turn) === 'skeleton' ? '<span class="chip warn">skeleton — shape only, filling in…</span>' : ''}
+            ${draftPhaseOf(turn) === 'fill' ? '<span class="chip">fill</span>' : ''}
             ${scopeChip}
             ${savedId ? (general ? `<span class="chip">${icon('bolt', 11)} ${esc(general)} effort</span>` : '')
               : effortPick('data-draft-effort', general, "each agent's own", 'Effort of every step without a level of its own')}
@@ -2469,10 +2661,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           return `<div class="body-text${writing}">${md(item.text)}</div>`;
         }
         if (state.draftMode) {
-          const { drafts, prose } = extractDraftBlocks(item.text, turn);
-          if (drafts.length) {
+          const { drafts, prose, unparsable } = extractDraftBlocks(item.text, turn);
+          if (drafts.length || unparsable.length) {
             return `${prose ? `<div class="body-text">${md(prose)}</div>` : ''}`
-              + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('');
+              + drafts.map((draft, i) => draftCardHtml(turn, draft, i)).join('')
+              + unparsable.map((item, i) => unparsableDraftHtml(turn, item, i)).join('');
           }
         }
         return `<div class="body-text">${md(item.text)}</div>`;
@@ -2821,6 +3014,17 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
           },
         }))]);
     };
+    const twoPhaseBtn = paneEl.querySelector('#draft-two-phase');
+    if (twoPhaseBtn) twoPhaseBtn.onclick = () => {
+      state.draftTwoPhase = !state.draftTwoPhase;
+      persistDraftMode();
+      twoPhaseBtn.classList.toggle('on', state.draftTwoPhase);
+      const hintEl = paneEl.querySelector('#composer-hint');
+      if (hintEl) hintEl.textContent = draftHintText();
+      toast(state.draftTwoPhase
+        ? `Two-phase on: drafts start with a shape-only skeleton (over ${TWO_PHASE_THRESHOLD} steps)`
+        : 'Two-phase off: drafts come in one turn');
+    };
     for (const [button, picker] of [['#btn-attach', '#attach-input'], ['#btn-attach-dir', '#attach-dir']]) {
       const opener = paneEl.querySelector(button);
       if (!opener) continue;
@@ -3017,30 +3221,73 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       if (draftModelBtn) draftModelBtn.onclick = () => {
         const goal = input.value.trim();
         if (!goal) { toast('Describe the flow goal first', 'err'); return; }
+        const scope = state.draftScope || 'global';
+        // Draft-shaped only: a JSON object with a non-empty nodes array
+        // (edges a list when present) — any other JSON is not a draft.
         const parseDraft = (acc) => {
           try {
-            const cleaned = acc.replace(/```(?:json)?/g, '').trim();
-            return JSON.parse(cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1));
+            const cleaned = String(acc || '').replace(/```(?:json)?/g, '').trim();
+            const parsed = JSON.parse(cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1));
+            return parsed && Array.isArray(parsed.nodes) && parsed.nodes.length
+              && (!('edges' in parsed) || Array.isArray(parsed.edges)) ? parsed : null;
           } catch { return null; }
         };
         let parsed = null;
         streamHelperModal({
           title: 'Flow draft (helper)', kind: 'draft_flow', format: false,
-          data: { goal, scope: state.draftScope || 'global',
-                  project_id: state.draftProjectId },
+          data: { goal, scope, project_id: state.draftProjectId },
           extraActions: [{ label: 'Save flow', kind: 'primary',
             onClick: async (acc) => {
-              parsed = parsed || parseDraft(acc);
-              if (!parsed) {
-                toast('The model did not return a readable draft yet', 'err');
-                return false;
-              }
-              try {
-                await saveHelperDraft(parsed, state.draftScope || 'global');
-                toast('Flow saved', 'ok');
-              } catch (err) {
-                toast(err.message || 'Could not save the flow', 'err');
-                return false;
+              // Validate before apply (saveHelperDraft runs validateDraft
+              // and serverValidateDraft). An unparsable or invalid reply
+              // gets exactly one repair re-prompt — the helper is re-asked
+              // with the problems and the draft that failed — then the
+              // repaired draft is validated and saved the same way.
+              let candidate = parsed || parseDraft(acc);
+              let repairAttempted = false;
+              for (;;) {
+                let problems = [];
+                if (!candidate) {
+                  problems = ['The reply was not a readable draft JSON object '
+                    + 'with a non-empty nodes array.'];
+                } else {
+                  const local = validateDraft(candidate);
+                  if (local.errors.length) problems = local.errors;
+                }
+                if (!problems.length) {
+                  try {
+                    await saveHelperDraft(candidate, scope,
+                      { repairRounds: repairAttempted ? 1 : 0 });
+                    toast('Flow saved', 'ok');
+                    return;
+                  } catch (err) {
+                    if (!/^(Blocking problems|Server validation):/.test(err.message || '')) {
+                      toast(err.message || 'Could not save the flow', 'err');
+                      return false;
+                    }
+                    problems = [err.message];
+                  }
+                }
+                if (repairAttempted) {
+                  toast(problems.join('; ') || 'The draft still does not validate', 'err');
+                  return false;
+                }
+                repairAttempted = true;
+                toast('Draft needs repair — asking the helper once more', 'ok');
+                let repairedText = '';
+                try {
+                  repairedText = await helperStream('draft_flow', {
+                    goal, scope, project_id: state.draftProjectId,
+                    repair_problems: problems,
+                    previous_draft: candidate || undefined,
+                    previous_text: acc,
+                  });
+                } catch (err) {
+                  toast(err.message || 'Could not repair the draft', 'err');
+                  return false;
+                }
+                parsed = parseDraft(repairedText);
+                candidate = parsed;
               }
             } }],
           onDone: (acc) => { parsed = parseDraft(acc); },
@@ -3713,6 +3960,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 project_id: targetPid,
                 nodes, edges,
                 ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
+                ...(Array.isArray(current.inputs) ? { inputs: current.inputs } : {}),
               },
               definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
               effort: draftEffortOf(btn.dataset.draft, state.turns.find((t) => t.id === btn.dataset.turn)),
@@ -3785,7 +4033,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                                maps: defs.maps || [] },
               });
               (serverCheck.errors || []).forEach(pushProblem);
-              repairWarnings(serverCheck.warnings || local.warnings).forEach(pushProblem);
+              // Both warning sets: the server's lint and the card's can
+              // each see problems the other missed.
+              repairWarnings([...(serverCheck.warnings || []), ...local.warnings])
+                .forEach(pushProblem);
             } catch { /* fall through with the client-side problems */ }
             // Layout quality rides along: crossings / fit zoom, plus the
             // groups-or-subflow suggestion when the drawing is messy.
@@ -3829,6 +4080,40 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             state.draftRepairing.delete(uid);
             const fresh = state.turns.find((t) => t.id === btn.dataset.turn);
             if (fresh) scheduleRender(fresh);
+          }
+        } else if (btn.dataset.act === 'draft-repair-unparsable') {
+          // No draft object exists to validate: the repair problem is the
+          // parse failure itself, sent through the same structured repair
+          // path as a validation failure.
+          const turn = state.turns.find((t) => t.id === btn.dataset.turn);
+          const uid = `unparsable:${btn.dataset.turn}:${btn.dataset.index || 0}`;
+          const rounds = (state.draftRepairRounds.get(uid) || 0) + 1;
+          if (rounds > 3) { toast('Repair rounds exhausted — ask for the draft again', 'err'); return; }
+          const scope = draftTargetOf(turn) || state.draftScope
+            || (state.session.project_id ? 'project' : 'global');
+          const targetPid = scope === 'project'
+            ? (draftProjectIdOf(turn) || state.draftProjectId || state.session.project_id || null)
+            : null;
+          state.draftRepairRounds.set(uid, rounds);
+          try {
+            await api.post(`/api/sessions/${sessionId}/turns`, {
+              prompt: 'Fix the flow draft from your previous reply: it was not parsable as a flow-draft JSON block.',
+              flow_builder: true,
+              draft_scope: scope,
+              draft_effort: draftEffortOf(uid, turn),
+              draft_repair_problems: ['draft block could not be parsed: return one complete '
+                + '```flow-draft JSON block with a non-empty nodes array and an edges array'],
+              draft_repair_round: rounds,
+              draft_repair_layout: null,
+              ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
+            });
+            toast(`Repair round ${rounds} sent`, 'ok');
+            await load({ keepScroll: true });
+            const transcript = paneEl.querySelector('#transcript');
+            if (transcript) transcript.scrollTop = transcript.scrollHeight;
+          } catch (err) {
+            state.draftRepairRounds.set(uid, rounds - 1);
+            toast(err.message || 'Could not send the repair turn', 'err');
           }
         } else if (btn.dataset.act === 'explain') {
           const turn = state.turns.find((t) => t.id === btn.dataset.turn);
@@ -3914,6 +4199,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             ? { flow_builder: true, draft_effort: state.draftEffort,
                 draft_scope: state.draftScope
                   || (state.session.project_id ? 'project' : 'global'),
+                // Two-phase: the first turn asks for the shape only; the
+                // fill turn is queued automatically once the skeleton
+                // validates (see advanceSkeleton).
+                ...(state.draftTwoPhase ? { draft_phase: 'skeleton' } : {}),
                 ...(state.draftScope === 'project'
                   ? { draft_project_id: state.draftProjectId || state.session.project_id }
                   : {}) }

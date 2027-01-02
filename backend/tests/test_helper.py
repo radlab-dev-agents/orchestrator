@@ -16,8 +16,8 @@ from datetime import UTC
 from app import db as db_mod
 from app.api.routes import helper as helper_routes
 from app.api.routes.schemas import HelperApplyStepIn, HelperCompleteIn, HelperSettingsIn
-from app.models import (Agent, AgentEnvSet, AppSetting, EnvSet, Flow,
-                        ModelProvider, Runner, SharedMap)
+from app.models import (Agent, AgentEnvSet, AppSetting, CommandDef, EnvSet,
+                        Flow, ModelProvider, Runner, SharedMap)
 from app.services import helper as helper_svc
 from app_harness import app_env_fixture, run_app  # noqa: F401
 
@@ -191,6 +191,131 @@ def test_helper_draft_prompt_carries_the_catalog(app_env, monkeypatch):
         return None
 
     run_app(monkeypatch, scenario)
+
+
+def test_helper_draft_prompt_carries_enriched_catalog(app_env, monkeypatch):
+    captured = []
+    monkeypatch.setattr(helper_svc, "stream_chat_events",
+                        _fake_stream(captured, ['{"name": "Audit"}']))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+            db.add(Agent(name="SecAgent", slug="sec1", engine="demo",
+                         description="Audits repos for leaked secrets",
+                         capabilities={"ingest": {"folder": ""}}))
+            db.add(CommandDef(name="Port scan", description="Scans TCP ports",
+                              command="nmap -sV target", timeout_s=60))
+            db.add(Flow(name="Per item", description="Handles one file",
+                        graph={"nodes": [], "edges": []}))
+            db.add(SharedMap(key="files", path="maps/files.md",
+                             entries={"STATUS": "status.md"}))
+            db.add(EnvSet(name="CI tokens", description=""))
+            await db.flush()
+        await helper_routes.save_helper_settings(HelperSettingsIn(
+            provider_id=pid, model="m"))
+        async with db_mod.session_scope() as db:
+            await helper_svc.complete_text(
+                db, "draft_flow", {"goal": "audit the repo", "scope": "global"})
+        user = captured[-1]["messages"][1]["content"]
+        # Full entries, not id+name: descriptions and capabilities let the
+        # model pick by fit, and definitions can name real runners/maps/env.
+        assert "Audits repos for leaked secrets" in user
+        assert "ingest" in user
+        assert "Scans TCP ports" in user and "nmap -sV target" in user
+        assert "Handles one file" in user
+        assert "files" in user and "STATUS" in user
+        assert "CI tokens" in user
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_helper_draft_prompt_has_schema_fewshots_and_full_definitions():
+    system = helper_svc.INSTRUCTIONS["draft_flow"]
+    # The single-source schema from flow_draft, not a hand-written sketch.
+    assert '"$schema"' in system
+    assert '"definitions"' in system and '"join"' in system
+    assert '"rivals"' in system and '"isolate"' in system
+    # Few-shot examples, shape-only, from the chat draft contract.
+    assert "Few-shot" in system and "Example: decision-gate" in system
+    # definitions.agents aligned with DraftAgentIn, not {key,name,engine}.
+    for field in ("system_prompt", "skill_prompt", "concurrency_limit",
+                  "max_budget_usd", "engine_opts", "env_set_ids", "env_sets",
+                  "capabilities", "map_keys", "runner_id"):
+        assert field in system, field
+    for field in ("timeout_s", "runner_id"):
+        assert field in system, field
+    assert "DraftMapIn" in system and '"entries"' in system
+
+
+def test_parse_result_draft_flow_returns_a_structured_draft():
+    draft = {"name": "Audit", "nodes": [
+        {"key": "scan", "kind": "agent", "label": "Scan target",
+         "agent_id": "a-1", "prompt": "Scan it."}], "edges": []}
+    fenced = "Here you go:\n```json\n" + __import__("json").dumps(draft) + "\n```"
+    result = helper_svc.parse_result("draft_flow", fenced)
+    assert result["draft"] == draft
+    assert result["text"] == fenced
+    # Not draft-shaped (or not JSON at all) → draft None, text preserved,
+    # so the caller can offer one repair instead of saving a non-draft.
+    assert helper_svc.parse_result("draft_flow", "not json")["draft"] is None
+    assert helper_svc.parse_result(
+        "draft_flow", '{"name": "Audit"}')["draft"] is None
+    assert helper_svc.parse_result("draft_flow", "prose only")["text"] == "prose only"
+
+
+def test_helper_complete_draft_flow_returns_the_parsed_draft(
+        app_env, monkeypatch):
+    captured = []
+    draft = {"name": "Audit", "nodes": [
+        {"key": "scan", "kind": "agent", "label": "Scan target",
+         "agent_id": "a-1", "prompt": "Scan it."}], "edges": []}
+    monkeypatch.setattr(helper_svc, "stream_chat_events",
+                        _fake_stream(captured, [__import__("json").dumps(draft)]))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+        await helper_routes.save_helper_settings(HelperSettingsIn(
+            provider_id=pid, model="m"))
+        result = await helper_routes.helper_complete(HelperCompleteIn(
+            kind="draft_flow", goal="audit the repo", scope="global"))
+        assert result["draft"]["name"] == "Audit"
+        assert result["draft"]["nodes"][0]["key"] == "scan"
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
+def test_helper_draft_repair_prompt_carries_problems_and_previous_draft(
+        app_env, monkeypatch):
+    captured = []
+    monkeypatch.setattr(helper_svc, "stream_chat_events",
+                        _fake_stream(captured, ['{"name": "Fixed"}']))
+
+    async def scenario(queue, supervisor):
+        async with db_mod.session_scope() as db:
+            pid = await _make_provider(db)
+        await helper_routes.save_helper_settings(HelperSettingsIn(
+            provider_id=pid, model="m"))
+        previous = {"name": "Broken", "nodes": [
+            {"key": "scan", "kind": "agent", "label": "Scan"}]}
+        async with db_mod.session_scope() as db:
+            await helper_svc.complete_text(db, "draft_flow", {
+                "goal": "audit the repo", "scope": "global",
+                "repair_problems": ["node 'scan': empty prompt template"],
+                "previous_draft": previous})
+        user = captured[-1]["messages"][1]["content"]
+        assert "Repair" in user
+        assert "empty prompt template" in user
+        assert '"name": "Broken"' in user or '"name":"Broken"' in user
+        assert "COMPLETE corrected draft" in user
+        return None
+
+    run_app(monkeypatch, scenario)
+
+
 def test_helper_description_kind_writes_a_flow_description(
         app_env, monkeypatch):
     captured = []

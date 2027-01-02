@@ -316,6 +316,9 @@ class TurnIn(BaseModel):
     # listing them, instead of the client embedding them in the prompt text.
     draft_repair_problems: list[str] = Field(default_factory=list)
     draft_repair_round: int = 0
+    # Layout metrics (crossings, overlaps, fit zoom) of the draft being
+    # repaired, so the repair prompt can name the drawing problem too.
+    draft_repair_layout: dict | None = None
     # The effort picked for the whole flow next to the project ("" = not picked).
     draft_effort: EffortLevel = ""
     # Two-phase drafts (flows over 7 nodes): "full" (one phase, the default),
@@ -523,6 +526,9 @@ class FlowIn(BaseModel):
     edges: list[dict] = Field(default_factory=list)
     # Named groups of nodes drawn as frames on the canvas (purely organisational).
     groups: list[dict] = Field(default_factory=list)
+    # Draft inputs ([{name, description}]) the run asks for; persisted in
+    # the graph so prompts using {{ inputs.<name> }} keep their declarations.
+    inputs: list[dict] = Field(default_factory=list)
     # Files of the flow (from /api/agent-files); left out = keep what it has.
     files: list[dict] | None = None
     # Default branch an isolated run forks from and merges back into; "" = current HEAD.
@@ -630,8 +636,8 @@ class DraftAgentIn(BaseModel):
     permission_preset: str = "safe-edit"
     isolate_worktree: bool = True
     max_turns: int = Field(default=40, ge=0, le=10000)
-    max_budget_usd: float | None = None
-    turn_timeout_s: int = 1800
+    max_budget_usd: float | None = Field(default=None, ge=0)
+    turn_timeout_s: int = Field(default=1800, ge=30)
     concurrency_limit: int = Field(default=1, ge=1, le=100)
     engine_opts: dict = Field(default_factory=dict)
     env_set_ids: list[str] = Field(default_factory=list)
@@ -664,9 +670,21 @@ class DraftCommandIn(BaseModel):
 
 
 class DraftDefinitionsIn(BaseModel):
+    # Bounds and item shapes mirror FLOW_DRAFT_SCHEMA (flows/validate.py);
+    # validate_draft enforces the same rules on raw draft JSON.
     agents: list[DraftAgentIn] = Field(default_factory=list, max_length=20)
     commands: list[DraftCommandIn] = Field(default_factory=list, max_length=20)
     maps: list[DraftMapIn] = Field(default_factory=list, max_length=10)
+
+    @field_validator("agents", "commands", "maps")
+    @classmethod
+    def _unique_definition_keys(cls, items: list) -> list:
+        seen: set[str] = set()
+        for item in items:
+            if item.key in seen:
+                raise ValueError(f"duplicate definition key {item.key!r}")
+            seen.add(item.key)
+        return items
 
 
 class DraftApplyIn(BaseModel):

@@ -186,6 +186,117 @@ def test_undrawn_steps_follow_their_source_and_loose_flows_stay_clear(layout):
     assert len(set(spots)) == len(spots)
 
 
+EXPORT_HARNESS = """
+import { readFileSync } from 'node:fs';
+import { exportDiagramSvg, exportDiagramText } from './js/views/flow-diagram.js';
+
+const { graph, agents } = JSON.parse(readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify({
+  svg: exportDiagramSvg(graph, { agents: agents || [] }),
+  text: exportDiagramText(graph, { agents: agents || [] }),
+}));
+"""
+
+
+@pytest.fixture(scope="module")
+def diagram_export(tmp_path_factory):
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    workdir = tmp_path_factory.mktemp("diagram-export")
+    shutil.copytree(JS_DIR, workdir / "js")
+    (workdir / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    (workdir / "harness.mjs").write_text(EXPORT_HARNESS, encoding="utf-8")
+
+    def call(graph: dict, agents: list | None = None):
+        proc = subprocess.run(["node", str(workdir / "harness.mjs")],
+                              input=json.dumps({"graph": graph, "agents": agents or []}),
+                              capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    return call
+
+
+def test_export_svg_renders_the_stored_positions_and_ports(diagram_export):
+    graph = {"nodes": [
+        {"key": "scan", "kind": "agent", "label": "Scan", "agent_id": "a1",
+         "position": {"x": 0, "y": 0}},
+        {"key": "report", "kind": "agent", "label": "Report", "agent_id": "a2",
+         "position": {"x": 400, "y": 10}},
+    ], "edges": [{"from": "scan", "to": "report", "from_port": "right", "to_port": "left"}]}
+    svg = diagram_export(graph, agents=[{"id": "a1", "name": "Scanner", "emoji": "🔍"},
+                                        {"id": "a2", "name": "Writer"}])["svg"]
+    assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg"')
+    assert "var(--" not in svg                       # standalone: no app chrome
+    # Stored corners, padded by 20 px so nothing sits on the file's edge.
+    assert 'transform="translate(20 20)"' in svg
+    assert 'transform="translate(420 30)"' in svg
+    assert ">Scan<" in svg and ">Report<" in svg and ">scan<" in svg
+    # The arrow leaves the right side of the first card (230, 59) and enters
+    # the left side of the second (420, 69) — the stored ports, not a guess.
+    assert "M 230 59" in svg and "420 69" in svg
+    assert "🔍 Scanner" in svg
+
+
+def test_export_svg_falls_back_to_the_facing_side_without_ports(diagram_export):
+    graph = {"nodes": [
+        {"key": "scan", "kind": "agent", "label": "Scan", "position": {"x": 0, "y": 0}},
+        {"key": "report", "kind": "agent", "label": "Report", "position": {"x": 0, "y": 200}},
+    ], "edges": [{"from": "scan", "to": "report"}]}
+    svg = diagram_export(graph)["svg"]
+    # Stacked cards (padded by 20): the arrow leaves through the bottom
+    # (125, 98) and enters through the top of the lower card (125, 220).
+    assert "M 125 98" in svg and "125 220" in svg
+
+
+def test_export_svg_lays_out_when_nothing_was_stored(diagram_export):
+    graph = {"nodes": [
+        {"key": "scan", "kind": "agent", "label": "Scan"},
+        {"key": "report", "kind": "agent", "label": "Report"},
+    ], "edges": [{"from": "scan", "to": "report"}]}
+    svg = diagram_export(graph)["svg"]
+    assert svg.startswith('<svg ')
+    # Two cards (each with its icon group), one arrow between them.
+    assert svg.count('transform="translate(') == 4
+    assert ">scan<" in svg and ">report<" in svg and "M " in svg
+
+
+def test_export_svg_escapes_labels_and_draws_group_frames(diagram_export):
+    graph = {"nodes": [
+        {"key": "scan", "kind": "agent", "label": "<script> & co",
+         "position": {"x": 0, "y": 0}},
+    ], "edges": [], "groups": [{"name": "Phase 1", "nodes": ["scan"]}]}
+    svg = diagram_export(graph)["svg"]
+    assert "&lt;script&gt; &amp; co" in svg
+    assert ">Phase 1<" in svg
+
+
+def test_export_text_lists_cards_corners_and_arrow_sides(diagram_export):
+    graph = {"nodes": [
+        {"key": "scan", "kind": "agent", "label": "Scan", "position": {"x": 0, "y": 0}},
+        {"key": "gate", "kind": "decision", "label": "Gate", "position": {"x": 300, "y": 0}},
+        {"key": "report", "kind": "agent", "label": "Report", "position": {"x": 600, "y": 10}},
+    ], "edges": [
+        {"from": "scan", "to": "gate", "from_port": "right", "to_port": "left"},
+        {"from": "gate", "to": "report", "condition": "clean"},
+    ]}
+    text = diagram_export(graph)["text"]
+    assert "agent        scan — Scan (x=0, y=0)" in text
+    assert "decision     gate — Gate (x=300, y=0)" in text
+    assert "scan -> gate  (right -> left)" in text
+    # No stored ports: the sides facing each other, and the condition rides along.
+    assert "gate -> report  (right -> left)  (clean)" in text
+
+
+def test_mount_offers_svg_and_text_export():
+    source = _source("static/js/views/flow-diagram.js")
+    assert 'data-export="svg"' in source
+    assert 'data-export="text"' in source
+    assert "downloadDiagram(" in source
+    assert "exportDiagramSvg(graph, { agents, positions })" in source
+    assert "exportDiagramText(graph, { agents, positions })" in source
+
+
 # --- refreshing a stale agent from the run diagram ----------------------------- #
 # The diagram is drawn by the browser, so these are source assertions: the
 # button, its guards and the run view's wiring must not drift apart.
