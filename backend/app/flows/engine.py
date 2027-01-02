@@ -462,7 +462,7 @@ class FlowSupervisor:
                 if not ready:
                     continue
                 node_run = await _get_node_run(s, flow_run_id, key)
-                if node_run is None:
+                if node_run is None or node_run.status != "pending":    # left out just now
                     continue
                 node_run.attempt += 1
                 node = dict(node)
@@ -1780,7 +1780,7 @@ class FlowSupervisor:
                     continue
                 if not (quiet if key not in groups else _settled(groups[key], states)):
                     continue
-                if (state.get("outputs") or {}).get("loop_exhausted"):
+                if {"loop_exhausted", "left_out"} & set(state.get("outputs") or {}):
                     continue
                 incoming = incoming_edges(nodes, edges, key)
                 if not incoming:
@@ -2451,6 +2451,56 @@ async def apply_rerun(flow_run_id: str, node_key: str,
     log.info("flow_run %s: rerun from %s (%s nodes)", flow_run_id, node_key, len(targets))
     return {"ok": True, "node": node_key, "rerun": targets,
             "cancelled_nodes": cancelled_nodes, "cancelled_turns": len(active_turns)}
+
+
+OPEN = ("pending", "running", "waiting")
+
+
+async def leave_out(flow_run_id: str, node_key: str) -> dict[str, Any]:
+    """Go on, or finish, as if the step were not in the flow: for a step at the end that
+    failed or is not wanted after all. Its work stays undone; the run is then judged by the
+    other steps, so one that failed only there ends as succeeded and can be merged.
+
+    Running the step again (`apply_rerun`) takes it back in.
+    """
+    async with session_scope() as s:
+        flow_run = await s.get(FlowRun, flow_run_id)
+        if flow_run is None:
+            raise RerunError("run does not exist")
+        graph = await versions.graph_for_run(s, flow_run, await s.get(Flow, flow_run.flow_id))
+        runs = {r.node_key: r for r in (await s.execute(sa.select(NodeRun).where(
+            NodeRun.flow_run_id == flow_run_id))).scalars().all()}
+        node_run = runs.get(node_key)
+        if node_run is None:
+            raise RerunError(f"the run has no step '{node_key}'")
+        after = [key for key in downstream_of(graph, node_key)
+                 if key != node_key and key in runs and runs[key].status in OPEN]
+        if after:
+            raise RerunError(f"steps after it have not ended yet: {', '.join(after)}")
+        # In one statement: the run may be starting this very step.
+        done = await s.execute(sa.update(NodeRun).where(
+            NodeRun.id == node_run.id, NodeRun.status.in_(("failed", "cancelled", "pending")))
+            .values(status="skipped", finished_at=node_run.finished_at or utcnow(), error="",
+                    outputs={**(node_run.outputs or {}), "left_out": {"error": node_run.error or ""}})
+            .execution_options(synchronize_session=False))
+        if not done.rowcount:
+            raise RerunError("only a step that failed, was stopped or has not started can be left out")
+        others = [r.node_key for r in runs.values() if r.id != node_run.id
+                  and r.status in ("failed", "cancelled", *OPEN)]
+        finish = flow_run.status in ("failed", "cancelled") and not others
+        if finish:
+            # The engine closes it like any other run. The time between is not run time.
+            if flow_run.started_at and flow_run.finished_at:
+                flow_run.started_at = utcnow() - (flow_run.finished_at - flow_run.started_at)
+            flow_run.status, flow_run.finished_at, flow_run.error = "running", None, ""
+        elif flow_run.error.startswith("failed nodes: "):
+            flow_run.error = "failed nodes: " + ", ".join(
+                r.node_key for r in runs.values() if r.node_key in others
+                and r.status in ("failed", "cancelled"))
+    if finish:
+        supervisor.launch(flow_run_id)
+    await bus.publish(f"flow:{flow_run_id}", {"kind": "node.left_out", "node": node_key})
+    return {"ok": True, "node": node_key, "finishes": finish, "others": others}
 
 
 supervisor = FlowSupervisor()

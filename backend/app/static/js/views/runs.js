@@ -445,6 +445,14 @@ function downstreamOf(graph, key, order = []) {
     .sort((a, b) => (index[a] ?? Number.MAX_SAFE_INTEGER) - (index[b] ?? Number.MAX_SAFE_INTEGER));
 }
 
+/** Can the run go on without this step? Not while steps after it still wait for it. */
+function canLeaveOut(graph, node, nodes) {
+  if (!['failed', 'cancelled', 'pending'].includes(node.status)) return false;
+  const after = new Set(downstreamOf(graph, node.node_key));
+  return !nodes.some((other) => other !== node && after.has(other.node_key)
+    && ['pending', 'queued', 'running', 'waiting'].includes(other.status));
+}
+
 function askRerun(label, keys, labels = {}) {
   return new Promise((resolve) => {
     let decided = false;
@@ -668,7 +676,8 @@ async function detail(runId, ctx) {
     { label: 'Delete', attrs: 'id="delete-run"', icon: 'x', danger: true },
   ], { pin: false })}`,
       infoButton(`The diagram shows the flow as it was started, coloured by how each step went. Click a step — there or on
-        the list — to read its answer. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.`),
+        the list — to read its answer. <b>Run again from here</b> repeats a step and everything after it; the steps before keep their results.
+        <b>Finish without this step</b> ends the run as if a step that failed at the end were not there, so its changes can be merged.`),
       `${pinToggle('run', run)}${pending.length ? approvalChip(pending.length) : statusBadge(run.status)}
        ${flow ? `<a class="badge source-link" href="#/flows/${esc(flow.id)}" title="This is a run of the flow “${esc(flow.name)}” — click to open it">${icon('flow', 11)} Open the flow</a>` : ''}`);
 
@@ -710,6 +719,8 @@ async function detail(runId, ctx) {
               <button class="btn small" data-reject="${node.id}">Reject</button>`,
         ['failed', 'cancelled', 'skipped'].includes(node.status)
           && `<button class="btn small" data-retry="${node.id}">Try again</button>`,
+        ['failed', 'cancelled'].includes(node.status) && canLeaveOut(graph, node, nodes)
+          && `<button class="btn small" data-leave-out="${esc(node.node_key)}">Finish without this step</button>`,
         agentDef?.stale && terminal
           && `<button class="btn small" data-refresh-agent="${esc(definition.agent_id)}" data-refresh-node="${esc(node.node_key)}" title="This agent changed after the run started — use it as it is now and run again from here">${icon('refresh', 12)} Use the current agent</button>`,
       ].filter(Boolean).join('');
@@ -734,6 +745,8 @@ async function detail(runId, ctx) {
     node.session_id && { label: 'Open the chat', attrs: `data-chat="${node.session_id}"`, icon: 'chat' },
     node.kind === 'subflow' && children.length && { label: 'Open the run of the flow', href: `#/runs/${children[0].id}`, icon: 'subflow' },
     isExecutable(node.kind) && { label: 'Run again from here', attrs: `data-rerun-node="${esc(node.node_key)}"`, icon: 'rerun' },
+    node.status === 'pending' && canLeaveOut(graph, node, nodes)
+      && { label: 'Leave this step out', attrs: `data-leave-out="${esc(node.node_key)}"`, icon: 'skip' },
     '-',
     node.turn_id && { label: 'Technical log', attrs: `data-turn="${node.turn_id}"`, icon: 'script' },
     agentDef?.version && { label: `The agent as it was (v${agentDef.version.version_no}${agentDef.stale ? ', changed since' : ''})`,
@@ -742,6 +755,8 @@ async function detail(runId, ctx) {
           ${node.waiting_for ? `<div class="tiny faint">waiting: ${esc(node.waiting_for)}</div>` : ''}
           ${definition.message && node.kind === 'approval' ? `<div class="notice warn">${esc(definition.message)}</div>` : ''}
           ${node.error ? `<div class="notice err">${esc(node.error)}</div>` : ''}
+          ${outputs.left_out ? `<div class="notice">You left this step out. ${outputs.left_out.error
+    ? `It had failed: ${esc(outputs.left_out.error)}` : 'It did not run.'}</div>` : ''}
           ${node.kind === 'foreach' && children.length ? `<div class="row wrap tiny faint gap-4">
             ${children.map((child) => `<a class="chip" href="#/runs/${esc(child.id)}"
               title="The run of item ${child.index + 1}">#${child.index + 1}${
@@ -942,6 +957,25 @@ async function detail(runId, ctx) {
       } catch (err) {
         toast(err.message || 'Rerun failed', 'err');
       }
+    }
+
+    async function leaveOut(key) {
+      const name = (k) => byKey[k]?.label || k;
+      const after = downstreamOf(graph, key, data.execution_order || [])
+        .filter((k) => nodes.some((n) => n.node_key === k && k !== key && n.status === 'skipped'));
+      const broken = nodes.filter((n) => n.node_key !== key && ['failed', 'cancelled'].includes(n.status));
+      const merges = ctxInfo.merge_on_finish && !broken.length;
+      if (!await confirmAction(`Finish this run without “${esc(name(key))}”? What the step should do stays undone.`
+        + (after.length ? ` These steps after it did not run either: ${esc(after.map(name).join(', '))}.` : '')
+        + (broken.length ? ` The run still ends as failed because of: ${esc(broken.map((n) => name(n.node_key)).join(', '))}.` : '')
+        + (merges ? ' This run merges its changes by itself when it succeeds.' : ''), 'Finish without it', 'primary')) return;
+      try {
+        const result = await api.post(`/api/flow-runs/${runId}/leave-out`, { node_key: key });
+        toast(result.finishes ? `The run finishes without “${name(key)}”` : `“${name(key)}” is left out`, 'ok');
+      } catch (err) {
+        toast(err.message || 'Could not leave the step out', 'err');
+      }
+      await load();
     }
 
     // Re-stamp one agent of this run at its current definition. The diff is
@@ -1162,6 +1196,9 @@ async function detail(runId, ctx) {
         }
         setTimeout(load, 400);
       };
+    });
+    ctx.view.querySelectorAll('[data-leave-out]').forEach((btn) => {
+      btn.onclick = () => leaveOut(btn.dataset.leaveOut);
     });
     ctx.view.querySelectorAll('[data-rerun-node]').forEach((btn) => {
       btn.onclick = () => rerunFrom(btn.dataset.rerunNode);

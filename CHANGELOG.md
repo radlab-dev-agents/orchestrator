@@ -47,6 +47,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Finish a run without its last step.** When only a step at the end failed, such as opening the pull
+  request, *Finish without this step* on the run page leaves it out: the run ends as succeeded and its
+  changes can be merged by hand. A step that has not started yet can be left out too.
 - **Environments by name and effort for a drafted flow.** A new agent gets the sets named after its engine or
   itself (*Claude envs* for Claude Code): ticked on the draft card, in the agent form and in *Add step by
   description*, and yours to change. **Effort** next to the project, in the chat and on Home, sets the

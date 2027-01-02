@@ -18,7 +18,7 @@ from ...config import settings
 from ...db import session_scope
 from ...engines.base import clean_effort
 from ...engines.registry import engine_names
-from ...flows.engine import RerunError, apply_rerun, supervisor
+from ...flows.engine import RerunError, apply_rerun, leave_out, supervisor
 from ...flows.order import (
     conditional_cycle_problems,
     decision_problems,
@@ -1561,6 +1561,18 @@ async def rerun_flow_run(flow_run_id: str, body: FlowRerunIn):
         return await apply_rerun(flow_run_id, body.node_key)
     except RerunError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/flow-runs/{flow_run_id}/leave-out")
+async def leave_out_step(flow_run_id: str, body: FlowRerunIn):
+    """Finish the run without one step. `finishes`: it was the last thing in the way."""
+    try:
+        result = await leave_out(flow_run_id, body.node_key)
+    except RerunError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        _log(db, "flow_run.step_left_out", "flow_run", flow_run_id, {"node": body.node_key})
+    return result
 
 
 @router.post("/flow-runs/{flow_run_id}/agents/refresh-all")
