@@ -133,5 +133,53 @@
     "verified_cli_version": null,
     "verified_on": "2026-12-25",
     "order": 60
+  },
+  {
+    "slug": "helper",
+    "file": "helper.md",
+    "title": "The Helper",
+    "kind": "feature",
+    "about": "Writes, explains and proposes. What it can do and what it sends.",
+    "order": 101
+  },
+  {
+    "slug": "merge-conflicts",
+    "file": "merge-conflicts.md",
+    "title": "When changes clash",
+    "kind": "feature",
+    "about": "Two sides changed the same lines: how to read the window and how Propose decides.",
+    "order": 102
+  },
+  {
+    "slug": "draft-flow",
+    "file": "draft-flow.md",
+    "title": "Draft flow",
+    "kind": "feature",
+    "about": "Describe the work, get a flow.",
+    "order": 103
+  },
+  {
+    "slug": "several-agents",
+    "file": "several-agents.md",
+    "title": "Several agents on one step",
+    "kind": "feature",
+    "about": "Let a few agents try, keep the best result.",
+    "order": 104
+  },
+  {
+    "slug": "automatic-start",
+    "file": "automatic-start.md",
+    "title": "Start on its own",
+    "kind": "feature",
+    "about": "At a set time, after another flow, or from another program.",
+    "order": 105
+  },
+  {
+    "slug": "spending",
+    "file": "spending.md",
+    "title": "Limits on money",
+    "kind": "feature",
+    "about": "When work stops and asks, and what the limits cannot see.",
+    "order": 106
   }
 ]

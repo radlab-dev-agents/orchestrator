@@ -11,7 +11,7 @@
 import { api, streamChat } from '../api.js';
 import { helperFeature, loadHelper, showWorking } from '../helper.js';
 import { md } from '../md.js';
-import { closeModal, esc, icon, modal, toast } from '../ui.js';
+import { closeModal, esc, helpLink, icon, modal, toast } from '../ui.js';
 import {
   buildFileModel, buildResult, buildSideBySideDiff, clonePicks, countHunks,
   describePick, hunkResult, hunkResultSources, isDecided, lineDiff,
@@ -785,6 +785,7 @@ export async function openMergeResolver({ kind, id, nodeId, onDone }) {
           ${S.busy ? '<span id="mr-working" class="mr-working tiny" role="status"></span><button class="btn tiny" data-act="helper-stop">Stop</button>' : `
           <button class="btn tiny primary" data-act="propose" ${off} title="${manual != null ? 'Return to the 3-way view first' : 'Decide the open conflicts by what each side was for'}">${icon('sparkles', 12)} Propose</button>
           <button class="btn tiny" data-act="explain" title="Why it stopped and what each side wanted">${icon('info', 12)} Explain</button>`}
+          ${helpLink('merge-conflicts', 'How it decides')}
         </div>
         <div id="mr-out" class="mr-out">${outHtml(path)}</div>
       </details>` : '';

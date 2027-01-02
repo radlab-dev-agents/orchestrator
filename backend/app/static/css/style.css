@@ -2141,6 +2141,8 @@ details.tool .tools-body {
 .howto-card:hover, .howto-card:focus-visible { border-color: var(--border-strong); background: var(--bg-hover); text-decoration: none; }
 .howto-card:hover *, .howto-card:focus-visible * { text-decoration: none; }
 .howto-card:hover .settings-card-head { background: var(--bg-hover); }
+a.howto-topic { display: flex; flex-direction: column; gap: 4px; color: var(--text); text-decoration: none; }
+a.howto-topic:hover, a.howto-topic:focus-visible { border-color: var(--border-strong); background: var(--bg-hover); text-decoration: none; }
 .howto-chev { transform: rotate(-90deg); }
 .howto-foot-chev { transform: rotate(-90deg); }
 .howto-num-value { flex-shrink: 0; font-size: var(--fs-2); font-weight: 600; color: var(--text); }
@@ -3264,7 +3266,7 @@ mark.mr-wd.wd-del { background: var(--mr-del-mark); }
 .mr-note.is-ask { background: var(--bg-soft); box-shadow: inset 4px 0 0 var(--amber); }
 .mr-helper { border-top: 1px solid var(--border-soft); padding: 6px 12px; background: var(--bg-soft); max-height: 40vh; overflow: auto; font-size: var(--fs-1); flex: 0 0 auto; }
 .mr-helper summary { cursor: pointer; color: var(--text-dim); display: flex; gap: 6px; align-items: center; }
-.mr-helper-row { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.mr-helper-row { display: flex; align-items: center; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
 .mr-helper-row input { flex: 1 1 260px; padding: 5px 9px; font-size: var(--fs-1); }
 .mr-working { display: inline-flex; align-items: center; gap: 6px; }
 .mr-out { position: relative; margin-top: 8px; padding-right: 32px; font-size: var(--fs-2); }

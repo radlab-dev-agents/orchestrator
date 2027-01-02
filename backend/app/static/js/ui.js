@@ -895,6 +895,10 @@ export function makeResizable(panel, { storageKey, min = 160, max = 720, apply, 
  * delegation survives that. Clicking the button again, clicking elsewhere,
  * or Escape closes the tip; clicking inside it (e.g. to select text) doesn't.
  */
+/** A word that opens a help topic (`docs/howto/<slug>.md`), in a new tab: what is typed
+ *  or decided in the window it stands in must not be lost. */
+export const helpLink = (slug, label) => `<a class="tiny nowrap" href="#/howto/${slug}" target="_blank" rel="noopener">${esc(label)}</a>`;
+
 export function infoButton(html) {
   return `<span class="info-wrap"><button type="button" class="btn small ghost info-btn" data-info-btn aria-expanded="false" aria-label="About this view" title="About this view">${icon('info', 14)}</button><span class="info-tip notice" hidden>${html}</span></span>`;
 }

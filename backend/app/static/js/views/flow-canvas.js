@@ -1,4 +1,4 @@
-import { esc, foldName, icon, moreOptions, toast, openMenu, closeMenu, promptText, confirmAction, modal, makeResizable } from '../ui.js';
+import { esc, foldName, helpLink, icon, moreOptions, toast, openMenu, closeMenu, promptText, confirmAction, modal, makeResizable } from '../ui.js';
 import { helperOn, helperFeature, helperStream, helperComplete } from '../helper.js';
 import { api } from '../api.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
@@ -6034,7 +6034,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
             <button type="button" class="btn small ghost ico-only" data-rival-del="${n}" title="Remove" aria-label="Remove">${icon('x', 13)}</button></div>`).join('')}
           ${(node.rivals || []).length < 3 ? `<select id="fc-rival" aria-label="Add an agent"><option value="">+ Add an agent</option>
             ${scopedOptions(agents, (a) => `<option value="${a.id}">${esc(a.emoji || '')} ${esc(a.name)}</option>`)}</select>` : ''}
-          ${node.rivals?.length ? '<span class="hint">Each works on its own copy, then you choose the best result. Those that fail the command below drop out. It costs as much as all of them together.</span>' : ''}</div>
+          ${node.rivals?.length ? `<span class="hint">Each works on its own copy, then you choose the best result. Those that fail the command below drop out. It costs as much as all of them together. ${helpLink('several-agents', 'How it works')}</span>` : ''}</div>
         <div class="field fc-prompt-field"><div class="fc-prompt-head"><span class="lbl">Prompt</span>
             <button type="button" class="btn tiny ghost" id="fc-insert" aria-haspopup="menu"
               title="Put the task or the result of a step into the prompt">${icon('plus', 12)} Insert</button>

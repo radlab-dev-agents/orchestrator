@@ -1,5 +1,5 @@
 import { api, setToken, token } from '../api.js';
-import { esc, icon, toast, fmtTime, infoButton, formRow } from '../ui.js';
+import { esc, icon, toast, fmtTime, helpLink, infoButton, formRow } from '../ui.js';
 import { themeMode, setThemeMode } from '../theme.js';
 import { helperInvalidate } from '../helper.js';
 import { launchOnboarding } from './onboarding.js';
@@ -209,7 +209,8 @@ function helperCard(helper, providers) {
       model; with neither picked, no helper buttons appear anywhere. The toggles only gate
       the automatic bits — everything is also available on demand. Commit messages use a
       deterministic template by default; turn on "Write commit messages with the helper"
-      for one model call per step (falls back to the template on any error).</p>
+      for one model call per step (falls back to the template on any error).
+      ${helpLink('helper', 'What it does and what it sends')}</p>
     <div class="two">
       ${formRow({ label: 'Provider', control: `<select id="helper-provider">
           <option value="">— none (helper off) —</option>

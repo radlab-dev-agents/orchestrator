@@ -307,7 +307,7 @@ laptop, a machine running a worker. It is off by default (`SYQENZA_LAN=0` in `.e
 
 Want an engine CLI to use a model on this machine or on the LAN instead of
 the cloud? The recipes live in [`docs/howto/`](docs/howto/) (also served
-in the app under **System → Help**): one page per engine plus principles
+in the app under **Help**, next to short topics on how the app works): one page per engine plus principles
 and an LLM Router gateway setup, each with a verdict ("Local", "Local via
 gateway", or "Hybrid only") and a "prove it" checklist. Engine variables
 belong in attached EnvSets — see
