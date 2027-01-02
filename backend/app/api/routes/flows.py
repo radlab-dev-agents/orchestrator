@@ -1513,6 +1513,7 @@ async def get_flow_run(flow_run_id: str):
                 "node_runs": node_rows,
                 "flow": flow_row,
                 "cost": await _cost_row(db, flow_run),
+                "empty_inputs": await run_check.empty_inputs(db, graph, flow_run.inputs),
                 "execution_order": order, "steps": node_steps(graph),
                 "waiting_for": await supervisor.waiting_reason(db, flow_run)}
 

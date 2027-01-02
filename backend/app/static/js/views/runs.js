@@ -15,6 +15,7 @@ import { mountFlowDiagram, FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
 import { openVersions } from './versions.js';
 import { mountTagPicker, renderTags, tagFilterQuery, sameIdSet, wireTagFilterBar } from '../tags.js';
 import { inSight, pinToggle, thingMenu } from '../marks.js';
+import { emptyInputsText } from '../run-form.js';
 
 let runTagFilter = [];
 
@@ -780,6 +781,7 @@ async function detail(runId, ctx) {
       ${data.cost?.question ? `<div class="notice warn" id="run-budget">${approvalRowHtml({ kind: 'budget', scope: 'run',
     id: data.cost.question, spent: data.cost.cost_usd, limit: data.cost.limit, step: data.cost.step, flow_name: flow?.name })}</div>` : ''}
       ${data.waiting_for ? `<div class="notice warn">${esc(data.waiting_for)}</div>` : ''}
+      ${data.empty_inputs?.length ? `<div class="notice warn">Started without a value for ${esc(emptyInputsText(data.empty_inputs))}. What is written there may be made up.</div>` : ''}
       ${ctxInfo.worktree_error ? `<div class="notice warn">Could not make a separate copy: ${esc(ctxInfo.worktree_error)}</div>` : ''}
       <div class="run-split">
         <div class="run-map" id="fd-host"></div>

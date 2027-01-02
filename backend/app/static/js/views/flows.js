@@ -9,7 +9,7 @@ import { confirmDeleteWithImpact, fetchBulkDeleteImpact, purgeQuery } from '../d
 import { currentProjectId, listQuery, scopeChip } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
-import { flowFilesHtml, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
+import { EMPTY_INPUTS_BOX, flowFilesHtml, inputsConfirmed, keysHtml, missingKeys, typedVars, wireRunForm } from '../run-form.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
 import { createFlowCanvas } from './flow-canvas.js';
 import { FLOW_HIGHLIGHT_KEY } from './flow-diagram.js';
@@ -317,13 +317,15 @@ export async function runFlowModal(flowId, allFlows, ctx) {
           </select>
         </div>
         <p class="muted tiny mt-6" id="r-after-hint"></p>
-      </div>`)}`,
+      </div>`)}${EMPTY_INPUTS_BOX}`,
     actions: [
       { label: 'Cancel', kind: 'ghost' },
       {
         label: 'Run', kind: 'primary',
         onClick: async (overlay) => {
           const inputs = readKv(overlay, 'run-inputs');
+          if (keys.length && !(await inputsConfirmed(overlay,
+            `/api/flows/${flowId}/run-form`, { inputs }))) return false;
           if (overlay.querySelector('#r-when').value === 'after') {
             if (files.payload(inputs)?.for_fields.length) {
               throw new Error('A trigger cannot carry files — clear the picked file from the inputs');

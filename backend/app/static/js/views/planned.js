@@ -7,7 +7,7 @@ import { patchHtml, statHtml } from '../diff-view.js';
 import { currentProjectId, getProjects, setProjectId } from '../context.js';
 import { inputKeys, kvEditor, readKv, wireKv } from '../kv.js';
 import { runFilesHtml, wireRunFiles } from '../run-files.js';
-import { flowFilesHtml, keysHtml, typedVars, wireRunForm } from '../run-form.js';
+import { EMPTY_INPUTS_BOX, flowFilesHtml, inputsConfirmed, keysHtml, typedVars, wireRunForm } from '../run-form.js';
 import { mountFlowDiagram, nodeDoublePickTarget } from './flow-diagram.js';
 import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
@@ -207,7 +207,7 @@ async function runChainDialog(chain) {
           <span class="tiny">Isolate the whole plan in one git worktree
             <span class="faint">— every flow works in the same tree, so the second one
             sees what the first one changed; the plan is one branch to merge.</span></span>
-        </label>`,
+        </label>${EMPTY_INPUTS_BOX}`,
       actions: [
         { label: 'Cancel', kind: 'ghost', onClick: () => settle(null) },
         {
@@ -216,6 +216,7 @@ async function runChainDialog(chain) {
           onClick: async (root) => {
             // a bad name or a refusal throws: the dialog shows it and stays open
             const inputs = readKv(root, 'plan-run-inputs');
+            if (keys.length && !(await inputsConfirmed(root, formUrl, { inputs }))) return false;
             const body = {
               inputs, isolate: Boolean(root.querySelector('#plan-run-isolate')?.checked),
               files: files.payload(inputs), vars: typedVars(root),

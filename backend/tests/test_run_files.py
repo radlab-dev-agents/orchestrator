@@ -243,7 +243,7 @@ def test_a_flow_without_attachments_takes_no_files(app_env, monkeypatch):
 
     error, form = run_app(monkeypatch, scenario)
     assert error.status_code == 400 and '"Attachments"' in error.detail
-    assert form == {"steps": [], "files": [], "takes_files": False}
+    assert form == {"steps": [], "files": [], "takes_files": False, "empty_inputs": []}
 
 
 def test_abandoned_uploads_are_purged(app_env):
