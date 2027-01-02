@@ -134,6 +134,52 @@ def _position(node: dict) -> dict:
     return {"x": x or 0, "y": y or 0}
 
 
+def _layout_consistency_problems(nodes: list[dict]) -> list[str]:
+    """Client-supplied geometry that `layout_problems` cannot see.
+
+    `layout_problems` judges the positions it understands; the rest of the
+    geometry is normalised away by `_position` without a word. A `position`
+    that is not an object (a `[x, y]` pair, a string) reads as unplaced there
+    and is then stored as (0, 0) — possibly on top of another card. A flat
+    `x`/`y` pair that disagrees with `position` is read first by the diagram
+    (`coord()`) and stored second by the server, so the two sides draw
+    different pictures. Negative coordinates draw off the canvas, which
+    starts at (0, 0) — the editor clamps its own drags there, so a stored
+    negative is never a picture anyone arranged. Ports are covered by
+    `layout_problems`; this helper is the position half of the check.
+    """
+    problems: list[str] = []
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        key = str(node.get("key") or "").strip()
+        stored = node.get("position")
+        if stored is not None and not isinstance(stored, dict):
+            problems.append(f"node '{key}': position must be an object with x and y")
+            continue
+        forms = []
+        if isinstance(stored, dict) and ("x" in stored or "y" in stored):
+            forms.append(stored)
+        if "x" in node or "y" in node:
+            forms.append(node)
+        for form in forms:
+            for axis in ("x", "y"):
+                value = form.get(axis)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) \
+                        and value < 0:
+                    problems.append(
+                        f"node '{key}': position must be on the canvas "
+                        f"(x and y at least 0, got {axis}={value:g})")
+                    break
+        if isinstance(stored, dict) and ("x" in node or "y" in node):
+            for axis in ("x", "y"):
+                if axis in stored and axis in node and stored[axis] != node[axis]:
+                    problems.append(
+                        f"node '{key}': position and x/y disagree on {axis} "
+                        f"({stored[axis]!r} vs {node[axis]!r}) — send one form")
+    return problems
+
+
 def _groups(groups: list[dict], keys: set[str]) -> list[dict]:
     """Named groups of nodes — frames on the canvas, nothing more.
 
@@ -762,6 +808,11 @@ async def flow_draft_apply(body: DraftApplyIn):
         # Explicit geometry: a degenerate or overlapping layout is refused
         # here, not stored (unplaced drafts are laid out by the editor).
         problems.extend(layout_problems(body.flow.nodes, body.flow.edges))
+        # ... and the geometry normalisation would silently rewrite: a
+        # non-object position, disagreeing position/x-y forms, off-canvas
+        # coordinates — the server recomputes nothing, it refuses to store
+        # a picture the client did not actually send.
+        problems.extend(_layout_consistency_problems(body.flow.nodes))
         if problems:
             raise HTTPException(400, "; ".join(problems))
 
@@ -809,6 +860,10 @@ async def flow_draft_validate(body: DraftApplyIn):
                              "maps": [m.model_dump() for m in body.definitions.maps]}}
     result = validate_draft(draft)
     errors = list(result["errors"])
+    # The same explicit-geometry rules as apply: the repair loop must see an
+    # overlapping or badly-ported layout before anything is written.
+    errors.extend(layout_problems(body.flow.nodes, body.flow.edges))
+    errors.extend(_layout_consistency_problems(body.flow.nodes))
     async with session_scope() as db:
         target_pid = None
         if body.scope == "project":
