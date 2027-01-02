@@ -6,6 +6,7 @@ and the page shows nothing beyond the one decision it was made for.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, timedelta
 from pathlib import Path
@@ -18,11 +19,23 @@ from fastapi.templating import Jinja2Templates
 from ..config import settings
 from ..db import session_scope
 from ..flows.order import incoming_edges, undecided
-from ..models import Agent, Approval, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
+from ..models import (
+    Agent,
+    Approval,
+    ChatSession,
+    Flow,
+    FlowRun,
+    NodeRun,
+    PlanRun,
+    PlanStepRun,
+    Turn,
+    utcnow,
+)
 from ..services import budgets, versions, worktrees
 from ..services.decide_links import open_link
 from .routes.approvals import decide_approval, decide_budget
-from .routes.flows import approve_node
+from .routes.chains import abort_plan_merge_conflict, merge_plan_run
+from .routes.flows import abort_merge_conflict, approve_node, merge_flow_run
 from .routes.schemas import BudgetDecisionIn, DecisionIn, ToolDecisionIn
 
 router = APIRouter()
@@ -133,7 +146,88 @@ async def _budget_page(db, ident: str) -> dict | None:
     }
 
 
-PAGES = {"gate": _gate_page, "tool": _tool_page, "budget": _budget_page}
+async def _merge_page(ctx: dict, name: str, target: str, git_status: str, what: str) -> dict:
+    """The work of a finished run or plan, and the button that takes it in."""
+    branch, base = ctx.get("worktree_branch"), ctx.get("base_root")
+    state = {"ready-to-merge": "open", "merged": "yes"}.get(git_status, "expired")
+    if state == "open" and not (branch and base and Path(base).is_dir()):
+        state = "expired"
+    notes = []
+    if state == "open":
+        tip = await worktrees.resolve_ref(base, target)
+        if ctx.get("base_commit") and tip and tip != ctx["base_commit"]:
+            notes.append(f"«{target}» has changed since the {what} began. If the changes clash, "
+                         "nothing is merged and you solve it on the computer.")
+        if tip is None:
+            notes.append(f"There is no branch «{target}» yet: it is created.")
+        elif (now := await worktrees.current_branch(base)) != target:
+            notes.append(f"The project is on «{now}» and is switched to «{target}».")
+    return {"state": state, "title": f"Merge into {target}", "where": name,
+            "message": "\n".join(notes), "blocks": [], "changes_title": "Changed files",
+            "worktree": ctx.get("worktree_path"),
+            "base": ctx.get("fork_commit") or ctx.get("base_commit") or "HEAD",
+            "changes": "", "no_note": True, "yes": "Merge", "no": "",
+            "said_yes": "Merged.",
+            "said_expired": "This does not wait to be merged any more. Open the app to see what happened."}
+
+
+async def _merge_run_page(db, ident: str) -> dict | None:
+    run = await db.get(FlowRun, ident)
+    flow = await db.get(Flow, run.flow_id) if run else None
+    if run is None:
+        return None
+    ctx = run.context or {}
+    target = ctx.get("merged_into") or (ctx.get("target_branch") or "").strip() \
+        or ((flow.target_branch or "").strip() if flow else "") or "main"
+    status = run.git_status if run.status == "succeeded" else ""
+    return await _merge_page(ctx, flow.name if flow else "Flow", target, status, "run")
+
+
+async def _merge_plan_page(db, ident: str) -> dict | None:
+    plan = await db.get(PlanRun, ident)
+    if plan is None:
+        return None
+    steps = (await db.execute(sa.select(PlanStepRun).where(
+        PlanStepRun.plan_run_id == ident).order_by(PlanStepRun.position))).scalars().all()
+    runs = [await db.get(FlowRun, s.flow_run_id) for s in steps if s.flow_run_id]
+    states = {run.git_status for run in runs if run}
+    status = next((s for s in ("merge-conflict", "merged", "ready-to-merge") if s in states), "")
+    first = await db.get(Flow, steps[0].flow_id) if steps else None
+    ctx = plan.context or {}
+    target = (ctx.get("target_branch") or "").strip() \
+        or ((first.target_branch or "").strip() if first else "") or "main"
+    return await _merge_page(ctx, plan.chain_name or "Plan", target,
+                             status if plan.status == "succeeded" else "", "plan")
+
+
+_merging = asyncio.Lock()               # two taps on the button are one merge
+
+
+async def _merge(kind: str, ident: str) -> str:
+    """Merge like the button in the app, but never leave the project half merged or move
+    somebody's unsaved work aside while nobody sits at it. Returns why it did not, or ""."""
+    run_it, undo, model = (merge_flow_run, abort_merge_conflict, FlowRun) \
+        if kind == "merge_run" else (merge_plan_run, abort_plan_merge_conflict, PlanRun)
+    async with session_scope() as db:
+        row = await db.get(model, ident)
+        base = ((row.context or {}).get("base_root") or "") if row else ""
+    if base and not (await worktrees.is_clean(base))[0]:
+        return ("There are unsaved changes in the project folder, so nothing was merged. "
+                "Save them on the computer first, or merge in the app.")
+    try:
+        result = await run_it(ident)
+    except HTTPException as exc:
+        return f"Nothing was merged. {exc.detail}"
+    if result.get("conflict"):
+        await undo(ident)
+        files = ", ".join((result.get("files") or [])[:10])
+        return ("The changes clash, so nothing was merged. Open the app on the computer to choose "
+                f"what stays: {files}")
+    return ""
+
+
+PAGES = {"gate": _gate_page, "tool": _tool_page, "budget": _budget_page,
+         "merge_run": _merge_run_page, "merge_plan": _merge_plan_page}
 
 
 async def _page(token: str) -> tuple[str, str, dict]:
@@ -175,7 +269,14 @@ async def make_decision(request: Request, token: str,
     except HTTPException as exc:
         return _render(request, {"state": "missing", "title": "Nothing to decide here",
                                  "message": f"Sorry, {exc.detail}."}, exc.status_code)
-    if page["state"] == "open":
+    if kind in ("merge_run", "merge_plan"):
+        if page["state"] == "open" and decision == "yes":
+            async with _merging:
+                _, _, page = await _page(token)
+                problem = await _merge(kind, ident) if page["state"] == "open" else ""
+            if problem:
+                return _render(request, {**page, "problem": problem})
+    elif page["state"] == "open":
         try:
             if kind == "gate":
                 await approve_node(ident, DecisionIn(

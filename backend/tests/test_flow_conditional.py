@@ -649,7 +649,7 @@ def test_a_loop_goes_around_while_a_human_is_asked_elsewhere(temp_db, monkeypatc
         if node["key"] == "b_impl":
             node["kind"] = "approval"
 
-    async def nobody(*_args):
+    async def nobody(*_args, **_how):
         return None
 
     async def fake(node):

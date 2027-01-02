@@ -62,6 +62,7 @@ from .services import (
     budgets,
     chat_worktrees,
     handover,
+    notify_rules,
     run_files,
     versions,
     worktrees,
@@ -532,7 +533,14 @@ class Runner:
         notify_soon("approval.pending", f"{name}: the cost limit is used up",
                     {"message": f"${state['spent']:.2f} of ${state['limit']:.2f} spent. "
                                 f"Allow ${state['step']:.2f} more?",
-                     "scope": state["scope"], "subject": state["id"]}, link_for("budget", ident))
+                     "scope": state["scope"], "subject": state["id"]}, link_for("budget", ident),
+                    channels=await notify_rules.decision_channels(
+                        flow_run_id=state["id"] if state["scope"] == "run" else None),
+                    app_link=f"{settings.base_url}/#/" + (
+                        f"runs/{state['id']}" if state["scope"] == "run" else "home"),
+                    buttons=[{"label": f"Allow ${state['step']:.2f} more", "decision": "yes"}] + (
+                        [{"label": "Stop the run", "decision": "no"}]
+                        if state["scope"] == "run" else []))
 
     async def _flow_of(self, db, turn: Turn) -> tuple[str, str] | None:
         """(root flow run, the node's flow run) of a flow node's turn; None for a chat."""
@@ -1530,10 +1538,12 @@ class Runner:
         # must never drag the turn's transaction along with it.
         for note in notes:
             try:
-                from .services.notifications import notify
-                await notify(note["kind"], note["title"], note["data"])
+                channels, app_link = await notify_rules.told_about_answer(turn_id)
+                notify_soon(note["kind"], note["title"], note["data"], app_link, channels=channels)
             except Exception as exc:  # noqa: BLE001 — a webhook is never fatal
                 log.warning("notification %s failed: %s", note["kind"], exc)
+        if not node_run_id:
+            notify_rules.chat_answered(turn_id)
 
 
 def _resumed_event() -> NormalizedEvent:

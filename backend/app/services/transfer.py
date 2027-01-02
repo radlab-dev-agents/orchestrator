@@ -64,7 +64,7 @@ from ..models import (
     new_id,
     utcnow,
 )
-from . import agent_files, this_computer, versions
+from . import agent_files, notifications, this_computer, versions
 from .secretbox import decrypt, encrypt, preview, seal
 from .triggers import CronError, normalize_zone, parse_cron
 
@@ -115,7 +115,7 @@ async def build_export(db: AsyncSession, only: list[str] | None = None,
         "flow_chains": _export_flow_chains,
         "model_providers": lambda d: _export_model_providers(d, include_secrets),
         "chat_prompts": _export_chat_prompts,
-        "settings": _export_settings,
+        "settings": lambda d: _export_settings(d, include_secrets),
         "entity_tags": lambda d: _export_entity_tags(d, wanted),
     }
     sections: dict[str, list] = {}
@@ -272,13 +272,45 @@ async def _export_chat_prompts(db: AsyncSession) -> list[dict]:
                   "project_id") for item in rows]
 
 
-async def _export_settings(db: AsyncSession) -> list[dict]:
+async def _export_settings(db: AsyncSession, include_secrets: bool) -> list[dict]:
     # one item per stored key (concurrency limits, the provider timeout, …);
     # values are JSON already, so the file carries them verbatim
     rows = (await db.execute(
         sa.select(AppSetting).where(AppSetting.key != this_computer.KEY)
         .order_by(AppSetting.key))).scalars().all()
-    return [{"key": row.key, "value": copy.deepcopy(row.value)} for row in rows]
+    address = _readable_address if include_secrets else lambda _channel: ""
+    return [{"key": row.key, "value": _addresses(row.key, row.value, address)} for row in rows]
+
+
+def _addresses(key: str, value, convert):
+    """A copy of a setting; the addresses of the notification channels (secrets: a topic, a
+    webhook key) go through `convert(channel)`: readable in the file, encrypted in the
+    database, because another computer has another key."""
+    value = copy.deepcopy(value)
+    if key == notifications.KEY and isinstance(value, dict):
+        if "url" in value:                                  # saved when there was one address
+            value["url"] = convert(value)
+        for channel in value.get("channels") or []:
+            if isinstance(channel, dict):
+                channel["url"] = convert(channel)
+    return value
+
+
+def _readable_address(channel: dict) -> str:
+    try:
+        return decrypt(channel.get("url") or "")
+    except ValueError:
+        return ""                       # unreadable on this instance — travels without one
+
+
+def _stored_address(here):
+    """For an import: encrypt an address; one left out of the file keeps what is `here`."""
+    here = here if isinstance(here, dict) else {}
+    known = {c.get("id"): c.get("url") for c in here.get("channels") or [] if isinstance(c, dict)}
+
+    def convert(channel: dict) -> str:
+        return seal(channel.get("url") or "") or known.get(channel.get("id"), here.get("url")) or ""
+    return convert
 
 
 async def _export_tags(db: AsyncSession) -> list[dict]:
@@ -898,9 +930,9 @@ async def _import_settings(db, item, on_match, id_map):
     if row is not None:
         if on_match == "skip":
             return "skipped", key
-        row.value = copy.deepcopy(item.get("value"))
+        row.value = _addresses(key, item.get("value"), _stored_address(row.value))
         return "updated", key
-    db.add(AppSetting(key=key, value=copy.deepcopy(item.get("value"))))
+    db.add(AppSetting(key=key, value=_addresses(key, item.get("value"), _stored_address(None))))
     await db.flush()
     return "created", key
 

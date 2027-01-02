@@ -29,6 +29,7 @@ from . import (
     howto,
     marks,
     model_providers,
+    notify_rules,
     projects,
     provider_chats,
     run_files,
@@ -56,7 +57,7 @@ router = APIRouter(prefix="/api")
 for _module in (system, this_computer, projects, agents, approvals, runners, envs, commands, chat_prompts, sessions,
                 shared_maps, stats, gallery, flows, groups, triggers, chains, tags, transfer, run_files,
                 turn_files, agent_files, versions, model_providers, provider_chats,
-                helper, howto, tags, marks, home):
+                helper, howto, tags, marks, home, notify_rules):
     router.include_router(_module.router)
 
 # Webhook entry point: lives OUTSIDE the /api prefix on purpose — the outside

@@ -252,6 +252,9 @@ async def _running(app: FastAPI):
         await plan_supervisor.stop()       # stop waiting for flows before they stop
         await supervisor.stop()
         await runner.stop()
+        with contextlib.suppress(Exception):
+            from .services import notifications
+            await notifications.drain()
         await dispose_db()
 
 

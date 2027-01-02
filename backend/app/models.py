@@ -777,6 +777,16 @@ class ApprovalRule(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
 
 
+class NotifyRule(Base):
+    """What one thing tells about itself, and through which channels
+    (services/notify_rules.py). Keyed like `EntityMark`, no foreign key. `rule` holds only
+    what differs from the level above; `entity_type` is one of `notify_rules.KINDS`."""
+    __tablename__ = "notify_rules"
+    entity_type: Mapped[str] = mapped_column(sa.String(20), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    rule: Mapped[dict] = mapped_column(JSONType, default=dict)
+
+
 class AppSetting(Base):
     """Settings changed from the UI (Settings page) — one JSON object per key."""
     __tablename__ = "app_settings"

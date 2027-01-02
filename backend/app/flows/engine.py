@@ -51,6 +51,7 @@ from ..sanitize import clean, clean_text
 from ..services import (
     commit_msg,
     handover,
+    notify_rules,
     pull_requests,
     run_check,
     run_files,
@@ -60,7 +61,7 @@ from ..services import (
 from ..services.capabilities import prepare_prompt
 from ..services.decide_links import link_for
 from ..services.limits import get_limits
-from ..services.notifications import notify, notify_soon
+from ..services.notifications import notify_soon
 from .order import NOT_RUNNABLE, downstream_of, incoming_edges, is_runnable, sccs, step_agents
 from .templates import TemplateRenderError, build_context, evaluate_condition, render
 from .validate import DEFAULT_ITEMS
@@ -406,6 +407,7 @@ class FlowSupervisor:
                            edges: list[dict], states: dict[str, dict]) -> bool:
         started = False
         waiting: list[tuple[str, dict]] = []       # steps that now ask a human
+        broken: list[NodeRun] = []                 # steps that failed without having started
         to_run: list[dict] = []                    # steps that get a task of their own
         groups = _cycle_groups(nodes, edges)
         entries = _cycle_entries(nodes, edges, groups)
@@ -471,6 +473,7 @@ class FlowSupervisor:
                         node_run.status = "failed"
                         node_run.error = error
                         node_run.finished_at = now
+                        broken.append(node_run)
                     started = True
                     continue
                 if skip:
@@ -491,6 +494,7 @@ class FlowSupervisor:
                 node["_context"] = context
                 node["_flow_run_id"] = flow_run_id
                 node["_node_run_id"] = node_run.id
+                node["_attempt"] = node_run.attempt
                 if node.get("kind") == "approval":
                     node_run.status = "waiting"
                     node_run.started_at = now
@@ -503,6 +507,22 @@ class FlowSupervisor:
                 node_run.started_at = now
                 to_run.append(node)
                 started = True
+            # The first steps of a run: now it really starts. Told once, so a restart of the
+            # app is silent; `apply_rerun` asks for it again with False.
+            first = False
+            if to_run or waiting:
+                told = (flow_run.context or {}).get("start_told")
+                if not told:
+                    flow_run.context = {**(flow_run.context or {}), "start_told": True}
+                    first = told is False or all(
+                        st["status"] == "pending" for st in states.values())
+        if first:
+            notify_rules.run_started(flow_run_id)
+        for node_run in broken:
+            notify_rules.step_ended(flow_run_id, node_run)
+        for node in to_run:
+            if "_attempt" in node:                 # not one taken up again after a restart
+                notify_rules.step_started(flow_run_id, node, node["_attempt"])
         # Past the commit: a quick step may end before "running" is saved, and that save
         # would then overwrite its result — the run would wait for the step forever.
         for node in to_run:
@@ -513,18 +533,24 @@ class FlowSupervisor:
         # Past the commit too: whoever opens the link must find the step already waiting.
         for node_run_id, node in waiting:
             await self._ask_human(flow_run_id, node_run_id, node.get("label") or node["key"],
-                                  node.get("message") or "", link_for("gate", node_run_id))
+                                  node.get("message") or "", link_for("gate", node_run_id),
+                                  node=node, buttons=[
+                                      {"label": "Approve", "decision": "yes"},
+                                      {"label": "Reject", "decision": "no"}])
         return started
 
     @staticmethod
     async def _ask_human(flow_run_id: str, node_run_id: str, label: str, message: str,
-                         link: str) -> None:
+                         link: str, *, node: dict | None = None,
+                         buttons: list[dict] | None = None) -> None:
         async with session_scope() as s:
             run = await s.get(FlowRun, flow_run_id)
             flow = await s.get(Flow, run.flow_id) if run else None
         notify_soon("approval.pending", f"{flow.name if flow else 'Flow'}: {label}",
                     {"flow_run_id": flow_run_id, "flow_id": flow.id if flow else None,
-                     "node_run_id": node_run_id, "message": message[:300]}, link)
+                     "node_run_id": node_run_id, "message": message[:300]}, link,
+                    channels=await notify_rules.decision_channels(flow_run_id=flow_run_id, node=node),
+                    app_link=f"{settings.base_url}/#/runs/{flow_run_id}", buttons=buttons)
 
     async def _run_node(self, node: dict) -> None:
         flow_run_id = node["_flow_run_id"]
@@ -992,6 +1018,8 @@ class FlowSupervisor:
                 else "node.waiting", "node_run_id": node_run_id,
                 "status": "succeeded" if status == "ok"
                 else "failed" if status == "error" else "waiting"})
+            if status in ("ok", "error"):
+                notify_rules.step_ended(flow_run_id, node_run)
 
     def follow(self, flow_run_id: str, node_key: str, node_run_id: str,
                turn_id: str) -> None:
@@ -1863,6 +1891,7 @@ class FlowSupervisor:
                     await s.flush()
                     await bus.publish(f"flow:{flow_run_id}", {
                         "kind": "node.finished", "node_run_id": row.id, "status": "failed"})
+                    notify_rules.step_ended(flow_run_id, row)
                     changed = True
                     continue
                 row.status = "pending"
@@ -1899,6 +1928,7 @@ class FlowSupervisor:
                 node_run.outputs = clean({**(node_run.outputs or {}), **outputs})
         await bus.publish(f"flow:{flow_run_id}", {
             "kind": "node.finished", "node_run_id": node_run_id, "status": status})
+        notify_rules.step_ended(flow_run_id, node_run)
 
     async def _finish(self, flow_run_id: str, states: dict[str, dict]) -> None:
         async with session_scope() as s:
@@ -2022,19 +2052,7 @@ class FlowSupervisor:
         await bus.publish("global", {"kind": "flow.finished", "flow_run_id": flow_run_id,
                                      "status": status})
         log.info("flow_run %s finished: %s", flow_run_id, status)
-        # Outbound notification (NOTIFY_WEBHOOK_URL): a run usually takes minutes,
-        # the human is somewhere else — tell them it ended and how.
-        with contextlib.suppress(Exception):
-            async with session_scope() as s:
-                fr = await s.get(FlowRun, flow_run_id)
-                flow = await s.get(Flow, fr.flow_id) if fr else None
-            await notify("flow.finished",
-                         f"Flow «{flow.name if flow else flow_run_id}» {status}",
-                         {"flow_run_id": flow_run_id,
-                          "flow_id": fr.flow_id if fr else None,
-                          "status": status,
-                          "error": (fr.error or "")[:300] if fr else ""},
-                         f"{settings.base_url}/#/runs/{flow_run_id}")
+        notify_rules.run_ended(flow_run_id)
         # Flows chained to this one: a `flow_run` trigger watching this flow starts its
         # own run now. A failure here must never make a finished run look unfinished.
         with contextlib.suppress(Exception):
@@ -2056,6 +2074,7 @@ class FlowSupervisor:
                 fr.error = error[:4000]
                 fr.finished_at = utcnow()
         await bus.publish(f"flow:{flow_run_id}", {"kind": "flow.failed", "error": error})
+        notify_rules.run_ended(flow_run_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -2468,6 +2487,8 @@ async def apply_rerun(flow_run_id: str, node_key: str,
             flow_run.status = "pending" if limited else "running"
         flow_run.finished_at = None
         flow_run.error = ""
+        if not retry_turn_id:                      # a new start, told like the first one
+            flow_run.context = {**(flow_run.context or {}), "start_told": False}
         # The run's duration is measured from this rerun, not from the first
         # launch — otherwise it spans the idle gap between the two attempts.
         flow_run.started_at = utcnow()

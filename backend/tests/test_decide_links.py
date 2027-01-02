@@ -8,6 +8,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 from app import db as db_mod
+from app.api.routes.schemas import NotifyChannelIn
 from app.config import settings
 from app.main import app
 from app.models import Approval, ChatSession, FlowRun, NodeRun, Turn
@@ -84,7 +85,7 @@ def test_only_a_genuine_link_opens(app_env):
 def test_a_gate_is_decided_from_its_link(app_env, monkeypatch):
     sent = []
     monkeypatch.setattr("app.flows.engine.notify_soon",
-                        lambda *args: sent.append(args))
+                        lambda *args, **_: sent.append(args))
     # The page works without the app token, and only the page does.
     monkeypatch.setitem(settings.__dict__, "auth_token", "secret")
 
@@ -188,19 +189,24 @@ def test_settings_store_the_address_and_test_it(app_env, monkeypatch):
     async def scenario(_queue, _supervisor):
         async with client() as http:
             saved = (await http.patch("/api/system/notifications",
-                                      json={"url": " http://127.0.0.1:9/x "})).json()
-            assert saved["url"] == "http://127.0.0.1:9/x" and saved["link_local"] is True
-            result = (await http.post("/api/system/notifications/test")).json()
+                                      json={"channels": [{"url": " http://127.0.0.1:9/x "}]})).json()
+            assert saved["channels"][0]["url"] == "http://127.0.0.1:9/x"
+            assert saved["link_local"] is True
+            result = (await http.post("/api/system/notifications/test",
+                                      json=NotifyChannelIn(url="http://127.0.0.1:9/x").model_dump())).json()
             assert result["ok"] is False and result["error"]
-            bad = await http.patch("/api/system/notifications", json={"url": "file:///etc/passwd"})
+            bad = await http.patch("/api/system/notifications", json={"channels": [{"url": "file:///etc/passwd"}]})
             assert bad.status_code == 422
+            # a page opened before the update must not empty the list
+            old = await http.patch("/api/system/notifications", json={"url": ""})
+            assert old.status_code == 422
             notifications._saved.clear()                       # a restart
             async with db_mod.session_scope() as s:
                 await notifications.load(s)
-            assert notifications.target() == ("http://127.0.0.1:9/x", "auto")
+            assert [c["url"] for c in notifications.chosen()] == ["http://127.0.0.1:9/x"]
             # emptied in Settings = off, whatever .env says
-            await http.patch("/api/system/notifications", json={"url": ""})
+            await http.patch("/api/system/notifications", json={"channels": []})
             monkeypatch.setitem(settings.__dict__, "notify_webhook_url", "http://env")
-            assert notifications.target()[0] == ""
+            assert notifications.chosen() == []
 
     run_app(monkeypatch, scenario)

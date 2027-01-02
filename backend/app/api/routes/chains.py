@@ -24,7 +24,7 @@ from ...db import session_scope
 from ...flows import plans
 from ...models import Flow, FlowChain, FlowRun, PlanRun, PlanStepRun, Project, Trigger, new_id
 from ...realtime import bus
-from ...services import commit_msg, helper, merge_conflict, run_check, run_files, worktrees
+from ...services import commit_msg, helper, merge_conflict, notify_rules, run_check, run_files, worktrees
 from ...services import tags as tag_svc
 from ...services.marks import only_archived, with_marks
 from ...services.triggers import OUTCOMES, CronError, new_secret, normalize_zone, parse_cron
@@ -293,6 +293,7 @@ async def _delete_orphan_triggers(db, trigger_ids: set[str], *,
         if trigger is None:
             continue
         await db.delete(trigger)
+        await notify_rules.set_rule(db, "trigger", trigger_id, None)
         _log(db, "trigger.deleted", "trigger", trigger_id,
              {"chain": reason_chain_id} if reason_chain_id else {})
         deleted += 1
@@ -705,6 +706,8 @@ async def run_chain(chain_id: str, body: PlanRunIn | None = None):
         plan = await plans.create_plan_run(db, chain, inputs=payload.inputs,
                                            isolate=payload.isolate, source="ui", files=files,
                                            typed=typed)
+        if payload.notify:
+            await notify_rules.set_rule(db, "plan_run", plan.id, payload.notify.said())
         _log(db, "plan.started", "plan_run", plan.id,
              {"chain": chain.id, "steps": plan.total, "isolated": plan.isolated})
         plan_id, total, name = plan.id, plan.total, chain.name

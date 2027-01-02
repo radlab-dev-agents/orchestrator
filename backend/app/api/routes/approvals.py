@@ -13,7 +13,7 @@ from ...flows.order import undecided
 from ...models import Approval, ApprovalRule, ChatSession, Flow, FlowRun, NodeRun, Turn, utcnow
 from ...realtime import bus
 from ...services import approvals as approvals_svc
-from ...services import budgets
+from ...services import budgets, notify_rules
 from ...services.decide_links import link_for
 from ...services.notifications import notify_soon
 from .common import _log
@@ -62,7 +62,11 @@ async def create_approval(turn_id: str, body: ApprovalIn):
         notify_soon("approval.pending", f"Approval needed: {body.tool_name}",
                     {"turn_id": turn_id, "approval_id": payload["id"],
                      "tool": body.tool_name, "reason": (body.reason or "")[:300]},
-                    link_for("tool", payload["id"]))
+                    link_for("tool", payload["id"]),
+                    channels=await notify_rules.decision_channels(turn_id=turn_id),
+                    app_link=(await notify_rules.told_about_answer(turn_id))[1],
+                    buttons=[{"label": "Allow", "decision": "yes"},
+                             {"label": "Deny", "decision": "no"}])
     return payload
 
 

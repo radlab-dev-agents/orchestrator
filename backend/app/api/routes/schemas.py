@@ -824,10 +824,38 @@ class DashboardIn(BaseModel):
     start_page: bool = False
 
 
-class NotificationsIn(BaseModel):
-    """Where to send what waits for a human (Settings page); an empty url = nowhere."""
-    url: str = Field(default="", max_length=2000, pattern=r"^\s*(https?://\S+)?\s*$")
+class NotifyChannelIn(BaseModel):
+    """One address messages go to."""
+    id: str | None = Field(default=None, max_length=36)      # None = a new one
+    name: str = Field(default="", max_length=80)
+    url: str = Field(max_length=2000, pattern=r"^\s*https?://\S+\s*$")
     format: str = Field(default="auto", pattern="^(auto|json|ntfy|slack|discord)$")
+    enabled: bool = True
+    answer: bool = True                      # its messages carry the links that decide
+    buttons: bool = False                    # ntfy: answer from inside the message
+
+
+class NotifyRuleIn(BaseModel):
+    """What is told and where (services/notify_rules.py); left out = as the level above."""
+    start: bool | None = None
+    end: Literal["always", "failed", "never"] | None = None
+    step_start: bool | None = None
+    step_end: Literal["always", "failed", "never"] | None = None
+    chat_end: Literal["always", "failed", "never"] | None = None
+    channels: list[str] | None = Field(default=None, max_length=50)
+    step_channels: list[str] | None = Field(default=None, max_length=50)
+    decision_channels: list[str] | None = Field(default=None, max_length=50)
+
+    def said(self) -> dict:
+        return self.model_dump(exclude_none=True)
+
+
+class NotificationsIn(BaseModel):
+    """Settings → Notifications: the channels and the rule everything starts from."""
+    # A page opened before an update still sends {url}: refuse it, or it would empty the list.
+    model_config = ConfigDict(extra="forbid")
+    channels: list[NotifyChannelIn] = Field(default_factory=list, max_length=50)
+    rule: NotifyRuleIn = Field(default_factory=NotifyRuleIn)
 
 
 class ProjectMoveIn(BaseModel):
@@ -862,6 +890,7 @@ class FlowRunIn(BaseModel):
     # [[KEY]] values typed for this run: {"<flow id>:<node key>": {KEY: value}}.
     vars: dict[str, dict[str, str]] = Field(default_factory=dict)
     tag_ids: list[str] | None = None
+    notify: NotifyRuleIn | None = None       # what this run tells, where it differs
 
 
 class RunFormIn(BaseModel):
@@ -989,6 +1018,7 @@ class PlanRunIn(BaseModel):
     isolate: bool = False
     files: RunFilesIn | None = None
     vars: dict[str, dict[str, str]] = Field(default_factory=dict)     # as in FlowRunIn
+    notify: NotifyRuleIn | None = None                                # as in FlowRunIn
 
 
 class TransferImportIn(BaseModel):

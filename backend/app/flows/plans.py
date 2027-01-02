@@ -48,7 +48,6 @@ import logging
 
 import sqlalchemy as sa
 
-from ..config import settings
 from ..db import session_scope
 from ..models import (
     Flow,
@@ -63,7 +62,7 @@ from ..models import (
     utcnow,
 )
 from ..realtime import bus
-from ..services import run_check, versions, worktrees
+from ..services import notify_rules, run_check, versions, worktrees
 from ..services.triggers import outcome_matches
 from .engine import supervisor as flow_supervisor
 
@@ -404,9 +403,8 @@ class PlanSupervisor:
             plan.status = status
             plan.error = error[:4000]
             plan.finished_at = utcnow()
-            plan_name = plan.chain_name or "Plan"
         await self._publish(plan_run_id, {"kind": "plan.finished", "status": status})
-        await self._notify_plan(plan_run_id, plan_name, status, error)
+        notify_rules.plan_ended(plan_run_id)
 
     async def close(self, plan_run_id: str, status: str, error: str) -> None:
         """Ends the plan without walking the rest — cancel, crash, nothing to run."""
@@ -429,21 +427,11 @@ class PlanSupervisor:
                                           "error": error})
         await bus.publish("global", {"kind": "plan.finished", "plan_run_id": plan_run_id,
                                      "status": status})
-        await self._notify_plan(plan_run_id, plan.chain_name or "Plan", status, error)
+        notify_rules.plan_ended(plan_run_id)
 
     async def _publish(self, plan_run_id: str, payload: dict) -> None:
         with contextlib.suppress(Exception):     # a live view is never worth a failure
             await bus.publish(f"plan:{plan_run_id}", payload)
-
-    @staticmethod
-    async def _notify_plan(plan_run_id: str, name: str, status: str,
-                           error: str = "") -> None:
-        """Outbound webhook (NOTIFY_WEBHOOK_URL) — a plan runs for minutes."""
-        from ..services.notifications import notify
-        await notify("plan.finished", f"Plan «{name}» {status}",
-                     {"plan_run_id": plan_run_id, "status": status,
-                      "error": (error or "")[:300]},
-                     f"{settings.base_url}/#/planned/runs/{plan_run_id}")
 
 
 # --------------------------------------------------------------------------- #

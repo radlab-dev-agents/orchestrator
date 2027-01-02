@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ...db import session_scope
 from ...models import Flow, FlowChain, Trigger, utcnow
+from ...services import notify_rules
 from ...services import triggers as svc
 from ...services.triggers import CronError, normalize_zone, parse_cron
 from .common import _log, _rows
@@ -208,6 +209,7 @@ async def delete_trigger(trigger_id: str):
                     for step in steps
                 ]
         await db.delete(row)
+        await notify_rules.set_rule(db, "trigger", trigger_id, None)
         _log(db, "trigger.deleted", "trigger", trigger_id)
     return {"ok": True}
 

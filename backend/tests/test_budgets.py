@@ -54,7 +54,7 @@ async def spent() -> float:
 
 def test_a_run_waits_at_its_limit_and_goes_on_when_allowed(app_env, monkeypatch):
     told = []
-    monkeypatch.setattr(runner_mod, "notify_soon", lambda *a: told.append(a))
+    monkeypatch.setattr(runner_mod, "notify_soon", lambda *a, **_: told.append(a))
 
     async def scenario(_queue, supervisor):
         agent = await make_agent(app_env, "A")

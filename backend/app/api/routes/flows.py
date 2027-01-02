@@ -72,6 +72,7 @@ from ...services import (
     helper,
     flow_draft,
     merge_conflict,
+    notify_rules,
     pull_requests,
     run_check,
     run_cleanup,
@@ -274,7 +275,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
         for extra in ("flow_id", "inputs", "items", "max_parallel", "max_items", "capabilities", "map_keys",
-                      "cases", "max_iterations", "isolate", "draft", "until", "until_tries", "rivals"):
+                      "cases", "max_iterations", "isolate", "draft", "until", "until_tries", "rivals",
+                      "notify"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -1207,6 +1209,8 @@ async def delete_flow(flow_id: str, purge: bool = False):
             for node_run in (await db.execute(sa.select(NodeRun).where(
                     NodeRun.id.in_(node_ids)))).scalars().all():
                 await db.delete(node_run)
+        for run_id in run_ids:
+            await purge_entity_tags(db, "run", run_id)
         await tag_svc.delete_entity_tags(db, "flow", flow.id)
         await purge_entity_tags(db, "flow", flow_id)
         await db.delete(flow)
@@ -1233,6 +1237,8 @@ async def duplicate_flow(flow_id: str):
                     files=copy.deepcopy(source.files or []))
         db.add(flow)
         await db.flush()
+        await notify_rules.set_rule(db, "flow", flow.id,
+                                    await notify_rules.rule_of(db, "flow", source.id))
         _log(db, "flow.duplicated", "flow", flow.id, {"from": source.id})
         await versions.record_version(
             db, "flow", flow.id, versions.flow_payload(flow),
@@ -1488,6 +1494,8 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         await db.flush()
         if body.tag_ids is not None:
             await set_entity_tags(db, "run", flow_run.id, body.tag_ids)
+        if body.notify:
+            await notify_rules.set_rule(db, "run", flow_run.id, body.notify.said())
         await versions.stamp_run(db, flow_run, flow)
         await db.flush()
         row = await embed_tags(db, _run_row(flow_run), "run", flow_run.id)
@@ -2333,6 +2341,8 @@ async def complete_node_merge_conflict(flow_run_id: str, node_run_id: str,
                                         conflict["agent_path"])
     await bus.publish(f"flow:{flow_run_id}", {
         "kind": "node.finished", "node_run_id": node_run_id, "status": "succeeded"})
+    if row is not None:
+        notify_rules.step_ended(flow_run_id, row)
     await supervisor.retry_pending_integrations(flow_run_id)
     return {"ok": True, "output": output[:2000]}
 
