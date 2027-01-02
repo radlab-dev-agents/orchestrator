@@ -27,6 +27,7 @@ import sqlalchemy as sa
 from ..engines.base import EFFORT_LEVELS, PERMISSION_PRESETS
 from ..engines.registry import engine_names
 from ..flows.validate import (
+    FLOW_DRAFT_SCHEMA,
     KNOWN_KINDS,
     conditional_cycle_problems,
     decision_problems,
@@ -38,89 +39,23 @@ from ..runners.hub import hub
 MAX_CATALOG_ITEMS = 80        # per kind; the section rides in every draft turn
 _MAX_DESCRIPTION = 200
 _MAX_COMMAND = 400
-# Drafts over this many nodes go two-phase: a skeleton-only first turn
-# (nodes, edges, inputs, groups), server validation, then a fill turn that
-# adds prompts and definitions without touching the shape.
+# Two-phase drafting is the user's choice (the composer switch), made before
+# anyone knows the size: a skeleton-only first turn (nodes, edges, inputs,
+# groups), server validation, then a fill turn that adds prompts and
+# definitions without touching the shape. Above this many nodes it is advised.
 TWO_PHASE_THRESHOLD = 7
 SKELETON_NODE_THRESHOLD = TWO_PHASE_THRESHOLD
 DRAFT_PHASES = ("full", "skeleton", "fill")
 
 
 def needs_two_phase(node_count: int) -> bool:
-    """A draft with more than `TWO_PHASE_THRESHOLD` nodes is drafted in two phases."""
+    """A draft with more than `TWO_PHASE_THRESHOLD` nodes is better drafted in two phases."""
     return node_count > TWO_PHASE_THRESHOLD
 
 
-# Compact JSON Schema for the ```flow-draft block — the field names are the
-# contract; the prose rules below say what the values must mean.
-FLOW_DRAFT_SCHEMA: dict = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "required": ["name", "scope", "nodes", "edges"],
-    "properties": {
-        "name": {"type": "string"},
-        "description": {"type": "string"},
-        "scope": {"enum": ["global", "project"]},
-        "target_branch": {"type": "string"}, "max_cost_usd": {"type": "number", "minimum": 0},
-        "inputs": {"type": "array", "items": {
-            "type": "object", "required": ["name"],
-            "properties": {"name": {"type": "string"}, "description": {"type": "string"}}}},
-        "nodes": {"type": "array", "items": {
-            "type": "object", "required": ["key", "kind", "label"],
-            "properties": {
-                "key": {"type": "string"}, "kind": {"enum": sorted(KNOWN_KINDS)},
-                "label": {"type": "string"},
-                "agent_id": {"type": "string"}, "agent_key": {"type": "string"},
-                "prompt": {"type": "string"}, "output_schema": {"type": "object"},
-                "command_id": {"type": "string"}, "command_key": {"type": "string"},
-                "command": {"type": "string"}, "message": {"type": "string"},
-                "note": {"type": "string"},
-                "flow_id": {"type": "string"}, "items": {"type": "string"},
-                "max_parallel": {"type": "integer", "minimum": 1, "maximum": 10},
-                "max_items": {"type": "integer", "minimum": 1, "maximum": 1000},
-                "cases": {"type": "array", "items": {
-                    "type": "object", "required": ["label", "when"],
-                    "properties": {"label": {"type": "string"}, "when": {"type": "string"}}}},
-                "max_iterations": {"type": "integer"},
-                "until": {"type": "string"}, "until_tries": {"type": "integer"},
-                "effort": {"enum": list(EFFORT_LEVELS)},
-                "join": {"enum": ["all", "any"]}, "isolate": {"type": "boolean"},
-                "rivals": {"type": "array", "maxItems": 3, "items": {"type": "string"}},
-                "timeout_s": {"type": "integer", "minimum": 1},
-                "map_keys": {"type": "array", "items": {"type": "string"}},
-                "position": {"type": "object",
-                             "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
-            }}},
-        "edges": {"type": "array", "items": {
-            "type": "object", "required": ["from", "to", "condition"],
-            "properties": {
-                "from": {"type": "string"}, "to": {"type": "string"},
-                "condition": {"type": "string"},
-                "from_port": {"enum": ["top", "right", "bottom", "left"]},
-                "to_port": {"enum": ["top", "right", "bottom", "left"]}}}},
-        "groups": {"type": "array", "items": {
-            "type": "object", "required": ["id", "name", "nodes"],
-            "properties": {"id": {"type": "string"}, "name": {"type": "string"},
-                           "nodes": {"type": "array", "items": {"type": "string"}}}}},
-        "definitions": {"type": "object", "properties": {
-            "agents": {"type": "array", "items": {
-                "type": "object", "required": ["key", "name", "engine"],
-                "properties": {
-                    **{name: {"type": "string"} for name in (
-                        "key", "name", "description", "engine", "model", "system_prompt",
-                        "skill_prompt", "working_dir", "permission_preset", "runner_id")},
-                    "effort": {"enum": list(EFFORT_LEVELS)},
-                    "env_set_ids": {"type": "array", "items": {"type": "string"}},
-                    "map_keys": {"type": "array", "items": {"type": "string"}},
-                    "isolate_worktree": {"type": "boolean"},
-                    "approval_bridge": {"type": "boolean"},
-                    "max_turns": {"type": "integer", "minimum": 0},
-                    "turn_timeout_s": {"type": "integer", "minimum": 30},
-                    "max_budget_usd": {"type": "number"}}}},
-            "commands": {"type": "array"},
-            "maps": {"type": "array"}}},
-    },
-}
+# FLOW_DRAFT_SCHEMA lives in `flows/validate.py` — the single source of
+# truth that `validate_draft` enforces. This module only prints it in the
+# prompt; importing it here keeps the two from drifting apart.
 
 # The skeleton phase's schema: same block, no prompts, no output schemas,
 # no definitions — structure only.
@@ -141,8 +76,8 @@ SKELETON_SCHEMA: dict = {
                 "cases": {"type": "array", "items": {
                     "type": "object", "required": ["label", "when"],
                     "properties": {"label": {"type": "string"}, "when": {"type": "string"}}}},
-                "max_iterations": {"type": "integer"},
-                "until": {"type": "string"}, "until_tries": {"type": "integer"},
+                "max_iterations": {"type": "integer", "minimum": 1, "maximum": 100},
+                "until": {"type": "string"}, "until_tries": {"type": "integer", "minimum": 1, "maximum": 20},
                 "position": {"type": "object",
                              "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
             }}},
@@ -603,10 +538,8 @@ def _full_catalog_section(cat: dict) -> str:
         "waits on both.",
         '- fan-out: collect -> each(foreach, flow_id of the per-item flow, '
         '"items": "{{ inputs.items }}") -> summarise.',
-        f"Drafts with more than {TWO_PHASE_THRESHOLD} nodes are drafted in two "
-        "phases instead: a skeleton-only first turn (nodes, edges, inputs, "
-        "groups — no prompts, no definitions), server validation, then a fill "
-        "turn that adds the prompts and definitions to the validated skeleton.",
+        "Return the whole flow in this reply, however many nodes it has: every "
+        "prompt and definition included, never only the shape.",
         "Self-check before sending: every edge endpoint is an existing node key; "
         "every cycle passes a conditional/decision edge and its nodes have "
         "max_iterations; every agent step has agent_id from the catalog or "
@@ -689,24 +622,46 @@ def _full_catalog_section(cat: dict) -> str:
 
 
 def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 3,
-                   scope: str = "", project_id: str | None = None, effort: str = "") -> str:
+                   scope: str = "", project_id: str | None = None, effort: str = "",
+                   layout: dict | None = None, phase: str = "") -> str:
     """The repair-loop prompt: structured problems back to the model.
 
     Sent as a follow-up draft turn after a draft fails validation. The model
     must return the complete corrected draft (never a diff), keeping every
-    part that was already right.
+    part that was already right. `layout` (the L4 metrics of the draft being
+    repaired, numbers only) names the drawing problem alongside the
+    blocking ones when the layout is part of what needs fixing. A repair of a
+    `skeleton` says so, for the model and for the chat that reads it back.
     """
+    shape_only = phase == "skeleton"
+    attrs = ((' phase="skeleton"' if shape_only else "")
+             + (_target_attrs(scope, project_id, effort) if scope else ""))
     listed = "\n".join(f"- {p}" for p in problems) or "- (no details)"
+    layout_line = ""
+    if isinstance(layout, dict) and layout:
+        parts = []
+        if isinstance(layout.get("crossings"), (int, float)):
+            parts.append(f"{layout['crossings']} edge crossings")
+        if isinstance(layout.get("overlaps"), (int, float)):
+            parts.append(f"{layout['overlaps']} overlapping cards")
+        if isinstance(layout.get("fitZoom"), (int, float)):
+            parts.append(f"fit zoom {round(layout['fitZoom'] * 100)}%")
+        if parts:
+            layout_line = ("\nThe drawing of the draft being repaired has "
+                           + ", ".join(parts)
+                           + " — organise it with groups or a subflow.\n")
     return (
-        f"<flow-draft-repair{_target_attrs(scope, project_id, effort) if scope else ''}>\n"
+        f"<flow-draft-repair{attrs}>\n"
         f"This is repair round {round_no} of {max_rounds} for the flow draft "
         "above. The draft failed validation with these blocking problems:\n"
-        f"{listed}\n"
+        f"{listed}\n{layout_line}"
         "Return the COMPLETE corrected draft in exactly the same shape as "
         "before (one \"Plan:\" line naming the shape, then one ```flow-draft "
         "JSON block, then at most 2-3 sentences of assumptions) — never a "
         "diff, never a partial block. Fix every problem listed; keep every "
         "step, prompt and definition that was already valid.\n"
+        + ("This is still phase 1 of 2, the shape only: no prompts, no "
+           "output_schema and no \"definitions\" block.\n" if shape_only else "") +
         "</flow-draft-repair>"
     )
 
@@ -720,8 +675,7 @@ def _skeleton_section(cat: dict) -> str:
     scope = cat["scope"]
     lines = [
         f'<flow-draft phase="skeleton"{_target_attrs(scope, cat["project_id"], cat.get("effort") or "")}>',
-        "SKELETON PHASE (phase 1 of 2, for drafts with more than "
-        f"{TWO_PHASE_THRESHOLD} nodes): this turn's ONLY deliverable is the "
+        "SKELETON PHASE (phase 1 of 2, whatever the size of the flow): this turn's ONLY deliverable is the "
         "shape of the flow — one \"Plan:\" line, then exactly one ```flow-draft "
         "JSON block with name, description, scope, inputs, nodes, edges and "
         "groups, then at most 2-3 sentences of assumptions.",

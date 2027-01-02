@@ -477,6 +477,11 @@ validated before they apply and can be undone. Saving always goes
 through `POST /api/flow-draft/apply`, even without new definitions, and
 is followed by a post-save `validate` report on the card.
 
+The toggle decides only what is sent: cards stay in the chat after it is switched off (**Show JSON** opens the
+source, **Change this draft** switches it on again for the same project and effort). **Two-phase** is a switch for
+every draft: the agent first draws the steps and arrows, the server checks them, and a second turn is sent by
+itself to write the tasks. It is worth it above about 7 steps.
+
 The steps are a list with one line each, in the order they run (a repair right after the
 check that asks for it) and under the groups of the diagram. A click opens the prompt and the
 full conditions. With more than 8 steps the list starts folded, and only steps with a problem

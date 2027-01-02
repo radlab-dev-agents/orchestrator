@@ -343,6 +343,15 @@ def _agents_by_name(factory):
     return asyncio.run(scenario())
 
 
+def test_apply_persists_draft_inputs_in_the_graph(env):
+    payload = _pentest_payload()
+    payload["flow"]["inputs"] = [{"name": "target", "description": "What to scan"},
+                                 {"name": "", "description": "nameless — dropped"}]
+    result = _apply(payload)
+    assert result["flow"]["graph"]["inputs"] == [
+        {"name": "target", "description": "What to scan"}]
+
+
 def test_apply_creates_definitions_shared_map_and_flow(env):
     factory = env
     result = _apply(_pentest_payload())
@@ -880,6 +889,80 @@ def test_fill_phase_validates_the_skeleton_first(env):
     assert '"key":"gate"' in prompt  # the skeleton rides in the fill turn
 
 
+def _big_skeleton():
+    nodes = [{"key": f"step_{i}", "kind": "agent", "label": f"Step {i}"}
+             for i in range(1, 9)]
+    edges = [{"from": nodes[i]["key"], "to": nodes[i + 1]["key"],
+              "condition": "always"} for i in range(len(nodes) - 1)]
+    return {"name": "Big", "description": "", "scope": "global",
+            "nodes": nodes, "edges": edges}
+
+
+def test_skeleton_validate_endpoint(env):
+    """The chat's between-phases check: same rules as the fill gate, read-only."""
+    ok = asyncio.run(flows_routes.flow_draft_skeleton_validate(
+        {"skeleton": _skeleton()}))
+    assert ok == {"ok": True, "errors": [], "node_count": 3,
+                  "needs_two_phase": False}
+    big = asyncio.run(flows_routes.flow_draft_skeleton_validate(
+        {"skeleton": _big_skeleton()}))
+    assert big["ok"] and big["node_count"] == 8 and big["needs_two_phase"]
+    # A bare draft object is accepted too.
+    assert asyncio.run(flows_routes.flow_draft_skeleton_validate(
+        _skeleton()))["ok"]
+    bad = asyncio.run(flows_routes.flow_draft_skeleton_validate(
+        {"skeleton": {**_skeleton(), "definitions": {"agents": []}}}))
+    assert not bad["ok"] and any("definitions" in e for e in bad["errors"])
+    dangling = asyncio.run(flows_routes.flow_draft_skeleton_validate(
+        {"skeleton": {**_skeleton(),
+                      "edges": [{"from": "scan", "to": "ghost",
+                                 "condition": "always"}]}}))
+    assert not dangling["ok"] and any("ghost" in e for e in dangling["errors"])
+    assert not asyncio.run(flows_routes.flow_draft_skeleton_validate(
+        {"skeleton": {"nodes": []}}))["ok"]
+    assert not asyncio.run(flows_routes.flow_draft_skeleton_validate(
+        {"skeleton": "not a draft"}))["ok"]
+
+
+def test_skeleton_validate_accepts_what_the_fill_turn_accepts(env):
+    """A skeleton the endpoint blesses must queue a fill turn; one it
+    refuses must be refused by the fill gate too."""
+    factory = env
+    architect = _agent(factory, "Architect")
+    session_id = _session(factory, architect, None)
+
+    async def scenario():
+        checked = await flows_routes.flow_draft_skeleton_validate(
+            {"skeleton": _skeleton()})
+        assert checked["ok"]
+        turn = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="fill it", flow_builder=True, draft_scope="global",
+            draft_phase="fill", draft_skeleton=_skeleton()))
+        with pytest.raises(HTTPException):
+            await sessions_mod.create_turn(session_id, TurnIn(
+                prompt="fill it", flow_builder=True, draft_scope="global",
+                draft_phase="fill",
+                draft_skeleton={**_skeleton(), "nodes": []}))
+        return turn["id"]
+
+    turn_id = asyncio.run(scenario())
+    assert 'phase="fill"' in _turn_prompt(factory, turn_id)
+
+
+def test_chat_js_wires_two_phase_drafting():
+    """The UI half: the composer toggle sends draft_phase, a finished
+    skeleton is validated through the new endpoint before the fill, and a
+    bad skeleton is repaired instead of filled."""
+    source = (Path(__file__).resolve().parent.parent
+              / "app" / "static" / "js" / "views" / "chat.js").read_text()
+    assert "draft_phase: 'skeleton'" in source
+    assert "draft_phase: 'fill'" in source
+    assert "draft_skeleton: skeleton" in source
+    assert "/api/flow-draft/skeleton-validate" in source
+    assert "TWO_PHASE_THRESHOLD = 7" in source
+    assert 'id="draft-two-phase"' in source
+
+
 def test_repair_turn_with_history_skips_the_catalog(env):
     factory = env
     architect = _agent(factory, "Architect")
@@ -926,6 +1009,56 @@ def test_apply_rejects_overlapping_and_bad_port_layouts(env):
     nodes = {n["key"]: n for n in result["flow"]["graph"]["nodes"]}
     assert nodes["a1"]["position"] == {"x": 0, "y": 0}
     assert nodes["a2"]["position"] == {"x": 300, "y": 0}
+
+
+def test_apply_rejects_inconsistent_position_forms(env):
+    # A position that is not an object would be stored as (0, 0) without a word.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = [0, 0]
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "position must be an object" in excinfo.value.detail
+
+    # Flat x/y disagreeing with `position` — the diagram reads one first, the
+    # server stores the other.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][0]["x"] = 300
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "disagree" in excinfo.value.detail
+
+    # Off the canvas: the canvas starts at (0, 0).
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": -10, "y": 0}
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "on the canvas" in excinfo.value.detail
+
+    # Agreeing forms are fine, and a flat pair alone still places the card.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][0]["x"] = 0
+    payload["flow"]["nodes"][0]["y"] = 0
+    payload["flow"]["nodes"][1]["x"] = 300
+    payload["flow"]["nodes"][1]["y"] = 0
+    result = _apply(payload)
+    nodes = {n["key"]: n for n in result["flow"]["graph"]["nodes"]}
+    assert nodes["a1"]["position"] == {"x": 0, "y": 0}
+    assert nodes["a2"]["position"] == {"x": 300, "y": 0}
+
+
+def test_validate_reports_layout_problems_like_apply(env):
+    # The read-only check carries the same geometry rules as apply, so the
+    # repair loop sees an overlapping layout before anything is written.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][1]["position"] = {"x": 40, "y": 20}
+    payload["flow"]["edges"][0]["from_port"] = "diagonal"
+    result = asyncio.run(flows_routes.flow_draft_validate(DraftApplyIn(**payload)))
+    assert result["ok"] is False
+    assert any("overlap" in e for e in result["errors"])
+    assert any("from_port" in e for e in result["errors"])
 
 
 # --- settings of a draft: environments by name, effort, branch, budget ---
@@ -1043,3 +1176,76 @@ def test_effort_rides_in_the_prompt_and_in_its_repair(env):
     assert '<flow-draft target="global" effort="high">' in _turn_prompt(env, first)
     assert 'picked effort "high"' in _turn_prompt(env, first)
     assert '<flow-draft-repair target="global" effort="high">' in _turn_prompt(env, again)
+
+
+def test_draft_schema_is_one_shared_object_with_definition_items():
+    from app.flows.validate import FLOW_DRAFT_SCHEMA as shared
+    assert flow_draft.FLOW_DRAFT_SCHEMA is shared
+    definitions = shared["properties"]["definitions"]["properties"]
+    for kind, required in (("agents", ["key", "name", "engine"]),
+                           ("commands", ["key", "name", "command"]),
+                           ("maps", ["key"])):
+        item = definitions[kind]["items"]
+        assert item["type"] == "object" and item["required"] == required, kind
+        assert definitions[kind]["maxItems"] in (10, 20), kind
+    node_props = shared["properties"]["nodes"]["items"]["properties"]
+    assert node_props["join"]["enum"] == ["all", "any"]
+    assert node_props["isolate"]["type"] == "boolean"
+    assert node_props["rivals"]["maxItems"] == 3
+    assert "high" in node_props["effort"]["enum"]
+    section = flow_draft.catalog_section({
+        "scope": "global", "project_id": None, "agents": [], "commands": [], "flows": [],
+        "engines": ["demo"], "runners": [], "env_sets": [], "permission_presets": []})
+    assert '"commands":{"type":"array","maxItems":20' in section
+    assert '"maps":{"type":"array","maxItems":10' in section
+
+
+def test_draft_definitions_reject_duplicate_keys():
+    from pydantic import ValidationError
+    from app.api.routes.schemas import DraftDefinitionsIn
+    with pytest.raises(ValidationError):
+        DraftDefinitionsIn(agents=[{"key": "n", "name": "One", "engine": "demo"},
+                                   {"key": "n", "name": "Two", "engine": "demo"}])
+
+
+def test_a_skeleton_repair_stays_a_skeleton(env):
+    """The chat reads the phase back from the prompt, so a repaired shape is
+    still filled after the page is loaded again."""
+    factory = env
+    session_id = _session(factory, _agent(factory, "Architect"), None)
+
+    async def scenario():
+        await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="draft it", flow_builder=True, draft_scope="global", draft_phase="skeleton"))
+        turns = []
+        for phase in ("skeleton", "full"):
+            turns.append((await sessions_mod.create_turn(session_id, TurnIn(
+                prompt="fix it", flow_builder=True, draft_scope="global", draft_phase=phase,
+                draft_repair_problems=["edge to nowhere"], draft_repair_round=2)))["id"])
+        return turns
+
+    shape, whole = (_turn_prompt(factory, t) for t in asyncio.run(scenario()))
+    assert '<flow-draft-repair phase="skeleton" target="global">\nThis is repair round 2' in shape
+    assert "the shape only" in shape
+    assert '<flow-draft-repair target="global">' in whole and "the shape only" not in whole
+
+
+def test_a_one_phase_draft_is_asked_for_whole(env):
+    """Two-phase is the user's switch: without it no size makes half a draft right."""
+    factory = env
+    session_id = _session(factory, _agent(factory, "Architect"), None)
+    turn = asyncio.run(sessions_mod.create_turn(session_id, TurnIn(
+        prompt="draft it", flow_builder=True, draft_scope="global")))
+    prompt = _turn_prompt(factory, turn["id"])
+    assert "Return the whole flow in this reply" in prompt
+    assert "two phases" not in prompt.replace("\n", " ")
+
+
+def test_a_new_agent_without_a_budget_passes_the_check_before_the_save(env):
+    """The check gets every field of the agent, the ones nobody set included."""
+    payload = {"scope": "global", "flow": {
+        "name": "F", "nodes": [{"key": "a", "kind": "agent", "label": "Do it", "prompt": "do",
+                                "agent_key": "worker"}], "edges": []},
+        "definitions": {"agents": [{"key": "worker", "name": "Worker", "engine": "demo"}]}}
+    result = asyncio.run(flows_routes.flow_draft_validate(DraftApplyIn(**payload)))
+    assert result["errors"] == []

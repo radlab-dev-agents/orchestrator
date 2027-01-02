@@ -51,6 +51,26 @@ If you already know what you want, skip the talking: **Draft a flow** on Home do
   for one new agent. What you ask for one step or one agent goes before it.
 - An agent you already have is never changed: it keeps its environments, and a chosen effort is set on the step.
 
+## Two-phase: first the shape, then the tasks
+
+**Two-phase**, next to **Effort**, is a switch: one click turns it on (the button is coloured and says *on*), another
+turns it off. Each chat remembers its choice.
+
+| | What happens |
+|---|---|
+| **Off** | The agent makes the whole draft in one answer. |
+| **On** | 1. The agent draws only the steps and arrows. 2. Syqenza checks that shape and, if something is wrong, sends it back, up to three times. 3. The agent is then asked by itself to write the task of every step into that shape. |
+
+- While it is on, **every** draft is made this way, large or small: nobody knows the number of steps before the agent
+  has drawn them. It is worth it for flows of more than about 7 steps, where one long answer is easily cut short or
+  loses an arrow. For a small flow it only takes longer and costs a second answer.
+- You write one message and press nothing in between. The card of the first step says *step 1 of 2* and cannot be
+  saved; the finished draft comes below it.
+- Keep the chat open until the second step has started. If you left it earlier, or the second step failed, the card
+  says *shape only, no tasks yet*: press **Write the tasks**.
+- Turning **Draft flow** off in the meantime does not stop a draft you already asked for.
+- It works for drafts made by the agent of the chat, not for **Draft with model**.
+
 ## Agents side by side
 
 Say which parts do not depend on each other and who puts them together. That is what makes the graph parallel.
@@ -69,7 +89,7 @@ To give *the same* task to several agents and keep the best answer, see [Several
 
 ## Correct it
 
-Write what should change: *"add a security review next to the code review"*, *"ask me before the merge, not after"*.
+Press **Change this draft** on the newest card, or just switch on **Draft flow**, and write what should change: *"add a security review next to the code review"*, *"ask me before the merge, not after"*.
 Each answer is a complete new draft; the card lists what changed. **Tidy** fixes common things without the agent, for
 example **Parallelize independent steps**. What is left you can change in the flow editor after saving.
 
@@ -89,7 +109,12 @@ example **Parallelize independent steps**. What is left you can change in the fl
   **Run** window warns you first.
 - **Draft with model** (with a Helper) does not read the conversation, only the message you typed.
 
-Do you see code instead of a drawing? Switch on **Draft flow** in that chat and the drawing is back.
+## When Draft flow is off
+
+The switch decides what is sent with your next message, not what you see. Drawings stay in the chat with everything on
+them: you can look, tidy, save and **Ask model to fix**. Only the bar for new drafts is hidden. **Show JSON** at the
+bottom of a card opens the source. With the switch off the agent does not get your catalog or the rules of a draft, so
+a wish like *"change step 3"* may come back as plain text.
 
 ## Three ways to ask
 
