@@ -1117,6 +1117,13 @@ details.tool .tools-body {
 .draft-def-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .draft-def-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .draft-def-meta { font-size: var(--fs-1); color: var(--text-faint); word-break: break-word; }
+/* a new agent's environments and effort, under its line */
+.draft-agent-set { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: 22px; }
+.draft-agent-set .chip, .fc-addstep-field .chip { cursor: pointer; }
+.draft-agent-set .chip input, .fc-addstep-field .chip input { width: 12px; height: 12px; margin: 0; }
+.draft-effort { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-1); color: var(--text-dim); }
+.draft-effort select { width: auto; padding: 2px 6px; font-size: var(--fs-1); }
+.warn-text { color: var(--amber); }
 
 .draft-card {
   margin: 4px 0 2px; border-radius: var(--radius);

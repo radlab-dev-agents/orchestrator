@@ -11,6 +11,21 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **What you ask for in Draft flow is really set.** The branch and the budget of a drafted flow were dropped on
+  save, a *no step limit* became 40 in *Add step by description*, and after *Ask model to fix* the card forgot its
+  project. A draft can no longer write over a value saved in a set of variables. The card now shows what each
+  new agent gets: environments, effort, step limit, permissions, machine.
+- **Steps after a repair loop wait until the loop is over.** When a check failed, the step after it was
+  passed over at once, so a step joining several branches started without the branch still
+  under repair, and everything after it ran twice. Now nothing leaves a loop before its last round.
+  A loop also goes around at once, not only when the rest of the run is quiet or nobody is being asked.
+  A step meant for every failed round (a message, say) therefore belongs inside the loop.
+- **Inputs left empty no longer go unnoticed.** A flow started with an empty `{{ inputs.… }}` gave the agent
+  a task with a gap, and it made something up. The Run window of a flow or a plan now names the empty
+  inputs and their steps and asks first; the page of a run shows them too, however it was started.
+- **Draft flow does not ask for what the conversation already settled.** Findings, plans and decisions are
+  to be written into the tasks of the steps, not left as inputs nobody fills. After work that changes files
+  a draft goes on only `on_success`; an `always` there is marked and sent along by *Ask model to fix*.
 - **The Helper could cut a long file in a merge.** It was sent only the first 20,000 characters of each
   version and wrote the whole file anew, so saving its proposal in a longer file lost the rest. It now
   answers conflict by conflict and the lines around them stay as they are; a conflict too long to be
@@ -32,6 +47,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Work goes on after a restart.** Stopping the app used to end the agents at work as *cancelled* and the
+  run as failed. Now they wait in the queue and, after the start, go on in the same conversation and
+  the same folder. A script that was running starts again; before, the run waited for it forever.
+  After a crash the engines left behind are stopped first, and nothing waits for the heartbeat.
+- **Finish a run without its last step.** When only a step at the end failed, such as opening the pull
+  request, *Finish without this step* on the run page leaves it out: the run ends as succeeded and its
+  changes can be merged by hand. A step that has not started yet can be left out too.
+- **Environments by name and effort for a drafted flow.** A new agent gets the sets named after its engine or
+  itself (*Claude envs* for Claude Code): ticked on the draft card, in the agent form and in *Add step by
+  description*, and yours to change. **Effort** next to the project, in the chat and on Home, sets the
+  level of the whole flow. See [Draft flow](docs/howto/draft-flow.md).
 - **A new Home.** One box asks an agent, drafts a flow from a description or runs a flow, with the
   Helper at hand to rewrite, extend or translate the text. Below it: what needs you, what runs now
   and at which step, what starts next, and the last chats and runs, where *Why?* has the Helper

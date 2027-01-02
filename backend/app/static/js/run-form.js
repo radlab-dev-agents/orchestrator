@@ -57,6 +57,33 @@ export function typedVars(root) {
 export const missingKeys = (form) => form.steps.flatMap((step) => step.keys
   .filter((item) => item.missing).map((item) => `[[${item.key}]] of ${where(step)}`));
 
+/** "summary (step «Plan», step «Review»)" for every input a step would get empty. */
+export const emptyInputsText = (found) => (found || []).map((item) => `“${item.name}” (${
+  item.steps.map((step) => `step «${step}»`).join(', ')})`).join(', ');
+
+/**
+ * Before START: are there inputs left empty? Then the window says which steps would get
+ * a gap in their task, and the button becomes "Run anyway". True = go ahead. An empty
+ * input is a question, not a refusal: a flow may well do without one.
+ */
+export async function inputsConfirmed(root, url, body) {
+  const fresh = await api.post(url, body).catch(() => null);     // START itself has the last word
+  const text = emptyInputsText(fresh?.empty_inputs);
+  const box = root.querySelector('[data-empty-inputs]');
+  if (!box || !text || box.dataset.seen === text) return true;
+  box.dataset.seen = text;
+  box.hidden = false;
+  box.textContent = `Left empty: ${text}. The agent gets a gap in its task there and may make `
+    + 'something up. Fill it in, or run it anyway.';
+  const run = root.querySelector('footer .btn.primary');
+  if (run) run.textContent = 'Run anyway';
+  box.scrollIntoView({ block: 'nearest' });
+  return false;
+}
+
+/** Where `inputsConfirmed` speaks; put it at the end of the window. */
+export const EMPTY_INPUTS_BOX = '<div class="notice warn mt-12" data-empty-inputs role="alert" hidden></div>';
+
 function paint(root, form) {
   for (const step of form.steps) {
     const box = root.querySelector(`[data-run-step="${CSS.escape(step.step)}"]`);

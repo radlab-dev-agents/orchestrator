@@ -4,12 +4,14 @@
 import { api } from './api.js';
 import { helperFeature, helperStream, showWorking } from './helper.js';
 import { esc, fmtTime, icon, statusBadge, toast } from './ui.js';
+import { EFFORT_LEVELS } from './views/effort.js';
 import { runFlowModal } from './views/flows.js';
 import { scoped } from './work-rows.js';
 
 const LAST_AGENT = 'orch_home_agent';
 const LAST_MODE = 'orch_home_mode';
 const LAST_FLOW = 'orch_home_flow';
+const LAST_EFFORT = 'orch_home_effort';
 const STEP_ICON = { agent: 'agent', approval: 'approval', script: 'script', subflow: 'subflow',
   foreach: 'repeat', decision: 'decision', pull_request: 'pull' };
 const SHOWN_STEPS = 6;
@@ -120,6 +122,8 @@ export function startBoxHtml({ agents, projects, flows, projectId }, { title = t
           ${projects.map((p) => option(p.id, `in ${p.name}`)).join('')}${option('', 'without a project')}</select>`}
         <select id="start-scope" aria-label="The flow is for" data-for="draft">
           ${(own ? [own] : projectId ? [] : projects).map((p) => option(p.id, `for ${p.name}`)).join('')}${option('', 'for every project')}</select>
+        <select id="start-effort" aria-label="Effort of the flow" title="How hard the agents of this flow think" data-for="draft">
+          ${option('', 'default effort')}${EFFORT_LEVELS.map((level) => option(level, `effort: ${level}`, level === remembered(LAST_EFFORT))).join('')}</select>
         <a class="tiny" href="#/flows" data-for="run">All flows</a>
         <button type="submit" class="btn primary right"></button>
       </div>
@@ -292,12 +296,14 @@ export function wireStartBox(root, { agents, projects, flows, projectId }, ctx) 
         agent_id: agent.id, title: prompt.split('\n')[0].slice(0, 60),
         isolate_worktree: agent.isolate_worktree !== false, working_dir: cwd, project_id: target || null,
       });
-      const draft = mode === 'draft' && { flow_builder: true, draft_scope: scope ? 'project' : 'global',
+      const effort = form.querySelector('#start-effort').value;
+      const draft = mode === 'draft' && { flow_builder: true, draft_effort: effort, draft_scope: scope ? 'project' : 'global',
         ...(scope ? { draft_project_id: scope } : {}) };
       // The chat opens the way it was started: with Draft flow on, for the same project.
       if (draft) {
         remember(`orch_flowdraft_${session.id}`,
-          JSON.stringify({ on: true, scope: draft.draft_scope, projectId: scope || null }));
+          JSON.stringify({ on: true, scope: draft.draft_scope, projectId: scope || null, effort }));
+        remember(LAST_EFFORT, effort);
       }
       await api.post(`/api/sessions/${session.id}/turns`, { prompt, ...(draft || {}) });
       typed = '';

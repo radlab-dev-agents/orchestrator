@@ -20,10 +20,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.reload:
-        # An agent that edits a file in backend/ restarts the whole app — and every
-        # turn in flight dies as "interrupted (application shutdown)" while its CLI
-        # keeps running detached. Autoreload is for touching the UI, not for
-        # letting agents work in this repository.
+        # An agent that edits a file in backend/ restarts the whole app, and every turn
+        # in flight is cut off and taken up again, each time. Autoreload is for touching
+        # the UI, not for letting agents work in this repository.
         print("! --reload is on: every change in backend/*.py restarts the app and "
               "interrupts the turns that are running", flush=True)
 

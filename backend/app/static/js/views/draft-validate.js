@@ -7,6 +7,7 @@
 // warnings never do. Database-backed reference checks stay on the server
 // (POST /flow-draft/validate, POST /flow-draft/apply).
 
+import { EFFORT_INHERIT, EFFORT_LEVELS } from './effort.js';
 import { autolayoutGraph, labelSpan, labelSpanOf } from './flow-layout.js';
 
 export const KNOWN_KINDS = new Set(
@@ -314,6 +315,25 @@ export function validateDraft(draft) {
       && !edges.some((e) => String(e.from) === key && String(e.condition || '') === 'default')) {
       warnings.push(`decision node '${key}': no 'default' outgoing edge — unmatched `
         + 'outputs have nowhere to go');
+    }
+  }
+  // Work that failed is not handed on: `always` lets the next step go on without it.
+  for (const edge of edges) {
+    const source = byKey.get(String(edge?.from)), target = byKey.get(String(edge?.to));
+    if (source && target && (source.kind || 'agent') === 'agent' && !source.output_schema
+      && target.kind !== 'note' && String(edge.condition || 'always').trim() === 'always') {
+      warnings.push(`edge ${edge.from} -> ${edge.to}: goes on even when '${edge.from}' `
+        + "fails, without its work — use 'on_success'");
+    }
+  }
+  // A level nobody knows would be dropped without a word.
+  for (const [what, things] of [['node', nodes], ['agent', defs.agents || []]]) {
+    for (const thing of things) {
+      const level = thing?.effort;
+      if (level && level !== EFFORT_INHERIT && !EFFORT_LEVELS.includes(String(level).trim().toLowerCase())) {
+        warnings.push(`${what} '${thing.key}': unknown effort '${level}' — use one `
+          + `of ${EFFORT_LEVELS.join(', ')}`);
+      }
     }
   }
   if (byKey.size > 1) {
@@ -629,14 +649,16 @@ export function layoutFeedback(metrics) {
 export const layoutQualityFeedback = layoutFeedback;
 
 // ---- repair-loop warning selection ----
-// Most warnings are card decoration; only these two are worth a repair
-// round — a decision with no way to fall through, and a consumed result
-// nobody declared a schema for. The model can fix both by editing the
+// Most warnings are card decoration; only these are worth a repair
+// round — a decision with no way to fall through, a consumed result nobody
+// declared a schema for, work whose failure the next step ignores, and an
+// effort level that does not exist. The model can fix them by editing the
 // draft; the others it would just re-break.
 
 export function repairWarnings(warnings) {
   return (warnings || []).filter((w) => typeof w === 'string'
-    && (/'default' outgoing edge/.test(w) || /output_schema/.test(w)));
+    && (/'default' outgoing edge/.test(w) || /output_schema/.test(w)
+      || /goes on even when/.test(w) || /unknown effort/.test(w)));
 }
 
 export const selectRepairWarnings = repairWarnings;

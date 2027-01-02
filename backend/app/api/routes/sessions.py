@@ -734,11 +734,13 @@ async def create_turn(session_id: str, body: TurnIn):
             if body.draft_repair_problems and has_history:
                 round_no = max(1, min(3, body.draft_repair_round or 1))
                 prompt = prompt.rstrip() + "\n\n" + flow_draft.repair_section(
-                    body.draft_repair_problems, round_no=round_no)
+                    body.draft_repair_problems, round_no=round_no, scope=body.draft_scope,
+                    project_id=body.draft_project_id or session.project_id,
+                    effort=body.draft_effort)
             else:
                 try:
                     section = await flow_draft.section_for_session(
-                        db, session, body.draft_scope, body.draft_project_id,
+                        db, session, body.draft_scope, body.draft_project_id, effort=body.draft_effort,
                         phase=phase,
                         skeleton=body.draft_skeleton if phase == "fill" else None)
                 except ValueError as exc:
@@ -886,7 +888,7 @@ async def regenerate_turn(turn_id: str, body: RegenerateIn):
                     raise HTTPException(400, "draft_scope must be 'project' or 'global'")
                 try:
                     section = await flow_draft.section_for_session(
-                        db, session, body.draft_scope, body.draft_project_id,
+                        db, session, body.draft_scope, body.draft_project_id, effort=body.draft_effort,
                         phase=body.draft_phase or "full",
                         skeleton=body.draft_skeleton if body.draft_phase == "fill" else None)
                 except ValueError as exc:

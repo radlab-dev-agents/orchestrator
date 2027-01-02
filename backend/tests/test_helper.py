@@ -359,7 +359,8 @@ def test_helper_apply_creates_then_reuses_a_specialized_agent(
                        "description": "Audits repos for leaked secrets",
                        "engine": "claude",
                        "system_prompt": "You are a security auditor. "
-                                        "Report findings with evidence."},
+                                        "Report findings with evidence.",
+                       "max_turns": 0},
         "prompt": "Audit {{ inputs.repo_path }} for leaked secrets. "
                   "Done when every finding cites a file.",
     }
@@ -370,6 +371,7 @@ def test_helper_apply_creates_then_reuses_a_specialized_agent(
         assert first["created"] is True and first["reused"] is False
         assert first["agent"]["name"] == "Security Auditor"
         assert first["agent"]["engine"] == "claude"
+        assert first["agent"]["max_turns"] == 0              # no limit, not the default 40
         assert first["step"]["agent_id"] == first["agent"]["id"]
 
         second = await helper_routes.helper_apply_step(

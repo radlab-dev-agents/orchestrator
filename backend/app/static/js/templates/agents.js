@@ -135,6 +135,7 @@ export function agentFormBodyHtml(a, { projects = [], engines = {}, envSets = []
         <input type="text" id="f-model" value="${esc(a.model)}" placeholder="the default of the engine">
       </label>
     </div>
+    <p class="tiny muted mt-0" id="f-env-note" role="status" hidden></p>
     <label class="field" id="custom-engine-field"
       style="${a.engine === 'custom' ? '' : 'display:none'}">
       <span class="lbl">Command (custom engine)</span>

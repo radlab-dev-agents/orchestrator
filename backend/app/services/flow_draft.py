@@ -24,7 +24,7 @@ import json
 
 import sqlalchemy as sa
 
-from ..engines.base import PERMISSION_PRESETS
+from ..engines.base import EFFORT_LEVELS, PERMISSION_PRESETS
 from ..engines.registry import engine_names
 from ..flows.validate import (
     KNOWN_KINDS,
@@ -61,6 +61,7 @@ FLOW_DRAFT_SCHEMA: dict = {
         "name": {"type": "string"},
         "description": {"type": "string"},
         "scope": {"enum": ["global", "project"]},
+        "target_branch": {"type": "string"}, "max_cost_usd": {"type": "number", "minimum": 0},
         "inputs": {"type": "array", "items": {
             "type": "object", "required": ["name"],
             "properties": {"name": {"type": "string"}, "description": {"type": "string"}}}},
@@ -82,6 +83,10 @@ FLOW_DRAFT_SCHEMA: dict = {
                     "properties": {"label": {"type": "string"}, "when": {"type": "string"}}}},
                 "max_iterations": {"type": "integer"},
                 "until": {"type": "string"}, "until_tries": {"type": "integer"},
+                "effort": {"enum": list(EFFORT_LEVELS)},
+                "join": {"enum": ["all", "any"]}, "isolate": {"type": "boolean"},
+                "rivals": {"type": "array", "maxItems": 3, "items": {"type": "string"}},
+                "timeout_s": {"type": "integer", "minimum": 1},
                 "map_keys": {"type": "array", "items": {"type": "string"}},
                 "position": {"type": "object",
                              "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
@@ -98,7 +103,21 @@ FLOW_DRAFT_SCHEMA: dict = {
             "properties": {"id": {"type": "string"}, "name": {"type": "string"},
                            "nodes": {"type": "array", "items": {"type": "string"}}}}},
         "definitions": {"type": "object", "properties": {
-            "agents": {"type": "array"}, "commands": {"type": "array"},
+            "agents": {"type": "array", "items": {
+                "type": "object", "required": ["key", "name", "engine"],
+                "properties": {
+                    **{name: {"type": "string"} for name in (
+                        "key", "name", "description", "engine", "model", "system_prompt",
+                        "skill_prompt", "working_dir", "permission_preset", "runner_id")},
+                    "effort": {"enum": list(EFFORT_LEVELS)},
+                    "env_set_ids": {"type": "array", "items": {"type": "string"}},
+                    "map_keys": {"type": "array", "items": {"type": "string"}},
+                    "isolate_worktree": {"type": "boolean"},
+                    "approval_bridge": {"type": "boolean"},
+                    "max_turns": {"type": "integer", "minimum": 0},
+                    "turn_timeout_s": {"type": "integer", "minimum": 30},
+                    "max_budget_usd": {"type": "number"}}}},
+            "commands": {"type": "array"},
             "maps": {"type": "array"}}},
     },
 }
@@ -180,7 +199,7 @@ _FEWSHOTS: list[tuple[str, dict]] = [
              "prompt": "Ship {{ inputs.change }}."},
         ],
         "edges": [
-            {"from": "fix", "to": "retest", "condition": "always"},
+            {"from": "fix", "to": "retest", "condition": "on_success"},
             {"from": "retest", "to": "gate", "condition": "always"},
             {"from": "gate", "to": "fix", "condition": "red"},
             {"from": "gate", "to": "ship", "condition": "green"},
@@ -251,6 +270,48 @@ _SKELETON_NODE_FIELDS = (
 )
 
 
+# An input is asked for when the flow starts. A step that needs something this very
+# conversation worked out would then run without it, as nobody knows to paste it there.
+_INPUTS_RULE = (
+    "- An input is ONLY for what the user gives anew at every run (a ticket, an address, "
+    "a file), and its description says what to type. What is already known here — the "
+    "findings, the plan, the decisions of this conversation, the branch — is never an "
+    "input: the steps cannot see this conversation, so write it out in the prompts of "
+    "the steps that need it. No such thing to ask for = no inputs."
+)
+
+
+# What the user says about how a step works has a field of its own; said only in a prompt
+# it changes nothing.
+_SETTINGS_RULES = (
+    "- Every setting the user names goes into its FIELD, never only into a prompt or the "
+    "assumptions: effort, model, permission_preset, max_turns (0 = no limit), max_budget_usd, "
+    "turn_timeout_s and runner_id on an agent definition; effort, join (\"any\" = go on after "
+    "the first branch), isolate (true = its own copy, false = the run's) and timeout_s on a "
+    "node; rivals (up to 3 more catalog agent ids that do the same task, the best answer is "
+    "kept) on an agent node; target_branch and max_cost_usd (the budget of one run) at the top "
+    "level of the draft. Leave out what the user did not name.",
+    "- Env sets named after the engine or the agent (\"Claude envs\" for engine claude) are "
+    "attached to a new agent by themselves. Put other existing sets in env_set_ids when the "
+    "user names them or the work needs them; never describe an existing set again in env_sets.",
+)
+
+
+def _effort_rule(cat: dict) -> list[str]:
+    level = cat.get("effort") or ""
+    return [f"- The user picked effort \"{level}\" for the whole flow; it is set without "
+            "you. Write effort only where the user asks for another level."] if level else [
+            "- Effort levels: " + ", ".join(EFFORT_LEVELS) + ". For a catalog agent put it on "
+            "the node: the agent itself is not changed."]
+
+
+def _target_attrs(scope: str, project_id: str | None, effort: str = "") -> str:
+    """What the draft is for, as the card in the chat reads it back from the prompt."""
+    return (f' target="{scope}"'
+            + (f' project-id="{project_id}"' if scope == "project" and project_id else "")
+            + (f' effort="{effort}"' if effort else ""))
+
+
 def _skeleton_of(draft: dict) -> dict:
     """The skeleton phase's view of a draft: shape only, no prompts/definitions."""
     return {
@@ -274,7 +335,7 @@ def _in_scope(column, scope: str, project_id: str | None):
     return sa.or_(column.is_(None), column == project_id)
 
 
-def _shown(model, entity_type: str):
+def shown(model, entity_type: str):
     """Not archived — what was put away is not offered to a draft."""
     return ~sa.exists().where(EntityMark.entity_type == entity_type, EntityMark.entity_id == model.id,
                               EntityMark.archived_at.is_not(None))
@@ -306,12 +367,12 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "agents")
     commands = _capped((await db.execute(
         sa.select(CommandDef)
-        .where(_in_scope(CommandDef.project_id, scope, project_id), _shown(CommandDef, "command"))
+        .where(_in_scope(CommandDef.project_id, scope, project_id), shown(CommandDef, "command"))
         .order_by(CommandDef.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "commands")
     flows = _capped((await db.execute(
         sa.select(Flow)
-        .where(_in_scope(Flow.project_id, scope, project_id), _shown(Flow, "flow"))
+        .where(_in_scope(Flow.project_id, scope, project_id), shown(Flow, "flow"))
         .order_by(Flow.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "flows")
     # Revoked machines are not catalog material: their secret is destroyed
@@ -320,12 +381,12 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
     # listed — a draft may legitimately target a machine that comes back —
     # but with their status attached so the model prefers online ones.
     runners = _capped((await db.execute(
-        sa.select(Runner).where(Runner.revoked_at.is_(None), _shown(Runner, "machine"))
+        sa.select(Runner).where(Runner.revoked_at.is_(None), shown(Runner, "machine"))
         .order_by(Runner.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "runners")
     live_runners = hub.snapshot()
     env_sets = _capped((await db.execute(
-        sa.select(EnvSet).where(_shown(EnvSet, "env")).order_by(EnvSet.name)
+        sa.select(EnvSet).where(shown(EnvSet, "env")).order_by(EnvSet.name)
         .limit(MAX_CATALOG_ITEMS + 1))).scalars().all(), "env_sets")
     env_keys: dict[str, list[str]] = {}
     if env_sets:
@@ -348,7 +409,7 @@ async def catalog(db, *, scope: str, project_id: str | None = None) -> dict:
                  for m in maps],
         "agents": [{
             "id": a.id, "name": a.name, "description": _short(a.description, _MAX_DESCRIPTION),
-            "engine": a.engine, "model": a.model or "",
+            "engine": a.engine, "model": a.model or "", "effort": a.effort or "",
             "capabilities": sorted((a.capabilities or {}).keys()),
             "runner_id": a.runner_id,
             "project_id": a.project_id,
@@ -415,9 +476,7 @@ def _full_catalog_section(cat: dict) -> str:
         )
     truncated_kinds = [kind for kind, cut in (cat.get("truncated") or {}).items() if cut]
     lines = [
-        f'<flow-draft target="{scope}"'
-        + (f' project-id="{cat["project_id"]}"' if scope == "project" and cat["project_id"] else "")
-        + ">",
+        f'<flow-draft{_target_attrs(scope, cat["project_id"], cat.get("effort") or "")}>',
         "Draft-flow mode is on: this turn's ONLY deliverable is a finished flow "
         "draft drawn in your reply, built from the catalog below. A reply without "
         "the complete block is a failed turn: do not ask clarifying questions, do "
@@ -508,12 +567,17 @@ def _full_catalog_section(cat: dict) -> str:
         "done-criterion -> output format. Declare the draft's run data up "
         "front in top-level \"inputs\" ([{name, description}]) — every "
         "`{{ inputs.* }}` used in a prompt must be declared there.",
+        _INPUTS_RULE,
         "- Templates: run data as `{{ inputs.<name> }}`; an earlier node's result "
         "as `{{ nodes.<key>.output.<field> }}`. `output_schema` is REQUIRED on "
         "an agent node whenever a later node consumes its result — the consumer "
         "names fields the schema must declare.",
         '- Edges are {"from": key, "to": key, "condition": ...} with condition one of '
         '"always", "on_success", "on_failure" — set it explicitly on every edge.',
+        "- After an agent step that changes files the edge is \"on_success\": when that "
+        "step fails its work is not handed on, and \"always\" would let the next step "
+        "check, commit or publish without it. \"always\" is for steps whose failure "
+        "does not matter to the next one.",
         "- Branching: a \"decision\" node routes by output — {\"key\": \"gate\", \"kind\": "
         "\"decision\", \"cases\": [{\"label\": \"clean\", \"when\": \"nodes.scan.output.critical "
         "== 0\"}, {\"label\": \"fix\", \"when\": \"nodes.scan.output.critical > 0\"}]}. Its "
@@ -549,7 +613,8 @@ def _full_catalog_section(cat: dict) -> str:
         "agent_key from definitions and a non-empty prompt; every script step has "
         "command_id/command_key or an inline command; every decision has cases "
         "and a \"default\" edge; every consumed result has an output_schema on "
-        "its producer; every `{{ inputs.* }}` is declared in \"inputs\"; labels "
+        "its producer; every `{{ inputs.* }}` is declared in \"inputs\" and is "
+        "something only the user can give at the start; labels "
         "are 2-5 words.",
         f'- "scope" must be exactly "{scope}". Node positions are optional.',
         "",
@@ -606,6 +671,8 @@ def _full_catalog_section(cat: dict) -> str:
         "- If no catalog agent should carry a map, propose a dedicated agent in "
         "definitions.agents whose map_keys hold it (a mapping keeper), instead of "
         "attaching the map to an unrelated agent.",
+        *_SETTINGS_RULES,
+        *_effort_rule(cat),
         "- Nodes reference creations by agent_key / command_key and catalog members by "
         "agent_id / command_id. Keys are unique within the draft.",
         "",
@@ -621,7 +688,8 @@ def _full_catalog_section(cat: dict) -> str:
     return "\n".join(lines)
 
 
-def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 3) -> str:
+def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 3,
+                   scope: str = "", project_id: str | None = None, effort: str = "") -> str:
     """The repair-loop prompt: structured problems back to the model.
 
     Sent as a follow-up draft turn after a draft fails validation. The model
@@ -630,7 +698,7 @@ def repair_section(problems: list[str], *, round_no: int = 1, max_rounds: int = 
     """
     listed = "\n".join(f"- {p}" for p in problems) or "- (no details)"
     return (
-        "<flow-draft-repair>\n"
+        f"<flow-draft-repair{_target_attrs(scope, project_id, effort) if scope else ''}>\n"
         f"This is repair round {round_no} of {max_rounds} for the flow draft "
         "above. The draft failed validation with these blocking problems:\n"
         f"{listed}\n"
@@ -651,9 +719,7 @@ def _skeleton_section(cat: dict) -> str:
     """
     scope = cat["scope"]
     lines = [
-        f'<flow-draft phase="skeleton" target="{scope}"'
-        + (f' project-id="{cat["project_id"]}"' if scope == "project" and cat["project_id"] else "")
-        + ">",
+        f'<flow-draft phase="skeleton"{_target_attrs(scope, cat["project_id"], cat.get("effort") or "")}>',
         "SKELETON PHASE (phase 1 of 2, for drafts with more than "
         f"{TWO_PHASE_THRESHOLD} nodes): this turn's ONLY deliverable is the "
         "shape of the flow — one \"Plan:\" line, then exactly one ```flow-draft "
@@ -680,11 +746,13 @@ def _skeleton_section(cat: dict) -> str:
         "- Labels: 2-5 words, verb + object; keys are snake_case verb_object.",
         "- Edges are {\"from\": key, \"to\": key, \"condition\": ...} with "
         "condition one of \"always\", \"on_success\", \"on_failure\" — set it "
-        "explicitly on every edge. A decision's outgoing edges carry a case "
+        "explicitly on every edge. After an agent step that changes files it is "
+        "\"on_success\". A decision's outgoing edges carry a case "
         "label or \"default\", and every decision needs a \"default\" edge.",
         "- The graph is a DAG by default; a cycle is allowed ONLY through a "
         "conditional edge or a decision branch, and every node in the cycle "
         "carries \"max_iterations\".",
+        _INPUTS_RULE,
         "- Group related steps with top-level \"groups\" "
         "([{id, name, nodes: [keys]}]) when the flow has several themes.",
         f'- "scope" must be exactly "{scope}". Node positions are optional.',
@@ -719,9 +787,7 @@ def _fill_section(cat: dict, skeleton: dict | None = None) -> str:
     """
     scope = cat["scope"]
     lines = [
-        f'<flow-draft phase="fill" target="{scope}"'
-        + (f' project-id="{cat["project_id"]}"' if scope == "project" and cat["project_id"] else "")
-        + ">",
+        f'<flow-draft phase="fill"{_target_attrs(scope, cat["project_id"], cat.get("effort") or "")}>',
         "FILL PHASE (phase 2 of 2): the skeleton below was server-validated. "
         "Return the COMPLETE draft in the usual shape (one \"Plan:\" line, "
         "then one ```flow-draft JSON block, then at most 2-3 sentences of "
@@ -827,7 +893,7 @@ def validate_skeleton(draft) -> list[str]:
 async def section_for_session(db, session, scope: str,
                               project_id: str | None = None,
                               phase: str = "full",
-                              skeleton: dict | None = None) -> str:
+                              skeleton: dict | None = None, effort: str = "") -> str:
     """The section for one queued turn.
 
     The target project is the caller's choice (`project_id`, from the composer
@@ -847,5 +913,5 @@ async def section_for_session(db, session, scope: str,
                              "in the Draft flow dropdown")
         if await db.get(Project, target_pid) is None:
             raise ValueError("the draft target project does not exist")
-    cat = await catalog(db, scope=scope, project_id=target_pid)
+    cat = await catalog(db, scope=scope, project_id=target_pid) | {"effort": effort}
     return catalog_section(cat, phase=phase, skeleton=skeleton)

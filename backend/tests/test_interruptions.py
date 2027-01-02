@@ -207,9 +207,8 @@ def _interrupted_turn(monkeypatch, *, stopping: bool) -> list[dict]:
     return [m for m in published if m.get("kind") == "status"]
 
 
-def test_a_real_shutdown_is_reported_as_a_shutdown(monkeypatch):
-    status = _interrupted_turn(monkeypatch, stopping=True)
-    assert status and "application shutdown" in status[0]["error"]
+def test_a_shutdown_is_not_the_end_of_the_turn(monkeypatch):
+    assert _interrupted_turn(monkeypatch, stopping=True) == []     # back in the queue, see test_restart.py
 
 
 def test_any_other_cancellation_is_not_blamed_on_a_shutdown(monkeypatch):

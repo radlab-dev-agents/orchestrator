@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import signal
+import time
 import uuid
 from typing import Any
 
@@ -67,6 +68,7 @@ from .validate import DEFAULT_ITEMS
 log = logging.getLogger("syqenza.flows")
 
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
+ACTIVE = {"pending", "running", "waiting"}
 # Conditional cycles: a node may run again when a predecessor produced a newer
 # execution (see _apply_loop_demands). Per-node executions are capped so a loop
 # whose exit condition never turns true stops instead of spinning forever; the
@@ -157,8 +159,17 @@ class FlowSupervisor:
         self._admission = asyncio.Lock()
         self._waiting: list[str] = []      # runs being let in, oldest first
         self._relaunch: set[str] = set()   # asked for while the loop was still alive
+        self._started_at: float | None = None      # when the app came up, for what it resumes
+
+    def going_down(self) -> None:
+        """On the stop signal: from here on a step that fails was cut off (`_set_node`)."""
+        self._stopping = True
+
+    def just_started(self, seconds: float = 60) -> bool:
+        return self._started_at is not None and time.monotonic() - self._started_at < seconds
 
     async def start(self) -> None:
+        self._started_at = time.monotonic()
         async with session_scope() as s:
             active = (await s.execute(sa.select(FlowRun).where(
                 FlowRun.status.in_(("pending", "running")))
@@ -246,16 +257,15 @@ class FlowSupervisor:
                         await self._prepare(flow_run_id)
                     continue
 
-                busy = any(st["status"] in ("pending", "running", "waiting")
-                           for st in states.values())
-                # 1) schedule newly ready nodes
+                # 1) a loop whose steps have all ended may demand another round. First, so
+                # that a loop seen below with nothing left to do really is over.
+                if await self._apply_loop_demands(flow_run_id, nodes, edges, states):
+                    continue
+                busy = any(st["status"] in ACTIVE for st in states.values())
+                # 2) schedule newly ready nodes
                 started_any = await self._start_ready(flow_run_id, nodes, edges, states)
 
                 if not busy and not started_any:
-                    # 2) conditional cycles may demand another round of a settled node
-                    if await self._apply_loop_demands(flow_run_id, nodes, edges, states):
-                        await asyncio.sleep(0.6)
-                        continue
                     # 3) close the run
                     await self._finish(flow_run_id, states)
                     return
@@ -397,7 +407,8 @@ class FlowSupervisor:
         started = False
         waiting: list[tuple[str, dict]] = []       # steps that now ask a human
         to_run: list[dict] = []                    # steps that get a task of their own
-        entries = _cycle_entries(nodes, edges, _cycle_groups(nodes, edges))
+        groups = _cycle_groups(nodes, edges)
+        entries = _cycle_entries(nodes, edges, groups)
         now = utcnow()      # one stamp for all: steps started together saw no result of each other
         async with session_scope() as s:
             flow_run = await s.get(FlowRun, flow_run_id)
@@ -435,12 +446,25 @@ class FlowSupervisor:
                     elif row.turn_id:
                         self.follow(flow_run_id, key, row.id, row.turn_id)
                     continue
+                # A step that was at work when the app went down, with nothing to take up again:
+                # a script, a pull request, an agent that had not got its task yet.
+                if state["status"] == "running" and (flow_run_id, key) not in self._node_tasks:
+                    row = await s.get(NodeRun, state["node_run_id"], populate_existing=True)
+                    if row is not None and row.status == "running" and not row.turn_id \
+                            and not (row.outputs or {}).get("duel"):
+                        log.info("flow_run %s: %s starts again after a restart", flow_run_id, key)
+                        row.status = "pending"
+                        row.started_at = None
+                        row.attempt = max(0, row.attempt - 1)
+                        started = True
+                    continue
                 if state["status"] != "pending":
                     continue
                 incoming = incoming_edges(nodes, edges, key)
                 ignore = _cycle_ignore(key, states, entries)
                 ready, skip, error = _readiness(incoming, states, context,
-                                                str(node.get("join") or "all"), ignore)
+                                                str(node.get("join") or "all"), ignore,
+                                                _open_loops(key, incoming, states, groups))
                 if error:
                     node_run = await _get_node_run(s, flow_run_id, key)
                     if node_run:
@@ -460,7 +484,7 @@ class FlowSupervisor:
                 if not ready:
                     continue
                 node_run = await _get_node_run(s, flow_run_id, key)
-                if node_run is None:
+                if node_run is None or node_run.status != "pending":    # left out just now
                     continue
                 node_run.attempt += 1
                 node = dict(node)
@@ -1727,8 +1751,14 @@ class FlowSupervisor:
         node's max_iterations and a run-wide execution cap. Returns True when
         anything changed — the run is not finished.
         """
+        groups = _cycle_groups(nodes, edges)
+        quiet = _settled(states, states)
+        if not groups or not (quiet or any(_settled(g, states) for g in groups.values())):
+            return False
         total = sum(int(st.get("attempt") or 0) for st in states.values())
         if total > MAX_TOTAL_EXECUTIONS:
+            if not quiet:                   # no further round; what works now may end
+                return False
             await self._fail(
                 flow_run_id,
                 f"execution limit ({MAX_TOTAL_EXECUTIONS} node executions) exceeded — "
@@ -1741,7 +1771,6 @@ class FlowSupervisor:
                 return False
             context = build_context(flow_run.inputs or {}, states,
                                     {"id": flow_run.id, "status": flow_run.status})
-            groups = _cycle_groups(nodes, edges)
             entries = _cycle_entries(nodes, edges, groups)
             # A settled node may be reset only when a cycle member (re-)ran
             # upstream of it: cycle members themselves, plus everything
@@ -1751,6 +1780,10 @@ class FlowSupervisor:
             # merely finished after its successor started (the second
             # `finished_at` write racing the next poll) must never restart
             # an already settled node.
+            #
+            # A loop goes around as soon as its own steps have ended, whatever the rest
+            # of the run is doing. Steps after a loop wait for its end (`_open_loops`),
+            # so they are looked at only when the whole run is quiet.
             affected = set(groups)
             frontier = list(affected)
             while frontier:
@@ -1767,7 +1800,9 @@ class FlowSupervisor:
                     continue
                 if key not in affected:
                     continue
-                if (state.get("outputs") or {}).get("loop_exhausted"):
+                if not (quiet if key not in groups else _settled(groups[key], states)):
+                    continue
+                if {"loop_exhausted", "left_out"} & set(state.get("outputs") or {}):
                     continue
                 incoming = incoming_edges(nodes, edges, key)
                 if not incoming:
@@ -1813,7 +1848,7 @@ class FlowSupervisor:
                 if not ready or skip:
                     continue
                 row = await s.get(NodeRun, state["node_run_id"])
-                if row is None:
+                if row is None or row.status != state["status"]:    # run again by hand just now
                     continue
                 cap = node.get("max_iterations")
                 cap = cap if isinstance(cap, int) and not isinstance(cap, bool) \
@@ -1843,6 +1878,10 @@ class FlowSupervisor:
 
     async def _set_node(self, node_run_id: str, flow_run_id: str, status: str,
                         outputs: dict | None = None, error: str = "") -> None:
+        if status == "failed" and self._stopping \
+                and asyncio.current_task() in self._node_tasks.values():
+            # Killed with the app, most likely. Left as running, it starts again with it.
+            raise asyncio.CancelledError
         async with session_scope() as s:
             node_run = await s.get(NodeRun, node_run_id)
             if node_run is None:
@@ -2078,6 +2117,8 @@ async def _run_local_script(command: str, *, cwd: str, timeout_s: float) -> dict
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         raise
+    if (proc.returncode or 0) < 0:         # the signal that stops the app may have come here first
+        await asyncio.sleep(1)
     text = (out or b"").decode("utf-8", "replace")[-20000:]
     ok = (proc.returncode or 0) == 0
     return {"status": "succeeded" if ok else "failed", "text": text,
@@ -2108,6 +2149,8 @@ async def _run_remote_script(runner_id: str, command: str, *, cwd: str,
     """
     from ..runners.hub import hub  # local import: avoids a cycle at module load
 
+    while hub.get(runner_id) is None and supervisor.just_started():  # noqa: ASYNC110
+        await asyncio.sleep(1)             # the machines are only connecting again
     conn = hub.get(runner_id)
     if conn is None:
         return {"status": "failed", "text": "", "exit_code": None,
@@ -2207,6 +2250,24 @@ def _cycle_entries(nodes: dict[str, dict], edges: list[dict],
     return entries
 
 
+def _settled(keys, states: dict[str, dict]) -> bool:
+    """None of these steps is waiting for its turn, working or asking a human."""
+    return not any((states.get(key) or {}).get("status") in ACTIVE for key in keys)
+
+
+def _open_loops(key: str, incoming: list[dict], states: dict[str, dict],
+                groups: dict[str, set[str]]) -> frozenset[str]:
+    """The predecessors of `key` in a loop that still goes around, `key` being outside it.
+
+    What such a step says now is the word of one round: "failed" here usually means that
+    a repair is next. Nothing leaves the loop before it is over, or the steps after it
+    would be passed over, or start without its work."""
+    return frozenset(
+        source for source in (edge.get("from") for edge in incoming)
+        if source in groups and key not in groups[source]
+        and not _settled(groups[source], states))
+
+
 def _cycle_ignore(key: str, states: dict[str, dict],
                   entries: dict[str, frozenset[str]]) -> frozenset[str]:
     """The way back into a cycle must not hold the FIRST execution of its entry.
@@ -2245,13 +2306,16 @@ def _edge_taken(edge: dict, src: dict, context: dict) -> bool:
 
 def _readiness(incoming: list[dict], states: dict[str, dict],
                context: dict, join: str = "all",
-               ignore_from: frozenset[str] = frozenset()) -> tuple[bool, bool, str]:
+               ignore_from: frozenset[str] = frozenset(),
+               unfinished: frozenset[str] = frozenset()) -> tuple[bool, bool, str]:
     """Can the node run / must it be skipped / is there an error.
 
     `join` describes what a node with multiple inputs waits for:
       * "all" (default) — the terminal state of ALL branches (classic join),
       * "any" — the first settled branch is enough; the rest may still be running
         (useful for racing two approaches or a fast fallback route).
+
+    `unfinished` are the sources that ended but may still run again (`_open_loops`).
     """
     incoming = [e for e in incoming if e.get("from") not in ignore_from]
     if not incoming:
@@ -2265,7 +2329,7 @@ def _readiness(incoming: list[dict], states: dict[str, dict],
         src = states.get(edge.get("from"))
         if src is None:
             continue
-        if src["status"] not in TERMINAL:
+        if src["status"] not in TERMINAL or edge.get("from") in unfinished:
             all_terminal = False
             continue
         try:
@@ -2417,6 +2481,56 @@ async def apply_rerun(flow_run_id: str, node_key: str,
     log.info("flow_run %s: rerun from %s (%s nodes)", flow_run_id, node_key, len(targets))
     return {"ok": True, "node": node_key, "rerun": targets,
             "cancelled_nodes": cancelled_nodes, "cancelled_turns": len(active_turns)}
+
+
+OPEN = ("pending", "running", "waiting")
+
+
+async def leave_out(flow_run_id: str, node_key: str) -> dict[str, Any]:
+    """Go on, or finish, as if the step were not in the flow: for a step at the end that
+    failed or is not wanted after all. Its work stays undone; the run is then judged by the
+    other steps, so one that failed only there ends as succeeded and can be merged.
+
+    Running the step again (`apply_rerun`) takes it back in.
+    """
+    async with session_scope() as s:
+        flow_run = await s.get(FlowRun, flow_run_id)
+        if flow_run is None:
+            raise RerunError("run does not exist")
+        graph = await versions.graph_for_run(s, flow_run, await s.get(Flow, flow_run.flow_id))
+        runs = {r.node_key: r for r in (await s.execute(sa.select(NodeRun).where(
+            NodeRun.flow_run_id == flow_run_id))).scalars().all()}
+        node_run = runs.get(node_key)
+        if node_run is None:
+            raise RerunError(f"the run has no step '{node_key}'")
+        after = [key for key in downstream_of(graph, node_key)
+                 if key != node_key and key in runs and runs[key].status in OPEN]
+        if after:
+            raise RerunError(f"steps after it have not ended yet: {', '.join(after)}")
+        # In one statement: the run may be starting this very step.
+        done = await s.execute(sa.update(NodeRun).where(
+            NodeRun.id == node_run.id, NodeRun.status.in_(("failed", "cancelled", "pending")))
+            .values(status="skipped", finished_at=node_run.finished_at or utcnow(), error="",
+                    outputs={**(node_run.outputs or {}), "left_out": {"error": node_run.error or ""}})
+            .execution_options(synchronize_session=False))
+        if not done.rowcount:
+            raise RerunError("only a step that failed, was stopped or has not started can be left out")
+        others = [r.node_key for r in runs.values() if r.id != node_run.id
+                  and r.status in ("failed", "cancelled", *OPEN)]
+        finish = flow_run.status in ("failed", "cancelled") and not others
+        if finish:
+            # The engine closes it like any other run. The time between is not run time.
+            if flow_run.started_at and flow_run.finished_at:
+                flow_run.started_at = utcnow() - (flow_run.finished_at - flow_run.started_at)
+            flow_run.status, flow_run.finished_at, flow_run.error = "running", None, ""
+        elif flow_run.error.startswith("failed nodes: "):
+            flow_run.error = "failed nodes: " + ", ".join(
+                r.node_key for r in runs.values() if r.node_key in others
+                and r.status in ("failed", "cancelled"))
+    if finish:
+        supervisor.launch(flow_run_id)
+    await bus.publish(f"flow:{flow_run_id}", {"kind": "node.left_out", "node": node_key})
+    return {"ok": True, "node": node_key, "finishes": finish, "others": others}
 
 
 supervisor = FlowSupervisor()

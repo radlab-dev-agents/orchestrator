@@ -155,3 +155,17 @@ def test_validate_graph_structure_covers_the_save_shape():
         "edges": [{"from": "x", "to": "ghost"}]})
     assert any("no command" in p for p in problems)
     assert any("unknown node" in p for p in problems)
+
+
+def test_lint_flags_work_handed_on_by_an_always_edge():
+    """A step that fails hands nothing on, so `always` after it checks or commits old work."""
+    nodes = [agent("impl"), agent("scan", output_schema={"type": "object"}), agent("end"),
+             {"key": "n", "kind": "note", "label": "N"}]
+
+    def flagged(*edges):
+        return [w for w in lint_graph({"nodes": nodes, "edges": [
+            {"from": a, "to": b, "condition": c} for a, b, c in edges]}) if "goes on even" in w]
+
+    assert len(flagged(("impl", "end", "always"), ("impl", "scan", ""))) == 2
+    assert flagged(("impl", "end", "on_success"), ("impl", "end", "on_failure"),
+                   ("scan", "end", "always"), ("impl", "n", "always")) == []

@@ -3,7 +3,8 @@ import { helperOn, helperFeature, helperStream, helperComplete } from '../helper
 import { api } from '../api.js';
 import { inputKeys, kvEditor, promptKeys, readKv, wireKv } from '../kv.js';
 import { attachedFilesHtml, attachmentBoxes } from '../attached-files.js';
-import { EFFORT_INHERIT, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
+import { findEnv, followEnvs } from '../env-match.js';
+import { EFFORT_INHERIT, EFFORT_LEVELS, effortSelect, nodeEffortLevel, nodeEffortValue } from './effort.js';
 import { conditionText, curveBetween, curvePath, curvePoint, crowdedSteps, fanOut, findAgentNode, layoutFlowGraph,
          organicLayoutGraph } from './flow-diagram.js';
 import { autolayoutGraph } from './flow-layout.js';
@@ -2688,6 +2689,13 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
     wrap.append(statusBar, formSection, preview, rawDetails);
 
     let previewStep = null;
+    // The env sets a new agent can get; the ones named after its engine or name come ticked.
+    let envSets = null;
+    const envSeen = new WeakSet();
+    api.get('/api/env-sets').then((rows) => {
+      envSets = rows;
+      if (previewStep && !preview.hidden) renderPreview();
+    }).catch(() => { /* the sets in the proposal stay */ });
     let pendingQuestion = '';
     const ENGINES = [...new Set(['claude', 'codex', 'copilot', 'qwen', 'opencode',
       'gemini', 'custom', 'demo', ...(agents || []).map((a) => a.engine).filter(Boolean)])];
@@ -3007,6 +3015,35 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         'Revoked machines are never offered. An offline machine runs only once it reconnects.');
     };
 
+    /** [the field, what to call when the engine or the name changed] */
+    const envPick = (defn) => {
+      if (!envSets?.length) return [null, () => {}];
+      const asked = new Set((defn.env_set_ids || []).map((id) => findEnv(envSets, id)).filter(Boolean));
+      const row = el('div', 'row wrap');
+      const boxes = envSets.map((set) => {
+        const chip = el('label', 'chip');
+        chip.title = (set.vars || []).map((item) => item.key).join(', ') || 'empty';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = set.id;
+        box.checked = asked.has(set.id);
+        chip.append(box, ` ${set.name}`);
+        row.appendChild(chip);
+        return box;
+      });
+      const follow = followEnvs(boxes, envSets, () => ({ engine: defn.engine, name: defn.name }), {
+        fresh: !envSeen.has(defn),
+        onChange: () => {
+          const on = boxes.filter((box) => box.checked).map((box) => box.value);
+          // what was asked for comes last: a later set wins
+          defn.env_set_ids = [...on.filter((id) => !asked.has(id)), ...on.filter((id) => asked.has(id))];
+          boxes.forEach((box) => box.parentElement.classList.toggle('on', box.checked));
+        },
+      });
+      envSeen.add(defn);
+      return [fieldGroup('Environments', row, 'The ones named after the engine or the agent are ticked for you.'), follow];
+    };
+
     function renderPreview() {
       const step = previewStep;
       preview.replaceChildren();
@@ -3087,23 +3124,26 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         if (step.mode === 'new_definition') {
           const defn = step.definition;
           const engineSel = document.createElement('select');
-          selectOptions(engineSel, ENGINES.map((e) => [e, e]), defn.engine, (v) => { defn.engine = v; });
+          selectOptions(engineSel, ENGINES.map((e) => [e, e]), defn.engine, (v) => { defn.engine = v; followEnv(); });
+          const effortSel = document.createElement('select');
+          selectOptions(effortSel, [['', 'default of the engine'], ...EFFORT_LEVELS.map((v) => [v, v])], defn.effort,
+            (v) => { defn.effort = v; });
           fields.appendChild(pair(
-            field('New agent name', textControl(defn.name, (v) => { defn.name = v; })),
+            field('New agent name', textControl(defn.name, (v) => { defn.name = v; followEnv(); })),
             field('Engine', engineSel),
           ));
-          fields.appendChild(machineField(defn));
+          fields.appendChild(pair(machineField(defn), field('Effort', effortSel)));
+          const [envField, followEnv] = envPick(defn);
+          if (envField) fields.appendChild(envField);
           fields.appendChild(field('Description — when to use this agent',
             textControl(defn.description, (v) => { defn.description = v; })));
           fields.appendChild(field('Agent system prompt (reusable role — no one-off inputs here)',
             textControl(defn.system_prompt, (v) => { defn.system_prompt = v; }, { rows: 3 })));
           fields.appendChild(field('Extra context (skill prompt, optional)',
             textControl(defn.skill_prompt, (v) => { defn.skill_prompt = v; }, { rows: 2 })));
-          if ((defn.map_keys || []).length || (defn.env_set_ids || []).length) {
+          if (defn.map_keys?.length) {
             fields.appendChild(el('p', 'tiny faint fc-addstep-note',
-              `Attached on create: ${defn.map_keys?.length ? `shared map(s) ${defn.map_keys.join(', ')}` : ''}`
-              + `${defn.map_keys?.length && defn.env_set_ids?.length ? ' · ' : ''}`
-              + `${defn.env_set_ids?.length ? `${defn.env_set_ids.length} existing env set(s)` : ''}`));
+              `Attached on create: shared map(s) ${defn.map_keys.join(', ')}`));
           }
         } else {
           const agentSel = document.createElement('select');

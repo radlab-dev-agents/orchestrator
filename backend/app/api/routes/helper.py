@@ -296,7 +296,7 @@ async def helper_apply_step(body: HelperApplyStepIn):
                         working_dir=defn.get("working_dir") or "",
                         permission_preset=preset,
                         isolate_worktree=bool(defn.get("isolate_worktree", True)),
-                        max_turns=int(defn.get("max_turns") or 40),
+                        max_turns=int(defn.get("max_turns", 40)),
                         max_budget_usd=defn.get("max_budget_usd"),
                         turn_timeout_s=int(defn.get("turn_timeout_s") or 1800),
                         concurrency_limit=int(defn.get("concurrency_limit") or 1),

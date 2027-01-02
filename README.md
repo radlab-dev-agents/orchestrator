@@ -176,6 +176,10 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
   goes back to the CLI through the MCP bridge. You can also "remember for this session" —
   and **What I always allow** in the ⋯ menu of the chat lists them and forgets them one by one.
+- **Work goes on after a restart** — stop the app while agents work (Ctrl+C, `systemctl stop`, even
+  `kill -9`) and start it again: each agent takes up the same conversation in the same folder, told that
+  it was cut off. A script or a pull request step that was running starts again from its beginning, so
+  make scripts safe to run twice. What you stopped yourself stays stopped.
 - **Durable queue** — job state lives in the database: restarting the process does not lose
   turns, orphaned processes are killed, there is a heartbeat and recovery.
 - **Cost and permission control** — presets (read only → no questions), limits on money for an answer, a run and a month,
@@ -764,6 +768,13 @@ pressing it on the last node re-runs only that node.
 works on a finished, failed, cancelled or still running run (the nodes of the rerun set are
 stopped first — their tasks and their turns — before their rows are cleared) and returns
 the plan it applied: `{"node": …, "rerun": [keys…]}`.
+
+**Finish without a step** — when a step at the end failed (say, the pull request could not be
+opened) but the work before it is good, *Finish without this step* leaves it out of this run. The
+run is then judged by its other steps: if nothing else failed it ends as succeeded and **Merge into**
+appears. A step that has not started yet can be left out the same way (*Leave this step out* in its
+menu), as long as no step after it still waits. *Run again from here* takes it back in. The flow
+itself does not change. Over the API: `POST /api/flow-runs/{id}/leave-out` with `{"node_key": "…"}`.
 
 **Retry** — a failed, cancelled or skipped step has a *Retry* button that does the same from
 that node. *Retry* on the failed step's message in the chat re-runs that very turn instead,
@@ -1546,6 +1557,7 @@ WS   /ws/runner?id=…&secret=…                  the worker channel (job → e
 POST /api/node-runs/{id}/approve|retry         gates; retry = run again from that node
 POST /api/flow-runs/{id}/cancel|merge          stop a flow and merge its worktree
 POST /api/flow-runs/{id}/rerun                 {"node_key": …} — run again from that node
+POST /api/flow-runs/{id}/leave-out             {"node_key": …} — finish the run without that step
 PATCH /api/flow-runs/{id}/mark-status           {"mark_status": …} — hand-set mark on a run
 GET /api/flow-runs?status=…&latest=true         runs by state; `latest` = the newest one of every flow
 GET /api/flow-runs/mark-status-counts           how many in-scope runs carry each mark
@@ -1597,7 +1609,7 @@ regressions.
 | No worktree isolation | the directory is not a git repository — `git init`, or disable isolation for the agent |
 | `database is locked` | SQLite with many parallel turns; lower the total in **Settings → Parallel work** or move to PostgreSQL |
 | A step or turn stays `queued` | a limit is reached or a machine is busy — the run or chat says which |
-| A turn "hangs" after a restart | the dispatcher resumes it automatically (45 s heartbeat); if not, cancel it and send it again |
+| A turn "hangs" after a restart | work that was cut off goes on by itself right after the start (after a crash of another computer on the same database: within about two minutes); if not, cancel it and send it again |
 
 ## Known gaps (next steps)
 

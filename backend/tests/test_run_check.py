@@ -259,3 +259,57 @@ def test_the_values_of_a_run_window_are_bounded():
     typed = {"f:a": {"K": "x" * 9000}, "f:b": {}, "f:c": "nope"}
     cleaned = run_check.clean_vars(typed)
     assert list(cleaned) == ["f:a"] and len(cleaned["f:a"]["K"]) == 4000
+
+
+# --------------------------------------------------------------------------- #
+#  Inputs left empty: no refusal, but nobody should be surprised by the gap
+# --------------------------------------------------------------------------- #
+def test_an_input_left_empty_is_named_before_the_start_and_on_the_run(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        agent = await make_agent(app_env, "Planner")
+        flow_id = await make_flow("f", {"nodes": [
+            _step("plan", agent, "Turn {{ inputs.summary }} into a plan for {{inputs.branch}}."),
+            _step("review", agent, "Check {{ nodes.plan.text }} against {{ inputs.summary }}"),
+        ], "edges": [{"from": "plan", "to": "review"}]})
+        forms = [(await flows_routes.flow_run_form(flow_id, RunFormIn(inputs=inputs)))
+                 ["empty_inputs"] for inputs in
+                 ({}, {"summary": "  ", "branch": "main"}, {"summary": "x", "branch": "main"})]
+        run = await flows_routes.run_flow(flow_id, FlowRunIn(inputs={"branch": "main"}))
+        await wait_for_runs([run["id"]])
+        return forms, (await flows_routes.get_flow_run(run["id"]))["empty_inputs"]
+
+    forms, on_run = run_app(monkeypatch, scenario)
+    summary = {"name": "summary", "steps": ["PLAN", "REVIEW"]}
+    assert forms == [[summary, {"name": "branch", "steps": ["PLAN"]}], [summary], []]
+    assert on_run == [summary]
+
+
+@pytest.mark.parametrize(("template", "inputs", "names"), [
+    ("{{ inputs.x }}", {}, ["x"]),
+    ("{{ inputs['x'] | upper }}", {"x": None}, ["x"]),
+    ("{{ inputs.x or 'main' }}", {}, []),                       # a fallback
+    ("{{ inputs.x | default('main') }}", {}, []),
+    ("{% if inputs.x %}On {{ inputs.x }}{% endif %}", {}, []),  # the text asks about it
+    ("{{ nodes.a.text }}{{ inputs.x }}", {}, ["x"]),
+    ("{{ inputs.x }}", {"x": 0}, []),
+    ("{{ inputs.x.y }}", {"x": {"z": 1}}, []),
+    ("see inputs.x and {{ broken", {}, []),
+])
+def test_what_counts_as_a_gap(template, inputs, names):
+    assert run_check._gaps(template, inputs) == names
+
+
+def test_a_plan_names_the_flow_and_leaves_out_what_it_fills_in(app_env, monkeypatch):
+    async def scenario(queue, supervisor):
+        agent = await make_agent(app_env, "A")
+        one = await make_flow("one", {"nodes": [_step("a", agent, "{{ inputs.x }}")], "edges": []})
+        two = await make_flow("two", {"nodes": [
+            _step("b", agent, "{{ inputs.x }} {{ inputs.upstream.text }}")], "edges": []})
+        async with db_mod.session_scope() as s:
+            chain = FlowChain(name="c", steps=[{"flow_id": one}, {"flow_id": two}])
+            s.add(chain)
+            await s.flush()
+            chain_id = chain.id
+        return (await chains_routes.chain_run_form(chain_id, RunFormIn()))["empty_inputs"]
+
+    assert run_app(monkeypatch, scenario) == [{"name": "x", "steps": ["one → A", "two → B"]}]

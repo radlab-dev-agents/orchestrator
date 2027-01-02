@@ -18,7 +18,7 @@ from ...config import settings
 from ...db import session_scope
 from ...engines.base import clean_effort
 from ...engines.registry import engine_names
-from ...flows.engine import RerunError, apply_rerun, supervisor
+from ...flows.engine import RerunError, apply_rerun, leave_out, supervisor
 from ...flows.order import (
     conditional_cycle_problems,
     decision_problems,
@@ -68,6 +68,7 @@ from ...services import (
     agent_files,
     budgets,
     commit_msg,
+    env_match,
     helper,
     flow_draft,
     merge_conflict,
@@ -326,7 +327,9 @@ async def flow_draft_catalog(scope: str = "global", project_id: str | None = Non
         return [{"id": r["id"], "name": r["name"], "project_id": r["project_id"]} for r in rows]
 
     return {"scope": cat["scope"], "project_id": cat["project_id"],
-            "agents": slim(cat["agents"]), "commands": slim(cat["commands"]),
+            "agents": [{**row, "effort": a["effort"]}
+                       for row, a in zip(slim(cat["agents"]), cat["agents"], strict=True)],
+            "commands": slim(cat["commands"]),
             "flows": slim(cat["flows"]),
             "engines": cat.get("engines") or [], "runners": cat.get("runners") or [],
             "env_sets": cat.get("env_sets") or [],
@@ -507,6 +510,9 @@ async def flow_draft_apply(body: DraftApplyIn):
         agent_ids: dict[str, str] = {}
         created_agents: list[dict] = []
         new_agent_ids: set[str] = set()
+        asked_effort = {a.key: a.effort for a in defs.agents}
+        env_sets = (await db.execute(sa.select(EnvSet).where(flow_draft.shown(EnvSet, "env"))
+                                     .order_by(EnvSet.name))).scalars().all()
         for a in defs.agents:
             existing = await _draft_find_agent(db, a.name, target_pid)
             if existing is not None:
@@ -589,18 +595,26 @@ async def flow_draft_apply(body: DraftApplyIn):
             caps = dict(a.capabilities or {})
             if refs and not caps.get("ingest"):
                 caps["ingest"] = {"folder": ""}
-            env_ids: list[str] = []
-            for eid in a.env_set_ids:
-                if eid not in env_ids and await db.get(EnvSet, eid) is not None:
-                    env_ids.append(eid)
+            # The ones found by name first: a later set wins, so what was asked for
+            # by id, or comes with the draft, has the last word.
+            env_ids = env_match.matching(env_sets, a.engine, a.name) if a.auto_env else []
+            for asked in dict.fromkeys(a.env_set_ids):
+                eid = env_match.find(env_sets, asked)
+                if eid is None:
+                    warnings.append(f"agent '{a.name}': env set '{asked}' does not exist or is "
+                                    "archived — it was skipped")
+                    continue
+                if eid in env_ids:
+                    env_ids.remove(eid)
+                env_ids.append(eid)
             for es in a.env_sets:
-                eset = (await db.execute(
-                    sa.select(EnvSet).where(EnvSet.name == es.name))).scalars().first()
+                eset = (await db.execute(sa.select(EnvSet).where(
+                    sa.func.lower(EnvSet.name) == es.name.strip().lower()))).scalars().first()
                 if eset is None:
-                    eset = EnvSet(name=es.name, description=es.description)
+                    eset = EnvSet(name=es.name.strip(), description=es.description)
                     db.add(eset)
                     await db.flush()
-                has_values = False
+                has_values, kept = False, []
                 for v in es.vars:
                     vkey = v.key.strip()
                     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", vkey):
@@ -609,6 +623,10 @@ async def flow_draft_apply(body: DraftApplyIn):
                     var = (await db.execute(
                         sa.select(EnvVar).where(EnvVar.env_set_id == eset.id,
                                                 EnvVar.key == vkey))).scalars().first()
+                    if var is not None and var.value_enc:   # a saved key is the user's
+                        if v.value:
+                            kept.append(vkey)
+                        continue
                     if var is None:
                         var = EnvVar(env_set_id=eset.id, key=vkey)
                         db.add(var)
@@ -620,6 +638,9 @@ async def flow_draft_apply(body: DraftApplyIn):
                 await db.flush()
                 if has_values:
                     warnings.append(f"env set '{es.name}' was created with values from the draft")
+                if kept:
+                    warnings.append(f"env set '{es.name}' already has {', '.join(kept)} — "
+                                    "the saved values were kept")
                 if eset.id not in env_ids:
                     env_ids.append(eset.id)
             slug = _slugify(a.name)
@@ -627,7 +648,7 @@ async def flow_draft_apply(body: DraftApplyIn):
                 slug = f"{slug}-{int(utcnow().timestamp()) % 10000}"
             agent = Agent(
                 name=a.name, slug=slug, description=a.description, emoji=a.emoji,
-                color=a.color, engine=a.engine, model=a.model, effort=a.effort,
+                color=a.color, engine=a.engine, model=a.model, effort=a.effort or body.effort,
                 system_prompt=a.system_prompt, skill_prompt=skill,
                 project_id=target_pid, working_dir=a.working_dir, permission_preset=preset,
                 isolate_worktree=a.isolate_worktree, max_turns=a.max_turns,
@@ -661,7 +682,16 @@ async def flow_draft_apply(body: DraftApplyIn):
                     raise HTTPException(
                         400, f"node '{key}': unknown agent_key {node['agent_key']!r}")
                 node["agent_id"] = aid
-                node.pop("agent_key", None)
+            # Effort: the step's own, else what was asked for its agent, else for the whole
+            # flow. A new agent carries it itself and the step follows; one that was there
+            # before is not changed, so the step holds the level.
+            own = clean_effort(node.pop("effort", None))
+            if (node.get("kind") or "agent") == "agent":
+                if not own and node.get("agent_id") not in new_agent_ids:
+                    own = asked_effort.get(str(node.get("agent_key") or ""), "") or body.effort
+                if own:
+                    node["effort"] = own
+            node.pop("agent_key", None)
             if node.get("command_key"):
                 cid = command_ids.get(str(node["command_key"]))
                 if not cid:
@@ -739,7 +769,8 @@ async def flow_draft_apply(body: DraftApplyIn):
         flow = await _insert_flow(db, FlowIn(
             name=body.flow.name, description=body.flow.description, project_id=target_pid,
             nodes=rewritten, edges=body.flow.edges, groups=body.flow.groups,
-            files=body.flow.files), source_session_id=source.id if source else None)
+            files=body.flow.files, target_branch=body.flow.target_branch,
+            max_cost_usd=body.flow.max_cost_usd), source_session_id=source.id if source else None)
         # Quality telemetry: only the whitelisted numbers/labels the client
         # measured (layout strategy, L4 metrics, repair rounds) — no text.
         quality = {key: body.draft_quality[key] for key in
@@ -1513,6 +1544,7 @@ async def get_flow_run(flow_run_id: str):
                 "node_runs": node_rows,
                 "flow": flow_row,
                 "cost": await _cost_row(db, flow_run),
+                "empty_inputs": await run_check.empty_inputs(db, graph, flow_run.inputs),
                 "execution_order": order, "steps": node_steps(graph),
                 "waiting_for": await supervisor.waiting_reason(db, flow_run)}
 
@@ -1529,6 +1561,18 @@ async def rerun_flow_run(flow_run_id: str, body: FlowRerunIn):
         return await apply_rerun(flow_run_id, body.node_key)
     except RerunError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/flow-runs/{flow_run_id}/leave-out")
+async def leave_out_step(flow_run_id: str, body: FlowRerunIn):
+    """Finish the run without one step. `finishes`: it was the last thing in the way."""
+    try:
+        result = await leave_out(flow_run_id, body.node_key)
+    except RerunError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    async with session_scope() as db:
+        _log(db, "flow_run.step_left_out", "flow_run", flow_run_id, {"node": body.node_key})
+    return result
 
 
 @router.post("/flow-runs/{flow_run_id}/agents/refresh-all")

@@ -6,13 +6,14 @@ import {
 import { currentProjectId, listQuery } from '../context.js';
 import { openVersions } from './versions.js';
 import { mountTagPicker, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
+import { followEnvs } from '../env-match.js';
 import { attachmentBoxes } from '../attached-files.js';
 import { wireDirPicker } from '../dir-picker.js';
 import { wireEmoji } from '../emoji.js';
 import {
   agentCardHtml, agentRowHtml, agentsListHtml, agentFormBodyHtml,
 } from '../templates/agents.js';
-import { lockModalForm, pinnedFirst } from '../marks.js';
+import { inSight, lockModalForm, pinnedFirst } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
 // chip refetches with the selection instead of losing it.
@@ -286,12 +287,24 @@ export function openAgentForm(agent, projects, engines, ctx, envSets = [], runne
         }
       };
 
-      overlay.querySelectorAll('.env-opt').forEach((opt) => {
-        opt.addEventListener('click', () => {
-          const box = opt.querySelector('input');
-          setTimeout(() => opt.classList.toggle('sel', box.checked), 0);
+      // Env sets named after the engine or the agent are ticked by themselves.
+      const envBoxes = [...overlay.querySelectorAll('.env-opt input')];
+      const envNote = overlay.querySelector('#f-env-note');
+      const nameEl = overlay.querySelector('#f-name');
+      const pickable = inSight(envSets, ...attached);
+      const followEnv = followEnvs(envBoxes, pickable,
+        () => ({ engine: engineSel.value, name: nameEl.value }), {
+          fresh: isNew,
+          onChange: () => {
+            envBoxes.forEach((box) => box.closest('.env-opt').classList.toggle('sel', box.checked));
+            const on = pickable.filter((set) => envBoxes.some((box) => box.value === set.id && box.checked));
+            envNote.hidden = !pickable.length;
+            envNote.textContent = on.length ? `Environment: ${on.map((set) => set.name).join(', ')}`
+              : 'No environment attached. You can pick one under “Where it works”.';
+          },
         });
-      });
+      engineSel.addEventListener('change', followEnv);
+      nameEl.addEventListener('input', followEnv);
       overlay.querySelectorAll('.preset').forEach((preset) => {
         preset.addEventListener('click', () => {
           overlay.querySelectorAll('.preset').forEach((p) => p.classList.remove('sel'));

@@ -118,6 +118,14 @@ async def finish(scope, watch: Watch) -> dict:
             "strayed": strayed[:MAX_FILES], "maybe_strayed": maybe[:MAX_FILES]}
 
 
+def together(before: dict, now: dict) -> dict:
+    """One report of a turn that was cut off by a restart and went on."""
+    if not before or not now:
+        return now or before
+    return now | {part: sorted({*(before.get(part) or []), *(now.get(part) or [])})[:MAX_FILES]
+                  for part in ("changed", "strayed", "maybe_strayed")}
+
+
 async def _reports(s, turn: Turn) -> list[dict]:
     """Of every turn of this try: a step with a check may need several."""
     rows = (await s.execute(sa.select(Turn.output).where(
