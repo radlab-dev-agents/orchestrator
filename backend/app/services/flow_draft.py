@@ -27,6 +27,7 @@ import sqlalchemy as sa
 from ..engines.base import EFFORT_LEVELS, PERMISSION_PRESETS
 from ..engines.registry import engine_names
 from ..flows.validate import (
+    FLOW_DRAFT_SCHEMA,
     KNOWN_KINDS,
     conditional_cycle_problems,
     decision_problems,
@@ -51,76 +52,9 @@ def needs_two_phase(node_count: int) -> bool:
     return node_count > TWO_PHASE_THRESHOLD
 
 
-# Compact JSON Schema for the ```flow-draft block — the field names are the
-# contract; the prose rules below say what the values must mean.
-FLOW_DRAFT_SCHEMA: dict = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "required": ["name", "scope", "nodes", "edges"],
-    "properties": {
-        "name": {"type": "string"},
-        "description": {"type": "string"},
-        "scope": {"enum": ["global", "project"]},
-        "target_branch": {"type": "string"}, "max_cost_usd": {"type": "number", "minimum": 0},
-        "inputs": {"type": "array", "items": {
-            "type": "object", "required": ["name"],
-            "properties": {"name": {"type": "string"}, "description": {"type": "string"}}}},
-        "nodes": {"type": "array", "items": {
-            "type": "object", "required": ["key", "kind", "label"],
-            "properties": {
-                "key": {"type": "string"}, "kind": {"enum": sorted(KNOWN_KINDS)},
-                "label": {"type": "string"},
-                "agent_id": {"type": "string"}, "agent_key": {"type": "string"},
-                "prompt": {"type": "string"}, "output_schema": {"type": "object"},
-                "command_id": {"type": "string"}, "command_key": {"type": "string"},
-                "command": {"type": "string"}, "message": {"type": "string"},
-                "note": {"type": "string"},
-                "flow_id": {"type": "string"}, "items": {"type": "string"},
-                "max_parallel": {"type": "integer", "minimum": 1, "maximum": 10},
-                "max_items": {"type": "integer", "minimum": 1, "maximum": 1000},
-                "cases": {"type": "array", "items": {
-                    "type": "object", "required": ["label", "when"],
-                    "properties": {"label": {"type": "string"}, "when": {"type": "string"}}}},
-                "max_iterations": {"type": "integer"},
-                "until": {"type": "string"}, "until_tries": {"type": "integer"},
-                "effort": {"enum": list(EFFORT_LEVELS)},
-                "join": {"enum": ["all", "any"]}, "isolate": {"type": "boolean"},
-                "rivals": {"type": "array", "maxItems": 3, "items": {"type": "string"}},
-                "timeout_s": {"type": "integer", "minimum": 1},
-                "map_keys": {"type": "array", "items": {"type": "string"}},
-                "position": {"type": "object",
-                             "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
-            }}},
-        "edges": {"type": "array", "items": {
-            "type": "object", "required": ["from", "to", "condition"],
-            "properties": {
-                "from": {"type": "string"}, "to": {"type": "string"},
-                "condition": {"type": "string"},
-                "from_port": {"enum": ["top", "right", "bottom", "left"]},
-                "to_port": {"enum": ["top", "right", "bottom", "left"]}}}},
-        "groups": {"type": "array", "items": {
-            "type": "object", "required": ["id", "name", "nodes"],
-            "properties": {"id": {"type": "string"}, "name": {"type": "string"},
-                           "nodes": {"type": "array", "items": {"type": "string"}}}}},
-        "definitions": {"type": "object", "properties": {
-            "agents": {"type": "array", "items": {
-                "type": "object", "required": ["key", "name", "engine"],
-                "properties": {
-                    **{name: {"type": "string"} for name in (
-                        "key", "name", "description", "engine", "model", "system_prompt",
-                        "skill_prompt", "working_dir", "permission_preset", "runner_id")},
-                    "effort": {"enum": list(EFFORT_LEVELS)},
-                    "env_set_ids": {"type": "array", "items": {"type": "string"}},
-                    "map_keys": {"type": "array", "items": {"type": "string"}},
-                    "isolate_worktree": {"type": "boolean"},
-                    "approval_bridge": {"type": "boolean"},
-                    "max_turns": {"type": "integer", "minimum": 0},
-                    "turn_timeout_s": {"type": "integer", "minimum": 30},
-                    "max_budget_usd": {"type": "number"}}}},
-            "commands": {"type": "array"},
-            "maps": {"type": "array"}}},
-    },
-}
+# FLOW_DRAFT_SCHEMA lives in `flows/validate.py` — the single source of
+# truth that `validate_draft` enforces. This module only prints it in the
+# prompt; importing it here keeps the two from drifting apart.
 
 # The skeleton phase's schema: same block, no prompts, no output schemas,
 # no definitions — structure only.
@@ -141,8 +75,8 @@ SKELETON_SCHEMA: dict = {
                 "cases": {"type": "array", "items": {
                     "type": "object", "required": ["label", "when"],
                     "properties": {"label": {"type": "string"}, "when": {"type": "string"}}}},
-                "max_iterations": {"type": "integer"},
-                "until": {"type": "string"}, "until_tries": {"type": "integer"},
+                "max_iterations": {"type": "integer", "minimum": 1, "maximum": 100},
+                "until": {"type": "string"}, "until_tries": {"type": "integer", "minimum": 1, "maximum": 20},
                 "position": {"type": "object",
                              "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
             }}},

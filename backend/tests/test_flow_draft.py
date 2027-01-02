@@ -1043,3 +1043,33 @@ def test_effort_rides_in_the_prompt_and_in_its_repair(env):
     assert '<flow-draft target="global" effort="high">' in _turn_prompt(env, first)
     assert 'picked effort "high"' in _turn_prompt(env, first)
     assert '<flow-draft-repair target="global" effort="high">' in _turn_prompt(env, again)
+
+
+def test_draft_schema_is_one_shared_object_with_definition_items():
+    from app.flows.validate import FLOW_DRAFT_SCHEMA as shared
+    assert flow_draft.FLOW_DRAFT_SCHEMA is shared
+    definitions = shared["properties"]["definitions"]["properties"]
+    for kind, required in (("agents", ["key", "name", "engine"]),
+                           ("commands", ["key", "name", "command"]),
+                           ("maps", ["key"])):
+        item = definitions[kind]["items"]
+        assert item["type"] == "object" and item["required"] == required, kind
+        assert definitions[kind]["maxItems"] in (10, 20), kind
+    node_props = shared["properties"]["nodes"]["items"]["properties"]
+    assert node_props["join"]["enum"] == ["all", "any"]
+    assert node_props["isolate"]["type"] == "boolean"
+    assert node_props["rivals"]["maxItems"] == 3
+    assert "high" in node_props["effort"]["enum"]
+    section = flow_draft.catalog_section({
+        "scope": "global", "project_id": None, "agents": [], "commands": [], "flows": [],
+        "engines": ["demo"], "runners": [], "env_sets": [], "permission_presets": []})
+    assert '"commands":{"type":"array","maxItems":20' in section
+    assert '"maps":{"type":"array","maxItems":10' in section
+
+
+def test_draft_definitions_reject_duplicate_keys():
+    from pydantic import ValidationError
+    from app.api.routes.schemas import DraftDefinitionsIn
+    with pytest.raises(ValidationError):
+        DraftDefinitionsIn(agents=[{"key": "n", "name": "One", "engine": "demo"},
+                                   {"key": "n", "name": "Two", "engine": "demo"}])
