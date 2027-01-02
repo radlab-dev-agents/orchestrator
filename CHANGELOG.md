@@ -44,7 +44,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 - **Help explains how the app works**, not only how to set up engines: the Helper and what it sends, clashing
   changes, Draft flow, several agents on one step, automatic start and limits on money. Each says when it asks you
   and what it will not do, and opens from the window it is about. The guide (`lp/`) has chapters on Home and the
-  Dashboard, on conflicts with an example, and on the Helper.
+  Dashboard, on conflicts with an example, and on the Helper. The one on Draft flow shows how to talk first and
+  draft then, how words become a graph, and how to get agents that work side by side.
 - **Dashboard, a page you put together yourself** (Home → Dashboard). Tiles are dragged, resized,
   added and removed, also with the keyboard; it starts with a useful set and *Back to default* returns to it.
   It can be the page the app opens on. The layout travels in a backup.

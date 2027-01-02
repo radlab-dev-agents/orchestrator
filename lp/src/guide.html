@@ -53,6 +53,7 @@
 {%Talk to an agent||Porozmawiać z agentem%} => Library > Agents > New chat
 {%Start a task quickly||Szybko zlecić zadanie%} => Home > Ask an agent > {%type the task||wpisz zadanie%} > Start
 {%Get a flow drawn from my description||Dostać flow narysowane z opisu%} => Home > Draft a flow > {%describe it||opisz je%} > Draft the flow
+{%Turn a conversation into a flow with agents side by side||Zamienić rozmowę w flow z agentami działającymi równolegle%} => {%the same chat||ten sam czat%} > Draft flow > {%ask for it||poproś o nie%} > Save as flow
 {%Draw a flow by hand||Narysować flow ręcznie%} => Flows > + New flow
 {%Begin with a ready example||Zacząć od gotowego przykładu%} => Flows > {%open a flow||otwórz flow%} > ⋯ > Insert an example
 {%Stop the run and ask me||Zatrzymać run i zapytać mnie%} => {%Flow editor||Edytor flow%} > Approval
@@ -309,21 +310,66 @@
 
 <section id="draft">
 <h2>Draft flow</h2>
-<p>{%The quickest way to a flow. Describe the work, and the agent answers with a drawing made of the agents, commands and machines you have.||Najszybsza droga do flow. Opisz pracę, a agent odpowie rysunkiem złożonym z agentów, komend i maszyn, które masz.%}</p>
+<p>{%The quickest way to a flow. Describe the work, and the agent answers with a drawing made of the agents, commands and machines you have. It works best after a conversation, when the agent already knows what you are after.||Najszybsza droga do flow. Opisz pracę, a agent odpowie rysunkiem złożonym z agentów, komend i maszyn, które masz. Najlepiej działa po rozmowie, gdy agent już wie, o co Ci chodzi.%}</p>
+<h3>{%Talk first, then draft||Najpierw rozmowa, potem szkic%}</h3>
+<ol>
+<li>{%Open a chat and talk about the work as usual: what is wrong, what the choices are, what you prefer. Ask the agent not to change anything yet.||Otwórz czat i porozmawiaj o pracy jak zwykle: co nie działa, jakie są możliwości, co wolisz. Poproś, żeby agent na razie nic nie zmieniał.%}</li>
+<li>{%When you agree on what to do, switch on <b>Draft flow</b> in the same chat.||Gdy ustalicie, co robić, włącz <b>Draft flow</b> w tym samym czacie.%}</li>
+<li>{%Ask for the flow and say what can run at the same time.||Poproś o flow i napisz, co może działać równocześnie.%}</li>
+<li>{%Look at the drawing, ask for corrections, save it.||Obejrzyj rysunek, poproś o poprawki, zapisz.%}</li>
+</ol>
 <!--shot draft-->
-{%Draft flow switched on in a chat||Draft flow włączony na czacie%}
+{%A conversation that is about to become a flow||Rozmowa, która za chwilę stanie się flow%}
+{%The conversation. Here the agent found three independent causes.||Rozmowa. Agent znalazł tu trzy niezależne przyczyny.%}
 {%Switch on Draft flow.||Włącz Draft flow.%}
-{%Decide whether to use only this project’s things or everything.||Zdecyduj, czy użyć tylko rzeczy tego projektu, czy wszystkich.%}
-{%Take one of your saved prompts.||Weź jeden z zapisanych promptów.%}
-{%Send the description.||Wyślij opis.%}
+{%Decide where the flow belongs: to this project or to all of them.||Zdecyduj, gdzie flow ma należeć: do tego projektu czy do wszystkich.%}
+{%Refer to what you agreed on. "Each of the three" is enough.||Odwołaj się do ustaleń. Wystarczy „każda z tych trzech”.%}
+{%Send.||Wyślij.%}
 <!--/shot-->
-<p>{%A good description says what starts the work, what should happen, how to check it and where you want to be asked:||Dobry opis mówi, od czego zacząć, co ma się wydarzyć, jak to sprawdzić i gdzie zapytać Ciebie:%}</p>
-<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>{%Update the outdated packages, one commit for each.
-Run pytest. If it fails, let the agent repair it and test again.
-Show me the changes before anything is merged.||Zaktualizuj przestarzałe pakiety, każdy w osobnym commicie.
-Uruchom pytest. Jeśli zawiedzie, niech agent to naprawi i sprawdzi jeszcze raz.
-Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
-<p>{%The flow appears in the chat. Ask for corrections in the next message, or save it and open the editor.||Flow pojawi się na czacie. Poproś o poprawki w kolejnej wiadomości albo zapisz je i otwórz edytor.%}</p>
+<div class="note"><p>{%In Draft flow the agent does not ask questions. It fills gaps with a sensible choice and writes its assumptions under the drawing. So settle open questions in the conversation first.||W trybie Draft flow agent nie zadaje pytań. Luki wypełnia rozsądnym wyborem, a założenia wypisuje pod rysunkiem. Dlatego niejasne sprawy ustal wcześniej, w rozmowie.%}</p></div>
+<p>{%You already know what you want? <b>Home → Draft a flow</b> does it in one go.||Wiesz już, czego chcesz? <b>Home → Draft a flow</b> zrobi to od razu.%}</p>
+<h3>{%How a message becomes a graph||Jak wiadomość zamienia się w graf%}</h3>
+<ol>
+<li>{%<b>Your message goes out with a catalog</b>: the agents, commands, flows and machines that can be used. The agent also has the conversation so far.||<b>Wiadomość idzie razem z katalogiem</b>: agentami, komendami, flow i maszynami, których można użyć. Agent zna też dotychczasową rozmowę.%}</li>
+<li>{%<b>The agent picks a shape</b>: a line, side by side, a choice or a repeat.||<b>Agent wybiera kształt</b>: kolejka, praca równoległa, wybór albo powtarzanie.%}</li>
+<li>{%<b>It writes the graph</b>: steps, arrows, a full task for each agent, and what one step hands to the next.||<b>Zapisuje graf</b>: kroki, strzałki, pełne zadanie dla każdego agenta i to, co jeden krok przekazuje następnemu.%}</li>
+<li>{%<b>Syqenza checks it</b>: every arrow leads somewhere, every agent exists, no loop runs forever.||<b>Syqenza go sprawdza</b>: każda strzałka dokądś prowadzi, każdy agent istnieje, żadna pętla nie trwa bez końca.%}</li>
+<li>{%<b>You see the drawing.</b> Nothing is saved yet.||<b>Widzisz rysunek.</b> Nic nie jest jeszcze zapisane.%}</li>
+</ol>
+<!--shot draft-card-->
+{%The drawing made from the conversation||Rysunek powstały z rozmowy%}
+{%Three agents next to each other, with no arrow between them, so they work at the same time. The next step waits for all three.||Trzech agentów obok siebie, bez strzałek między nimi, więc pracują równocześnie. Następny krok czeka na wszystkich trzech.%}
+{%Every step in order. Click one to read the task its agent will get.||Wszystkie kroki po kolei. Kliknij krok, aby przeczytać zadanie dla agenta.%}
+{%Save it. Then you can open it in the editor and run it.||Zapisz. Potem otworzysz je w edytorze i uruchomisz.%}
+<!--/shot-->
+<h3>{%What your words turn into||W co zamieniają się Twoje słowa%}</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>{%You write||Piszesz%}</th><th>{%You get||Dostajesz%}</th></tr></thead><tbody>
+<tr><td>{%then, after that||potem, następnie%}</td><td>{%An arrow from one step to the next.||Strzałkę od jednego kroku do drugiego.%}</td></tr>
+<tr><td>{%at the same time, independently||równocześnie, niezależnie%}</td><td>{%Steps with no arrow between them, side by side.||Kroki bez strzałki między nimi, obok siebie.%}</td></tr>
+<tr><td>{%when all are done||gdy wszystkie skończą%}</td><td>{%One step that all the arrows lead to.||Jeden krok, do którego prowadzą wszystkie strzałki.%}</td></tr>
+<tr><td>{%until the tests pass||aż testy przejdą%}</td><td>{%An agent step that repeats until a command passes.||Krok agenta, który powtarza pracę, aż komenda przejdzie.%}</td></tr>
+<tr><td>{%if it is critical… otherwise…||jeśli to krytyczne… w przeciwnym razie…%}</td><td>{%A <b>Decision</b> with a road for each case.||Krok <b>Decision</b> z osobną drogą dla każdego przypadku.%}</td></tr>
+<tr><td>{%for each file on the list||dla każdego pliku z listy%}</td><td>{%<b>Repeat for each</b>, with another of your flows for one item.||<b>Repeat for each</b>, z innym Twoim flow dla jednej pozycji.%}</td></tr>
+<tr><td>{%ask me before…||zapytaj mnie, zanim…%}</td><td>{%An <b>Approval</b>.||Krok <b>Approval</b>.%}</td></tr>
+<tr><td>{%I give the address when I run it||adres podam przy uruchomieniu%}</td><td>{%A field in the <b>Run</b> window.||Pole w oknie <b>Run</b>.%}</td></tr>
+</tbody></table></div>
+<h3>{%Agents side by side||Agenci równolegle%}</h3>
+<p>{%Say which parts do not depend on each other and who puts them together at the end. Give each agent different files. For example:||Napisz, które części nie zależą od siebie i kto połączy je na końcu. Każdemu agentowi daj inne pliki. Na przykład:%}</p>
+<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>{%Make a flow of what we agreed. One agent for each part, at the same time,
+each on different files. Then run all tests, let another agent
+review the whole, and ask me before the pull request.||Zrób flow z tego, co ustaliliśmy. Jeden agent na każdą część, równocześnie,
+każdy na innych plikach. Potem uruchom wszystkie testy, niech inny agent
+sprawdzi całość, i zapytaj mnie przed pull requestem.%}</pre></div>
+<div class="code"><button type="button" data-copy data-done="{%Copied||Skopiowano%}">{%Copy||Kopiuj%}</button><pre>{%Let three agents check this project at the same time:
+security, speed and missing tests. They only read.
+Then one agent joins the findings into one list, the worst first.||Niech trzech agentów równocześnie sprawdzi ten projekt:
+bezpieczeństwo, szybkość i brakujące testy. Tylko czytają.
+Potem jeden agent łączy wyniki w jedną listę, od najgorszych.%}</pre></div>
+<p>{%When you run such a flow, open <b>Safe copy and merging</b> and tick <b>Give every agent its own copy</b>. Otherwise agents that write share one folder and can overwrite each other. Three agents work at once until you change <b>Settings → General → Parallel work</b>. If their changes meet in one place, see <a href="#clash">When changes clash</a>.||Gdy uruchamiasz takie flow, rozwiń <b>Safe copy and merging</b> i zaznacz <b>Give every agent its own copy</b>. Inaczej agenci, którzy piszą, dzielą jeden folder i mogą nadpisywać sobie pracę. Naraz pracuje trzech agentów, dopóki nie zmienisz <b>Settings → General → Parallel work</b>. Jeśli ich zmiany spotkają się w jednym miejscu, zobacz <a href="#clash">Gdy zmiany się zderzą</a>.%}</p>
+<h3>{%Correct it||Popraw szkic%}</h3>
+<p>{%Write what should change, for example "add a security review next to the code review". Each answer is a complete new draft, and the card lists what changed. <b>Tidy</b> under the steps fixes common things without the agent, such as <b>Parallelize independent steps</b>. A draft that cannot work cannot be saved; <b>Ask model to fix</b> sends its problems back.||Napisz, co zmienić, na przykład „dodaj przegląd bezpieczeństwa obok przeglądu kodu”. Każda odpowiedź to pełny nowy szkic, a karta pokazuje, co się zmieniło. <b>Tidy</b> pod krokami poprawia typowe rzeczy bez agenta, na przykład <b>Parallelize independent steps</b>. Szkicu, który nie może działać, nie da się zapisać; <b>Ask model to fix</b> odsyła jego problemy do poprawy.%}</p>
+<div class="note"><p>{%The steps do not remember your conversation. Each agent gets only the task written in its step and the results passed on to it. Before saving, open the steps and check that the important things are there.||Kroki nie pamiętają Waszej rozmowy. Każdy agent dostaje tylko zadanie zapisane w swoim kroku i przekazane mu wyniki. Przed zapisaniem otwórz kroki i sprawdź, czy jest w nich to, co ważne.%}</p></div>
 </section>
 
 <section id="editor">
