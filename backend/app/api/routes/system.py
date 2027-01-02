@@ -31,6 +31,7 @@ from ...runners.installs import install_jobs
 from ...services import budgets, notifications, notify_rules
 from ...services.limits import get_limits, set_limits
 from ...services.model_providers import get_default_timeout, set_default_timeout
+from ...services.secretbox import preview
 from .common import _log, _rows
 from .schemas import (
     BudgetsIn,
@@ -123,7 +124,9 @@ async def save_limits(body: LimitsIn):
 
 def _notifications_out() -> dict:
     host = urlsplit(settings.base_url).hostname or ""
-    return {"channels": [{**c, "kind": notifications.detect_format(c["url"])
+    # A saved token never goes back to the page, only its last characters.
+    return {"channels": [{**{k: v for k, v in c.items() if k != "secret"},
+                          "secret_hint": preview(c["secret"]) if c["secret"] else "", "kind": notifications.detect_format(c["url"])
                           if c["format"] == "auto" else c["format"],
                           "last": notifications.status(c["id"])}
                          for c in notifications.channels()],
@@ -143,7 +146,11 @@ async def save_notifications(body: NotificationsIn):
     """The channels and what is told by default. Wins over the address in .env."""
     async with session_scope() as db:
         rule = body.rule.said()
-        await notifications.save(db, [c.model_dump() for c in body.channels], rule)
+        try:
+            channels = [notifications.from_form(c.model_dump()) for c in body.channels]
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        await notifications.save(db, channels, rule)
         # Cleaned against the channels just saved: one removed here leaves the rule too.
         if (kept := notify_rules.clean(rule)) != rule:
             await notifications.save(db, notifications.channels(), kept)
@@ -155,7 +162,10 @@ async def save_notifications(body: NotificationsIn):
 @router.post("/system/notifications/test")
 async def test_notifications(body: NotifyChannelIn):
     """Sends one message to this channel, saved or not, and says plainly whether it arrived."""
-    channel = notifications._channel(body.model_dump())
+    try:
+        channel = notifications.from_form(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     error = await notifications.deliver(
         channel, "test", "Syqenza can reach you",
         {"message": f"This is a test of «{channel['name']}»."})

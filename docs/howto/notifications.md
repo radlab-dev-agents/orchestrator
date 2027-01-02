@@ -12,6 +12,11 @@ Syqenza can write to your phone or a team chat when something waits for you, sta
 Incoming webhooks of Slack and Discord work the same way, and so does any address that takes JSON. Add as many channels as you
 like. When a message does not go out, the reason is shown next to the channel.
 
+**A topic that needs a login?** Under *To send there it needs* pick **An access token** and paste it (on ntfy it starts with `tk_`),
+or pick a login and a password. Your own webhook can also get a header such as `X-Api-Key`. Slack and Discord need nothing more:
+their address already holds the token. When you move the channel to another server, enter the token again. Use an `https://`
+address with a token, because over `http://` it travels unencrypted.
+
 To open links on the phone, set `SYQENZA_PUBLIC_URL` in `.env` to an address the phone can reach.
 
 ## What is sent

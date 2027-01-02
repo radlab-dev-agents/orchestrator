@@ -60,7 +60,7 @@ function channelRow(c) {
   return `<div class="notify-channel${c.enabled ? '' : ' is-off'}" data-channel="${esc(c.id)}">
     <label title="${c.enabled ? 'On' : 'Off'}"><input type="checkbox" data-ch-on ${c.enabled ? 'checked' : ''} aria-label="Send to ${esc(c.name)}"></label>
     <span class="notify-channel-name"><b>${esc(c.name)}</b>
-      <small class="faint">${KIND_NAMES[c.kind] || 'Webhook'} · ${esc(hostOf(c.url))}${c.answer ? '' : ' · no answering'}</small>
+      <small class="faint">${KIND_NAMES[c.kind] || 'Webhook'} · ${esc(hostOf(c.url))}${{ bearer: ' · token', basic: ' · login', header: ' · own header' }[c.auth] || ''}${c.answer ? '' : ' · no answering'}</small>
       ${last?.error ? `<small class="notify-error">The last message did not go out (${fmtTime(last.at)}): ${esc(last.error)}</small>` : ''}</span>
     <button type="button" class="btn small" data-ch-test>Send a test</button>
     ${moreMenu([{ label: 'Edit', attrs: 'data-ch-edit', icon: 'settings' }, '-',
@@ -105,16 +105,22 @@ export function notifyCard(info) {
 }
 
 /** What the server takes: without what it only tells. */
-const bare = ({ id, name, url, format, enabled, answer, buttons }) => ({ id, name, url, format, enabled, answer, buttons });
+const bare = ({ id, name, url, format, enabled, answer, buttons, auth, auth_name, secret }) => ({
+  id, name, url, format, enabled, answer, buttons, auth, auth_name, secret });     // secret: only when just typed
+
+// How a receiver lets the app in: [value, what to pick, the field of the name, the field of the secret].
+const AUTHS = [['none', 'Nothing, the address is enough'], ['bearer', 'An access token', '', 'Access token'],
+  ['basic', 'A login and a password', 'Login', 'Password'], ['header', 'A header of its own', 'Name of the header', 'Value']];
 
 /** Add or change a channel. `save(channel)` stores it. */
 function editChannel(channel, save) {
   const fresh = !channel;
-  const c = channel || { name: '', url: '', format: 'auto', enabled: true, answer: true, buttons: false };
+  const c = channel || { name: '', url: '', format: 'auto', enabled: true, answer: true, buttons: false, auth: 'none', auth_name: '' };
   const read = (root) => ({
     ...bare(c), name: root.querySelector('#nc-name').value.trim(), url: root.querySelector('#nc-url').value.trim(),
     format: root.querySelector('#nc-format').value, answer: root.querySelector('#nc-answer').checked,
-    buttons: root.querySelector('#nc-buttons').checked,
+    buttons: root.querySelector('#nc-buttons').checked, auth: root.querySelector('#nc-auth').value,
+    auth_name: root.querySelector('#nc-auth-name').value.trim(), secret: root.querySelector('#nc-secret').value || null,
   });
   const checked = (root) => {
     const now = read(root);
@@ -127,6 +133,14 @@ function editChannel(channel, save) {
           placeholder="https://ntfy.sh/a-name-nobody-guesses" value="${esc(c.url)}">`,
       hint: 'An ntfy topic, an incoming webhook of Slack or Discord, or any address that takes JSON.' })}
       ${formRow({ label: 'Name', control: `<input type="text" id="nc-name" maxlength="80" value="${esc(c.name)}" placeholder="My phone">` })}
+      <div id="nc-auth-box">
+        ${formRow({ label: 'To send there it needs', control: `<select id="nc-auth">${AUTHS.map(([value, label]) =>
+    `<option value="${value}" ${c.auth === value ? 'selected' : ''}>${label}</option>`).join('')}</select>` })}
+        <div class="two" id="nc-auth-fields">
+          <label class="field" id="nc-auth-name-row"><span class="lbl"></span><input type="text" id="nc-auth-name" autocomplete="off" spellcheck="false" maxlength="200" value="${esc(c.auth_name)}"></label>
+          <label class="field"><span class="lbl" id="nc-secret-label"></span><input type="password" id="nc-secret" autocomplete="new-password"></label>
+        </div>
+      </div>
       <label class="settings-feat-row"><input type="checkbox" id="nc-answer" ${c.answer ? 'checked' : ''}>
         <span>Can answer from the message <span class="muted tiny">— approve, allow more money or merge without logging in.
           Whoever sees the message can do it, so leave it off for a channel with many people.</span></span></label>
@@ -148,10 +162,21 @@ function editChannel(channel, save) {
         // A Slack or Discord channel usually has other people in it.
         if (!touched) answer.checked = !['slack', 'discord'].includes(kind);
         root.querySelector('#nc-buttons-row').hidden = kind !== 'ntfy' || !answer.checked;
+        // The address of a Slack or Discord webhook is its token.
+        root.querySelector('#nc-auth-box').hidden = ['slack', 'discord'].includes(kind);
+        const [auth, , nameLabel, secretLabel] = AUTHS.find(([value]) => value === root.querySelector('#nc-auth').value);
+        root.querySelector('#nc-auth-fields').hidden = auth === 'none';
+        root.querySelector('#nc-auth-name-row').hidden = !nameLabel;
+        root.querySelector('#nc-auth-name-row .lbl').textContent = nameLabel || '';
+        root.querySelector('#nc-auth-name').placeholder = auth === 'header' ? 'X-Api-Key' : '';
+        root.querySelector('#nc-secret-label').textContent = secretLabel || '';
+        root.querySelector('#nc-secret').placeholder = c.secret_hint && auth === c.auth ? `saved: ${c.secret_hint}`
+          : auth === 'bearer' && kind === 'ntfy' ? 'tk_…' : '';
       };
       answer.onchange = () => { touched = true; follow(); };
       root.querySelector('#nc-url').oninput = follow;
       root.querySelector('#nc-format').onchange = follow;
+      root.querySelector('#nc-auth').onchange = follow;
       follow();
       root.querySelector('#nc-url').focus();
     },

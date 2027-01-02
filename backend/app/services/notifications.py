@@ -14,8 +14,10 @@ and swallowed: a notification must never break the run that triggered it.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Iterable
@@ -32,6 +34,10 @@ TIMEOUT_S = 8.0
 RETRY_MAX_S = 20.0                      # how long a "too many messages" answer is waited out
 KEY = "notifications"
 FORMATS = ("auto", "json", "ntfy", "slack", "discord")
+# How a receiver lets the app in: a token (Authorization: Bearer), a login and a password
+# (Basic), or a header of its own. `auth_name` is the login or the name of that header.
+AUTHS = ("none", "bearer", "basic", "header")
+OWN_HEADERS = ("host", "content-length", "content-type", "transfer-encoding", "connection")
 ENV_CHANNEL = "env"                     # the id of the address from .env
 
 _saved: dict = {}                       # what Settings stored, addresses readable; {} = only .env
@@ -47,11 +53,13 @@ def _readable(value: dict) -> dict:
     """The stored settings with the addresses decrypted. One that cannot be read is left empty."""
     channels = []
     for item in value.get("channels") or []:
-        try:
-            url = decrypt(item.get("url") or "")
-        except ValueError:
-            url = ""
-        channels.append({**item, "url": url})
+        plain = {}
+        for name in ("url", "secret"):
+            try:
+                plain[name] = decrypt(item.get(name) or "")
+            except ValueError:
+                plain[name] = ""
+        channels.append({**item, **plain})
     return {**value, **({"channels": channels} if "channels" in value else {})}
 
 
@@ -63,13 +71,14 @@ async def load(db) -> None:
 
 
 async def save(db, channels: list[dict], rule: dict) -> None:
-    """Store the channels (addresses encrypted) and the general rule."""
+    """Store the channels (addresses and tokens encrypted) and the general rule."""
     row = await db.get(AppSetting, KEY)
     if row is None:
         row = AppSetting(key=KEY, value={})
         db.add(row)
     clean = [_channel(item) for item in channels]
-    row.value = {"channels": [{**item, "url": seal(item["url"])} for item in clean],
+    row.value = {"channels": [{**item, "url": seal(item["url"]), "secret": seal(item["secret"])}
+                              for item in clean],
                  "rule": rule}
     await db.flush()
     _saved.clear()
@@ -81,10 +90,64 @@ async def save(db, channels: list[dict], rule: dict) -> None:
 def _channel(item: dict) -> dict:
     url = (item.get("url") or "").strip()
     fmt = item.get("format") if item.get("format") in FORMATS else "auto"
-    return {"id": item.get("id") or new_id(), "name": (item.get("name") or "").strip()
+    auth = item.get("auth") if item.get("auth") in AUTHS else "none"
+    if (detect_format(url) if fmt == "auto" else fmt) in ("slack", "discord"):
+        auth = "none"                   # the address of such a webhook is its token
+    return {"auth": auth, "auth_name": (item.get("auth_name") or "").strip()
+            if auth in ("basic", "header") else "",
+            "secret": (item.get("secret") or "") if auth != "none" else "",
+            "id": item.get("id") or new_id(), "name": (item.get("name") or "").strip()
             or default_name(url, fmt), "url": url, "format": fmt,
             "enabled": item.get("enabled") is not False,
             "answer": bool(item.get("answer", True)), "buttons": bool(item.get("buttons"))}
+
+
+def _origin(url: str) -> tuple:
+    parts = urlsplit((url or "").strip())
+    return parts.scheme, parts.hostname, parts.port
+
+
+def from_form(item: dict) -> dict:
+    """A channel as the page sends it. A token left out (None) is the saved one: the page never
+    gets it back. It is used only for the server it was given for, so changing the address
+    cannot send it somewhere else. Raises ValueError with what to correct."""
+    saved = next((c for c in channels() if c["id"] == item.get("id")), None)
+    same_place = saved is not None and _origin(saved["url"]) == _origin(item.get("url") or "")
+    if item.get("auth") is None:                        # says nothing about it: as it is
+        item = {**item, **({k: saved[k] for k in ("auth", "auth_name", "secret")}
+                           if same_place else {"auth": "none"})}
+        return _channel(item)
+    new = _channel(item)
+    if new["auth"] == "none":
+        return new
+    what = "password" if new["auth"] == "basic" else "token"
+    if new["auth"] == "basic" and (not new["auth_name"] or ":" in new["auth_name"]):
+        raise ValueError("Enter the login, without a colon")
+    if new["auth"] == "header" and (not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", new["auth_name"])
+                                    or new["auth_name"].lower() in OWN_HEADERS):
+        raise ValueError("Enter the name of the header, for example X-Api-Key")
+    if item.get("secret"):
+        secret = item["secret"].strip()
+        if new["auth"] == "bearer":
+            secret = re.sub(r"(?i)^bearer\s+", "", secret)
+        if not secret or not secret.isprintable() or (new["auth"] != "basic" and not secret.isascii()):
+            raise ValueError(f"The {what} has characters that cannot be sent")
+        return {**new, "secret": secret}
+    if same_place and saved["auth"] == new["auth"]:
+        return {**new, "secret": saved["secret"]}
+    raise ValueError(f"Enter the {what}" + (
+        ": it is kept only for the server it was given for" if saved and saved["secret"] else ""))
+
+
+def auth_header(channel: dict) -> tuple[str, str] | None:
+    """The header that lets the app in, or None."""
+    kind, name, secret = channel["auth"], channel["auth_name"], channel["secret"]
+    if kind == "bearer":
+        return "Authorization", f"Bearer {secret}"
+    if kind == "basic":
+        pair = base64.b64encode(f"{name}:{secret}".encode()).decode("ascii")
+        return "Authorization", f"Basic {pair}"
+    return (name, secret) if kind == "header" else None
 
 
 def default_name(url: str, fmt: str = "auto") -> str:
@@ -174,11 +237,13 @@ def build(url: str, fmt: str, payload: dict, buttons: list[dict] | None = None) 
     return url, payload
 
 
-def _post(address: str, body: dict) -> None:
+def _post(address: str, body: dict, auth: tuple[str, str] | None = None) -> None:
     request = urllib.request.Request(
         address, data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", "User-Agent": "agent-orchestrator"},
         method="POST")
+    if auth:
+        request.add_unredirected_header(*auth)      # a redirect must not carry it elsewhere
     with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
         if not 200 <= response.status < 300:
             raise urllib.error.HTTPError(address, response.status, "bad status",
@@ -219,13 +284,17 @@ async def deliver(channel: dict, kind: str, title: str, data: dict | None = None
         "url": (link if trusted else app_link) or settings.base_url,
         "data": data or {},
     }, buttons if trusted and channel["buttons"] else None)
+    if channel["auth"] != "none" and not channel["secret"]:
+        error = "The token or password is missing: edit the channel and enter it again"
+        _status[channel["id"]] = {"at": datetime.now(UTC).isoformat(), "error": error}
+        return error
     async with _line(channel["id"]):
         error = ""
         for last in (False, True):
             try:
                 # stdlib only (no httpx in requirements) — a blocking socket is fine in a worker
                 # thread; the timeout keeps a dead receiver waiting at most TIMEOUT_S seconds.
-                await asyncio.to_thread(_post, address, body)
+                await asyncio.to_thread(_post, address, body, auth_header(channel))
                 error = ""
                 break
             except Exception as exc:  # noqa: BLE001 — a notification never breaks a run
@@ -233,6 +302,8 @@ async def deliver(channel: dict, kind: str, title: str, data: dict | None = None
                 reason = getattr(exc, "reason", None) if not isinstance(
                     exc, urllib.error.HTTPError) else None
                 error = getattr(reason, "strerror", None) or str(reason or exc) or type(exc).__name__
+                if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+                    error += " — the receiver wants a token or login, or does not accept this one"
                 wait = _retry_after(exc)
                 if wait is None or last:
                     break

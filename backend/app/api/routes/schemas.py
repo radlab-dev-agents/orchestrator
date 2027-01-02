@@ -833,6 +833,10 @@ class NotifyChannelIn(BaseModel):
     enabled: bool = True
     answer: bool = True                      # its messages carry the links that decide
     buttons: bool = False                    # ntfy: answer from inside the message
+    # How it lets the app in; None = as saved. `secret` None or "" = the saved one.
+    auth: Literal["none", "bearer", "basic", "header"] | None = None
+    auth_name: str = Field(default="", max_length=200)       # the login, or the header's name
+    secret: str | None = Field(default=None, max_length=4000)
 
 
 class NotifyRuleIn(BaseModel):

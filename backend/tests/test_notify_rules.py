@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import email.message
+import http.server
 import itertools
 import subprocess
+import threading
 import urllib.error
 
 import httpx
@@ -20,6 +22,7 @@ from app.services import notifications, notify_rules, transfer
 from app.services.decide_links import link_for
 from app_harness import app_env_fixture, make_agent, make_flow, run_app  # noqa: F401
 
+REAL_POST = notifications._post
 A, B, C = (f"https://example.org/{x}" for x in "abc")
 
 
@@ -30,7 +33,7 @@ def sent(monkeypatch):
     monkeypatch.setitem(settings.__dict__, "notify_webhook_url", "")
     monkeypatch.setattr(notify_rules, "TOGETHER_S", 0.3)
     out: list[tuple[str, dict]] = []
-    monkeypatch.setattr(notifications, "_post", lambda url, body: out.append((url[-1], body)))
+    monkeypatch.setattr(notifications, "_post", lambda url, body, auth=None: out.append((url[-1], body)))
     notifications._saved.clear()
     notifications._status.clear()
     use()
@@ -64,11 +67,23 @@ async def client():
         yield http
 
 
+async def until(check, seconds: float = 30):
+    """Polls `check` (may be async); a test that stands still fails here, with its line."""
+    async with asyncio.timeout(seconds):
+        while True:
+            value = check()
+            if asyncio.iscoroutine(value):
+                value = await value
+            if value:
+                return value
+            await asyncio.sleep(0.05)
+
+
 async def settle() -> None:
     """Until nothing is on its way any more."""
     await asyncio.sleep(0.1)
-    while notifications._background:
-        await asyncio.sleep(0.05)
+    loop = asyncio.get_running_loop()
+    await until(lambda: not [t for t in notifications._background if t.get_loop() is loop])
 
 
 async def run(http, flow_id: str, **body) -> str:
@@ -78,13 +93,13 @@ async def run(http, flow_id: str, **body) -> str:
 
 
 async def over(run_id: str, model=FlowRun) -> str:
-    while True:
+    async def status():
         async with db_mod.session_scope() as s:
-            status = (await s.get(model, run_id)).status
-        if status in ("succeeded", "failed", "cancelled"):
-            await settle()
-            return status
-        await asyncio.sleep(0.05)
+            now = (await s.get(model, run_id)).status
+        return now if now in ("succeeded", "failed", "cancelled") else None
+    ended = await until(status)
+    await settle()
+    return ended
 
 
 # ------------------------------------------------------------------ channels
@@ -121,7 +136,7 @@ def test_the_address_of_before_is_the_first_channel(monkeypatch):
 
 
 def test_one_dead_channel_does_not_stop_the_others(sent, monkeypatch):
-    def post(url, body):
+    def post(url, body, _auth=None):
         if url == A:
             raise OSError("nobody listens")
         sent.append((url[-1], body))
@@ -135,7 +150,7 @@ def test_one_dead_channel_does_not_stop_the_others(sent, monkeypatch):
 def test_too_many_messages_are_waited_out_once(sent, monkeypatch):
     tries = []
 
-    def post(url, body):
+    def post(url, body, _auth=None):
         tries.append(url)
         if len(tries) == 1:
             headers = email.message.Message()
@@ -188,6 +203,106 @@ def test_a_backup_carries_the_addresses_only_with_secrets(app_env, monkeypatch):
                 assert "secret-topic" not in str((await s.get(AppSetting, "notifications")).value)
 
     run_app(monkeypatch, scenario)
+
+
+async def patch(http, **channel):
+    return await http.patch("/api/system/notifications", json={"channels": [
+        {"id": "p", "name": "Phone", "url": "https://ntfy.example.org/t", **channel}]})
+
+
+def test_a_token_is_sent_kept_and_never_shown(app_env, monkeypatch):
+    used = []
+    monkeypatch.setattr(notifications, "_post", lambda url, body, auth=None: used.append(auth))
+
+    async def scenario(*_):
+        async with client() as http:
+            async def told():
+                used.clear()
+                await notifications.notify("test", "T")
+                return used[0]
+            made = await patch(http, auth="bearer", secret=" Bearer tk_verysecret ")
+            assert made.status_code == 200, made.text
+            shown = (await http.get("/api/system/notifications")).text
+            assert "verysecret" not in made.text + shown and "••••ret" in shown
+            async with db_mod.session_scope() as s:
+                assert "verysecret" not in str((await s.get(AppSetting, "notifications")).value)
+                notifications._saved.clear()                    # a restart
+                await notifications.load(s)
+            assert await told() == ("Authorization", "Bearer tk_verysecret")
+            # the page saves without it, and so does a page from before tokens
+            for again in ({"auth": "bearer", "name": "New"}, {}):
+                assert (await patch(http, **again)).status_code == 200
+                assert await told() == ("Authorization", "Bearer tk_verysecret")
+            # another server does not get it, neither saved nor in a test
+            away = {"id": "p", "url": "https://evil.example.org/t", "auth": "bearer"}
+            assert (await patch(http, **away)).status_code == 400
+            assert (await http.post("/api/system/notifications/test", json=away)).status_code == 400
+            async with db_mod.session_scope() as s:
+                full = await transfer.build_export(s, only=["settings"])
+                bare = await transfer.build_export(s, only=["settings"], include_secrets=False)
+            assert "verysecret" in str(full) and "verysecret" not in str(bare)
+            await http.post("/api/transfer/import", json={"document": bare})
+            assert await told() == ("Authorization", "Bearer tk_verysecret")
+            assert (await patch(http, auth="none")).status_code == 200
+            assert await told() is None
+            # a file from elsewhere without the token: said plainly, and nothing else is blocked
+            await http.post("/api/transfer/import", json={"document": bare})
+            full["sections"]["settings"][0]["value"]["channels"][0]["secret"] = ""
+            await http.post("/api/transfer/import", json={"document": full})
+            assert await notifications.notify("test", "T") is False
+            assert "missing" in notifications.status("p")["error"]
+            assert (await patch(http, auth="bearer", enabled=False)).status_code == 200
+
+    run_app(monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("given,header", [
+    ({"auth": "basic", "auth_name": "me", "secret": "zażółć"}, ("Authorization", "Basic bWU6emHFvMOzxYLEhw==")),
+    ({"auth": "header", "auth_name": "X-Api-Key", "secret": "k"}, ("X-Api-Key", "k"))])
+def test_a_login_and_an_own_header(given, header):
+    assert notifications.auth_header(notifications.from_form({"url": A, **given})) == header
+
+
+@pytest.mark.parametrize("given", [
+    {"auth": "bearer"}, {"auth": "bearer", "secret": "a\r\nX: y"}, {"auth": "bearer", "secret": "ż"},
+    {"auth": "basic", "secret": "x"}, {"auth": "basic", "auth_name": "a:b", "secret": "x"},
+    {"auth": "header", "auth_name": "Host", "secret": "x"},
+    {"auth": "header", "auth_name": "X: y", "secret": "x"}])
+def test_what_cannot_be_sent_is_refused(given):
+    with pytest.raises(ValueError):
+        notifications.from_form({"url": A, **given})
+
+
+def test_a_redirect_does_not_carry_the_token_away():
+    """Against real servers: the first one wants a token and sends the app on to the second."""
+    seen = []
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(302 if self.headers.get("Authorization") else 401)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        address = f"http://127.0.0.1:{server.server_port}/hook"
+        REAL_POST(address, {}, ("Authorization", "Bearer t"))
+        assert seen == [("/hook", "Bearer t"), ("/elsewhere", None)]
+        with pytest.raises(urllib.error.HTTPError, match="401"):
+            REAL_POST(address, {})
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 # ------------------------------------------------------------------ rules
@@ -322,13 +437,12 @@ def test_the_start_is_told_again_after_a_rerun_but_not_after_a_restart(app_env, 
         flow = await make_flow("F", line(script("one"), script("two", "sleep 2")))
         async with client() as http:
             run_id = await run(http, flow, notify={"start": True, "step_start": True})
-            while True:
+
+            async def second_works():
                 async with db_mod.session_scope() as s:
-                    two = (await s.execute(sa.select(NodeRun.status).where(
-                        NodeRun.flow_run_id == run_id, NodeRun.node_key == "two"))).scalar()
-                if two == "running":
-                    break
-                await asyncio.sleep(0.05)
+                    return (await s.execute(sa.select(NodeRun.status).where(
+                        NodeRun.flow_run_id == run_id, NodeRun.node_key == "two"))).scalar() == "running"
+            await until(second_works)
             await settle()
             await supervisor.stop()                             # the app goes down and comes back
             again = engine_mod.FlowSupervisor()
@@ -358,8 +472,7 @@ def test_a_step_channel_gets_the_question(app_env, monkeypatch, sent):
             script("one")))
         async with client() as http:
             run_id = await run(http, flow, notify={"end": "never", "decision_channels": ["c"]})
-            while not sent:
-                await asyncio.sleep(0.05)
+            await until(lambda: sent)
             await settle()
             assert [w for w, _ in sent] == ["b"] and "/a/" in sent[0][1]["url"]
             await http.post(sent[0][1]["url"].removeprefix(settings.base_url), data={"decision": "yes"})

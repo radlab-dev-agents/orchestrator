@@ -13,7 +13,8 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 - **Many notification channels.** Settings → Notifications takes any number of ntfy topics, Slack and Discord
   webhooks and plain addresses, each with a name, a switch, a test and its last error. The address saved so far becomes the
-  first channel. Addresses are now encrypted in the database.
+  first channel. A channel can have a token, a login and password, or a header of its own. Addresses and tokens are
+  encrypted in the database.
 - **Choose what is told and where.** The start and end of a run or a plan, the start and end of its steps, a ready answer
   in a chat: for everything in Settings, or for one project, flow, plan, trigger, run, chat or step. A section in the
   Run window and **Notifications…** in the "⋯" menus. What waits for a decision is always sent.

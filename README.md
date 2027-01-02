@@ -1113,7 +1113,10 @@ exception in Chrome or Edge, and an SSH tunnel.
 **Channels.** A channel is an address the app POSTs to. ntfy, Slack and Discord are recognised by the
 address and get a message in their own format; anything else gets JSON
 (`{kind, title, app, at, url, data}`). Each channel has a name, a switch, a test, and its last error.
-Addresses are encrypted in the database. `NOTIFY_WEBHOOK_URL` in `.env` is the only channel until a list
+A receiver that lets in only known senders (an ntfy server with access control, your own webhook) can get a token
+(`Authorization: Bearer`), a login and password, or a header of its own; Slack and Discord have the token in the address.
+Addresses and tokens are encrypted in the database; a saved token is never shown again, is used only for the server it was
+given for and does not follow a redirect. `NOTIFY_WEBHOOK_URL` in `.env` is the only channel until a list
 is saved in Settings. A failing receiver is logged, shown in Settings and swallowed: a notification never
 breaks the run that triggered it. An answer of "too many messages" (429) is waited out once.
 

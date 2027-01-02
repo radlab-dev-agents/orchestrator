@@ -278,38 +278,40 @@ async def _export_settings(db: AsyncSession, include_secrets: bool) -> list[dict
     rows = (await db.execute(
         sa.select(AppSetting).where(AppSetting.key != this_computer.KEY)
         .order_by(AppSetting.key))).scalars().all()
-    address = _readable_address if include_secrets else lambda _channel: ""
+    address = _readable_address if include_secrets else lambda _channel, _name: ""
     return [{"key": row.key, "value": _addresses(row.key, row.value, address)} for row in rows]
 
 
 def _addresses(key: str, value, convert):
-    """A copy of a setting; the addresses of the notification channels (secrets: a topic, a
-    webhook key) go through `convert(channel)`: readable in the file, encrypted in the
-    database, because another computer has another key."""
+    """A copy of a setting; the secrets of the notification channels (an address holds a topic or
+    a webhook key, `secret` a token) go through `convert(channel, name)`: readable in the file,
+    encrypted in the database, because another computer has another key."""
     value = copy.deepcopy(value)
     if key == notifications.KEY and isinstance(value, dict):
-        if "url" in value:                                  # saved when there was one address
-            value["url"] = convert(value)
-        for channel in value.get("channels") or []:
+        # the setting itself had one address before there were channels
+        for channel in (value, *(value.get("channels") or [])):
             if isinstance(channel, dict):
-                channel["url"] = convert(channel)
+                channel.update({name: convert(channel, name)
+                                for name in ("url", "secret") if name in channel})
     return value
 
 
-def _readable_address(channel: dict) -> str:
+def _readable_address(channel: dict, name: str) -> str:
     try:
-        return decrypt(channel.get("url") or "")
+        return decrypt(channel.get(name) or "")
     except ValueError:
         return ""                       # unreadable on this instance — travels without one
 
 
 def _stored_address(here):
-    """For an import: encrypt an address; one left out of the file keeps what is `here`."""
+    """For an import: encrypt what the file has; what it left out keeps what is `here`."""
     here = here if isinstance(here, dict) else {}
-    known = {c.get("id"): c.get("url") for c in here.get("channels") or [] if isinstance(c, dict)}
+    known = {c.get("id"): c for c in here.get("channels") or [] if isinstance(c, dict)}
 
-    def convert(channel: dict) -> str:
-        return seal(channel.get("url") or "") or known.get(channel.get("id"), here.get("url")) or ""
+    def convert(channel: dict, name: str) -> str:
+        if name == "secret" and channel.get("url"):     # the token here is for the address here
+            return seal(channel.get(name) or "")
+        return seal(channel.get(name) or "") or known.get(channel.get("id"), here).get(name) or ""
     return convert
 
 
