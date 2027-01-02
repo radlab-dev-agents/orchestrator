@@ -1103,25 +1103,49 @@ something waits), and the flows list, the runs list and the run header wear the 
 
 ## Outbound notifications
 
-**Settings → Notifications** has two switches. *Show notifications in this browser* tells you
-when something starts to wait while the app is open in another tab. Browsers allow that only
-over https or on localhost; opened at `http://<address in your network>`, the page shows two ways
-around it, with the commands filled in: an exception in Chrome or Edge, and an SSH tunnel. *Send to my phone or a
-chat* takes one address and the app POSTs to it when a decision waits (`approval.pending`: an
-approval step, a tool call, a clash of changes), a flow run finished (`flow.finished`) or a
-plan run finished (`plan.finished`). ntfy, Slack and Discord are recognised by the address and
-get a message in their own format; anything else gets JSON
-(`{kind, title, app, at, url, data}`). The simplest phone setup is the free
-[ntfy](https://ntfy.sh) app and a topic with a long random name. `NOTIFY_WEBHOOK_URL` in
-`.env` works until an address is saved in Settings. A failing receiver is logged and
-swallowed — a notification never breaks the run that triggered it.
+**Settings → Notifications** tells you in this browser and through any number of channels.
+
+*Show notifications in this browser* tells you when something starts to wait while the app is open
+in another tab. Browsers allow that only over https or on localhost; opened at
+`http://<address in your network>`, the page shows two ways around it, with the commands filled in: an
+exception in Chrome or Edge, and an SSH tunnel.
+
+**Channels.** A channel is an address the app POSTs to. ntfy, Slack and Discord are recognised by the
+address and get a message in their own format; anything else gets JSON
+(`{kind, title, app, at, url, data}`). Each channel has a name, a switch, a test, and its last error.
+Addresses are encrypted in the database. `NOTIFY_WEBHOOK_URL` in `.env` is the only channel until a list
+is saved in Settings. A failing receiver is logged, shown in Settings and swallowed: a notification never
+breaks the run that triggered it. An answer of "too many messages" (429) is waited out once.
+
+**What is told.** One rule has the same shape everywhere and each place stores only what it wants
+different; the closest one wins: Settings → project → flow → plan → trigger → this run (a chat:
+Settings → project → chat). Open it with **Notifications…** in the "⋯" menu, or in the Run window.
+
+| Kind | When | Default |
+|---|---|---|
+| `approval.pending` | something waits for you: an approval step, a tool call, a clash, a cost limit | always, every channel |
+| `flow.started`, `plan.started` | the first step really starts (not when it is queued) | off; suggested for *Start later* |
+| `flow.finished`, `plan.finished` | the run ended: result, steps, time, cost, start of the error | on |
+| `flow.ready_to_merge`, `plan.ready_to_merge` | as above, with changes to merge | with the one above |
+| `step.update` | steps started or ended; those within a few seconds share a message | off |
+| `chat.answered` | an answer in a chat is ready (never what it says) | off |
+| `review.verdict` | a review agent gave its verdict | on |
+
+A step can have its own setting in the flow editor (*More options*), which wins over the run. Sub-flows,
+items of a list and flows of a plan send nothing of their own except questions: the whole is told once.
 
 **Deciding from the phone.** The message about a decision links to a page made for that one
 decision (`/a/…`): what is asked, the results of the steps before it, the files changed so
 far, a note and two buttons. The page needs no app token, because the link is signed and *is*
 the permission: whoever has it can answer that decision, and only that one. Opening the link
-decides nothing, so link previews in chats are harmless. The phone must reach the app: set
+decides nothing, so link previews in chats are harmless. A channel without *Can answer from the message*
+gets a link to the app instead; that is the default for a new Slack or Discord channel. An ntfy channel can also
+carry the two buttons inside the message. The phone must reach the app: set
 `SYQENZA_PUBLIC_URL` to such an address (a VPN such as Tailscale, or a proxy with https).
+
+**Merging from the phone.** *Review & merge* opens the same kind of page with the changed files, the target
+branch and a warning when that branch has moved. Nothing is ever left half merged: when the changes clash, or the
+project folder has unsaved changes, the page says so and the merge waits for you at the computer.
 
 ## Resuming turns and housekeeping
 

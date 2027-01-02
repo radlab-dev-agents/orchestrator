@@ -9,6 +9,17 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ## [Unreleased]
 
+### Added
+
+- **Many notification channels.** Settings → Notifications takes any number of ntfy topics, Slack and Discord
+  webhooks and plain addresses, each with a name, a switch, a test and its last error. The address saved so far becomes the
+  first channel. Addresses are now encrypted in the database.
+- **Choose what is told and where.** The start and end of a run or a plan, the start and end of its steps, a ready answer
+  in a chat: for everything in Settings, or for one project, flow, plan, trigger, run, chat or step. A section in the
+  Run window and **Notifications…** in the "⋯" menus. What waits for a decision is always sent.
+- **Merge from the phone.** A finished run with changes sends *Review & merge*: a page with the changed files and one button.
+  A clash leaves nothing half merged. An ntfy channel can carry *Approve* and *Reject* in the message itself.
+
 ### Fixed
 
 - **Drawings of drafted flows stay when Draft flow is switched off.** The chat showed the raw JSON and no way to
