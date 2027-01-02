@@ -1701,7 +1701,27 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   // Save a helper-drafted flow through the same apply path as draft cards —
   // always `apply` (even without definitions), so the draft gets the same
   // server validation either way, and the layout the card would preview.
-  async function saveHelperDraft(draft, scope) {
+  // Parity with draft cards: validateDraft (client) and serverValidateDraft
+  // (the DB-backed half) both run before anything is written, so an invalid
+  // helper draft is rejected here — the caller offers one repair re-prompt —
+  // instead of reaching apply and failing after the user committed to saving.
+  async function saveHelperDraft(draft, scope, { repairRounds = 0 } = {}) {
+    const local = validateDraft(draft);
+    if (local.errors.length) {
+      throw new Error('Blocking problems: ' + local.errors.join('; '));
+    }
+    const defs = draft.definitions || {};
+    const definitions = { agents: defs.agents || [], commands: defs.commands || [],
+                          maps: defs.maps || [] };
+    const targetPid = scope === 'project'
+      ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
+      : null;
+    const serverCheck = await serverValidateDraft(draft, {
+      scope, targetPid, definitions,
+    });
+    if (!serverCheck.ok || (serverCheck.errors || []).length) {
+      throw new Error('Server validation: ' + (serverCheck.errors || []).join('; '));
+    }
     const nodes = (draft.nodes || []).map((node, i) => {
       const { x: _x, y: _y, position: _position, ...rest } = node || {};
       return { ...rest, key: String(node?.key || `step${i + 1}`) };
@@ -1714,10 +1734,6 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const layout = applyLayout(nodes, edges, { groups: draft.groups });
     nodes.forEach((n) => { n.position = layout.positions?.[n.key] || { x: 60, y: 40 }; });
     edges.forEach((e, i) => Object.assign(e, layout.ports[i]));
-    const defs = draft.definitions || {};
-    const targetPid = scope === 'project'
-      ? (draft.project_id || state.draftProjectId || state.session.project_id || null)
-      : null;
     const result = await api.post('/api/flow-draft/apply', {
       scope, project_id: targetPid,
       flow: {
@@ -1728,10 +1744,9 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         nodes, edges,
         ...(Array.isArray(draft.groups) ? { groups: draft.groups } : {}),
       },
-      definitions: { agents: defs.agents || [], commands: defs.commands || [],
-                     maps: defs.maps || [] },
+      definitions,
       effort: state.draftEffort,
-      draft_quality: draftQuality(layout, 0),
+      draft_quality: draftQuality(layout, repairRounds),
       session_id: sessionId,
     });
     addMadeFlow(result.flow);
@@ -3017,30 +3032,73 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       if (draftModelBtn) draftModelBtn.onclick = () => {
         const goal = input.value.trim();
         if (!goal) { toast('Describe the flow goal first', 'err'); return; }
+        const scope = state.draftScope || 'global';
+        // Draft-shaped only: a JSON object with a non-empty nodes array
+        // (edges a list when present) — any other JSON is not a draft.
         const parseDraft = (acc) => {
           try {
-            const cleaned = acc.replace(/```(?:json)?/g, '').trim();
-            return JSON.parse(cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1));
+            const cleaned = String(acc || '').replace(/```(?:json)?/g, '').trim();
+            const parsed = JSON.parse(cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1));
+            return parsed && Array.isArray(parsed.nodes) && parsed.nodes.length
+              && (!('edges' in parsed) || Array.isArray(parsed.edges)) ? parsed : null;
           } catch { return null; }
         };
         let parsed = null;
         streamHelperModal({
           title: 'Flow draft (helper)', kind: 'draft_flow', format: false,
-          data: { goal, scope: state.draftScope || 'global',
-                  project_id: state.draftProjectId },
+          data: { goal, scope, project_id: state.draftProjectId },
           extraActions: [{ label: 'Save flow', kind: 'primary',
             onClick: async (acc) => {
-              parsed = parsed || parseDraft(acc);
-              if (!parsed) {
-                toast('The model did not return a readable draft yet', 'err');
-                return false;
-              }
-              try {
-                await saveHelperDraft(parsed, state.draftScope || 'global');
-                toast('Flow saved', 'ok');
-              } catch (err) {
-                toast(err.message || 'Could not save the flow', 'err');
-                return false;
+              // Validate before apply (saveHelperDraft runs validateDraft
+              // and serverValidateDraft). An unparsable or invalid reply
+              // gets exactly one repair re-prompt — the helper is re-asked
+              // with the problems and the draft that failed — then the
+              // repaired draft is validated and saved the same way.
+              let candidate = parsed || parseDraft(acc);
+              let repairAttempted = false;
+              for (;;) {
+                let problems = [];
+                if (!candidate) {
+                  problems = ['The reply was not a readable draft JSON object '
+                    + 'with a non-empty nodes array.'];
+                } else {
+                  const local = validateDraft(candidate);
+                  if (local.errors.length) problems = local.errors;
+                }
+                if (!problems.length) {
+                  try {
+                    await saveHelperDraft(candidate, scope,
+                      { repairRounds: repairAttempted ? 1 : 0 });
+                    toast('Flow saved', 'ok');
+                    return;
+                  } catch (err) {
+                    if (!/^(Blocking problems|Server validation):/.test(err.message || '')) {
+                      toast(err.message || 'Could not save the flow', 'err');
+                      return false;
+                    }
+                    problems = [err.message];
+                  }
+                }
+                if (repairAttempted) {
+                  toast(problems.join('; ') || 'The draft still does not validate', 'err');
+                  return false;
+                }
+                repairAttempted = true;
+                toast('Draft needs repair — asking the helper once more', 'ok');
+                let repairedText = '';
+                try {
+                  repairedText = await helperStream('draft_flow', {
+                    goal, scope, project_id: state.draftProjectId,
+                    repair_problems: problems,
+                    previous_draft: candidate || undefined,
+                    previous_text: acc,
+                  });
+                } catch (err) {
+                  toast(err.message || 'Could not repair the draft', 'err');
+                  return false;
+                }
+                parsed = parseDraft(repairedText);
+                candidate = parsed;
               }
             } }],
           onDone: (acc) => { parsed = parseDraft(acc); },
