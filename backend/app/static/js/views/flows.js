@@ -18,7 +18,7 @@ import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { openShareDialog } from '../share-link.js';
-import { runRule } from '../notify-rules.js';
+import { flowRule, runRule } from '../notify-rules.js';
 import { inSight, pinnedFirst, pinToggle, readonlyBadge, setMarks, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
@@ -628,10 +628,10 @@ async function editor(flowId, ctx) {
   const used = new Set((flow.graph?.nodes || []).flatMap((n) => [n.agent_id, n.command_id, ...(n.rivals || [])]));
   const usable = (item) => used.has(item.id)
     || (!item.archived && (Boolean(flowProject) || !item.project_id));
-  const [agents, projects, runs, commands, allFlows, allPlans, allRunners] = await Promise.all([
+  const [agents, projects, runs, commands, allFlows, allPlans, allRunners, tell] = await Promise.all([
     api.get(`/api/agents${scope}`), api.get('/api/projects'),
     api.get(`/api/flow-runs?flow_id=${flowId}`), api.get(`/api/commands${scope}`),
-    api.get('/api/flows'), api.get('/api/flow-chains'), api.get('/api/runners'),
+    api.get('/api/flows'), api.get('/api/flow-chains'), api.get('/api/runners'), flowRule(flowId),
   ]);
   const groupLibrary = flowProject
     ? await api.get(`/api/node-groups?project_id=${encodeURIComponent(flowProject)}`)
@@ -654,11 +654,12 @@ async function editor(flowId, ctx) {
   });
 
   ctx.setChrome(flow.name, `
-    <button class="btn ghost ico-only" id="btn-flow-settings" aria-expanded="false" title="Settings of the flow: name, project, description, tags and files" aria-label="Settings of the flow">${icon('settings', 15)}</button>
+    <button class="btn ghost ico-only" id="btn-flow-settings" aria-expanded="false" title="Settings of the flow: name, project, description, tags, files and notifications" aria-label="Settings of the flow">${icon('settings', 15)}</button>
     ${readonly ? '' : '<button class="btn" id="btn-save" title="Ctrl+S">Save</button>'}
     <button class="btn primary" id="btn-run">${icon('play', 12)} Run</button>
     ${thingMenu('flow', flow, [
     { label: 'Start automatically…', attrs: 'id="btn-triggers"', icon: 'clock' },
+    !readonly && tell.html && { label: 'Notifications…', attrs: 'id="btn-flow-notify"', icon: 'bell' },
     { label: 'Check for problems', attrs: 'id="btn-validate"', icon: 'check' },
     { label: 'Versions', attrs: 'id="btn-versions"', icon: 'history' },
     { label: 'Share…', attrs: 'id="btn-share-link"', icon: 'link' },
@@ -671,7 +672,7 @@ async function editor(flowId, ctx) {
     { label: 'Arrange in columns', attrs: 'data-layout="wrapped"', icon: 'columns', sub: 'Arrange the steps' },
     '-',
     { label: 'Insert an example', attrs: 'id="btn-example"', icon: 'flow' },
-  ], { pin: false })}`,
+  ], { pin: false, notify: readonly || !tell.html })}`,      // one that can be changed has them in its settings
     infoButton(`Drag steps from the left and join them by pulling an arrow from one step to another; click a step or an
       arrow to change it. Drop something <b>on an arrow</b> to put it in between. Right-click anything for more, Ctrl+Z undoes.`),
     `${pinToggle('flow', flow)}${readonly ? `<button type="button" class="state-btn" id="btn-unlock" title="It cannot be changed — click to make it editable"><span class="badge">${icon('lock', 11)} Read-only</span></button>` : ''}
@@ -713,6 +714,7 @@ async function editor(flowId, ctx) {
       <div class="field fc-files"><span class="lbl">Files</span>
         ${attachedFilesHtml('flow-files')}
         <span class="hint" id="f-files-hint"></span></div>
+      ${tell.html}
       <label class="field"><span class="lbl">Settings of a step</span>
         <span><input type="checkbox" id="f-hide-properties"> Do not open them when a step is clicked</span></label>
     </div>
@@ -745,6 +747,14 @@ async function editor(flowId, ctx) {
     settingsBtn.focus();
   });
   ctx.view.querySelector('#fc-host').addEventListener('pointerdown', () => { if (!details.hidden) showDetails(false); }, true);
+  const notifyBtn = document.getElementById('btn-flow-notify');
+  if (notifyBtn) notifyBtn.onclick = () => {
+    showDetails(true);
+    const fold = details.querySelector('#f-notify > details');
+    fold.open = true;
+    fold.scrollIntoView({ block: 'nearest' });
+    fold.querySelector('summary').focus({ preventScroll: true });
+  };
   details.querySelector('#f-name').addEventListener('input', (event) => {
     if (!ctx.stale) document.getElementById('view-title').textContent = event.target.value.trim() || 'Flow';
   });
@@ -797,7 +807,7 @@ async function editor(flowId, ctx) {
       : 'Every run gets them: agents with Attachments and script steps. Other machines do not.';
   };
 
-  const asStored = () => JSON.stringify({ ...payload(), files: flowFiles });
+  const asStored = () => JSON.stringify({ ...payload(), files: flowFiles, notify: tell.now() });
   const markDirty = () => {
     if (readonly) return;   // a read-only editor never becomes dirty
     dirty = true;
@@ -814,6 +824,7 @@ async function editor(flowId, ctx) {
     remove: (gone) => { flowFiles = flowFiles.filter((ref) => !gone.includes(ref)); markDirty(); },
   });
   wireFlowFiles();
+  tell.wire(ctx.view, markDirty);
   ctx.view.querySelectorAll('#f-name, #f-desc, #f-project').forEach((el) => el.addEventListener('input', markDirty));
   // Both meta buttons spin while their helper call runs.
   const setMetaBtnBusy = (btn, on) => {
@@ -965,6 +976,8 @@ async function editor(flowId, ctx) {
     });
   } catch { tagPicker = null; }
   stored = asStored();
+  let storedRule = tell.now();
+  let storedProject = flow.project_id || null;
   if (readonly) {
     // Settings are a preview too: the definition fields go disabled (the
     // hide-properties preference and the panel's close button stay usable).
@@ -1000,17 +1013,32 @@ async function editor(flowId, ctx) {
   async function save({ silent = false } = {}) {
     if (readonly) { if (!silent) toast('This flow is read-only — unlock it to edit', 'err'); return null; }
     const body = payload();          // read now — the view may be gone after an await
+    let rule = storedRule;
+    let refused = null;              // the rule cannot be saved as it is: the rest still is
+    try { rule = tell.read(); } catch (err) { refused = err; }
     await flowBoxes.settle();        // files still uploading belong to the flow
     Object.assign(body, canvas.getGraph(), { files: flowFiles });
     await api.patch(`/api/flows/${flowId}`, body);
+    if (rule !== storedRule) {
+      await tell.save(rule);
+      storedRule = rule;
+    }
+    if (body.project_id !== storedProject) {
+      storedProject = body.project_id;
+      if (!refused && tell.now() === storedRule) {
+        await tell.refresh();
+        storedRule = tell.now();
+      }
+    }
     if (Array.isArray(body.tag_ids)) originalTagIds = [...body.tag_ids];
     // Drop tag_ids from the stored snapshot: payload() omits it again once
     // the baseline above matches, so the two stay comparable.
-    stored = JSON.stringify({ ...body, tag_ids: undefined });
+    stored = JSON.stringify({ ...body, tag_ids: undefined, notify: storedRule });
     // something may have changed while the request was on its way
     dirty = badge.isConnected && asStored() !== stored;
     showDirty();
-    if (!silent) toast('Flow saved', 'ok');
+    if (refused) toast(`Notifications not saved: ${refused.message}`, 'err');
+    else if (!silent) toast('Flow saved', 'ok');
     if (!ctx.stale) check();
     return body;
   }

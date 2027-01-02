@@ -17,7 +17,7 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
   encrypted in the database.
 - **Choose what is told and where.** The start and end of a run or a plan, the start and end of its steps, a ready answer
   in a chat: for everything in Settings, or for one project, flow, plan, trigger, run, chat or step. A section in the
-  Run window and **Notifications…** in the "⋯" menus. What waits for a decision is always sent.
+  Run window, one in the settings of a flow, and **Notifications…** in the "⋯" menus. What waits for a decision is always sent.
 - **Merge from the phone.** A finished run with changes sends *Review & merge*: a page with the changed files and one button.
   A clash leaves nothing half merged. An ntfy channel can carry *Approve* and *Reject* in the message itself.
 

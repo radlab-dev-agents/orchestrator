@@ -107,12 +107,12 @@ const TELLS = { project: 'name', flow: 'name', plan: 'name', run: 'flow_name', s
 
 /** `moreMenu` of a thing: its own entries, Notifications, Pin and Archive before the last (dangerous) part,
  *  and in front of it the small pin (`pin: false` — the top bar has `pinToggle` next to
- *  the name instead). */
-export function thingMenu(type, row, items, { pin = true } = {}) {
+ *  the name instead). `notify: false`: the page has its own way to them. */
+export function thingMenu(type, row, items, { pin = true, notify = true } = {}) {
   const list = items.filter(Boolean);
   const at = list.lastIndexOf('-');
   list.splice(at < 0 ? list.length : at, 0, '-',
-    ...(type in TELLS ? [notifyItem(type, row.id, row[TELLS[type]] || '')] : []), ...markItems(type, row));
+    ...(notify && type in TELLS ? [notifyItem(type, row.id, row[TELLS[type]] || '')] : []), ...markItems(type, row));
   return `${pin ? smallPin(type, row) : ''}${moreMenu(list)}`;
 }
 

@@ -145,11 +145,21 @@ export function wireRule(root, state, kind, onChange = () => {}) {
   };
 }
 
-/** The folded section of a Run window: starts from what the flow or the plan says. */
+const ruleUrl = (kind, id) => `/api/notify-rules/${kind}/${encodeURIComponent(id)}`;
+
+/** A rule as a folded section, what is in force written on the fold. */
+const foldedRule = (state, level, id) => `<div id="${id}">${moreOptions('Notifications', ruleFields(state, level),
+  [state.channels.length ? ruleWords(inForce(state), state.channels, level) : 'no channel yet'])}</div>`;
+
+const wireFolded = (box, state, level) => wireRule(box, state, level, (words) => {
+  box.querySelector(':scope > details > summary > small').textContent = words;
+});
+
+/** The section of a Run window: starts from what the flow or the plan says. */
 export async function runRule(kind, id) {
   let out;
   try {
-    out = await api.get(`/api/notify-rules/${kind}/${encodeURIComponent(id)}`);
+    out = await api.get(ruleUrl(kind, id));
   } catch (err) {                       // never a reason not to run
     console.warn('[notify] no rule', err);
     return { html: '', startsTold: false, wire: () => ({ read: () => ({}), tick: () => {} }) };
@@ -158,17 +168,53 @@ export async function runRule(kind, id) {
   const state = { rule: {}, inherited: inForce(out), channels: out.channels };
   return {
     startsTold: isOn(state.inherited.start),
-    html: `<div id="r-notify">${moreOptions('Notifications', ruleFields(state, level),
-      [out.channels.length ? ruleWords(state.inherited, out.channels, level) : 'no channel yet'])}</div>`,
-    wire: (root) => wireRule(root.querySelector('#r-notify'), state, level, (words) => {
-      root.querySelector('#r-notify > details > summary > small').textContent = words;
-    }),
+    html: foldedRule(state, level, 'r-notify'),
+    wire: (root) => wireFolded(root.querySelector('#r-notify'), state, level),
+  };
+}
+
+/**
+ * The section in the settings of a flow, saved together with it. `now()` is what the form says
+ * as text, to tell whether something changed: `save(text)` stores that, `read()` throws when
+ * it cannot be stored (nowhere to send).
+ */
+export async function flowRule(id) {
+  let state;
+  try {
+    state = await api.get(ruleUrl('flow', id));
+  } catch (err) {                       // never a reason not to edit
+    console.warn('[notify] no rule', err);
+    return { html: '', wire: () => {}, now: () => '{}', read: () => '{}',
+      save: async () => {}, refresh: async () => {} };
+  }
+  let fields = null;
+  let box = null;
+  const read = () => JSON.stringify(fields.read());
+  return {
+    html: foldedRule(state, 'flow', 'f-notify'),
+    wire: (root, onChange) => {
+      box = root.querySelector('#f-notify');
+      fields = wireFolded(box, state, 'flow');
+      box.onchange = onChange;
+    },
+    /** The flow moved to another project: what holds above it is different now. */
+    refresh: async () => {
+      state = await api.get(ruleUrl('flow', id));
+      if (!box?.isConnected) return;
+      const { open } = box.querySelector(':scope > details');
+      box.innerHTML = new DOMParser().parseFromString(foldedRule(state, 'flow', 'f-notify'), 'text/html').body.firstChild.innerHTML;
+      box.querySelector(':scope > details').open = open;
+      fields = wireFolded(box, state, 'flow');
+    },
+    read,
+    now: () => { try { return read(); } catch (err) { return err.message; } },
+    save: (text) => api.put(ruleUrl('flow', id), JSON.parse(text)),
   };
 }
 
 /** The window of one thing: its own rule. */
 export async function openNotifyRule(kind, id, title) {
-  const url = `/api/notify-rules/${kind}/${encodeURIComponent(id)}`;
+  const url = ruleUrl(kind, id);
   let state;
   try {
     state = await api.get(url);

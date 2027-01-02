@@ -39,6 +39,8 @@ The setting closest to the run wins. Each place says only what it wants differen
 **Settings → project → flow → plan → trigger → this run**
 
 - **One run**: the **Notifications** section of the Run window, or **Notifications…** in the "⋯" menu while it runs.
+- **A flow**: also in **Settings of the flow** (the gear in the editor), saved together with the flow. The Run window then
+  starts from these settings, and what you change there holds for that run only.
 - **A project, flow, plan, trigger or chat**: **Notifications…** in its "⋯" menu. **As in …** there takes your changes back.
 - **One step**: click it in the flow editor and open **More options**. This wins over the run.
   An approval step can choose the channel it asks through.
