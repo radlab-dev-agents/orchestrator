@@ -211,6 +211,72 @@ def test_a_manual_run_is_not_isolated_unless_asked():
     assert FlowRunIn(isolate=True).isolate is True
 
 
+def _history(factory, trigger_id: str) -> list[tuple[str, str | None]]:
+    async def read():
+        async with factory() as session:
+            return [(row["status"], row["flow_run_id"])
+                    for row in await svc.firings(session, trigger_id)][::-1]
+    return asyncio.run(read())
+
+
+def _set(factory, model, ident: str, **values) -> None:
+    async def write():
+        async with factory() as session:
+            row = await session.get(model, ident)
+            for name, value in values.items():
+                setattr(row, name, value)
+            await session.commit()
+    asyncio.run(write())
+
+
+def test_a_run_that_ends_again_starts_nothing_more(db):
+    """It failed at the last step, that step was left out, and it ended again, well."""
+    factory, launched = db
+    first, second, trigger_id = _seed_two_flows(factory)
+    asyncio.run(svc.fire_flow_run_triggers(first, "failed", "r1"))
+    assert asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1")) == []
+    [run] = _runs_of(factory, second)
+    assert launched == [run.id]
+    assert _history(factory, trigger_id) == [("started", run.id), ("skipped", run.id)]
+    # the next run of the watched flow is another matter
+    assert len(asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r2"))) == 1
+
+
+def test_a_cancelled_start_after_a_failure_does_not_count_when_the_run_ends_well(db):
+    factory, launched = db
+    first, _second, _ = _seed_two_flows(factory)
+    asyncio.run(svc.fire_flow_run_triggers(first, "failed", "r1"))
+    _set(factory, FlowRun, launched[0], status="cancelled")
+    assert asyncio.run(svc.fire_flow_run_triggers(first, "failed", "r1")) == []
+    assert len(asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1"))) == 1
+    # that one counts, even when it is cancelled too
+    _set(factory, FlowRun, launched[1], status="cancelled")
+    assert asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1")) == []
+
+
+def test_each_trigger_starts_its_own_run_once(db):
+    factory, _ = db
+    first, second, _ = _seed_two_flows(factory)
+
+    async def one_more():
+        async with factory() as session:
+            session.add(Trigger(flow_id=second, kind="flow_run", source_flow_id=first,
+                                source_outcome="any"))
+            await session.commit()
+    asyncio.run(one_more())
+    assert len(asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1"))) == 2
+    assert asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1")) == []
+
+
+def test_a_started_run_takes_the_branch_of_its_flow(db):
+    factory, _ = db
+    first, second, trigger_id = _seed_two_flows(factory)
+    _set(factory, Flow, second, target_branch=" docs/refresh ")
+    asyncio.run(svc.fire_flow_run_triggers(first, "succeeded", "r1"))
+    asyncio.run(svc.fire(trigger_id, source="manual"))
+    assert [r.context["target_branch"] for r in _runs_of(factory, second)] == ["docs/refresh"] * 2
+
+
 # --------------------------------------------------------------------------- #
 #  The engine calls it when a run really finishes
 # --------------------------------------------------------------------------- #

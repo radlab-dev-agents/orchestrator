@@ -12,6 +12,13 @@ Open the flow and choose **⋯ → Start automatically…**
 | **cron (schedule)** | a time: `0 2 * * *` is every day at 2:00, by the clock of this computer unless you pick another zone |
 | **webhook (HTTP)** | nothing. You get an address and a secret, shown once |
 
+A run that ends twice, because you ran a step again or finished without a failed one, starts the next flow once. The trigger's
+history then says *not started again*. If you cancelled a start that followed a failure and the run then ends well, the next
+flow does start.
+
+The flow works on the branch from its settings. When it should see the changes of the flow before it, those changes must be
+on that branch first: turn on **Merge the result when the run succeeds** there, or start the second flow by hand after the merge.
+
 To run several flows one after another, make a plan in
 **Flows → Schedule**.
 

@@ -234,6 +234,7 @@ async def fire(trigger_id: str, inputs: dict | None = None,
         if flow is None:
             raise ValueError("the flow of this trigger no longer exists")
         merged = {**(trigger.inputs or {}), **(inputs or {})}
+        target = (flow.target_branch or "").strip()
         # A global flow chained after another one works where that run worked.
         project_id = flow.project_id
         upstream_id = ((context or {}).get("upstream") or {}).get("flow_run_id")
@@ -245,7 +246,9 @@ async def fire(trigger_id: str, inputs: dict | None = None,
                                               "isolate": bool(trigger.isolate),
                                               "trigger": {"id": trigger.id,
                                                           "kind": trigger.kind,
-                                                          "source": source}},
+                                                          "source": source},
+                                              # the flow's own branch, as in the Run window
+                                              **({"target_branch": target} if target else {})},
                       started_at=utcnow())
         # Nobody is here to type missing [[KEY]] values: the run is failed from the
         # start, so it shows up with the reason.
@@ -371,13 +374,35 @@ async def plan_owned_triggers(db, flow_run_id: str | None) -> set[str]:
             if isinstance(step, dict) and step.get("trigger_id")}
 
 
+async def _started_before(db, trigger_id: str, upstream_run_id: str | None,
+                          status: str) -> FlowRun | None:
+    """The run this trigger already started for this very run of the watched flow, or None.
+
+    A run can end more than once: a step is run again or left out, and it goes on. What waits
+    for it starts once. Only a start after a failure that was cancelled does not count when
+    the run ends well after all: nobody got what they waited for.
+    """
+    if not upstream_run_id:
+        return None
+    rows = (await db.execute(sa.select(FlowRun).where(
+        FlowRun.context["trigger"]["id"].as_string() == trigger_id,
+        FlowRun.context["upstream"]["flow_run_id"].as_string() == upstream_run_id)
+        .order_by(FlowRun.created_at.desc()))).scalars().all()
+    for run in rows:
+        after_failure = ((run.context or {}).get("upstream") or {}).get("status") != "succeeded"
+        if not (status == "succeeded" and after_failure and run.status == "cancelled"):
+            return run
+    return None
+
+
 async def fire_flow_run_triggers(flow_id: str, status: str,
                                  flow_run_id: str | None = None) -> list[str]:
     """Fires the `flow_run` triggers watching `flow_id`, after one of its runs finished.
 
     Called by the flow engine when a run reaches its final state. Every enabled trigger
     of another flow that watches this one and whose outcome matches starts its own run,
-    unless its plan is switched off (see `held_triggers`).
+    unless its plan is switched off (see `held_triggers`) or it already started one for
+    this run (see `_started_before`) — then its history says so.
 
     Nothing to fire — the common case when nobody chains flows, and the whole point of
     «it just waits»: a flow with no run in progress has no finished run, so a dependent
@@ -398,6 +423,13 @@ async def fire_flow_run_triggers(flow_id: str, status: str,
         due = [(t.id, t.source_outcome) for t in rows
                if t.id not in driven and t.id not in held
                and outcome_matches(t.source_outcome, status)]
+        for trigger_id, outcome in list(due):
+            if before := await _started_before(db, trigger_id, flow_run_id, status):
+                due.remove((trigger_id, outcome))
+                await _record(db, trigger_id, "skipped", source="flow_run", flow_run_id=before.id,
+                              note=f"the same run ended again ({status}), it had already started this one")
+                log.info("trigger %s not fired again: flow_run %s ended once more",
+                         trigger_id[:8], flow_run_id)
         watched = await db.get(Flow, flow_id) if due else None
         watched_name = watched.name if watched else ""
     fired: list[str] = []

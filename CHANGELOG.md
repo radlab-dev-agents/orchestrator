@@ -23,6 +23,9 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **A flow that waits for another one starts once per run.** When the same run ended again, after a failed step was left out or a
+  step was run again, the trigger started a second run. New triggers now wait for success unless you pick another outcome.
+- **A run started by a trigger uses the branch of its flow.** It started from whatever the project was on.
 - **Drawings of drafted flows stay when Draft flow is switched off.** The chat showed the raw JSON and no way to
   save. The switch now decides only what is sent with the next message. A card also has **Show JSON** and, when it is
   the newest, **Change this draft**.

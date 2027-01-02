@@ -1,6 +1,8 @@
 """What a trigger did and what it missed, and times that keep their zone."""
 from __future__ import annotations
 
+import asyncio
+import subprocess
 from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -11,10 +13,11 @@ from app.api.routes.planned import _next_times
 from app.api.routes.schemas import TriggerIn, TriggerUpdateIn
 from app.api.routes.triggers import create_trigger, update_trigger
 from app.config import settings
+from app.flows import engine as engine_mod
 from app.models import Flow, FlowRun, Trigger
 from app.services import triggers
 from app.services.triggers import cron_tick, missed_times, parse_cron
-from app_harness import app_env_fixture, make_flow, run_app  # noqa: F401
+from app_harness import app_env_fixture, make_agent, make_flow, run_app  # noqa: F401
 from fastapi import HTTPException
 from test_decide_links import client
 
@@ -211,5 +214,65 @@ def test_a_zone_is_validated_and_kept_by_the_api(app_env, monkeypatch):
         with pytest.raises(HTTPException) as bad2:
             await update_trigger(made["id"], TriggerUpdateIn(timezone="Nope/Nope"))
         assert bad2.value.status_code == 400
+
+    run_app(monkeypatch, scenario)
+
+
+def test_finishing_without_the_failed_step_does_not_start_the_next_flow_twice(app_env, monkeypatch):
+    """The whole way: the last step fails, somebody finishes the run without it, and the flow
+    that waits for it runs once, on its own branch."""
+    project = app_env / "project"
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *args],
+                              cwd=project, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q", "-b", "main")
+    (project / "a.txt").write_text("main\n")
+    git("add", ".")
+    git("commit", "-qm", "first")
+    git("branch", "docs")
+    (project / "a.txt").write_text("later\n")
+    git("commit", "-qam", "second")
+    docs = git("rev-parse", "docs")
+
+    async def scenario(_queue, supervisor):
+        await make_agent(app_env, "A")
+        first = await make_flow("First", {
+            "nodes": [{"key": "work", "kind": "script", "command": "true"},
+                      {"key": "push", "kind": "script", "command": "exit 1"}],
+            "edges": [{"from": "work", "to": "push"}]})
+        second = await make_flow("Second", {"nodes": [
+            {"key": "read", "kind": "script", "command": "cat a.txt"}], "edges": []}, target_branch="docs")
+        async with db_mod.session_scope() as s:
+            trigger = Trigger(flow_id=second, kind="flow_run", source_flow_id=first,
+                              source_outcome="any", isolate=True)
+            run = FlowRun(flow_id=first, status="pending", inputs={})
+            s.add_all([trigger, run])
+            await s.flush()
+            trigger_id, run_id = trigger.id, run.id
+
+        async def until(check):
+            async with asyncio.timeout(30):
+                while not (value := await check()):
+                    await asyncio.sleep(0.05)
+            return value
+
+        async def skipped():
+            rows = await history(trigger_id)
+            return rows if len(rows) == 2 else None
+
+        async def both_done():
+            async with db_mod.session_scope() as s:
+                rows = (await s.execute(sa.select(FlowRun).where(FlowRun.flow_id == second))).scalars().all()
+            return rows if rows and all(r.status in ("succeeded", "failed") for r in rows) else None
+        supervisor.launch(run_id)
+        await until(both_done)
+        await engine_mod.leave_out(run_id, "push")
+        rows = await until(skipped)
+        assert sorted(r["status"] for r in rows) == ["skipped", "started"]
+        [only] = await until(both_done)
+        assert only.context["fork_commit"] == docs
+        async with db_mod.session_scope() as s:
+            assert (await s.get(FlowRun, run_id)).status == "succeeded"
 
     run_app(monkeypatch, scenario)

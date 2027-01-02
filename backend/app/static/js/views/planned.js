@@ -81,6 +81,11 @@ function firingRow(row) {
     return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td><td>${missedChip(row.count)}</td>
       <td class="tiny muted">${row.count > 1 ? `the first at ${fmtTime(row.since)}; ` : ''}the app was off or the computer asleep</td></tr>`;
   }
+  if (row.status === 'skipped') {
+    return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td><td><span class="chip">not started again</span></td>
+      <td class="tiny muted">${esc(row.note)}
+        ${row.flow_run_id ? `<a href="#/runs/${esc(row.flow_run_id)}" class="ml-6">open run →</a>` : ''}</td></tr>`;
+  }
   return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td>
     <td>${row.run_status ? statusBadge(row.run_status) : '<span class="tiny faint">run deleted</span>'}</td>
     <td class="tiny muted">${esc(FIRED_BY[row.source] || row.source)}${row.note ? ` — not started: ${esc(row.note)}` : ''}

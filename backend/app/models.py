@@ -748,7 +748,8 @@ class Trigger(Base, TimestampMixin):
 
 
 class TriggerFiring(Base):
-    """What a trigger did: started a run, could not start one, or missed its time.
+    """What a trigger did: started a run, could not start one, did not start a second one for
+    the same run (`skipped`, `flow_run_id` is the first one), or missed its time.
 
     Times missed in one go (the app was off, the computer asleep) are one row: `count` of
     them between `since` and `at`.
@@ -758,7 +759,7 @@ class TriggerFiring(Base):
     trigger_id: Mapped[str] = mapped_column(
         sa.ForeignKey("triggers.id", ondelete="CASCADE"), index=True)
     at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow, index=True)
-    status: Mapped[str] = mapped_column(sa.String(16))       # started | refused | missed
+    status: Mapped[str] = mapped_column(sa.String(16))       # started | refused | skipped | missed
     source: Mapped[str] = mapped_column(sa.String(16), default="")
     flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     count: Mapped[int] = mapped_column(sa.Integer, default=1)

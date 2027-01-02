@@ -867,6 +867,9 @@ the trigger list:
   every matching trigger starts its own run; the new run's context keeps
   `upstream: {flow_id, flow_name, flow_run_id, status}`, and the run view shows
   *"after a run of «…»"* with a link to that upstream run.
+  **One run starts one run.** A run can end more than once (a step is run again, or a failed one is left out); the trigger
+  does not fire again for it, and its history says *not started again*. The one exception: the first start followed a failure
+  and was cancelled, and the run then ended well. A run started by any trigger uses the branch set in its flow.
 
 The page of a trigger (**Schedule**, click it) has its **history**: the last 200 times it fired,
 how each run went, why one could not start, and the times it **missed** because the app was off

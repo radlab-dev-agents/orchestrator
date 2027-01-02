@@ -315,8 +315,8 @@ export async function runFlowModal(flowId, allFlows, ctx) {
             ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
           </select>
           <select id="r-outcome">
-            <option value="any">any finished run</option>
             <option value="succeeded">only when it succeeded</option>
+            <option value="any">any finished run</option>
             <option value="failed">only when it failed</option>
           </select>
         </div>
@@ -505,8 +505,8 @@ async function triggersModal(flowId, ctx, { readonly = false } = {}) {
           ${others.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}
         </select>
         <select id="trig-outcome">
-          <option value="any">any finished run</option>
           <option value="succeeded">only when it succeeded</option>
+          <option value="any">any finished run</option>
           <option value="failed">only when it failed</option>
         </select>
       </div>
