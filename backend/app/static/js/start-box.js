@@ -2,15 +2,20 @@
 // drafted from a description, or run a flow that is already there. Home opens with it and
 // the Dashboard can hold it as a tile (one per page: the ids are fixed).
 import { api } from './api.js';
-import { helperFeature, helperStream } from './helper.js';
-import { esc, icon, toast } from './ui.js';
+import { helperFeature, helperStream, showWorking } from './helper.js';
+import { esc, fmtTime, icon, statusBadge, toast } from './ui.js';
 import { runFlowModal } from './views/flows.js';
+import { scoped } from './work-rows.js';
 
 const LAST_AGENT = 'orch_home_agent';
 const LAST_MODE = 'orch_home_mode';
+const LAST_FLOW = 'orch_home_flow';
 const STEP_ICON = { agent: 'agent', approval: 'approval', script: 'script', subflow: 'subflow',
   foreach: 'repeat', decision: 'decision', pull_request: 'pull' };
-const SHOWN_STEPS = 9;
+const SHOWN_STEPS = 6;
+const SHOWN_FLOWS = 5;
+const HELPS = [['rewrite', 'Rewrite', 'Rewriting…'], ['expand', 'Add details', 'Adding details…'],
+  ['translate', 'Translate PL ↔ EN', 'Translating…']];
 
 export const MODES = [
   { key: 'ask', label: 'Ask an agent', icon: 'chat', button: 'Start',
@@ -90,8 +95,7 @@ const option = (value, label, on = false) => `<option value="${esc(value)}"${on 
 export function startBoxHtml({ agents, projects, flows, projectId }, { title = true } = {}) {
   const chosen = agents.find((a) => a.id === remembered(LAST_AGENT)) || agents[0];
   const own = projects.find((p) => p.id === projectId);
-  const helper = [['rewrite', 'Rewrite'], ['expand', 'Add details'], ['translate', 'Translate PL ↔ EN']]
-    .filter(([key]) => helperFeature(key));
+  const helper = HELPS.filter(([key]) => helperFeature(key));
   return `<form class="card start" id="start"><div class="start-main">
       ${title ? '<h2>What do you want to do?</h2>' : ''}
       <div class="seg start-modes" role="group" aria-label="How to start">${MODES.map((m) => `
@@ -99,9 +103,15 @@ export function startBoxHtml({ agents, projects, flows, projectId }, { title = t
       <div data-for="ask draft">
         <textarea id="start-text" rows="3" aria-label="Task">${esc(typed)}</textarea>
         ${helper.length ? `<div class="row wrap gap-6 start-helper">
-          <span class="tiny muted">${icon('sparkles', 12)} <span data-helper-says>Helper</span></span>
+          <span class="tiny muted">${icon('sparkles', 12)} Helper</span>
           ${helper.map(([key, label]) => `<button type="button" class="chip" data-helper="${key}">${label}</button>`).join('')}
-          <button type="button" class="btn tiny ghost" data-helper-undo hidden>Undo</button></div>` : ''}
+          <button type="button" class="btn tiny ghost" data-helper-undo hidden>Undo</button>
+          <span class="row gap-6 tiny" data-helper-works role="status" hidden></span>
+          <button type="button" class="btn tiny" data-helper-stop hidden>Stop</button></div>` : ''}
+      </div>
+      <div class="start-flows" data-for="run">
+        ${flows.length > SHOWN_FLOWS ? '<input type="search" id="start-find" placeholder="Find a flow…" aria-label="Find a flow">' : ''}
+        <div id="start-flow-list">${flows.length ? '' : '<p class="tiny muted">No flows yet. Draft one, or take a <a href="#/gallery">ready-made one</a>.</p>'}</div>
       </div>
       <div class="row wrap">
         <select id="start-agent" aria-label="Agent" data-for="ask draft" ${agents.length ? '' : 'disabled'}>
@@ -110,8 +120,7 @@ export function startBoxHtml({ agents, projects, flows, projectId }, { title = t
           ${projects.map((p) => option(p.id, `in ${p.name}`)).join('')}${option('', 'without a project')}</select>`}
         <select id="start-scope" aria-label="The flow is for" data-for="draft">
           ${(own ? [own] : projectId ? [] : projects).map((p) => option(p.id, `for ${p.name}`)).join('')}${option('', 'for every project')}</select>
-        <select id="start-flow" aria-label="Flow" data-for="run" ${flows.length ? '' : 'disabled'}>
-          ${flows.length ? flows.map((f) => option(f.id, f.name)).join('') : option('', 'No flows yet')}</select>
+        <a class="tiny" href="#/flows" data-for="run">All flows</a>
         <button type="submit" class="btn primary right"></button>
       </div>
       ${Object.entries(EXAMPLES).map(([mode, list]) => `<div class="row wrap gap-6 start-examples" data-for="${mode}">
@@ -123,7 +132,8 @@ export function wireStartBox(root, { agents, projects, flows, projectId }, ctx) 
   const form = root.querySelector('#start');
   const text = form.querySelector('#start-text');
   const submit = form.querySelector('[type=submit]');
-  const flowPick = form.querySelector('#start-flow');
+  let flowId = flows.some((f) => f.id === remembered(LAST_FLOW)) ? remembered(LAST_FLOW) : flows[0]?.id;
+  let lastRuns = null;              // flow -> its newest run, asked for when the list is first seen
   let mode = startMode();
   let busy = false;
 
@@ -137,12 +147,57 @@ export function wireStartBox(root, { agents, projects, flows, projectId }, ctx) 
     submit.textContent = now.button;
     submit.disabled = busy || !(mode === 'run' ? flows.length : agents.length);
     if (now.placeholder) text.placeholder = now.placeholder;
-    form.querySelector('[data-picture]').innerHTML = PICTURES[mode](flows.find((f) => f.id === flowPick.value));
+    form.querySelector('[data-picture]').innerHTML = PICTURES[mode](flows.find((f) => f.id === flowId));
+    if (mode === 'run') paintFlows();
   };
+
+  // --- which flow to run: pinned ones, then the ones used last ---
+  const find = form.querySelector('#start-find');
+  const paintFlows = () => {
+    if (!flows.length) return;
+    if (!lastRuns) {
+      lastRuns = {};
+      api.get(scoped('/api/flow-runs?archived=false&latest=true', projectId)).then((runs) => {
+        lastRuns = Object.fromEntries(runs.map((run) => [run.flow_id, run]));
+        if (form.isConnected && mode === 'run') paintFlows();
+      }).catch(() => { /* the flows are there, only not when they ran */ });
+    }
+    const when = (flow) => lastRuns[flow.id]?.created_at || '';
+    const words = (find?.value || '').trim().toLowerCase();
+    const found = flows.filter((f) => !words || `${f.name} ${f.description || ''}`.toLowerCase().includes(words))
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || when(b).localeCompare(when(a)));
+    const shown = found.slice(0, SHOWN_FLOWS);
+    const chosen = found.find((f) => f.id === flowId);
+    if (chosen && !shown.includes(chosen)) shown.splice(-1, 1, chosen);
+    form.querySelector('#start-flow-list').innerHTML = shown.map((flow) => {
+      const run = lastRuns[flow.id];
+      return `<button type="button" class="line-row flow-pick${flow.id === flowId ? ' on' : ''}" data-pick-flow="${esc(flow.id)}" aria-pressed="${flow.id === flowId}">
+        <span class="line-ico">${icon(flow.pinned ? 'pin' : 'flow', 14)}</span>
+        <span class="line-main"><b>${esc(flow.name)}</b><span class="faint tiny">${run ? `last run ${fmtTime(run.started_at || run.created_at)}` : 'not run yet'}</span></span>
+        ${run ? statusBadge(run.status) : ''}</button>`;
+    }).join('') || '<p class="tiny muted">No flow with these words.</p>';
+    form.querySelectorAll('[data-pick-flow]').forEach((btn) => {
+      btn.onclick = () => {
+        pickFlow(btn.dataset.pickFlow);
+        form.querySelector(`[data-pick-flow="${CSS.escape(flowId)}"]`)?.focus();
+      };
+    });
+    submit.disabled = busy || !found.length;
+  };
+  const pickFlow = (id) => { flowId = id; remember(LAST_FLOW, id); paint(); };
+  if (find) {
+    find.oninput = () => {
+      const words = find.value.trim().toLowerCase();
+      const fits = (f) => `${f.name} ${f.description || ''}`.toLowerCase().includes(words);
+      const now = flows.find((f) => f.id === flowId);
+      const next = words && !(now && fits(now)) ? flows.find(fits) : now;
+      if (next) flowId = next.id;
+      paint();
+    };
+  }
   form.querySelectorAll('[data-start-mode]').forEach((btn) => {
     btn.onclick = () => { mode = btn.dataset.startMode; remember(LAST_MODE, mode); paint(); };
   });
-  flowPick.onchange = paint;
   text.oninput = () => { typed = text.value; };
   text.onkeydown = (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -161,37 +216,47 @@ export function wireStartBox(root, { agents, projects, flows, projectId }, ctx) 
 
   // --- the Helper works on what is typed ---
   const undo = form.querySelector('[data-helper-undo]');
-  const says = form.querySelector('[data-helper-says]');
+  const works = form.querySelector('[data-helper-works]');
+  const stop = form.querySelector('[data-helper-stop]');
+  const helps = form.querySelectorAll('[data-helper]');
   let before = '';
   const put = (value) => { text.value = value; text.oninput(); };
-  form.querySelectorAll('[data-helper]').forEach((btn) => {
+  // While it works its buttons give way to what it does, for how long, and Stop.
+  const atWork = (on) => {
+    busy = on;
+    text.readOnly = on;
+    helps.forEach((btn) => { btn.hidden = on; });
+    works.hidden = !on;
+    stop.hidden = !on;
+    paint();
+  };
+  helps.forEach((btn) => {
     btn.onclick = async () => {
       if (busy) return;
       if (!text.value.trim()) { toast('Type something first', 'err'); text.focus(); return; }
       before = text.value;
-      busy = true;
-      text.readOnly = true;
-      form.querySelectorAll('[data-helper]').forEach((b) => { b.disabled = true; });
       undo.hidden = true;
-      says.textContent = 'Helper is working…';
-      paint();
+      const control = new AbortController();
+      stop.onclick = () => control.abort();
+      atWork(true);
+      const work = showWorking(() => works, HELPS.find(([key]) => key === btn.dataset.helper)[2]);
       let out = '';
       try {
-        await helperStream(btn.dataset.helper, { text: before }, (delta) => { out += delta; text.value = out; });
+        await helperStream(btn.dataset.helper, { text: before }, (delta) => { out += delta; text.value = out; },
+          null, control.signal);
         if (!out.trim()) throw new Error('The Helper gave no answer');
-        if (!text.isConnected) return;      // drawn again meanwhile, with the text as it was typed
-        put(out.trim());
-        undo.hidden = false;
+        if (text.isConnected) {          // else drawn again meanwhile, with the text as it was typed
+          put(out.trim());
+          undo.hidden = false;
+        }
       } catch (err) {
-        if (!text.isConnected) return;
-        put(before);
-        toast(err.message || 'Helper failed', 'err');
+        if (text.isConnected) {
+          put(before);
+          if (!control.signal.aborted) toast(err.message || 'Helper failed', 'err');
+        }
       }
-      busy = false;
-      text.readOnly = false;
-      form.querySelectorAll('[data-helper]').forEach((b) => { b.disabled = false; });
-      says.textContent = 'Helper';
-      paint();
+      work.stop();
+      atWork(false);
     };
   });
   if (undo) undo.onclick = () => { put(before); undo.hidden = true; text.focus(); };
@@ -201,7 +266,7 @@ export function wireStartBox(root, { agents, projects, flows, projectId }, ctx) 
     event.preventDefault();
     if (busy) return;
     if (mode === 'run') {
-      if (flowPick.value) runFlowModal(flowPick.value, flows, ctx);
+      if (flowId) { remember(LAST_FLOW, flowId); runFlowModal(flowId, flows, ctx); }
       return;
     }
     const prompt = text.value.trim();
