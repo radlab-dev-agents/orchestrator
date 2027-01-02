@@ -307,7 +307,7 @@ def test_the_remote_payload_carries_the_pin(turn_env, monkeypatch):
     sent: list[dict] = []
 
     async def capture_remote(turn_id, agent, session, user_prompt, seq, turn_schema,
-                             env_resolution, engine_name: str):
+                             env_resolution, engine_name: str, **_):
         sent.append(agent)
         return "succeeded", ""
 

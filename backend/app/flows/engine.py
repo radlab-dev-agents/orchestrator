@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import signal
+import time
 import uuid
 from typing import Any
 
@@ -158,8 +159,17 @@ class FlowSupervisor:
         self._admission = asyncio.Lock()
         self._waiting: list[str] = []      # runs being let in, oldest first
         self._relaunch: set[str] = set()   # asked for while the loop was still alive
+        self._started_at: float | None = None      # when the app came up, for what it resumes
+
+    def going_down(self) -> None:
+        """On the stop signal: from here on a step that fails was cut off (`_set_node`)."""
+        self._stopping = True
+
+    def just_started(self, seconds: float = 60) -> bool:
+        return self._started_at is not None and time.monotonic() - self._started_at < seconds
 
     async def start(self) -> None:
+        self._started_at = time.monotonic()
         async with session_scope() as s:
             active = (await s.execute(sa.select(FlowRun).where(
                 FlowRun.status.in_(("pending", "running")))
@@ -435,6 +445,18 @@ class FlowSupervisor:
                         self._watch(flow_run_id, key, self._follow_duel(row.id, flow_run_id))
                     elif row.turn_id:
                         self.follow(flow_run_id, key, row.id, row.turn_id)
+                    continue
+                # A step that was at work when the app went down, with nothing to take up again:
+                # a script, a pull request, an agent that had not got its task yet.
+                if state["status"] == "running" and (flow_run_id, key) not in self._node_tasks:
+                    row = await s.get(NodeRun, state["node_run_id"], populate_existing=True)
+                    if row is not None and row.status == "running" and not row.turn_id \
+                            and not (row.outputs or {}).get("duel"):
+                        log.info("flow_run %s: %s starts again after a restart", flow_run_id, key)
+                        row.status = "pending"
+                        row.started_at = None
+                        row.attempt = max(0, row.attempt - 1)
+                        started = True
                     continue
                 if state["status"] != "pending":
                     continue
@@ -1856,6 +1878,10 @@ class FlowSupervisor:
 
     async def _set_node(self, node_run_id: str, flow_run_id: str, status: str,
                         outputs: dict | None = None, error: str = "") -> None:
+        if status == "failed" and self._stopping \
+                and asyncio.current_task() in self._node_tasks.values():
+            # Killed with the app, most likely. Left as running, it starts again with it.
+            raise asyncio.CancelledError
         async with session_scope() as s:
             node_run = await s.get(NodeRun, node_run_id)
             if node_run is None:
@@ -2091,6 +2117,8 @@ async def _run_local_script(command: str, *, cwd: str, timeout_s: float) -> dict
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         raise
+    if (proc.returncode or 0) < 0:         # the signal that stops the app may have come here first
+        await asyncio.sleep(1)
     text = (out or b"").decode("utf-8", "replace")[-20000:]
     ok = (proc.returncode or 0) == 0
     return {"status": "succeeded" if ok else "failed", "text": text,
@@ -2121,6 +2149,8 @@ async def _run_remote_script(runner_id: str, command: str, *, cwd: str,
     """
     from ..runners.hub import hub  # local import: avoids a cycle at module load
 
+    while hub.get(runner_id) is None and supervisor.just_started():  # noqa: ASYNC110
+        await asyncio.sleep(1)             # the machines are only connecting again
     conn = hub.get(runner_id)
     if conn is None:
         return {"status": "failed", "text": "", "exit_code": None,

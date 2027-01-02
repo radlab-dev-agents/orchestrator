@@ -47,6 +47,10 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **Work goes on after a restart.** Stopping the app used to end the agents at work as *cancelled* and the
+  run as failed. Now they wait in the queue and, after the start, go on in the same conversation and
+  the same folder. A script that was running starts again; before, the run waited for it forever.
+  After a crash the engines left behind are stopped first, and nothing waits for the heartbeat.
 - **Finish a run without its last step.** When only a step at the end failed, such as opening the pull
   request, *Finish without this step* on the run page leaves it out: the run ends as succeeded and its
   changes can be merged by hand. A step that has not started yet can be left out too.

@@ -176,6 +176,10 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
   goes back to the CLI through the MCP bridge. You can also "remember for this session" —
   and **What I always allow** in the ⋯ menu of the chat lists them and forgets them one by one.
+- **Work goes on after a restart** — stop the app while agents work (Ctrl+C, `systemctl stop`, even
+  `kill -9`) and start it again: each agent takes up the same conversation in the same folder, told that
+  it was cut off. A script or a pull request step that was running starts again from its beginning, so
+  make scripts safe to run twice. What you stopped yourself stays stopped.
 - **Durable queue** — job state lives in the database: restarting the process does not lose
   turns, orphaned processes are killed, there is a heartbeat and recovery.
 - **Cost and permission control** — presets (read only → no questions), limits on money for an answer, a run and a month,
@@ -1605,7 +1609,7 @@ regressions.
 | No worktree isolation | the directory is not a git repository — `git init`, or disable isolation for the agent |
 | `database is locked` | SQLite with many parallel turns; lower the total in **Settings → Parallel work** or move to PostgreSQL |
 | A step or turn stays `queued` | a limit is reached or a machine is busy — the run or chat says which |
-| A turn "hangs" after a restart | the dispatcher resumes it automatically (45 s heartbeat); if not, cancel it and send it again |
+| A turn "hangs" after a restart | work that was cut off goes on by itself right after the start (after a crash of another computer on the same database: within about two minutes); if not, cancel it and send it again |
 
 ## Known gaps (next steps)
 

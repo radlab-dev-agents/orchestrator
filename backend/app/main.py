@@ -6,6 +6,8 @@ import contextlib
 import hmac
 import logging
 import secrets
+import signal
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -143,8 +145,45 @@ async def _lift_step_files() -> None:
         log.info("moved the step files of %d flow(s) to the flows", moved)
 
 
+@contextlib.contextmanager
+def _told_at_once():
+    """Tell the runner and the flows about the stop signal the moment it comes.
+
+    The server closes its connections first and only then calls the shutdown below. By then
+    the engines and the links to other machines may be gone, and turns that were only cut
+    off would count as failed instead of going on after the next start.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield                                  # a test client: no signals here
+        return
+    before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def told(sig, frame):
+        runner.going_down()
+        supervisor.going_down()
+        if callable(before[sig]):
+            before[sig](sig, frame)
+
+    changed = [sig for sig, handler in before.items() if callable(handler)]
+    for sig in changed:
+        signal.signal(sig, told)
+    try:
+        yield
+    finally:
+        for sig in changed:
+            if signal.getsignal(sig) is told:
+                signal.signal(sig, before[sig])
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    with _told_at_once():
+        async with _running(app):
+            yield
+
+
+@asynccontextmanager
+async def _running(app: FastAPI):
     _ensure_auth_for_exposed_host()
     await init_db()
     retention = asyncio.create_task(maintenance.retention_loop())

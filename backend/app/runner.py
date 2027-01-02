@@ -43,6 +43,7 @@ from .engines.registry import engine_version, get_engine
 from .lines import iter_lines
 from .models import (
     Agent,
+    Approval,
     AuditLog,
     ChatBranch,
     ChatSession,
@@ -82,6 +83,18 @@ LOST_SESSION_NOTE = ("The CLI no longer has this conversation — a new one was 
                      "The agent does not see the earlier messages of this chat.")
 
 
+# Put before the message when a turn goes on after the app was stopped in the middle of it.
+RESUME_NOTE = (
+    "[The app was restarted while you were working on the message below, so you were cut off. "
+    "Do not start over: look at what is already done, here in the conversation and in the "
+    "files, check the last thing you were doing, and carry on from there.]\n\n")
+MACHINE_BACK_S = 60.0       # how long a remote machine has to connect again after a restart
+
+
+class _AppStopping(Exception):
+    """The turn ended only because the app is going down."""
+
+
 class _SpawnError(Exception):
     """The CLI could not be started: (message for the turn, short reason)."""
 
@@ -89,10 +102,10 @@ class _SpawnError(Exception):
 class EventSink:
     """Event buffer: batched INSERT + immediate push to WebSockets."""
 
-    def __init__(self, turn_id: str) -> None:
+    def __init__(self, turn_id: str, start: int = 0) -> None:
         self.turn_id = turn_id
         self._buffer: list[dict[str, Any]] = []
-        self.seq = 0
+        self.seq = self.start = start          # a resumed turn goes on counting
         self._last_flush = time.monotonic()
         self._lock = asyncio.Lock()
 
@@ -226,9 +239,11 @@ class Runner:
         self._tasks: set[asyncio.Task] = set()
         self._loops: list[asyncio.Task] = []
         self._stopping = False
+        self._started_at: datetime | None = None
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
+        self._started_at = utcnow()
         await self._recover()
         self._loops = [
             asyncio.create_task(self._dispatch_loop(), name="dispatch-loop"),
@@ -238,7 +253,13 @@ class Runner:
             limits = await get_limits(s)
         log.info("runner started (worker=%s, limit=%s)", self.worker_id, limits.max_agents)
 
+    def going_down(self) -> None:
+        """Called on the stop signal itself: the links to the machines close, and maybe the
+        engines too, before `stop()` runs, and that must not pass for a failure."""
+        self._stopping = True
+
     async def stop(self) -> None:
+        """Turns at work go back to the queue and go on after the next start."""
         self._stopping = True
         for task in self._loops:
             task.cancel()
@@ -334,36 +355,74 @@ class Runner:
             from .runners.hub import hub
             await hub.cancel(runner_id, turn_id)
 
+    async def _halt(self, turn_id: str) -> None:
+        """Stop the engine and wait until it is gone: after the restart another one works on
+        the same files."""
+        proc = self._procs.get(turn_id)
+        await self._stop_work(turn_id)
+        if proc is None:
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), 5)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)        # and whatever it had started
+
     # ------------------------------------------------------------------ recovery
-    async def _recover(self) -> None:
-        """After a restart: kill orphaned processes, return jobs to the queue."""
+    async def _back_to_queue(self, s, job: Job, turn: Turn | None) -> None:
+        job.state = "queued"
+        job.locked_by = None
+        job.heartbeat_at = None
+        job.version += 1
+        if turn is None or turn.status not in ("queued", "running", "waiting_approval"):
+            return
+        turn.status = "queued"
+        turn.error = ""
+        turn.output = {**(turn.output or {}), "interrupted": True}
+        # The engine that asked is gone; the next one asks again.
+        await s.execute(sa.update(Approval).where(
+            Approval.turn_id == turn.id, Approval.status == "pending").values(
+            status="expired", note="the app was restarted", decided_at=utcnow()))
+
+    async def _recover(self, *, again: bool = False) -> None:
+        """After a restart: kill orphaned processes, return jobs to the queue.
+
+        Mostly for an app that was killed: one that was stopped has done it already.
+        `again`: a look a while later, for jobs of another computer that may still live.
+        """
         cutoff = datetime.now(UTC) - timedelta(seconds=45)
         async with session_scope() as s:
             jobs = (await s.execute(
                 sa.select(Job).where(Job.state == "running"))).scalars().all()
             for job in jobs:
-                if job.pid and _pid_matches(job.pid, job.ref_id):
-                    with contextlib.suppress(ProcessLookupError):
-                        os.kill(job.pid, signal.SIGTERM)
+                if again and job.locked_by == self.worker_id:
+                    continue
                 stale = job.heartbeat_at is None or _naive(job.heartbeat_at) < cutoff
-                if stale:
-                    job.state = "queued"
-                    job.locked_by = None
-                    job.heartbeat_at = None
-                    job.version += 1
-                    log.warning("recovery: job %s goes back to the queue (attempt=%s)",
-                                job.id, job.attempt)
-                    turn = await s.get(Turn, job.ref_id)
-                    if turn and turn.status in ("running", "waiting_approval"):
-                        turn.status = "queued"
-                        turn.error = (turn.error or "") + " [resumed after restart]"
+                if not stale and not _worker_gone(job.locked_by):
+                    continue
+                if job.pid and _pid_matches(job.pid, job.ref_id):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(job.pid, signal.SIGKILL)     # it leads its own group
+                log.warning("recovery: job %s goes back to the queue (attempt=%s)",
+                            job.id, job.attempt)
+                await self._back_to_queue(s, job, await s.get(Turn, job.ref_id))
+            if not again:
+                # Killed between writing a step's turn down and queueing it.
+                known = sa.select(Job.ref_id).where(Job.state.in_(("queued", "running")))
+                for turn_id in (await s.execute(sa.select(Turn.id).where(
+                        Turn.status == "queued", Turn.node_run_id.is_not(None),
+                        Turn.id.not_in(known)))).scalars().all():
+                    s.add(Job(kind="turn", ref_id=turn_id, priority=50, state="queued"))
             await s.flush()
 
     # ------------------------------------------------------------------ loops
     async def _heartbeat_loop(self) -> None:
+        look_again = time.monotonic() + 60
         while not self._stopping:
             try:
                 await asyncio.sleep(5)
+                if look_again and time.monotonic() > look_again:
+                    look_again = 0
+                    await self._recover(again=True)
                 async with session_scope() as s:
                     await s.execute(
                         sa.update(Job)
@@ -556,8 +615,11 @@ class Runner:
     async def _run_job(self, job_id: str, turn_id: str,
                        session_id: str, agent_id: str) -> None:
         status, error = "failed", ""
+        interrupted = False
         try:
             status, error = await self._execute_turn(turn_id)
+        except _AppStopping:
+            interrupted = True
         except asyncio.CancelledError:
             # A cancellation is NOT necessarily an application shutdown. This task is
             # cancelled when the app stops (`runner.stop()`), but a CancelledError can
@@ -565,14 +627,13 @@ class Runner:
             # a timed-out turn) or from anything else that cancelled us. The old code
             # blamed "application shutdown" every time and left the CLI running, so a
             # live agent looked dead in the UI while it kept working.
-            stopping = self._stopping
-            with contextlib.suppress(Exception):
-                await self._stop_work(turn_id)     # the engine must die with the turn
+            interrupted = self._stopping
             status = "cancelled"
-            error = ("interrupted (application shutdown)" if stopping else
-                     "interrupted (the turn was cancelled inside the app — see the "
+            error = ("interrupted (the turn was cancelled inside the app — see the "
                      "server log; the engine process was stopped)")
-            if not stopping:
+            if not interrupted:
+                with contextlib.suppress(Exception):
+                    await self._stop_work(turn_id)     # the engine must die with the turn
                 log.warning("turn %s was cancelled without a shutdown — stopping its engine",
                             turn_id, exc_info=True)
             raise
@@ -585,6 +646,13 @@ class Runner:
             with contextlib.suppress(Exception):
                 await self._stop_work(turn_id)
         finally:
+            # Going down: the turn goes on after the start, unless a human stopped it.
+            interrupted = interrupted and turn_id not in self._cancel
+            if self._stopping:
+                with contextlib.suppress(Exception):
+                    await self._halt(turn_id)
+            if interrupted:
+                status, error = "queued", ""
             self._active_sessions.pop(session_id, None)
             if self._flow_turns.pop(turn_id, None) is None:
                 self._active_agents[agent_id] = max(0, self._active_agents[agent_id] - 1)
@@ -599,7 +667,12 @@ class Runner:
             with contextlib.suppress(Exception):
                 async with session_scope() as s:
                     job = await s.get(Job, job_id)
-                    if job:
+                    turn = await s.get(Turn, turn_id) if interrupted else None
+                    if job and turn is not None and turn.status not in TERMINAL:
+                        await self._back_to_queue(s, job, turn)
+                        job.pid = None
+                        log.info("turn %s goes on after the next start", turn_id)
+                    elif job:
                         job.state = "done"
                         job.error = clean_text(error, 2000) if error else ""
                         job.pid = None
@@ -640,6 +713,12 @@ class Runner:
             turn.started_at = utcnow()
             turn.error = ""
             await s.flush()
+            # Cut off by a restart earlier: its events stay and the work goes on.
+            last_seq = await s.scalar(sa.select(sa.func.max(RunEvent.seq)).where(
+                RunEvent.turn_id == turn_id)) or 0
+            resumed = bool((turn.output or {}).get("interrupted")) and last_seq > 0
+            handed_before = (turn.output or {}).get("handover") or {}
+            begin = (turn.output or {}).get("begin")
             # A flow node pinned the agent definition it was queued with; the
             # turn executes that snapshot, so an edit landing after queueing
             # cannot leak in. Chat turns (no pin) follow the live agent.
@@ -650,7 +729,7 @@ class Runner:
             env_resolution = await resolve_agent_env(s, execution_agent.id)
             agent_snapshot = _snapshot(agent) if pinned_version_id is None else _snapshot(execution_agent)
             session_snapshot = _snapshot(session)
-            user_prompt = turn.prompt
+            user_prompt = (RESUME_NOTE if resumed else "") + turn.prompt
             seq = turn.seq
             turn_schema = turn.output_schema
             prices = (await budgets.get_budgets(s)).prices
@@ -672,7 +751,8 @@ class Runner:
         if agent_snapshot.get("runner_id"):
             return await self._execute_remote(
                 turn_id, agent_snapshot, session_snapshot, user_prompt, seq,
-                turn_schema, env_resolution, engine_name=agent_snapshot["engine"])
+                turn_schema, env_resolution, engine_name=agent_snapshot["engine"],
+                last_seq=last_seq, resumed=resumed)
 
         engine = get_engine(agent_snapshot["engine"])
         cwd, worktree_path, wt_error = await self._resolve_cwd(
@@ -743,7 +823,11 @@ class Runner:
                 opts["fork"] = True
 
         # Last before the engine starts: from here on a change is the agent's (or the user's).
-        begin = await worktrees.resolve_ref(worktree_path, "HEAD") if worktree_path else None
+        if worktree_path and not begin:
+            begin = await worktrees.resolve_ref(worktree_path, "HEAD")
+            async with session_scope() as s:       # its changes are counted from here, also
+                row = await s.get(Turn, turn_id)   # when a restart comes in between
+                row.output = {**(row.output or {}), "begin": begin}
         watch = await handover.start(session_scope, turn_id, cwd)
         if watch:
             opts["keep_out_of"] = watch.root
@@ -769,7 +853,7 @@ class Runner:
         argv = engine.build_command(request)
 
         log_path = settings.logs_dir / f"{turn_id}.jsonl"
-        sink = EventSink(turn_id)
+        sink = EventSink(turn_id, last_seq)
         warnings: list[str] = []
         # A leftover of an earlier attempt must not pass for this run's answer.
         if opts.get("last_message_path"):
@@ -785,6 +869,8 @@ class Runner:
             "cwd": cwd, "engine": engine.name, "seq": seq,
             "env_keys": env_resolution.keys})
 
+        if resumed:
+            await sink.add(_resumed_event())
         if attached or flow_names:     # shown in the transcript of the turn
             names = [line.removeprefix("[attachment] ")
                      for line in attached + attachment_hints([(n, "") for n in flow_names])]
@@ -808,7 +894,7 @@ class Runner:
                 state = ParserState()
                 stderr_tail: list[str] = []
                 argv = engine.build_command(request)
-                env = engine.build_env(request)
+                env = {**engine.build_env(request), "SYQENZA_TURN_ID": turn_id}
                 log_file.write(json.dumps({"ts": utcnow().isoformat(), "cmd": argv}) + "\n")
                 try:
                     exit_code, timed_out = await self._run_cli(
@@ -819,6 +905,19 @@ class Runner:
                     message, reason = exc.args
                     await self._finalize(turn_id, "failed", message)
                     return "failed", reason
+                except asyncio.CancelledError:
+                    if self._stopping and watch:
+                        await self._keep_handover(turn_id, watch, handed_before)
+                    raise
+                if exit_code not in (0, None) and not timed_out and turn_id not in self._cancel \
+                        and turn_id not in self._over_budget:
+                    # The stop signal may have reached the engine before it reached us.
+                    if exit_code < 0 or exit_code > 128:
+                        await asyncio.sleep(1)
+                    if self._stopping:
+                        if watch:
+                            await self._keep_handover(turn_id, watch, handed_before)
+                        raise _AppStopping
 
                 # A stop that was too early (or a CLI that cleaned up old transcripts)
                 # leaves us with an id nothing can resume — every later turn of the
@@ -875,7 +974,8 @@ class Runner:
                     diff_path.write_text(patch, encoding="utf-8")
                     diff_path = str(diff_path)
 
-        handed = await handover.finish(session_scope, watch) if watch else {}
+        handed = handover.together(handed_before, await handover.finish(session_scope, watch)) \
+            if watch else {}
         await self._finalize(
             turn_id, status, error,
             exit_code=exit_code, cost=state.cost_usd, tokens_in=state.tokens_in,
@@ -891,6 +991,16 @@ class Runner:
             worktree_path=worktree_path, engine_version=version)
         log.info("turn %s -> %s (%.1fs, exit=%s)", turn_id, status, duration, exit_code)
         return status, error
+
+    async def _keep_handover(self, turn_id: str, watch, before: dict) -> None:
+        """What the turn changed until the app stopped; after the start it is counted anew."""
+        await self._halt(turn_id)
+        with contextlib.suppress(Exception):
+            report = await asyncio.wait_for(handover.finish(session_scope, watch), 15)
+            async with session_scope() as s:
+                turn = await s.get(Turn, turn_id)
+                turn.output = {**(turn.output or {}),
+                               "handover": handover.together(before, report)}
 
     async def _run_cli(self, turn_id: str, session_id: str, engine, request: TurnRequest,
                        argv: list[str], env: dict[str, str], timeout: float,
@@ -1050,7 +1160,8 @@ class Runner:
 
     async def _execute_remote(self, turn_id: str, agent: dict, session: dict,
                               user_prompt: str, seq: int, turn_schema: dict | None,
-                              env_resolution, engine_name: str) -> tuple[str, str]:
+                              env_resolution, engine_name: str, *, last_seq: int = 0,
+                              resumed: bool = False) -> tuple[str, str]:
         """Dispatch a turn to a remote machine (`run-worker.sh` on the other computer)."""
         from .runners.hub import hub
 
@@ -1058,6 +1169,9 @@ class Runner:
         # Remembered so a cancellation/shutdown can tell THAT machine to stop:
         # there is no local process to signal for a remote turn.
         self._remotes[turn_id] = runner_id
+        if not hub.is_online(runner_id) and await self._older_than_start(turn_id):
+            # The app has just started: the machine needs a moment to connect again.
+            await self._wait_online(runner_id, MACHINE_BACK_S)
         if not hub.is_online(runner_id):
             message = ("The remote machine is offline. Start `./run-worker.sh` on it "
                        "and check the address and client secret in the Machines tab.")
@@ -1110,7 +1224,10 @@ class Runner:
                                and engine_name == "claude" else None,
         }
 
-        sink = EventSink(turn_id)
+        sink = EventSink(turn_id, last_seq)
+        if resumed:
+            await sink.add(_resumed_event())
+            sink.start = sink.seq                  # ours, not the machine's
         await bus.publish(f"turn:{turn_id}", {
             "kind": "started", "turn_id": turn_id, "engine": engine_name,
             "command": f"[zdalnie] {engine_name}", "cwd": workdir or project_root,
@@ -1172,10 +1289,12 @@ class Runner:
             await sink.flush()
             await self._finalize(turn_id, "timeout", "the remote machine did not answer in time")
             return "timeout", "timeout"
-        except Exception as exc:  # noqa: BLE001 — offline, busy, dropped connection
+        except Exception as exc:  # offline, busy, dropped connection
             if turn_id in self._cancel:
                 return await stopped()
             await sink.flush()
+            if self._stopping:                     # we closed the link ourselves
+                raise _AppStopping from exc
             await self._finalize(turn_id, "failed", str(exc))
             return "failed", str(exc)
 
@@ -1232,7 +1351,8 @@ class Runner:
         try:
             return await hub.dispatch(runner_id, payload, on_event, timeout)
         except RuntimeError as exc:
-            if sink.seq or "disconnect" not in str(exc).lower():
+            if self._stopping or sink.seq > getattr(sink, "start", 0) \
+                    or "disconnect" not in str(exc).lower():
                 raise
             if not await self._wait_online(runner_id, self.RETRY_WAIT_S):
                 raise
@@ -1243,6 +1363,15 @@ class Runner:
                 "kind": "info", "turn_id": payload.get("turn_id"),
                 "payload": {"message": "the machine came back — retrying the dispatch", "level": "warning"}})
             return await hub.dispatch(runner_id, payload, on_event, timeout)
+
+    async def _older_than_start(self, turn_id: str) -> bool:
+        """Was the turn already there when this app started, a moment ago?"""
+        started = self._started_at
+        if started is None or utcnow() - started > timedelta(seconds=MACHINE_BACK_S):
+            return False
+        async with session_scope() as s:
+            turn = await s.get(Turn, turn_id)
+            return bool(turn and turn.created_at and _naive(turn.created_at) < started)
 
     @staticmethod
     async def _wait_online(runner_id: str, seconds: float) -> bool:
@@ -1407,6 +1536,28 @@ class Runner:
                 log.warning("notification %s failed: %s", note["kind"], exc)
 
 
+def _resumed_event() -> NormalizedEvent:
+    return NormalizedEvent("info", {"message": "The app was restarted. The agent goes on from "
+                                               "where it was cut off."}, "internal")
+
+
+def _worker_gone(locked_by: str | None) -> bool:
+    """Is the app that took the job certainly dead? Only for this computer; of another one
+    only its heartbeat tells."""
+    host, _, pid = (locked_by or "").rpartition(":")
+    if host != socket.gethostname() or not pid.isdigit():
+        return False
+    if int(pid) == os.getpid():              # the number was given to us: we have just started
+        return True
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
+
+
 def _snapshot(obj: Any) -> dict:
     return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
 
@@ -1418,11 +1569,11 @@ def _naive(dt: datetime) -> datetime:
 
 def _pid_matches(pid: int, marker: str) -> bool:
     """Does the PID still belong to our process? (protects against killing a foreign process)"""
-    try:
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace")
-    except (OSError, FileNotFoundError):
-        return False
-    return marker in cmdline or "demo_engine" in cmdline
+    found = ""
+    for what in ("cmdline", "environ"):        # the turn id is in its environment
+        with contextlib.suppress(OSError):
+            found += Path(f"/proc/{pid}/{what}").read_bytes().decode("utf-8", "replace")
+    return marker in found
 
 
 runner = Runner()
