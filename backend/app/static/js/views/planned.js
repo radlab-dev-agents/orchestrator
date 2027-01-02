@@ -13,6 +13,7 @@ import { renewHookSecret } from '../webhook.js';
 import { createFlowCanvas } from './flow-canvas.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { inSight, pinnedFirst, smallPin, thingMenu } from '../marks.js';
+import { notifyItem, runRule } from '../notify-rules.js';
 
 // Tag filter (OR logic) for the Plans section: kept across re-renders so
 // toggling a chip refetches /api/planned-runs with the repeatable tag_ids
@@ -79,6 +80,11 @@ function firingRow(row) {
   if (row.status === 'missed') {
     return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td><td>${missedChip(row.count)}</td>
       <td class="tiny muted">${row.count > 1 ? `the first at ${fmtTime(row.since)}; ` : ''}the app was off or the computer asleep</td></tr>`;
+  }
+  if (row.status === 'skipped') {
+    return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td><td><span class="chip">not started again</span></td>
+      <td class="tiny muted">${esc(row.note)}
+        ${row.flow_run_id ? `<a href="#/runs/${esc(row.flow_run_id)}" class="ml-6">open run →</a>` : ''}</td></tr>`;
   }
   return `<tr><td class="tiny nowrap">${fmtTime(row.at)}</td>
     <td>${row.run_status ? statusBadge(row.run_status) : '<span class="tiny faint">run deleted</span>'}</td>
@@ -165,6 +171,7 @@ async function runChainDialog(chain) {
   let keys = [];
   let listed = false;                       // could the input names be read?
   let form = { steps: [], files: [], takes_files: true };
+  const tell = await runRule('plan', chain.id);
   const formUrl = `/api/flow-chains/${chain.id}/run-form`;
   try {
     const [flows, commands, answer] = await Promise.all([
@@ -181,6 +188,7 @@ async function runChainDialog(chain) {
     let decided = false;
     let sending = false;
     let files = null;
+    let told = null;                         // the notifications section
     const settle = (value) => {
       if (decided) return;
       decided = true;
@@ -198,16 +206,17 @@ async function runChainDialog(chain) {
         ${keys.length || !listed ? `<div class="field"><span class="lbl">Inputs (optional)</span>
           ${kvEditor('plan-run-inputs', {
     keys, typed: true, files: form.takes_files, add: !listed })}
-          <span class="hint">Given to every flow of the plan; empty ones are not sent.</span></div>` : ''}
+          <span class="hint">Given to every flow of the plan, over what its block has. Empty ones are not sent.</span></div>` : ''}
         ${keysHtml(form)}
         ${flowFilesHtml(form, 'From the flows of the plan')}
         ${form.takes_files ? runFilesHtml() : ''}
         <label class="row gap-8 items-center mt-8">
-          <input type="checkbox" id="plan-run-isolate">
-          <span class="tiny">Isolate the whole plan in one git worktree
-            <span class="faint">— every flow works in the same tree, so the second one
-            sees what the first one changed; the plan is one branch to merge.</span></span>
-        </label>${EMPTY_INPUTS_BOX}`,
+          <input type="checkbox" id="plan-run-isolate" ${chain.one_copy ? 'checked' : ''}>
+          <span class="tiny">One separate copy for the whole plan
+            <span class="faint">— each flow sees what the ones before it changed, and the plan
+            is one branch to merge. Unticked, every flow works as its block says.</span></span>
+        </label>
+        ${tell.html}${EMPTY_INPUTS_BOX}`,
       actions: [
         { label: 'Cancel', kind: 'ghost', onClick: () => settle(null) },
         {
@@ -219,7 +228,7 @@ async function runChainDialog(chain) {
             if (keys.length && !(await inputsConfirmed(root, formUrl, { inputs }))) return false;
             const body = {
               inputs, isolate: Boolean(root.querySelector('#plan-run-isolate')?.checked),
-              files: files.payload(inputs), vars: typedVars(root),
+              files: files.payload(inputs), vars: typedVars(root), notify: told.read(),
             };
             sending = true;
             try {
@@ -240,6 +249,7 @@ async function runChainDialog(chain) {
       onMount: (root) => {
         wireKv(root, 'plan-run-inputs');
         files = wireRunFiles(root);
+        told = tell.wire(root);
         wireRunForm(root, formUrl, form,
           () => ({ inputs: readKv(root, 'plan-run-inputs'), vars: typedVars(root) }));
       },
@@ -280,7 +290,7 @@ async function planRunView(planRunId, ctx) {
     ctx.navigate('#/planned');
     return;
   }
-  ctx.setChrome('Run of a plan');
+  ctx.setChrome('Run of a plan', moreMenu([notifyItem('plan_run', planRunId)]));
 
   const state = { plan: null, busy: false, again: false };
   let timer = null;
@@ -584,6 +594,7 @@ export async function plannedView(args, ctx) {
               ${moreMenu([
     { label: 'Details', attrs: `data-open-trigger="${esc(item.id)}"`, icon: 'clock' },
     item.kind === 'webhook' && { label: 'New secret', attrs: `data-secret="${esc(item.id)}"`, icon: 'env' },
+    notifyItem('trigger', item.id, item.name || item.flow_name || ''),
     '-',
     { label: 'Delete', attrs: `data-del-trigger="${esc(item.id)}"`, icon: 'x', danger: true },
   ])}
@@ -897,6 +908,7 @@ async function editor(ctx, chainId = null) {
             name: (chain.name || '').trim() || 'Plan',
             description: chain.description ?? '',
             enabled: chain.enabled !== false,
+            one_copy: Boolean(chain.one_copy),
             // New plans join the current project (PATCH keeps the one it has).
             ...(fresh ? { project_id: currentProjectId() || null } : {}),
             steps: (chain.steps || []).map((step) => ({
@@ -909,6 +921,7 @@ async function editor(ctx, chainId = null) {
               from_port: step.from_port || null,
               to_port: step.to_port || null,
               position: step.position || null,
+              settings: step.settings || null,
             })),
           };
           if (singlePlan && tagPicker) {
@@ -1031,6 +1044,7 @@ async function detail(triggerId, ctx) {
 
   ctx.setChrome(`What starts ${item.flow_name || 'this flow'}`, `${item.enabled ? '<button class="btn primary" id="btn-fire">Run now</button>' : ''}${moreMenu([
     item.kind === 'webhook' && { label: 'New secret', attrs: 'id="btn-new-secret"', icon: 'env' },
+    notifyItem('trigger', item.id, item.name || item.flow_name || ''),
     { label: 'Delete', attrs: 'id="btn-del-trigger"', icon: 'x', danger: true },
   ])}`);
 

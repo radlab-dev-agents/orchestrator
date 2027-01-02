@@ -48,9 +48,11 @@ from ..models import (
     FlowRun,
     GroupTemplate,
     ModelProvider,
+    NotifyRule,
     Project,
     ProviderChat,
     Runner,
+    RunSettings,
     Tag,
 )
 
@@ -645,6 +647,10 @@ async def purge_entity_tags(session, entity_type, entity_id) -> None:
         EntityTag.entity_type == entity_type, EntityTag.entity_id == entity_id))
     await _execute(session, sa.delete(EntityMark).where(
         EntityMark.entity_type == entity_type, EntityMark.entity_id == entity_id))
+    await _execute(session, sa.delete(NotifyRule).where(
+        NotifyRule.entity_type == entity_type, NotifyRule.entity_id == entity_id))
+    await _execute(session, sa.delete(RunSettings).where(
+        RunSettings.entity_type == entity_type, RunSettings.entity_id == entity_id))
     await _flush(session)
 
 

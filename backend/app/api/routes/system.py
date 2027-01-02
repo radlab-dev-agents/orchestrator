@@ -28,15 +28,17 @@ from ...engines.registry import (
 )
 from ...models import AppSetting, AuditLog
 from ...runners.installs import install_jobs
-from ...services import budgets, notifications
+from ...services import budgets, notifications, notify_rules
 from ...services.limits import get_limits, set_limits
 from ...services.model_providers import get_default_timeout, set_default_timeout
+from ...services.secretbox import preview
 from .common import _log, _rows
 from .schemas import (
     BudgetsIn,
     EngineInstallIn,
     LimitsIn,
     NotificationsIn,
+    NotifyChannelIn,
     OnboardingIn,
     ProviderSettingsIn,
     ThinkingSettingsIn,
@@ -121,9 +123,15 @@ async def save_limits(body: LimitsIn):
 
 
 def _notifications_out() -> dict:
-    url, fmt = notifications.target()
     host = urlsplit(settings.base_url).hostname or ""
-    return {"url": url, "format": fmt, "link_base": settings.base_url,
+    # A saved token never goes back to the page, only its last characters.
+    return {"channels": [{**{k: v for k, v in c.items() if k != "secret"},
+                          "secret_hint": preview(c["secret"]) if c["secret"] else "", "kind": notifications.detect_format(c["url"])
+                          if c["format"] == "auto" else c["format"],
+                          "last": notifications.status(c["id"])}
+                         for c in notifications.channels()],
+            "rule": notify_rules.clean(notifications.general_rule()), "base": notify_rules.BASE,
+            "link_base": settings.base_url,
             # A link to 127.0.0.1 opens on this computer only, never on a phone.
             "link_local": host in ("localhost", "::1") or host.startswith("127.")}
 
@@ -135,20 +143,32 @@ async def get_notifications():
 
 @router.patch("/system/notifications")
 async def save_notifications(body: NotificationsIn):
-    """Where the app tells about decisions and finished runs. Wins over the address in .env."""
+    """The channels and what is told by default. Wins over the address in .env."""
     async with session_scope() as db:
-        await notifications.save(db, body.url.strip(), body.format)
+        rule = body.rule.said()
+        try:
+            channels = [notifications.from_form(c.model_dump()) for c in body.channels]
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        await notifications.save(db, channels, rule)
+        # Cleaned against the channels just saved: one removed here leaves the rule too.
+        if (kept := notify_rules.clean(rule)) != rule:
+            await notifications.save(db, notifications.channels(), kept)
         _log(db, "notifications.changed", "settings", notifications.KEY,
-             {"on": bool(body.url.strip()), "format": body.format})
+             {"channels": len(body.channels), "on": len(notifications.chosen())})
     return _notifications_out()
 
 
 @router.post("/system/notifications/test")
-async def test_notifications():
-    """Sends one message to the saved address and says plainly whether it arrived there."""
-    error = await notifications.send(
-        "test", "Syqenza can reach you",
-        {"message": "This is a test. Decisions that wait for you will look like this."})
+async def test_notifications(body: NotifyChannelIn):
+    """Sends one message to this channel, saved or not, and says plainly whether it arrived."""
+    try:
+        channel = notifications.from_form(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    error = await notifications.deliver(
+        channel, "test", "Syqenza can reach you",
+        {"message": f"This is a test of «{channel['name']}»."})
     return {"ok": not error, "error": error}
 
 

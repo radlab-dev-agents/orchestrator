@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from ...db import session_scope
-from ...services import transfer
+from ...services import notifications, transfer
 from ...services.transfer import TransferError
 from .common import _log
 from .schemas import TransferImportIn
@@ -52,4 +52,5 @@ async def transfer_import(body: TransferImportIn):
             raise HTTPException(400, str(exc)) from exc
         _log(db, "transfer.imported", "transfer", "", report["total"])
         await db.flush()
+        await notifications.load(db)            # the channels may have come with the file
     return report

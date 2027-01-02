@@ -153,8 +153,8 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   listed in every project, it runs in the project you start it in.
 - **Plans** — a drawn chain of flows, executable as one unit: **▶ Run** walks the line flow
   after flow, each arrow deciding whether the next one starts, the result of the flow that
-  finished handed to the next one as `inputs.upstream`, one git worktree for the whole plan
-  (and therefore one branch to merge), a cancel that stops the flow in flight and a restart
+  finished handed to the next one as `inputs.upstream`, each flow with its own inputs, files,
+  copy and notifications or one git worktree for the whole plan (one branch to merge), a cancel that stops the flow in flight and a restart
   that resumes. A plan never fires the triggers of its own chain, so nothing runs twice; an
   arrow that would close a loop between two flows is refused where it is drawn.
 - **Predefined commands** — a library of named shell commands (text, timeout and the
@@ -169,9 +169,9 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
   into the repository** with one button (`git merge --no-ff`). The switch is real in both
   directions: turn it off on the agent (or per chat — the **worktree / shared directory**
   button in the chat header) and the agent works directly in the project directory, on the
-  branch you have checked out. A **flow run** is the other way round — **opt-in**: the Run
-  dialog keeps *Isolate the whole run in a git worktree* unchecked, because a chain of runs
-  would otherwise leave one worktree behind per hop.
+  branch you have checked out. A **flow run** is the other way round — **opt-in**: *Work on a
+  separate copy* is off until you turn it on, for every run in *Settings of the flow* or for one
+  in its Run window, because a chain of runs would otherwise leave one worktree behind per hop.
 - **Per-tool approvals** — Claude Code asks you to approve a specific call
   (e.g. `Bash: rm -rf build`) during a turn; a card shows up in the chat and the decision
   goes back to the CLI through the MCP bridge. You can also "remember for this session" —
@@ -563,12 +563,12 @@ still lists `plan` first.
 **Run** — the button on a flow card and in the editor's toolbar — opens a dialog with two
 honest defaults: **Inputs** is one field per `{{ inputs.… }}` name the flow reads (add
 more with *+ add variable*; empty fields are not sent, and `[…]`, `{…}`, `true` or `42`
-are passed as JSON values, anything else as text), and **Isolate the whole run in a git
-worktree** is **unchecked**, so the run works in the project's own directory. That is what
-makes chains cheap: a flow started *after another flow* or by a cron trigger does not
-create a worktree per firing. Isolation is still one click away — per run in this dialog,
-and per trigger in the **Triggers** modal (`isolate`, off by default;
-`POST /api/flows/{id}/runs` takes `{"isolate": true}`).
+are passed as JSON values, anything else as text), and **Safe copy and merging** starts as
+*Settings of the flow* say: unless turned on there, the run works in the project's own
+directory. That is what makes chains cheap: a flow started *after another flow* or by a cron
+trigger does not create a worktree per firing. A change in this dialog holds for the one run
+(`POST /api/flows/{id}/runs` takes `isolate`, `isolate_agents`, `merge_on_finish` and
+`target_branch`; what is left out is as in the flow).
 
 In an isolated run the next step starts only when the work of the one before it is there:
 
@@ -867,6 +867,9 @@ the trigger list:
   every matching trigger starts its own run; the new run's context keeps
   `upstream: {flow_id, flow_name, flow_run_id, status}`, and the run view shows
   *"after a run of «…»"* with a link to that upstream run.
+  **One run starts one run.** A run can end more than once (a step is run again, or a failed one is left out); the trigger
+  does not fire again for it, and its history says *not started again*. The one exception: the first start followed a failure
+  and was cancelled, and the run then ended well. A run started by any trigger uses the branch set in its flow.
 
 The page of a trigger (**Schedule**, click it) has its **history**: the last 200 times it fired,
 how each run went, why one could not start, and the times it **missed** because the app was off
@@ -875,10 +878,9 @@ well. They are not made up for by themselves, since a run hours late may do harm
 starts one. Cron reads the clock of the computer the app runs on.
 
 Every kind merges the trigger's own `inputs` with the call's inputs and starts a normal flow run
-(statuses, approvals — everything the same as pressing **Run**). Each trigger also has its own
-**worktree** switch (`isolate`, **off** by default): switched off, the runs it starts work in
-the project's directory; switched on, every fired run gets its own worktree (the list then
-shows a `worktree` chip). The run's context
+(statuses, approvals — everything the same as pressing **Run**). Its runs work
+on the copy and the branch that *Safe copy and merging* of the flow says, unless the trigger has
+its own (`safe_copy`; `isolate: true` alone still gives every fired run a worktree). The run's context
 records where it came from (`trigger.source`: `cron` / `hook` / `manual` / `flow_run`). The
 **Fire** button in the modal runs a trigger immediately (authenticated like the rest of
 `/api`). A run that misses a [`[[KEY]]` value](#files-for-a-run) is still recorded, as failed:
@@ -997,14 +999,19 @@ What the executor (`backend/app/flows/plans.py`) promises:
   The review said: {{ inputs.upstream.result.nodes.review.text }}
   ```
 
-  Same shape as the run detail shows, cut to 2 000 characters of text per node. A step also
-  keeps the `inputs` of its own trigger, so a line that was scheduled before still sees what
-  that trigger was configured to pass.
-- **One tree.** With *Isolate the whole plan in one git worktree* the line gets a **single**
+  Same shape as the run detail shows, cut to 2 000 characters of text per node.
+- **Blocks.** Click a block to set, for its flow in this plan, what its Run window has: inputs,
+  `[[KEY]]` values, files, *Safe copy and merging*, *Notifications*. What you leave is as in the
+  flow. A block is the trigger that starts its flow, so this also holds when a cron, a webhook or
+  the flow before it starts it. Two plans with the same arrow start the flow once while their
+  blocks set the same, and once each when they differ.
+- **One tree.** With *all flows share one separate copy* (the panel of the plan, or its Run
+  window) the line gets a **single**
   worktree and every flow inside it works there — so the reviewing flow sees what the coding
   flow changed, and the plan is **one branch to merge** (the plan view has *Show the diff* and
-  *Merge the branch*). Without it, everything happens in the project directory, as a plain run
-  does.
+  *Merge the branch*). Without it every flow works as its block or the flow itself says, and sees
+  the changes of the one before only when that one merges into the branch it starts from; the
+  editor warns when it would not. A step waits until the run before it has merged.
 - **Cancel.** Stopping a plan cancels the flow that is in flight (its turns included) and the
   rest of the line never starts — nothing is left saying `running`.
 - **Durability.** The step rows are written when the plan starts (a snapshot: editing the
@@ -1033,7 +1040,8 @@ chain** when such a run finishes (`services/triggers.plan_owned_triggers`) — w
 outside the chain are still fired, so a plan's flows feed whatever else waits for them.
 
 ```
-POST /api/flow-chains/{id}/run               run the line now ({inputs, isolate}); 409 when
+POST /api/flow-chains/{id}/run               run the line now ({inputs, isolate}; isolate left out
+                                             = as the plan says); 409 when
                                              the same chain is already in flight
 GET  /api/plan-runs[?chain_id=&limit=]       the plans that ran, newest first
 GET  /api/plan-runs/{id}                     one plan with its steps
@@ -1103,25 +1111,52 @@ something waits), and the flows list, the runs list and the run header wear the 
 
 ## Outbound notifications
 
-**Settings → Notifications** has two switches. *Show notifications in this browser* tells you
-when something starts to wait while the app is open in another tab. Browsers allow that only
-over https or on localhost; opened at `http://<address in your network>`, the page shows two ways
-around it, with the commands filled in: an exception in Chrome or Edge, and an SSH tunnel. *Send to my phone or a
-chat* takes one address and the app POSTs to it when a decision waits (`approval.pending`: an
-approval step, a tool call, a clash of changes), a flow run finished (`flow.finished`) or a
-plan run finished (`plan.finished`). ntfy, Slack and Discord are recognised by the address and
-get a message in their own format; anything else gets JSON
-(`{kind, title, app, at, url, data}`). The simplest phone setup is the free
-[ntfy](https://ntfy.sh) app and a topic with a long random name. `NOTIFY_WEBHOOK_URL` in
-`.env` works until an address is saved in Settings. A failing receiver is logged and
-swallowed — a notification never breaks the run that triggered it.
+**Settings → Notifications** tells you in this browser and through any number of channels.
+
+*Show notifications in this browser* tells you when something starts to wait while the app is open
+in another tab. Browsers allow that only over https or on localhost; opened at
+`http://<address in your network>`, the page shows two ways around it, with the commands filled in: an
+exception in Chrome or Edge, and an SSH tunnel.
+
+**Channels.** A channel is an address the app POSTs to. ntfy, Slack and Discord are recognised by the
+address and get a message in their own format; anything else gets JSON
+(`{kind, title, app, at, url, data}`). Each channel has a name, a switch, a test, and its last error.
+A receiver that lets in only known senders (an ntfy server with access control, your own webhook) can get a token
+(`Authorization: Bearer`), a login and password, or a header of its own; Slack and Discord have the token in the address.
+Addresses and tokens are encrypted in the database; a saved token is never shown again, is used only for the server it was
+given for and does not follow a redirect. `NOTIFY_WEBHOOK_URL` in `.env` is the only channel until a list
+is saved in Settings. A failing receiver is logged, shown in Settings and swallowed: a notification never
+breaks the run that triggered it. An answer of "too many messages" (429) is waited out once.
+
+**What is told.** One rule has the same shape everywhere and each place stores only what it wants
+different; the closest one wins: Settings → project → flow → plan → trigger → this run (a chat:
+Settings → project → chat). Open it with **Notifications…** in the "⋯" menu, or in the Run window.
+
+| Kind | When | Default |
+|---|---|---|
+| `approval.pending` | something waits for you: an approval step, a tool call, a clash, a cost limit | always, every channel |
+| `flow.started`, `plan.started` | the first step really starts (not when it is queued) | off; suggested for *Start later* |
+| `flow.finished`, `plan.finished` | the run ended: result, steps, time, cost, start of the error | on |
+| `flow.ready_to_merge`, `plan.ready_to_merge` | as above, with changes to merge | with the one above |
+| `step.update` | steps started or ended; those within a few seconds share a message | off |
+| `chat.answered` | an answer in a chat is ready (never what it says) | off |
+| `review.verdict` | a review agent gave its verdict | on |
+
+A step can have its own setting in the flow editor (*More options*), which wins over the run. Sub-flows,
+items of a list and flows of a plan send nothing of their own except questions: the whole is told once.
 
 **Deciding from the phone.** The message about a decision links to a page made for that one
 decision (`/a/…`): what is asked, the results of the steps before it, the files changed so
 far, a note and two buttons. The page needs no app token, because the link is signed and *is*
 the permission: whoever has it can answer that decision, and only that one. Opening the link
-decides nothing, so link previews in chats are harmless. The phone must reach the app: set
+decides nothing, so link previews in chats are harmless. A channel without *Can answer from the message*
+gets a link to the app instead; that is the default for a new Slack or Discord channel. An ntfy channel can also
+carry the two buttons inside the message. The phone must reach the app: set
 `SYQENZA_PUBLIC_URL` to such an address (a VPN such as Tailscale, or a proxy with https).
+
+**Merging from the phone.** *Review & merge* opens the same kind of page with the changed files, the target
+branch and a warning when that branch has moved. Nothing is ever left half merged: when the changes clash, or the
+project folder has unsaved changes, the page says so and the merge waits for you at the computer.
 
 ## Resuming turns and housekeeping
 

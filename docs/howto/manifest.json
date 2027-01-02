@@ -181,5 +181,13 @@
     "kind": "feature",
     "about": "When work stops and asks, and what the limits cannot see.",
     "order": 106
+  },
+  {
+    "slug": "notifications",
+    "file": "notifications.md",
+    "title": "Notifications",
+    "kind": "feature",
+    "about": "What is sent to your phone or team chat, and how to answer from there.",
+    "order": 107
   }
 ]

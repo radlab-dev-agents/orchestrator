@@ -260,7 +260,9 @@ async def lift_step_files(db) -> int:
 
 
 async def referenced(db) -> set[str]:
-    """The batches some agent, flow or saved group still names."""
+    """The batches some agent, flow, block of a plan or saved group still names."""
+    from . import run_settings  # local: it reads the references with this module
+
     refs: list[dict] = []
     for files in (await db.execute(sa.select(Agent.files))).scalars():
         refs += clean_refs(files)
@@ -268,6 +270,7 @@ async def referenced(db) -> set[str]:
         refs += clean_refs(files) + node_refs((graph or {}).get("nodes"))
     for nodes in (await db.execute(sa.select(GroupTemplate.nodes))).scalars():
         refs += node_refs(nodes)
+    refs += await run_settings.block_files(db)
     return {ref["batch"] for ref in refs}
 
 

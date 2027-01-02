@@ -120,15 +120,17 @@ def _child_inputs(node: dict, inputs: dict, unknown: set[str]) -> tuple[dict, se
 
 
 async def steps(db, flow: Flow, inputs: dict | None = None, typed: dict | None = None,
-                unknown: set[str] | None = None, path: tuple[str, ...] = ()) -> list[dict]:
+                unknown: set[str] | None = None, path: tuple[str, ...] = (),
+                preset: dict | None = None) -> list[dict]:
     """The agent steps (sub-flows included) that need [[KEY]] values, with the state
     of each key: the step's `value`, what was `typed`, the `inputs` it reads, and
-    whether it is `missing`."""
+    whether it is `missing`. `preset` are values of a block of a plan, in the same shape as
+    `typed`: they stand in for the step's own."""
     from ..flows.engine import MAX_SUBFLOW_DEPTH  # local: the engine imports this module
 
     if flow.id in path or len(path) > MAX_SUBFLOW_DEPTH:
         return []
-    inputs, typed, unknown = inputs or {}, typed or {}, unknown or set()
+    inputs, typed, unknown, preset = inputs or {}, typed or {}, unknown or set(), preset or {}
     found: list[dict] = []
     for node in (flow.graph or {}).get("nodes") or []:
         kind = node.get("kind") or "agent"
@@ -136,7 +138,7 @@ async def steps(db, flow: Flow, inputs: dict | None = None, typed: dict | None =
             target = await db.get(Flow, str(node.get("flow_id") or ""))
             if target is not None:
                 child, later = _child_inputs(node, inputs, unknown)
-                found += await steps(db, target, child, typed, later, (*path, flow.id))
+                found += await steps(db, target, child, typed, later, (*path, flow.id), preset)
             continue
         if kind != "agent":
             continue
@@ -153,8 +155,8 @@ async def steps(db, flow: Flow, inputs: dict | None = None, typed: dict | None =
                       if key not in auto and key not in names]
         if not names:
             continue
-        own = (node.get("capabilities") or {}).get("vars") or {}
         step = step_id(flow.id, node["key"])
+        own = {**((node.get("capabilities") or {}).get("vars") or {}), **(preset.get(step) or {})}
         given = typed.get(step) or {}
         keys = []
         for key in names:
@@ -170,15 +172,18 @@ async def steps(db, flow: Flow, inputs: dict | None = None, typed: dict | None =
 
 
 async def form(db, flows: list[tuple[Flow, dict]], inputs: dict | None = None,
-               typed: dict | None = None) -> dict:
+               typed: dict | None = None, first: bool = True) -> dict:
     """What a Run window shows for these flows — a plan's: its steps in order, each
-    with the inputs of the trigger that starts it. `inputs` and `typed` are what the
+    with what its block sets (`run_settings.block_of`; a flow alone has {}). `first` is
+    False for a flow that comes after another one. `inputs` and `typed` are what the
     window holds so far; keys are marked missing as START would refuse them."""
     out: dict = {"steps": [], "files": [], "takes_files": False, "empty_inputs": []}
     by_step: dict[str, dict] = {}
-    for index, (flow, own) in enumerate(flows):
+    for index, (flow, block) in enumerate(flows):
+        own = block.get("inputs") or {}
         for entry in await steps(db, flow, {**own, **(inputs or {})}, typed,
-                                 unknown={"upstream"} if index else set()):
+                                 unknown={"upstream"} if index or not first else set(),
+                                 preset=block.get("vars")):
             if len(flows) > 1:
                 entry["flow"] = " → ".join(filter(None, [flow.name, entry["flow"]]))
             first = by_step.setdefault(entry["step"], entry)
@@ -197,7 +202,8 @@ async def form(db, flows: list[tuple[Flow, dict]], inputs: dict | None = None,
                 same["steps"] = list(dict.fromkeys([*same["steps"], *steps_of]))
         found = await run_files.survey(db, flow.graph)
         out["takes_files"] = out["takes_files"] or found["ingest"]
-        out["files"] += [ref["path"] for ref in clean_refs(flow.files)] + found["files"]
+        out["files"] += [ref["path"] for ref in [*clean_refs(flow.files),
+                                                 *clean_refs(block.get("files"))]] + found["files"]
     out["files"] = list(dict.fromkeys(out["files"]))
     return out
 

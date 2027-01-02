@@ -72,10 +72,12 @@ from ...services import (
     helper,
     flow_draft,
     merge_conflict,
+    notify_rules,
     pull_requests,
     run_check,
     run_cleanup,
     run_files,
+    run_settings,
     versions,
     worktrees,
 )
@@ -247,7 +249,7 @@ def _clean_inputs(inputs: list | None) -> list[dict]:
 
 
 def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = None,
-           inputs: list | None = None) -> dict:
+           inputs: list | None = None, safe_copy: dict | None = None) -> dict:
     clean_nodes = []
     for node in nodes:
         key = (node.get("key") or "").strip()
@@ -274,7 +276,8 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
         # whitelist above dropped sub-flow/fan-out targets (flow_id, inputs,
         # items, max_parallel) and the agent capabilities on every save.
         for extra in ("flow_id", "inputs", "items", "max_parallel", "max_items", "capabilities", "map_keys",
-                      "cases", "max_iterations", "isolate", "draft", "until", "until_tries", "rivals"):
+                      "cases", "max_iterations", "isolate", "draft", "until", "until_tries", "rivals",
+                      "notify"):
             if node.get(extra) is not None:
                 clean[extra] = node[extra]
         clean_nodes.append(clean)
@@ -298,8 +301,9 @@ def _graph(nodes: list[dict], edges: list[dict], groups: list[dict] | None = Non
                 if edge.get(field) in ("top", "right", "bottom", "left"):
                     clean[field] = edge[field]
             clean_edges.append(clean)
+    switches = run_settings.flow_switches(safe_copy)
     return {"nodes": clean_nodes, "edges": clean_edges, "groups": _groups(groups or [], keys),
-            "inputs": _clean_inputs(inputs)}
+            "inputs": _clean_inputs(inputs), **({"safe_copy": switches} if switches else {})}
 
 
 @router.get("/flows")
@@ -350,7 +354,8 @@ async def _insert_flow(db, body: FlowIn, *, source_session_id: str | None = None
     # to the flow.
     files, nodes = agent_files.flow_files(body.files, body.nodes)
     flow = Flow(name=body.name, description=body.description, project_id=project_id,
-                graph=_graph(nodes, body.edges, body.groups, body.inputs), files=files,
+                graph=_graph(nodes, body.edges, body.groups, body.inputs,
+                             body.safe_copy.model_dump() if body.safe_copy else None), files=files,
                 target_branch=(body.target_branch or "").strip()[:200],
                 max_cost_usd=body.max_cost_usd, source_session_id=source_session_id)
     db.add(flow)
@@ -977,7 +982,9 @@ async def update_flow(flow_id: str, body: FlowIn):
         # An omitted `inputs` key keeps the declarations the flow already has.
         flow.graph = _graph(nodes, body.edges, body.groups,
                             body.inputs if "inputs" in body.model_fields_set
-                            else (flow.graph or {}).get("inputs"))
+                            else (flow.graph or {}).get("inputs"),
+                            body.safe_copy.model_dump() if body.safe_copy
+                            else (flow.graph or {}).get("safe_copy"))
         if body.tag_ids is not None:
             await tag_svc.set_entity_tags(db, "flow", flow.id, body.tag_ids)
         _log(db, "flow.updated", "flow", flow.id)
@@ -1207,6 +1214,8 @@ async def delete_flow(flow_id: str, purge: bool = False):
             for node_run in (await db.execute(sa.select(NodeRun).where(
                     NodeRun.id.in_(node_ids)))).scalars().all():
                 await db.delete(node_run)
+        for run_id in run_ids:
+            await purge_entity_tags(db, "run", run_id)
         await tag_svc.delete_entity_tags(db, "flow", flow.id)
         await purge_entity_tags(db, "flow", flow_id)
         await db.delete(flow)
@@ -1230,9 +1239,12 @@ async def duplicate_flow(flow_id: str):
         flow = Flow(name=copy_name(source.name, taken, 160),
                     description=source.description, project_id=source.project_id,
                     graph=copy.deepcopy(source.graph or {}),
-                    files=copy.deepcopy(source.files or []))
+                    files=copy.deepcopy(source.files or []),
+                    target_branch=source.target_branch or "")     # its runs may merge into it
         db.add(flow)
         await db.flush()
+        await notify_rules.set_rule(db, "flow", flow.id,
+                                    await notify_rules.rule_of(db, "flow", source.id))
         _log(db, "flow.duplicated", "flow", flow.id, {"from": source.id})
         await versions.record_version(
             db, "flow", flow.id, versions.flow_payload(flow),
@@ -1465,21 +1477,13 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         typed = run_check.clean_vars(body.vars)
         if problem := await run_check.refusal(db, flow, body.inputs, typed):
             raise HTTPException(400, problem)
-        # A run-level target branch wins; otherwise the flow's default applies.
-        target_branch = (body.target_branch or "").strip() or \
-            (flow.target_branch or "").strip()
-        if body.merge_on_finish and not target_branch:
-            raise HTTPException(400, "merge_on_finish needs a target branch "
-                                     "(set one on the flow or in the Run dialog)")
-        # Per-agent isolation and auto-merge both need a run worktree, so they
-        # imply whole-run isolation — enforced here, not only in the dialog.
+        safe_copy = run_settings.copy_for(flow, body.model_dump(include={
+            *run_settings.SWITCHES, "target_branch"}))
+        if problem := run_settings.merge_problem(safe_copy):
+            raise HTTPException(400, problem)
         flow_run = FlowRun(flow_id=flow.id, project_id=project_id, status="pending",
                            inputs=body.inputs,
-                           context={"isolate": bool(body.isolate or body.isolate_agents
-                                                    or body.merge_on_finish)}
-                           | ({"isolate_agents": True} if body.isolate_agents else {})
-                           | ({"merge_on_finish": True} if body.merge_on_finish else {})
-                           | ({"target_branch": target_branch} if target_branch else {})
+                           context=run_settings.copy_context(safe_copy)
                            | ({"files": files} if files else {})
                            | ({"vars": typed} if typed else {}),
                            started_at=utcnow())
@@ -1488,6 +1492,8 @@ async def run_flow(flow_id: str, body: FlowRunIn):
         await db.flush()
         if body.tag_ids is not None:
             await set_entity_tags(db, "run", flow_run.id, body.tag_ids)
+        if body.notify:
+            await notify_rules.set_rule(db, "run", flow_run.id, body.notify.said())
         await versions.stamp_run(db, flow_run, flow)
         await db.flush()
         row = await embed_tags(db, _run_row(flow_run), "run", flow_run.id)
@@ -2333,6 +2339,8 @@ async def complete_node_merge_conflict(flow_run_id: str, node_run_id: str,
                                         conflict["agent_path"])
     await bus.publish(f"flow:{flow_run_id}", {
         "kind": "node.finished", "node_run_id": node_run_id, "status": "succeeded"})
+    if row is not None:
+        notify_rules.step_ended(flow_run_id, row)
     await supervisor.retry_pending_integrations(flow_run_id)
     return {"ok": True, "output": output[:2000]}
 

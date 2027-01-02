@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ...db import session_scope
 from ...models import Flow, FlowChain, Trigger, utcnow
+from ...services import run_settings
 from ...services import triggers as svc
 from ...services.triggers import CronError, normalize_zone, parse_cron
 from .common import _log, _rows
@@ -136,6 +137,11 @@ async def create_trigger(flow_id: str, body: TriggerIn):
                       secret_hash=secret_hash, secret_hint=hint,
                       enabled=body.enabled, inputs=body.inputs, isolate=body.isolate)
         db.add(row)
+        await db.flush()
+        if body.safe_copy:
+            own = run_settings.clean_copy(body.safe_copy.model_dump())
+            row.isolate = own.get("isolate") is True
+            await run_settings.write(db, "trigger", row.id, {"safe_copy": own})
         _log(db, "trigger.created", "trigger", row.id,
              {"kind": body.kind, "flow": flow_id})
         await db.flush()
@@ -172,6 +178,10 @@ async def update_trigger(trigger_id: str, body: TriggerUpdateIn):
             row.inputs = body.inputs
         if body.isolate is not None:
             row.isolate = body.isolate
+            stored = await run_settings.read(db, "trigger", row.id)
+            if stored.get("safe_copy"):
+                await run_settings.write(db, "trigger", row.id, {
+                    **stored, "safe_copy": {**stored["safe_copy"], "isolate": body.isolate}})
         if body.source_flow_id is not None or body.source_outcome is not None:
             if row.kind != "flow_run":
                 raise HTTPException(400, "only a flow_run trigger watches another flow")
@@ -208,6 +218,7 @@ async def delete_trigger(trigger_id: str):
                     for step in steps
                 ]
         await db.delete(row)
+        await run_settings.forget_trigger(db, trigger_id)
         _log(db, "trigger.deleted", "trigger", trigger_id)
     return {"ok": True}
 

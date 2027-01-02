@@ -321,13 +321,15 @@ def copy_in(step_items: list[Item], cwd: str) -> tuple[list[str], list[str]]:
 
 
 async def flow_refs(db, flow_run: FlowRun | None) -> list[dict]:
-    """The files of the run's flow, and of the flows that called it."""
+    """The files of the run's flow, of the block of a plan that started it, and of the flows
+    that called it."""
     refs: list[dict] = []
     seen: set[str] = set()
     while flow_run is not None and flow_run.id not in seen:
         seen.add(flow_run.id)
         flow = await db.get(Flow, flow_run.flow_id)
         refs += agent_files.clean_refs(flow.files if flow else None)
+        refs += agent_files.clean_refs((flow_run.context or {}).get("block_files"))
         flow_run = (await db.get(FlowRun, flow_run.parent_run_id)
                     if flow_run.parent_run_id else None)
     return agent_files.clean_refs(refs)

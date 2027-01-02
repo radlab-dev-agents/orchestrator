@@ -748,7 +748,8 @@ class Trigger(Base, TimestampMixin):
 
 
 class TriggerFiring(Base):
-    """What a trigger did: started a run, could not start one, or missed its time.
+    """What a trigger did: started a run, could not start one, did not start a second one for
+    the same run (`skipped`, `flow_run_id` is the first one), or missed its time.
 
     Times missed in one go (the app was off, the computer asleep) are one row: `count` of
     them between `since` and `at`.
@@ -758,7 +759,7 @@ class TriggerFiring(Base):
     trigger_id: Mapped[str] = mapped_column(
         sa.ForeignKey("triggers.id", ondelete="CASCADE"), index=True)
     at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow, index=True)
-    status: Mapped[str] = mapped_column(sa.String(16))       # started | refused | missed
+    status: Mapped[str] = mapped_column(sa.String(16))       # started | refused | skipped | missed
     source: Mapped[str] = mapped_column(sa.String(16), default="")
     flow_run_id: Mapped[str | None] = mapped_column(sa.String(36), nullable=True)
     count: Mapped[int] = mapped_column(sa.Integer, default=1)
@@ -775,6 +776,25 @@ class ApprovalRule(Base):
     tool_name: Mapped[str] = mapped_column(sa.String(120))
     decision: Mapped[str] = mapped_column(sa.String(16), default="allow")  # allow|deny
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow)
+
+
+class NotifyRule(Base):
+    """What one thing tells about itself, and through which channels
+    (services/notify_rules.py). Keyed like `EntityMark`, no foreign key. `rule` holds only
+    what differs from the level above; `entity_type` is one of `notify_rules.KINDS`."""
+    __tablename__ = "notify_rules"
+    entity_type: Mapped[str] = mapped_column(sa.String(20), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    rule: Mapped[dict] = mapped_column(JSONType, default=dict)
+
+
+class RunSettings(Base):
+    """How runs are started from one place (services/run_settings.py). `trigger`, which is also
+    a block of a plan: {safe_copy, vars, files}; `plan`: {one_copy}. Keyed like `NotifyRule`."""
+    __tablename__ = "run_settings"
+    entity_type: Mapped[str] = mapped_column(sa.String(20), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSONType, default=dict)
 
 
 class AppSetting(Base):
