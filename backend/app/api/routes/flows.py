@@ -902,6 +902,24 @@ async def flow_draft_validate(body: DraftApplyIn):
             "dropped": dropped_items(body.flow.nodes, body.flow.edges)}
 
 
+@router.post("/flow-draft/skeleton-validate")
+async def flow_draft_skeleton_validate(body: dict):
+    """Read-only phase-1 check for a two-phase draft: shape only, no writes.
+
+    The chat validates the skeleton between the two phases so a bad shape
+    never reaches the fill turn. `flow_draft.validate_skeleton` is the same
+    check `create_turn` runs on a `draft_phase: "fill"` turn, so a skeleton
+    accepted here is accepted there. Accepts `{skeleton: <draft>}` (the
+    `draft_skeleton` shape) or a bare draft object.
+    """
+    skeleton = body.get("skeleton") if isinstance(body, dict) and "skeleton" in body else body
+    problems = flow_draft.validate_skeleton(skeleton)
+    nodes = skeleton.get("nodes") if isinstance(skeleton, dict) else None
+    node_count = len(nodes) if isinstance(nodes, list) else 0
+    return {"ok": not problems, "errors": problems, "node_count": node_count,
+            "needs_two_phase": flow_draft.needs_two_phase(node_count)}
+
+
 @router.get("/flows/{flow_id}")
 async def get_flow(flow_id: str):
     async with session_scope() as db:

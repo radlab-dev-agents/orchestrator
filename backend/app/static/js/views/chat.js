@@ -33,6 +33,14 @@ function storeSide(open) {
 
 const ACTIVE = ['queued', 'running', 'waiting_approval'];
 
+// Two-phase drafting threshold — mirrors TWO_PHASE_THRESHOLD in
+// services/flow_draft.py: drafts over this many nodes go skeleton first.
+export const TWO_PHASE_THRESHOLD = 7;
+export const needsTwoPhase = (nodeCount) => Number(nodeCount) > TWO_PHASE_THRESHOLD;
+/** The draft phase a queued turn was sent with, from its `<flow-draft>` section. */
+export const draftPhaseOfPrompt = (prompt) =>
+  /<flow-draft[^>]* phase="(full|skeleton|fill)"/.exec(prompt || '')?.[1] || null;
+
 // How much reasoning text the chats display (Settings → Thinking display):
 // null = unlimited (the default), 0 = hidden entirely, N = only the newest
 // N characters. Display only — full reasoning is always stored server-side.
@@ -508,6 +516,11 @@ export async function chatView(args, ctx) {
     draftUndo: new Map(),      // card uid -> previous draft before a "Tidy" transform
     draftRepairRounds: new Map(), // card uid -> repair rounds already sent (max 3)
     draftRepairing: new Set(),    // card uids with a repair turn being sent
+    draftTwoPhase: false,         // composer toggle: large drafts start as a skeleton (persisted per session)
+    skeletonWatched: new Set(),   // turn ids seen live this visit — only these may auto-advance
+    skeletonHandled: new Set(),   // skeleton turn ids already filled / repaired / given up on
+    skeletonAdvancing: new Set(), // skeleton turn ids with a validation/fill in flight
+    skeletonRounds: new Map(),    // skeleton-chain turn id -> repair rounds already sent for it (max 3)
     sideOpen: sideIsOpen(),    // Inspector panel visibility (hidden unless remembered open)
     convMapNote: '',           // last outcome of "map from conversation" (panel)
     queueTimer: null,  // see watchQueue()
@@ -524,13 +537,14 @@ export async function chatView(args, ctx) {
   try {
     const saved = JSON.parse(localStorage.getItem(draftKey) || 'null');
     if (saved) { state.draftMode = !!saved.on; state.draftScope = saved.scope || null; state.draftProjectId = saved.projectId || null;
-      state.draftEffort = EFFORT_LEVELS.includes(saved.effort) ? saved.effort : ''; }
+      state.draftEffort = EFFORT_LEVELS.includes(saved.effort) ? saved.effort : '';
+      state.draftTwoPhase = !!saved.twoPhase; }
   } catch { /* storage unavailable — the toggle simply starts off */ }
   function persistDraftMode() {
     try {
       localStorage.setItem(draftKey,
         JSON.stringify({ on: state.draftMode, scope: state.draftScope, projectId: state.draftProjectId,
-          effort: state.draftEffort }));
+          effort: state.draftEffort, twoPhase: state.draftTwoPhase }));
     } catch { /* storage unavailable: the toggle lasts for this visit only */ }
   }
   function draftHintText() {
@@ -541,9 +555,12 @@ export async function chatView(args, ctx) {
     if (counts && !counts.agents && !counts.commands) {
       return `Draft flow · ${label}: the catalog is empty — add an agent or command there first, or switch scope.`;
     }
-    return counts
+    const base = counts
       ? `Draft flow · ${label}: ${counts.agents} agents, ${counts.commands} commands in the catalog. Describe the goal — the reply becomes a draft card to save.`
       : 'Draft flow is on: describe the goal — the agent replies with a flow draft to save.';
+    return state.draftTwoPhase
+      ? `${base} Two-phase: large drafts (> ${TWO_PHASE_THRESHOLD} steps) start with a shape-only skeleton, validated before the fill.`
+      : base;
   }
 
   // --- predefined Draft-flow prompts (the Prompts library) -------------------
@@ -770,6 +787,12 @@ export async function chatView(args, ctx) {
               <span class="draft-scope-ico">${icon('bolt', 12)}</span>
               <span class="draft-scope-lbl">${esc(draftEffortLabel())}</span>
               ${icon('chevronDown', 12)}
+            </button>
+            <button class="btn small draft-scope-btn${state.draftTwoPhase ? ' on' : ''}" id="draft-two-phase"
+              title="Two-phase drafting for large flows: the first turn asks for the shape only (skeleton), the server validates it, then a fill turn adds prompts and definitions. Off: one turn drafts the whole flow."
+              aria-label="Two-phase drafting">
+              <span class="draft-scope-ico">${icon('list', 12)}</span>
+              <span class="draft-scope-lbl">Two-phase</span>
             </button>
             ${helperFeature('draft_flow') ? `<button class="btn small ghost" id="btn-draft-helper"
               title="Helper: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
@@ -1777,6 +1800,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       helperHooked.add(turn.id);
       helperAfterTurn(turn);
     }
+    // Two-phase drafts advance only for turns seen live this visit: a
+    // finished skeleton gets validated and filled (or repaired) once.
+    if (ACTIVE.includes(turn.status)) state.skeletonWatched.add(turn.id);
+    else if (turn.status === 'succeeded') void advanceSkeleton(turn);
     bindTurnActions(el);
     hydrateAttachmentThumbs(el, turn);
     renderSide();
@@ -1842,6 +1869,88 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
   function draftEffortOf(uid, turn) {
     if (state.draftEfforts.has(uid)) return state.draftEfforts.get(uid);
     return /<flow-draft[^>]* effort="([a-z]+)"/.exec((turn && turn.prompt) || '')?.[1] || '';
+  }
+
+  /** The phase a draft turn was queued with ('skeleton' | 'fill' | 'full'),
+   *  or null for non-draft turns. Skeleton repair turns carry no phase
+   *  attribute (the repair section replaces the catalog), so they are
+   *  recognised by the chain they were sent for instead. */
+  function draftPhaseOf(turn) {
+    if (!state.draftMode || !turn) return null;
+    return draftPhaseOfPrompt(turn.prompt)
+      || (state.skeletonRounds.has(turn.id) ? 'skeleton' : null);
+  }
+
+  /** Read-only server check for a phase-1 skeleton: the same rules the
+   *  fill turn is gated on, without queueing anything. */
+  function serverValidateSkeleton(skeleton) {
+    return api.post('/api/flow-draft/skeleton-validate', { skeleton });
+  }
+
+  /** Queue a follow-up draft turn (fill / skeleton repair) and reload so the
+   *  new turn renders at the bottom, like the repair button does. */
+  async function queueDraftTurn(payload) {
+    const turn = await api.post(`/api/sessions/${sessionId}/turns`, payload);
+    await load({ keepScroll: true });
+    const transcript = paneEl.querySelector('#transcript');
+    if (transcript) transcript.scrollTop = transcript.scrollHeight;
+    return turn;
+  }
+
+  /** Two-phase advance: when a skeleton turn finishes live, validate its
+   *  skeleton server-side. A valid skeleton gets an automatic fill turn; an
+   *  invalid one gets a skeleton repair turn (max 3 rounds), and only a
+   *  repaired skeleton that then validates is filled. Historical turns —
+   *  never seen live this visit — are left exactly as they were. */
+  async function advanceSkeleton(turn) {
+    if (ctx.stale || !state.draftMode || turn.status !== 'succeeded') return;
+    if (!state.skeletonWatched.has(turn.id) || draftPhaseOf(turn) !== 'skeleton') return;
+    if (state.skeletonHandled.has(turn.id) || state.skeletonAdvancing.has(turn.id)) return;
+    const answer = turnAnswerText(turn);
+    if (!answer) return;   // events not loaded yet — the next render retries
+    const skeleton = draftParse(answer, turn)[0];
+    if (!skeleton) { state.skeletonHandled.add(turn.id); return; }  // no block: the turn's own notice covers it
+    state.skeletonAdvancing.add(turn.id);
+    try {
+      const check = await serverValidateSkeleton(skeleton);
+      const scope = draftTargetOf(turn) || state.draftScope
+        || (state.session.project_id ? 'project' : 'global');
+      const targetPid = scope === 'project'
+        ? (draftProjectIdOf(turn) || state.draftProjectId || state.session.project_id || null)
+        : null;
+      const draftFields = {
+        flow_builder: true, draft_scope: scope, draft_effort: draftEffortOf('', turn),
+        ...(scope === 'project' ? { draft_project_id: targetPid } : {}),
+      };
+      if (check.ok) {
+        state.skeletonHandled.add(turn.id);
+        await queueDraftTurn({
+          prompt: 'Fill in the validated skeleton from your previous reply.',
+          ...draftFields, draft_phase: 'fill', draft_skeleton: skeleton,
+        });
+        toast('Skeleton validated — filling it in…', 'ok');
+        return;
+      }
+      const rounds = (state.skeletonRounds.get(turn.id) || 0) + 1;
+      if (rounds > 3) {
+        state.skeletonHandled.add(turn.id);
+        toast('Skeleton repair rounds exhausted — ask for the draft again', 'err');
+        return;
+      }
+      const repair = await queueDraftTurn({
+        prompt: 'Fix the skeleton from your previous reply.',
+        ...draftFields, draft_phase: 'skeleton',
+        draft_repair_problems: check.errors || [], draft_repair_round: rounds,
+      });
+      if (repair) state.skeletonRounds.set(repair.id, rounds);
+      toast(`Skeleton needs fixing — repair round ${rounds} sent`, 'err');
+    } catch (err) {
+      // Validation/send failed: leave the turn unhandled so the next render
+      // retries; the skeleton card itself stays visible for a manual retry.
+      console.error('[chat] skeleton advance failed', err);
+    } finally {
+      state.skeletonAdvancing.delete(turn.id);
+    }
   }
 
   const agentSettingsOf = (uid, def) => agentSettings(def, state.draftCatalog?.envSets || [],
@@ -2342,6 +2451,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             <b>${esc(draft.name || 'Untitled flow')}</b>
             ${drafts.length > 1 ? `<span class="chip">draft ${draftNo} of ${drafts.length}</span>` : ''}
             ${bestUid === uid ? '<span class="chip ok">best draft so far</span>' : ''}
+            ${draftPhaseOf(turn) === 'skeleton' ? '<span class="chip warn">skeleton — shape only, filling in…</span>' : ''}
+            ${draftPhaseOf(turn) === 'fill' ? '<span class="chip">fill</span>' : ''}
             ${scopeChip}
             ${savedId ? (general ? `<span class="chip">${icon('bolt', 11)} ${esc(general)} effort</span>` : '')
               : effortPick('data-draft-effort', general, "each agent's own", 'Effort of every step without a level of its own')}
@@ -2835,6 +2946,17 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             effortBtn.classList.toggle('on', !!value);
           },
         }))]);
+    };
+    const twoPhaseBtn = paneEl.querySelector('#draft-two-phase');
+    if (twoPhaseBtn) twoPhaseBtn.onclick = () => {
+      state.draftTwoPhase = !state.draftTwoPhase;
+      persistDraftMode();
+      twoPhaseBtn.classList.toggle('on', state.draftTwoPhase);
+      const hintEl = paneEl.querySelector('#composer-hint');
+      if (hintEl) hintEl.textContent = draftHintText();
+      toast(state.draftTwoPhase
+        ? `Two-phase on: drafts start with a shape-only skeleton (over ${TWO_PHASE_THRESHOLD} steps)`
+        : 'Two-phase off: drafts come in one turn');
     };
     for (const [button, picker] of [['#btn-attach', '#attach-input'], ['#btn-attach-dir', '#attach-dir']]) {
       const opener = paneEl.querySelector(button);
@@ -3972,6 +4094,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             ? { flow_builder: true, draft_effort: state.draftEffort,
                 draft_scope: state.draftScope
                   || (state.session.project_id ? 'project' : 'global'),
+                // Two-phase: the first turn asks for the shape only; the
+                // fill turn is queued automatically once the skeleton
+                // validates (see advanceSkeleton).
+                ...(state.draftTwoPhase ? { draft_phase: 'skeleton' } : {}),
                 ...(state.draftScope === 'project'
                   ? { draft_project_id: state.draftProjectId || state.session.project_id }
                   : {}) }
