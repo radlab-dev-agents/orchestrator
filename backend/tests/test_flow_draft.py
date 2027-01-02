@@ -14,6 +14,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -25,7 +26,7 @@ from app.api.routes import shared_maps as shared_maps_mod
 from app.api.routes.schemas import FlowIn, SessionIn, TurnIn
 from app.config import settings
 from app.db import Base
-from app.models import Agent, CommandDef, Flow, Project, Turn
+from app.models import Agent, AgentEnvSet, CommandDef, EnvSet, EnvVar, Flow, Project, Turn
 from app.services import capabilities as caps_mod
 from app.services import flow_draft
 
@@ -296,7 +297,6 @@ def test_global_draft_saves_as_a_global_flow(env):
 # -- draft v2: definitions + shared maps --------------------------------------
 
 from app.api.routes.schemas import DraftApplyIn
-from app.models import EnvSet, EnvVar
 from sqlalchemy import select as _sel
 
 
@@ -732,12 +732,12 @@ def test_repair_section_is_appended_by_the_server(env):
 
     repair_id, plain_id = asyncio.run(scenario())
     prompt = _turn_prompt(factory, repair_id)
-    assert "<flow-draft-repair>" in prompt
+    assert "<flow-draft-repair" in prompt
     assert "repair round 2 of 3" in prompt
     assert "node 'scan': no agent assigned" in prompt
     assert "edge scan -> report: unknown node" in prompt
     assert "COMPLETE corrected draft" in prompt
-    assert "<flow-draft-repair>" not in _turn_prompt(factory, plain_id)
+    assert "<flow-draft-repair" not in _turn_prompt(factory, plain_id)
 
 
 def test_repair_round_is_clamped_to_three(env):
@@ -898,7 +898,7 @@ def test_repair_turn_with_history_skips_the_catalog(env):
     first_id, repair_id = asyncio.run(scenario())
     assert "CatalogAgent" in _turn_prompt(factory, first_id)
     prompt = _turn_prompt(factory, repair_id)
-    assert "<flow-draft-repair>" in prompt
+    assert "<flow-draft-repair" in prompt
     assert "node 'scan': no agent assigned" in prompt
     assert "Available agents" not in prompt and "CatalogAgent" not in prompt
     assert '<flow-draft target=' not in prompt  # no catalog resend
@@ -926,3 +926,120 @@ def test_apply_rejects_overlapping_and_bad_port_layouts(env):
     nodes = {n["key"]: n for n in result["flow"]["graph"]["nodes"]}
     assert nodes["a1"]["position"] == {"x": 0, "y": 0}
     assert nodes["a2"]["position"] == {"x": 300, "y": 0}
+
+
+# --- settings of a draft: environments by name, effort, branch, budget ---
+
+def _env_sets(factory, *names):
+    async def scenario():
+        async with factory() as db:
+            rows = [EnvSet(name=name) for name in names]
+            db.add_all(rows)
+            await db.commit()
+            return [row.id for row in rows]
+    return asyncio.run(scenario())
+
+
+def _attached(factory, agent_name):
+    async def scenario():
+        async with factory() as db:
+            return (await db.execute(
+                sa.select(EnvSet.name).join(AgentEnvSet, AgentEnvSet.env_set_id == EnvSet.id)
+                .join(Agent, Agent.id == AgentEnvSet.agent_id).where(Agent.name == agent_name)
+                .order_by(AgentEnvSet.position))).scalars().all()
+    return asyncio.run(scenario())
+
+
+def _settings_payload(agent=None, node=None, flow=None, **top):
+    return {"scope": "global", "project_id": None, **top,
+            "flow": {"name": "Set", "edges": [], "nodes": [
+                {"key": "a", "kind": "agent", "label": "A", "agent_key": "n", "prompt": "Do it",
+                 **(node or {})}], **(flow or {})},
+            "definitions": {"agents": [{"key": "n", "name": "Newbie", "engine": "claude",
+                                        **(agent or {})}]}}
+
+
+def _one(factory, model, name):
+    async def scenario():
+        async with factory() as db:
+            return (await db.execute(sa.select(model).where(model.name == name))).scalars().one()
+    return asyncio.run(scenario())
+
+
+def test_env_sets_named_after_the_engine_come_by_themselves(env):
+    _, _, shared = _env_sets(env, "Claude envs", "Codex envs", "Shared")
+    _apply(_settings_payload({"env_set_ids": [shared]}))
+    assert _attached(env, "Newbie") == ["Claude envs", "Shared"]   # asked for = has the last word
+
+
+def test_env_set_asked_for_by_name_and_an_unknown_one(env):
+    _env_sets(env, "Claude envs", "Shared")
+    result = _apply(_settings_payload({"env_set_ids": ["shared", "nope"]}))
+    assert _attached(env, "Newbie") == ["Claude envs", "Shared"]
+    assert any("'nope'" in w for w in result["warnings"])
+
+
+def test_what_was_unticked_on_the_card_stays_off(env):
+    _env_sets(env, "Claude envs")
+    _apply(_settings_payload({"auto_env": False}))
+    assert _attached(env, "Newbie") == []
+
+
+def test_a_draft_never_overwrites_a_saved_value(env):
+    (set_id,) = _env_sets(env, "Claude envs")
+
+    async def saved(write=False):
+        async with env() as db:
+            if write:
+                db.add(EnvVar(env_set_id=set_id, key="TOKEN", value_enc="mine"))
+                await db.commit()
+            return (await db.execute(sa.select(EnvVar.value_enc))).scalars().all()
+    asyncio.run(saved(write=True))
+    result = _apply(_settings_payload({"env_sets": [
+        {"name": "claude envs", "vars": [{"key": "TOKEN", "value": "placeholder"}]}]}))
+    assert asyncio.run(saved()) == ["mine"]
+    assert any("saved values were kept" in w for w in result["warnings"])
+    assert _attached(env, "Newbie") == ["Claude envs"]
+
+
+@pytest.mark.parametrize("agent,node,general,on_agent,on_node", [
+    ({}, {}, "high", "high", None),
+    ({"effort": "low"}, {}, "high", "low", None),
+    ({"effort": "low"}, {"effort": "max"}, "high", "low", "max"),
+    ({}, {}, "", "", None),
+])
+def test_effort_of_a_new_agent(env, agent, node, general, on_agent, on_node):
+    _apply(_settings_payload(agent, node, effort=general))
+    assert _one(env, Agent, "Newbie").effort == on_agent
+    saved = _one(env, Flow, "Set").graph["nodes"][0].get("effort")
+    assert saved == on_node or (on_node is None and saved in (None, "__agent__"))
+
+
+def test_effort_with_an_agent_you_have_goes_to_the_step(env):
+    _agent(env, "Newbie")
+    before = _one(env, Agent, "Newbie").effort
+    _apply(_settings_payload({"effort": "max"}, effort="low"))
+    assert _one(env, Agent, "Newbie").effort == before
+    assert _one(env, Flow, "Set").graph["nodes"][0]["effort"] == "max"
+
+
+def test_branch_and_budget_of_the_draft_are_saved(env):
+    _apply(_settings_payload(flow={"target_branch": "feature/x", "max_cost_usd": 5}))
+    flow = _one(env, Flow, "Set")
+    assert (flow.target_branch, flow.max_cost_usd) == ("feature/x", 5)
+
+
+def test_effort_rides_in_the_prompt_and_in_its_repair(env):
+    session_id = _session(env, _agent(env, "Architect"), None)
+
+    async def turns():
+        first = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="draft it", flow_builder=True, draft_scope="global", draft_effort="high"))
+        again = await sessions_mod.create_turn(session_id, TurnIn(
+            prompt="fix", flow_builder=True, draft_scope="global", draft_effort="high",
+            draft_repair_problems=["x"], draft_repair_round=1))
+        return first["id"], again["id"]
+    first, again = asyncio.run(turns())
+    assert '<flow-draft target="global" effort="high">' in _turn_prompt(env, first)
+    assert 'picked effort "high"' in _turn_prompt(env, first)
+    assert '<flow-draft-repair target="global" effort="high">' in _turn_prompt(env, again)

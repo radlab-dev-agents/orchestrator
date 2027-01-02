@@ -37,7 +37,19 @@ If you already know what you want, skip the talking: **Draft a flow** on Home do
 | "if it is critical … otherwise …" | a decision with a road for each case |
 | "for each file on the list" | a repeat for each, with a flow of its own for one item |
 | "ask me before…" | an approval |
+| "use high effort", "no step limit", "at most $5" | the setting itself, shown on the card before you save |
+| "on the branch feature/x" | the branch of the flow |
 | "I give the address when I run it" | a field to fill in when you press Run |
+
+## Environments and effort
+
+- **A new agent gets its environments by name.** A set named after the engine (*Claude envs* for Claude Code) or after
+  the agent (*Backend dev keys* for the agent *Backend dev*) is ticked for you, here and in the form of a new agent.
+  The card lists all sets under each new agent: tick or untick before you save. When two ticked sets hold the same
+  variable, the card says which one wins.
+- **Effort**, next to the project, applies to the whole flow. You can still change it on the card, for everything or
+  for one new agent. What you ask for one step or one agent goes before it.
+- An agent you already have is never changed: it keeps its environments, and a chosen effort is set on the step.
 
 ## Agents side by side
 

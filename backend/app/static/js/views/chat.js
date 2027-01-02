@@ -14,6 +14,8 @@ import { promptKeys } from '../kv.js';
 import { loadHelper, helperOn, helperFeature, helperSettings, helperStream, helperComplete } from '../helper.js';
 import { mountFlowDiagram } from './flow-diagram.js';
 import { conditionWords, newFolds, runOrder, stepProblems, stepsHtml, wireSteps } from './draft-steps.js';
+import { agentFacts, agentSettings, agentSettingsHtml, effortPick, stepEffort } from './draft-settings.js';
+import { EFFORT_LEVELS } from './effort.js';
 import { applyLayout, autoFixDraft, droppedDraftItems, layoutFeedback, pickBestDraft, repairWarnings, validateDraft } from './draft-validate.js';
 import { mountTagPicker, renderTags, sameIdSet } from '../tags.js';
 import { confirmDeleteWithImpact, purgeQuery } from '../delete-impact.js';
@@ -488,6 +490,9 @@ export async function chatView(args, ctx) {
     sending: false,
     draftMode: false,       // "Draft flow" composer toggle (persisted per session)
     draftScope: null,       // target scope: "project" | "global" (defaulted on load)
+    draftEffort: '',        // effort of the flows drafted from here on ("" = each agent's own)
+    draftEfforts: new Map(),    // card uid -> the effort picked on that card
+    draftAgentSets: new Map(),  // "card uid agent key" -> {env, effort} changed on the card
     draftProjectId: null,   // chosen project when scope is "project" (any project)
     folds: new Map(),             // `turn:block` -> opened or closed by the reader
     unseen: false,                // something new below what is on the screen
@@ -518,12 +523,14 @@ export async function chatView(args, ctx) {
   const draftKey = `orch_flowdraft_${sessionId}`;
   try {
     const saved = JSON.parse(localStorage.getItem(draftKey) || 'null');
-    if (saved) { state.draftMode = !!saved.on; state.draftScope = saved.scope || null; state.draftProjectId = saved.projectId || null; }
+    if (saved) { state.draftMode = !!saved.on; state.draftScope = saved.scope || null; state.draftProjectId = saved.projectId || null;
+      state.draftEffort = EFFORT_LEVELS.includes(saved.effort) ? saved.effort : ''; }
   } catch { /* storage unavailable — the toggle simply starts off */ }
   function persistDraftMode() {
     try {
       localStorage.setItem(draftKey,
-        JSON.stringify({ on: state.draftMode, scope: state.draftScope, projectId: state.draftProjectId }));
+        JSON.stringify({ on: state.draftMode, scope: state.draftScope, projectId: state.draftProjectId,
+          effort: state.draftEffort }));
     } catch { /* storage unavailable: the toggle lasts for this visit only */ }
   }
   function draftHintText() {
@@ -603,12 +610,14 @@ export async function chatView(args, ctx) {
       : 'Global';
   }
 
+  const draftEffortLabel = () => (state.draftEffort ? `Effort: ${state.draftEffort}` : 'Effort');
+
   async function loadDraftCatalog(force = false) {
     const catalogKey = `${state.draftScope || 'global'}:${state.draftProjectId || ''}`;
     if (!force && state.draftCatalog && state.draftCatalogKey === catalogKey) return;
     if (state.draftCatalogLoading) return;
     state.draftCatalogLoading = true;
-    const maps = { agents: {}, commands: {}, flows: {}, sharedMaps: [] };
+    const maps = { agents: {}, commands: {}, flows: {}, sharedMaps: [], agentRows: [], envSets: null, runners: [] };
     const counts = { global: null, project: null };
     try {
       const scopes = ['global'];
@@ -618,7 +627,9 @@ export async function chatView(args, ctx) {
           ? `?scope=project&project_id=${encodeURIComponent(state.draftProjectId)}`
           : '?scope=global';
         const cat = await api.get(`/api/flow-draft/catalog${query}`);
-        for (const a of cat.agents || []) maps.agents[a.id] = a.name;
+        for (const a of cat.agents || []) { maps.agents[a.id] = a.name; maps.agentRows.push(a); }
+        maps.envSets = cat.env_sets || [];
+        maps.runners = cat.runners || [];
         for (const c of cat.commands || []) maps.commands[c.id] = c.name;
         for (const f of cat.flows || []) maps.flows[f.id] = f.name;
         for (const m of cat.maps || []) maps.sharedMaps.push(m.key);
@@ -752,6 +763,12 @@ export async function chatView(args, ctx) {
               aria-label="Draft target">
               <span class="draft-scope-ico" id="draft-scope-ico">${icon(state.draftScope === 'project' ? 'folder' : 'globe', 12)}</span>
               <span class="draft-scope-lbl" id="draft-scope-lbl">${esc(draftScopeLabel())}</span>
+              ${icon('chevronDown', 12)}
+            </button>
+            <button class="btn small draft-scope-btn${state.draftEffort ? ' on' : ''}" id="draft-effort-btn"
+              title="How hard the agents of this flow think. A step or an agent you name in your message can have its own level.">
+              <span class="draft-scope-ico">${icon('bolt', 12)}</span>
+              <span class="draft-scope-lbl">${esc(draftEffortLabel())}</span>
               ${icon('chevronDown', 12)}
             </button>
             ${helperFeature('draft_flow') ? `<button class="btn small ghost" id="btn-draft-helper"
@@ -1141,7 +1158,7 @@ ${turn.result_text || ''}`.toLowerCase();
   // The user's own words of a stored prompt: no <branch-context> seed (it is
   // machinery, not conversation — and it can nest), no Draft-flow catalog.
   function userTextOf(prompt) {
-    let text = (prompt || '').replace(/<flow-draft[\s\S]*?<\/flow-draft>/g, '');
+    let text = (prompt || '').replace(/<flow-draft(-repair)?[\s>][\s\S]*?<\/flow-draft\1>/g, '');
     let prev;
     do {
       prev = text;
@@ -1658,6 +1675,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     });
   }
 
+  /** Settings of the flow itself the draft may carry: its branch and the budget of a run. */
+  const flowSettings = (draft) => ({
+    ...(draft.target_branch ? { target_branch: String(draft.target_branch).trim() } : {}),
+    ...(Number(draft.max_cost_usd) >= 0 && draft.max_cost_usd != null ? { max_cost_usd: Number(draft.max_cost_usd) } : {}),
+  });
+
   /** The flows made in this chat: one opens at once, more of them open a list. */
   function madeFlowsHtml() {
     const flows = state.flows || [];
@@ -1700,12 +1723,14 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       flow: {
         name: draft.name || 'Untitled flow',
         description: draft.description || '',
+        ...flowSettings(draft),
         project_id: targetPid,
         nodes, edges,
         ...(Array.isArray(draft.groups) ? { groups: draft.groups } : {}),
       },
       definitions: { agents: defs.agents || [], commands: defs.commands || [],
                      maps: defs.maps || [] },
+      effort: state.draftEffort,
       draft_quality: draftQuality(layout, 0),
       session_id: sessionId,
     });
@@ -1789,13 +1814,31 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
    *  them until the mode is re-enabled. */
   function draftTargetOf(turn) {
     if (!state.draftMode) return null;
-    const match = /<flow-draft target="(project|global)"/.exec((turn && turn.prompt) || '');
+    const match = /<flow-draft[^>]* target="(project|global)"/.exec((turn && turn.prompt) || '');
     return match ? match[1] : null;
   }
 
   function draftProjectIdOf(turn) {
     const match = /<flow-draft[^>]*project-id="([^"]+)"/.exec((turn && turn.prompt) || '');
     return match ? match[1] : null;
+  }
+
+  /** The effort for the whole flow: picked on the card, else next to the project when it was sent. */
+  function draftEffortOf(uid, turn) {
+    if (state.draftEfforts.has(uid)) return state.draftEfforts.get(uid);
+    return /<flow-draft[^>]* effort="([a-z]+)"/.exec((turn && turn.prompt) || '')?.[1] || '';
+  }
+
+  const agentSettingsOf = (uid, def) => agentSettings(def, state.draftCatalog?.envSets || [],
+    state.draftAgentSets.get(`${uid} ${def.key}`));
+
+  /** node -> the effort it will run with, as the save will set it */
+  function draftStepEfforts(uid, draft, general) {
+    const rows = state.draftCatalog?.agentRows || [];
+    return (node) => stepEffort(node, { draft, general,
+      settingsOf: (def) => agentSettingsOf(uid, def),
+      agentById: (id) => rows.find((a) => a.id === id) || agentsById[id],
+      agentByName: (name) => rows.find((a) => a.name === name) });
   }
 
   function extractDraftBlocks(text, turn) {
@@ -2048,6 +2091,8 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const scopeChip = scope === 'project'
       ? `<span class="chip proj">${icon('folder', 11)}<span class="chip-lbl">${esc(targetProject?.name || state.session?.project_name || 'Project')}</span></span>`
       : `<span class="chip glob">${icon('globe', 11)}<span class="chip-lbl">Global library</span></span>`;
+    const general = draftEffortOf(uid, turn);
+    const effortOf = draftStepEfforts(uid, draft, general);
     const catalogAgentNames = new Set(catalogAgentNameList(state.draftCatalog));
     const nodeMapPreview = (node) => {
       const keys = node.map_keys || [];
@@ -2161,7 +2206,10 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       problems: stepProblems(order, [...validation.errors, ...validation.warnings]),
       labelOf: (key) => byKey[key]?.label || key,
       metaOf: (key) => nodeMeta(byKey[key]),
-      refOf: (key) => draftRefName({ kind: 'agent', ...byKey[key] }, draft),
+      refOf: (key) => {
+        const effort = effortOf(byKey[key]);
+        return draftRefName({ kind: 'agent', ...byKey[key] }, draft) + (effort ? ` · ${effort}` : '');
+      },
       bodyOf: (key) => stepDetailHtml(byKey[key]) + nodeMapPreview(byKey[key]),
     }) : '';
     const metrics = layout.metrics;
@@ -2253,7 +2301,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         `${esc(a.engine || '')}${a.model ? ` / ${esc(a.model)}` : ''}`
         + `${a.files?.length ? ` · ${a.files.length} file(s)` : ''}`
         + `${a.map_keys?.length ? ` · maps: ${esc(a.map_keys.join(', '))}` : ''}`
-        + `${envCarriesValues(a) ? ' <span class="chip warn">contains env values</span>' : ''}`) + attachRow(a) + skillPreview(a)).join('')}
+        + ` · ${esc(agentFacts(a, state.draftCatalog?.runners))}`
+        + `${envCarriesValues(a) ? ' <span class="chip warn">contains env values</span>' : ''}`)
+        + (existingAgentNames.has(a.name)
+          ? '<div class="tiny faint ml-24">You have an agent with this name: it is used as it is, with its own environments and permissions. A chosen effort is set on the steps.</div>'
+          : savedId ? '' : agentSettingsHtml(a, { envSets: state.draftCatalog?.envSets || [],
+            settings: agentSettingsOf(uid, a), general })) + attachRow(a) + skillPreview(a)).join('')}
       ${defCommands.map((c) => defCheck('command', c,
         `<span class="mono">${esc((c.command || '').slice(0, 90))}</span>`)).join('')}
     </div>` : '';
@@ -2275,9 +2328,14 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             ${drafts.length > 1 ? `<span class="chip">draft ${draftNo} of ${drafts.length}</span>` : ''}
             ${bestUid === uid ? '<span class="chip ok">best draft so far</span>' : ''}
             ${scopeChip}
+            ${savedId ? (general ? `<span class="chip">${icon('bolt', 11)} ${esc(general)} effort</span>` : '')
+              : effortPick('data-draft-effort', general, "each agent's own", 'Effort of every step without a level of its own')}
             <span class="badge">${order.length} step${order.length === 1 ? '' : 's'}</span>
           </div>
           ${draft.description ? `<div class="tiny muted draft-desc">${esc(draft.description)}</div>` : ''}
+          ${draft.target_branch || draft.max_cost_usd ? `<div class="tiny muted">${[
+            draft.target_branch && `Branch: <b>${esc(draft.target_branch)}</b>`,
+            draft.max_cost_usd && `Budget of a run: <b>$${esc(draft.max_cost_usd)}</b>`].filter(Boolean).join(' · ')}</div>` : ''}
         </div>
         <span class="draft-head-act">${replaced ? '<button type="button" class="btn small ghost" data-draft-hide>Fold</button>' : ''}${savedId
           ? `<a class="btn small" href="#/flows/${esc(savedId)}">Open in editor</a>`
@@ -2747,6 +2805,21 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
       }
       const rect = scopeBtn.getBoundingClientRect();
       openMenu(rect.left, rect.bottom + 4, entries);
+    };
+    const effortBtn = paneEl.querySelector('#draft-effort-btn');
+    if (effortBtn) effortBtn.onclick = () => {
+      const rect = effortBtn.getBoundingClientRect();
+      openMenu(rect.left, rect.bottom + 4, [{ header: 'Effort of the flow' },
+        ...['', ...EFFORT_LEVELS].map((value) => ({
+          icon: icon('bolt', 13), label: value || "Each agent's own",
+          hint: state.draftEffort === value ? '✓' : '',
+          onClick: () => {
+            state.draftEffort = value;
+            persistDraftMode();
+            effortBtn.querySelector('.draft-scope-lbl').textContent = draftEffortLabel();
+            effortBtn.classList.toggle('on', !!value);
+          },
+        }))]);
     };
     for (const [button, picker] of [['#btn-attach', '#attach-input'], ['#btn-attach-dir', '#attach-dir']]) {
       const opener = paneEl.querySelector(button);
@@ -3253,10 +3326,12 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
     const draft = state.draftOverrides.get(uid) || state.draftCards.get(uid);
     const layout = state.draftLayouts.get(uid);
     if (!draft || !layout?.positions) return null;
+    const turn = state.turns.find((t) => t.id === uid.slice(0, uid.lastIndexOf(':')));
+    const effortOf = draftStepEfforts(uid, draft, draftEffortOf(uid, turn));
     const nodes = (draft.nodes || []).map((node, i) => {
       const key = String(node?.key || `step${i + 1}`);
       return {
-        ...node, key, position: layout.positions[key] || { x: 60, y: 40 },
+        ...node, key, effort: effortOf(node || {}), position: layout.positions[key] || { x: 60, y: 40 },
         ...(node.agent_key && !node.agent_id ? { agent_id: `new:${node.agent_key}` } : {}),
         ...(node.kind === 'script' && !node.command ? { command: draftRefName(node, draft) } : {}),
       };
@@ -3355,6 +3430,26 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         state.draftUndo.set(uid2, current);
         state.draftOverrides.set(uid2, next);
         renderPane({ keepScroll: true });
+      };
+    });
+    root.querySelectorAll('[data-draft-effort]').forEach((pick) => {
+      pick.onchange = () => {
+        state.draftEfforts.set(pick.closest('.draft-card').dataset.draftCard, pick.value);
+        redrawDraftCards();
+      };
+    });
+    root.querySelectorAll('[data-agent-set]').forEach((row) => {
+      row.onchange = () => {
+        const uid = row.closest('.draft-card').dataset.draftCard;
+        const key = row.dataset.agentSet;
+        const def = (state.draftCards.get(uid)?.definitions?.agents || []).find((a) => a.key === key);
+        if (!def) return;
+        const ticked = new Set([...row.querySelectorAll('[data-agent-env]:checked')].map((box) => box.dataset.agentEnv));
+        const before = agentSettingsOf(uid, def).env.filter((id) => ticked.has(id));
+        state.draftAgentSets.set(`${uid} ${key}`, {
+          env: [...before, ...[...ticked].filter((id) => !before.includes(id))],   // the one ticked last wins
+          effort: row.querySelector('[data-agent-effort]').value });
+        redrawDraftCards();
       };
     });
     root.querySelectorAll('[data-def-check]').forEach((box) => {
@@ -3475,7 +3570,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 try {
                   await api.post(`/api/turns/${turnId}/regenerate`, {
                     prompt,
-                    ...(draft ? { flow_builder: true,
+                    ...(draft ? { flow_builder: true, draft_effort: state.draftEffort,
                       draft_scope: state.draftScope
                         || (state.session.project_id ? 'project' : 'global'),
                       ...(state.draftScope === 'project'
@@ -3577,7 +3672,11 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
             });
             const pickAgents = picked('agent', defs.agents).map((a) => {
               const attachBox = card && card.querySelector(`[data-attach-map="${a.key}"]`);
-              return attachBox && attachBox.checked ? { ...a, attach_maps: true } : a;
+              const set = agentSettingsOf(btn.dataset.draft, a);
+              return { ...a, effort: set.effort,
+                // what is ticked is what it gets; without the list the server picks by name
+                ...(state.draftCatalog?.envSets ? { env_set_ids: set.env, auto_env: false } : {}),
+                ...(attachBox?.checked ? { attach_maps: true } : {}) };
             });
             const pickCommands = picked('command', defs.commands);
             const usedMaps = new Set([
@@ -3610,11 +3709,13 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
               flow: {
                 name: current.name || 'Untitled flow',
                 description: current.description || '',
+                ...flowSettings(current),
                 project_id: targetPid,
                 nodes, edges,
                 ...(Array.isArray(current.groups) ? { groups: current.groups } : {}),
               },
               definitions: { agents: pickAgents, commands: pickCommands, maps: pickMaps },
+              effort: draftEffortOf(btn.dataset.draft, state.turns.find((t) => t.id === btn.dataset.turn)),
               draft_quality: draftQuality(layout, state.draftRepairRounds.get(btn.dataset.draft) || 0),
               session_id: sessionId,
             });
@@ -3707,6 +3808,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
                 prompt: 'Fix the flow draft from your previous reply.',
                 flow_builder: true,
                 draft_scope: scope,
+                draft_effort: draftEffortOf(uid, turn),
                 draft_repair_problems: problems,
                 draft_repair_round: rounds,
                 draft_repair_layout: layout.metrics || null,
@@ -3809,7 +3911,7 @@ Zamknij tę planszę i opisz pierwszy flow, którego ten projekt potrzebuje — 
         { prompt: text || 'Please look at the attached file(s).',
           ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
           ...(state.draftMode
-            ? { flow_builder: true,
+            ? { flow_builder: true, draft_effort: state.draftEffort,
                 draft_scope: state.draftScope
                   || (state.session.project_id ? 'project' : 'global'),
                 ...(state.draftScope === 'project'

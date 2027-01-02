@@ -16,6 +16,9 @@ from ...services.share_links import MAX_MINUTES
 # --------------------------------------------------------------------------- #
 #  Input schemas
 # --------------------------------------------------------------------------- #
+EffortLevel = Literal["", "low", "medium", "high", "xhigh", "max"]   # engines/base.EFFORT_LEVELS
+
+
 class TagIn(BaseModel):
     """Create a tag. Name is trimmed and validated in the service; `color`
     omitted or null picks a palette color, an explicit value is stored verbatim."""
@@ -313,6 +316,8 @@ class TurnIn(BaseModel):
     # listing them, instead of the client embedding them in the prompt text.
     draft_repair_problems: list[str] = Field(default_factory=list)
     draft_repair_round: int = 0
+    # The effort picked for the whole flow next to the project ("" = not picked).
+    draft_effort: EffortLevel = ""
     # Two-phase drafts (flows over 7 nodes): "full" (one phase, the default),
     # "skeleton" (phase 1: shape only) or "fill" (phase 2: prompts and
     # definitions for the validated `draft_skeleton`).
@@ -343,6 +348,7 @@ class RegenerateIn(BaseModel):
     flow_builder: bool = False         # re-append the Draft-flow catalog section
     draft_scope: str = "global"
     draft_project_id: str | None = None
+    draft_effort: EffortLevel = ""
     draft_phase: str = "full"
     draft_skeleton: dict | None = None
 
@@ -630,6 +636,9 @@ class DraftAgentIn(BaseModel):
     engine_opts: dict = Field(default_factory=dict)
     env_set_ids: list[str] = Field(default_factory=list)
     env_sets: list[DraftEnvSetIn] = Field(default_factory=list, max_length=10)
+    # Also attach the sets named after the engine or the agent. The draft card shows them
+    # ticked and sends what is left ticked, with this off.
+    auto_env: bool = True
     runner_id: str | None = None
     approval_bridge: bool = False
     capabilities: dict = Field(default_factory=dict)
@@ -669,6 +678,8 @@ class DraftApplyIn(BaseModel):
     flow: FlowIn
     session_id: str | None = None            # the chat the draft was made in
     definitions: DraftDefinitionsIn = Field(default_factory=DraftDefinitionsIn)
+    # Effort for every agent step and new agent that does not name its own ("" = leave it).
+    effort: EffortLevel = ""
     # Quality telemetry (§5.7): layout strategy, L4 metrics, repair rounds —
     # numbers and labels only, never prompt text. Logged, not stored on the flow.
     draft_quality: dict = Field(default_factory=dict)
