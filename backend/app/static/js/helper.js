@@ -4,6 +4,7 @@
 // `helperOn()` before offering any helper button, so with nothing picked
 // the UI is exactly as it was. Saving in Settings invalidates the cache.
 import { api, streamChat } from './api.js';
+import { esc } from './ui.js';
 
 let cached = null;
 
@@ -39,7 +40,7 @@ export function helperInvalidate() {
 /** Stream one helper reply; resolves with the full accumulated text.
  * `onThinking` gets the model's reasoning deltas (reasoning models spend
  * most of the wait there) so the busy state can show the stream is alive. */
-export async function helperStream(kind, data, onDelta, onThinking) {
+export async function helperStream(kind, data, onDelta, onThinking, signal) {
   let acc = '';
   await streamChat('/api/helper/stream', { kind, ...data }, {
     onDelta: (delta) => {
@@ -47,8 +48,23 @@ export async function helperStream(kind, data, onDelta, onThinking) {
       onDelta?.(delta);
     },
     onThinking,
+    signal,
   });
   return acc;
+}
+
+/** Shows that the Helper is at work: a spinner, what it does and for how long. `where` finds
+ * the element anew each time, as the page may be drawn again meanwhile. */
+export function showWorking(where, words) {
+  const since = Date.now();
+  let now = words;
+  const paint = () => {
+    const el = where();
+    if (el) el.innerHTML = `<span class="spinner" aria-hidden="true"></span> ${esc(now)} <span class="faint">${Math.round((Date.now() - since) / 1000)} s</span>`;
+  };
+  const timer = setInterval(paint, 1000);
+  paint();
+  return { paint, say: (next) => { now = next; paint(); }, stop: () => clearInterval(timer) };
 }
 
 /** One collected helper reply, shaped per kind ({title}, {items}, …). */

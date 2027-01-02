@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException
 router = APIRouter()
 
 HOWTO_DIR = Path(__file__).resolve().parents[4] / "docs" / "howto"
-_KINDS = {"guide", "gateway", "setup", "engine"}
+_KINDS = {"feature", "guide", "gateway", "setup", "engine"}
 _SETUP_OS = {"ubuntu", "windows", "macos"}
 _REQUIRED = ("slug", "file", "title", "kind", "order")
 
@@ -39,6 +39,9 @@ def _load_manifest() -> list[dict]:
                 or not entry["file"].endswith(".md"):
             raise HTTPException(500, f"howto manifest entry {entry['slug']!r}: "
                                      f"file must be a bare .md name, got {entry['file']!r}")
+        if entry["kind"] == "feature" and not entry.get("about"):
+            raise HTTPException(500, f"howto manifest entry {entry['slug']!r}: "
+                                     "feature entries need 'about'")
         if entry["kind"] == "engine":
             for key in ("engine", "verdict", "verified_cli_version", "verified_on"):
                 if key not in entry:

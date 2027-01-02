@@ -62,6 +62,27 @@ out.diff = model.lineDiff('a\\nb\\nc', 'a\\nX\\nc\\nY');
 out.wordDiff = model.diffWords('return {"mode": "zażółć", "n": 1}', 'return {"mode": "gęślą", "n": 2}');
 out.wordDiffUnrelated = model.diffWords('import os', 'completely different sentence here');
 out.sbs = model.buildSideBySideDiff('a\\nb\\n', 'a\\nB\\nc\\n');
+out.far = (() => {
+  // Two changes far apart in a long file, in a stretch too long to compare line with line.
+  const a = Array.from({ length: 5000 }, (_, i) => (i % 3 ? `line ${i}` : '}'));
+  const b = [...a]; b.splice(4000, 0, 'new'); b[16] = 'changed';
+  const ops = model.diffLines(a, b);
+  const side = (drop, key) => ops.filter((o) => o.type !== drop).map((o) => o[key]);
+  const counts = (ops2) => ops2.filter((o) => o.type !== 'eq').length;
+  const shuffled = [...a.slice(2500), ...a.slice(0, 2500)];
+  const moved = model.diffLines(a, shuffled);
+  return { changed: counts(ops), a: side('add', 'aIdx').every((x, i) => x === i), b: side('del', 'bIdx').every((x, i) => x === i),
+    same: ops.filter((o) => o.type === 'eq').every((o) => a[o.aIdx] === b[o.bIdx]),
+    moved: counts(moved) <= 5000 && moved.filter((o) => o.type !== 'del').map((o) => o.bIdx).every((x, i) => x === i),
+    nothing: model.diffLines(Array(900).fill('x'), Array(900).fill('y')).length };
+})();
+out.forLines = (() => {
+  const block = { type: 'conflict', ours: ['a'], theirs: ['b'], base: null };
+  return [['a'], ['b'], ['a', 'b'], ['a b'], []].map((lines) => {
+    const pick = model.pickForLines(block, lines);
+    return [model.isDecided(pick), model.describePick(block, pick), model.hunkResult(block, pick)];
+  });
+})();
 out.enriched = model.enrichHunkBases(blocks, 'top\\nbase line\\nmiddle\\nbase two\\nbottom\\n');
 process.stdout.write(JSON.stringify(out));
 """
@@ -320,3 +341,14 @@ process.stdout.write(JSON.stringify(model));
     assert hunk["oursStart"] == 6
     assert hunk["theirsStart"] == 6
     assert hunk["base"] == ["d"]
+
+
+def test_changes_far_apart_do_not_swallow_the_lines_between_them(run):
+    far = run(text=MERGE)["far"]
+    assert far == {"changed": 3, "a": True, "b": True, "same": True, "moved": True, "nothing": 1800}
+
+
+def test_lines_from_the_helper_become_an_ordinary_decision(run):
+    assert run(text=MERGE)["forLines"] == [
+        [True, "ours", ["a"]], [True, "theirs", ["b"]], [True, "both", ["a", "b"]],
+        [True, "manual", ["a b"]], [True, "none", []]]

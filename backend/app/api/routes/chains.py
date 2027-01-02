@@ -15,12 +15,10 @@ The routes take no FastAPI dependencies — like the rest of the API they open t
 from __future__ import annotations
 
 import contextlib
-import json
 from pathlib import Path
 
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
 
 from ...db import session_scope
 from ...flows import plans
@@ -31,13 +29,14 @@ from ...services import tags as tag_svc
 from ...services.marks import only_archived, with_marks
 from ...services.triggers import OUTCOMES, CronError, new_secret, normalize_zone, parse_cron
 from .common import _log, _rows
+from .merge_stream import MergeHelp, merge_help_stream
 from .planned import _chain_row, _chain_steps, _planned_payload
 from .schemas import (
     ChainStepIn,
     FlowChainIn,
     FlowChainPatchIn,
     MergeCompleteIn,
-    MergeProposeIn,
+    MergeHelpIn,
     MergeResolveFileIn,
     MergeSideIn,
     PlanRunIn,
@@ -935,76 +934,10 @@ async def abort_plan_merge_conflict(plan_run_id: str):
     return {"ok": True}
 
 
-@router.post("/plan-runs/{plan_run_id}/merge-conflict/propose")
-async def propose_plan_merge_conflict(plan_run_id: str, body: MergeProposeIn):
-    async with session_scope() as db:
+@router.post("/plan-runs/{plan_run_id}/merge-conflict/{what}/stream")
+async def help_with_plan_merge_conflict(plan_run_id: str, what: MergeHelp, body: MergeHelpIn):
+    """The Helper on one conflicted file, as it answers (services/merge_help.py)."""
+    async def found(db):
         conflict = await _plan_conflict(db, plan_run_id)
-        settings = await helper.get_settings(db)
-        if settings.get("merge_helper") is False:
-            raise HTTPException(409, "the merge helper is disabled in Settings")
-        try:
-            versions = await merge_conflict.file_versions(conflict["base_root"], body.path)
-        except worktrees.GitError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        data = {"path": body.path, "base": versions["base"], "ours": versions["ours"],
-                "theirs": versions["theirs"]}
-        if body.instruction.strip():
-            data["instruction"] = body.instruction.strip()
-        try:
-            proposal = await helper.complete_text(db, "merge_resolve", data)
-        except helper.HelperNotConfigured as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except helper.HelperBadRequest as exc:
-            raise HTTPException(400, str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(502, str(exc)) from exc
-    return {"path": body.path, "proposal": proposal}
-
-
-@router.post("/plan-runs/{plan_run_id}/merge-conflict/propose/stream")
-async def propose_plan_merge_conflict_stream(plan_run_id: str, body: MergeProposeIn):
-    """Stream a helper proposal for one conflicted file, delta by delta."""
-
-    def _sse(payload: dict) -> str:
-        return f"data: {json.dumps(payload)}\n\n"
-
-    async def gen():
-        try:
-            async with session_scope() as db:
-                conflict = await _plan_conflict(db, plan_run_id)
-                settings = await helper.get_settings(db)
-                if settings.get("merge_helper") is False:
-                    yield _sse({"type": "error",
-                                "message": "the merge helper is disabled in Settings"})
-                    return
-                versions = await merge_conflict.file_versions(
-                    conflict["base_root"], body.path)
-                data = {"path": body.path, "base": versions["base"],
-                        "ours": versions["ours"], "theirs": versions["theirs"]}
-                if body.instruction.strip():
-                    data["instruction"] = body.instruction.strip()
-                async for event in helper.stream_events(db, "merge_resolve", data):
-                    yield _sse(event)
-        except Exception as exc:  # noqa: BLE001 — surface as an SSE error event
-            yield _sse({"type": "error", "message": str(exc)})
-            return
-        yield _sse({"type": "done"})
-
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache"})
-
-
-__all__ = [
-    "cancel_plan_run",
-    "create_chain",
-    "delete_chain",
-    "get_chain",
-    "get_plan_run",
-    "list_chains",
-    "list_plan_runs",
-    "list_planned_runs",
-    "merge_plan_run",
-    "plan_run_diff",
-    "run_chain",
-    "update_chain",
-]
+        return conflict, {"plan": await db.get(PlanRun, plan_run_id)}
+    return merge_help_stream(session_scope, what, body, found)

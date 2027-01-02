@@ -6,6 +6,7 @@ is read. A broken manifest or a missing file must fail loudly.
 """
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -30,7 +31,7 @@ def test_manifest_loads_and_engine_entries_are_complete(app_env):
     entries = response.json()["entries"]
     assert entries, "manifest is empty"
     assert [e["order"] for e in entries] == sorted(e["order"] for e in entries)
-    assert {e["kind"] for e in entries} <= {"guide", "gateway", "setup", "engine"}
+    assert {e["kind"] for e in entries} <= {"feature", "guide", "gateway", "setup", "engine"}
     for entry in entries:
         for key in ("slug", "file", "title", "kind", "order"):
             assert key in entry, f"{entry} missing {key}"
@@ -56,6 +57,28 @@ def test_manifest_loads_and_engine_entries_are_complete(app_env):
     }
     for slug in setup.values():
         assert _get(f"/api/howto/{slug}").status_code == 200
+
+
+def test_every_help_link_of_the_app_and_the_articles_leads_somewhere(app_env):
+    entries = _get("/api/howto").json()["entries"]
+    slugs = {e["slug"] for e in entries}
+    scripts = Path(howto.__file__).resolve().parents[2] / "static" / "js"
+    used = {slug for path in scripts.rglob("*.js")
+            for slug in re.findall(r"helpLink\('([^']+)'", path.read_text(encoding="utf-8"))}
+    assert {"helper", "merge-conflicts"} <= used <= slugs
+    for entry in entries:
+        if entry["kind"] == "feature":
+            text = (howto.HOWTO_DIR / entry["file"]).read_text(encoding="utf-8")
+            assert set(re.findall(r"\]\(([\w-]+)\.md\)", text)) <= slugs, entry["slug"]
+
+
+def test_feature_entry_says_what_it_is_about(app_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(howto, "HOWTO_DIR", tmp_path)
+    entry = {"slug": "x", "file": "x.md", "title": "X", "kind": "feature", "order": 1}
+    (tmp_path / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+    assert _get("/api/howto").status_code == 500
+    (tmp_path / "manifest.json").write_text(json.dumps([{**entry, "about": "What it is."}]), encoding="utf-8")
+    assert _get("/api/howto").status_code == 200
 
 
 def test_article_returns_the_docs_bytes(app_env):

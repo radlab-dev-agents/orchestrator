@@ -107,8 +107,8 @@ export function closeAllSockets() {
 /** POST + server-sent events (provider chats): calls onDelta(text) per
  * delta, resolves with the `done` event payload, throws ApiError with the
  * provider's own message on an `error` event. `signal` aborts the fetch
- * (the Stop button). */
-export async function streamChat(path, body, { onDelta, onThinking, signal } = {}) {
+ * (the Stop button). Any other kind of event goes to `onEvent`. */
+export async function streamChat(path, body, { onDelta, onThinking, onEvent, signal } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   const t = token();
   if (t) headers['X-App-Token'] = t;
@@ -139,7 +139,7 @@ export async function streamChat(path, body, { onDelta, onThinking, signal } = {
     else if (obj.type === 'done') done = obj;
     else if (obj.type === 'error') {
       throw new ApiError(obj.message || 'the provider failed', 502);
-    }
+    } else onEvent?.(obj);
   };
   for (;;) {
     const { value, done: eof } = await reader.read();

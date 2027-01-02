@@ -36,13 +36,16 @@
   <a href="#first">Pierwsze pięć minut</a>
   <a href="#engines">Podłącz silnik</a>
   <a href="#map">Mapa aplikacji</a>
+  <a href="#home">Home i Dashboard</a>
   <a href="#agents">Agenci</a>
   <a href="#chats">Czaty</a>
   <a href="#draft">Draft flow</a>
   <a href="#editor">Edytor flow</a>
   <a href="#runs">Runy</a>
+  <a href="#clash">Gdy zmiany się zderzą</a>
   <a href="#automatic">Automatyczny start</a>
   <a href="#library">Prompty, komendy, grupy</a>
+  <a href="#helper">Helper</a>
   <a href="#machines">Inne maszyny</a>
   <a href="#secrets">Zmienne i sekrety</a>
   <a href="#order">Porządek</a>
@@ -62,7 +65,7 @@
 <div class="finder">
 <label for="finder-input">Chcę…</label>
 <input id="finder-input" type="search" autocomplete="off" placeholder="zatwierdzić, harmonogram, scalić, sekret">
-<ul class="finder-list" id="finder-list"><li><b>Dodać projekt</b><span class="path"><span>Settings</span><span>Projects</span><span>+ New project</span></span></li><li><b>Utworzyć agenta</b><span class="path"><span>Library</span><span>Agents</span><span>+ New agent</span></span></li><li><b>Wypróbować aplikację bez konta u dostawcy</b><span class="path"><span>+ New agent</span><span>Engine</span><span>Demo</span></span></li><li><b>Porozmawiać z agentem</b><span class="path"><span>Library</span><span>Agents</span><span>New chat</span></span></li><li><b>Szybko zlecić zadanie</b><span class="path"><span>Home</span><span>wpisz zadanie</span><span>Start</span></span></li><li><b>Dostać flow narysowane z opisu</b><span class="path"><span>Chats</span><span>Draft flow</span><span>Send</span></span></li><li><b>Narysować flow ręcznie</b><span class="path"><span>Flows</span><span>+ New flow</span></span></li><li><b>Zacząć od gotowego przykładu</b><span class="path"><span>Flows</span><span>otwórz flow</span><span>⋯</span><span>Insert an example</span></span></li><li><b>Zatrzymać run i zapytać mnie</b><span class="path"><span>Edytor flow</span><span>Approval</span></span></li><li><b>Uruchomić flow</b><span class="path"><span>Flows</span><span>Run</span></span></li><li><b>Zatwierdzić czekający run</b><span class="path"><span>Flows</span><span>Runs</span><span>otwórz run</span><span>Approve</span></span></li><li><b>Powtórzyć run od jednego kroku</b><span class="path"><span>Run</span><span>kliknij krok</span><span>Run again from here</span></span></li><li><b>Uruchomić raz, później</b><span class="path"><span>Run</span><span>Start later</span><span>When</span></span></li><li><b>Uruchamiać co noc</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Start automatically…</span><span>cron</span></span></li><li><b>Uruchamiać z GitHuba lub innego narzędzia</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Start automatically…</span><span>webhook</span></span></li><li><b>Uruchomić kilka flow po kolei</b><span class="path"><span>Flows</span><span>Schedule</span><span>+ New plan</span></span></li><li><b>Nie ruszać moich plików, gdy agent pracuje</b><span class="path"><span>Chat</span><span>on a separate copy</span></span></li><li><b>Zobaczyć, co agent zmienił</b><span class="path"><span>Chat</span><span>pod odpowiedzią</span><span>Changes</span></span></li><li><b>Scalić pracę agenta z moimi plikami</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Merge the changes into my files</span></span></li><li><b>Porównać dwie odpowiedzi</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Compare answers</span></span></li><li><b>Zadać to samo inaczej</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Try another way from here</span></span></li><li><b>Sprawdzić, na co zawsze pozwalam</b><span class="path"><span>Chat</span><span>⋯</span><span>What I always allow</span></span></li><li><b>Zacząć od gotowego flow</b><span class="path"><span>Flows</span><span>Ready-made</span><span>Use</span></span></li><li><b>Udostępnić flow</b><span class="path"><span>Flow</span><span>⋯</span><span>Save as a file</span></span></li><li><b>Otworzyć flow od kogoś</b><span class="path"><span>Flows</span><span>Ready-made</span><span>link albo Open a file</span></span></li><li><b>Zamienić czat w flow</b><span class="path"><span>Chat</span><span>⋯</span><span>Make a flow from this chat</span></span></li><li><b>Zapisać czat do pliku</b><span class="path"><span>Chat</span><span>⋯</span><span>Export to Markdown</span></span></li><li><b>Dać agentowi klucz API lub zmienną</b><span class="path"><span>Settings</span><span>Environments</span><span>+ New set</span></span></li><li><b>Zainstalować Claude Code, Codex lub inny silnik</b><span class="path"><span>Settings</span><span>General</span><span>Engines</span><span>Install</span></span></li><li><b>Użyć innego komputera</b><span class="path"><span>Settings</span><span>Machines</span><span>+ New machine</span></span></li><li><b>Połączyć maszynę ponownie</b><span class="path"><span>Settings</span><span>Machines</span><span>Connect again</span></span></li><li><b>Kazać agentowi pracować, aż testy przejdą</b><span class="path"><span>Edytor flow</span><span>krok agenta</span><span>Repeat until this command passes</span></span></li><li><b>Dać to samo kilku agentom i wybrać</b><span class="path"><span>Edytor flow</span><span>krok agenta</span><span>Let others try it too</span></span></li><li><b>Ograniczyć czas lub kroki</b><span class="path"><span>Agent</span><span>Effort and limits</span></span></li><li><b>Ograniczyć pieniądze</b><span class="path"><span>Settings</span><span>Spending</span></span></li><li><b>Zmienić uprawnienia agenta</b><span class="path"><span>Agent</span><span>Permissions</span></span></li><li><b>Wrócić do starszej wersji flow</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Versions</span></span></li><li><b>Zapisać komendę dla wielu flow</b><span class="path"><span>Library</span><span>Commands</span></span></li><li><b>Zapisać prompt na później</b><span class="path"><span>Library</span><span>Prompts</span></span></li><li><b>Przypiąć coś</b><span class="path"><span>menu elementu ⋯</span><span>Pin</span></span></li><li><b>Znaleźć coś w archiwum</b><span class="path"><span>Home</span><span>Archive</span></span></li><li><b>Przeszukać wszystko</b><span class="path"><span>Ctrl+K</span></span></li><li><b>Zobaczyć tokeny i koszt</b><span class="path"><span>Settings</span><span>Analytics</span></span></li><li><b>Przenieść konfigurację na inny komputer</b><span class="path"><span>Settings</span><span>Backup</span></span></li><li><b>Pozwolić większej liczbie agentów działać naraz</b><span class="path"><span>Settings</span><span>General</span><span>Parallel work</span></span></li><li><b>Włączyć wbudowanego Helpera</b><span class="path"><span>Settings</span><span>General</span><span>Helper model</span></span></li><li><b>Zmienić jasny i ciemny wygląd</b><span class="path"><span>Settings</span><span>General</span><span>Appearance</span></span></li><li><b>Obejrzeć wprowadzenie jeszcze raz</b><span class="path"><span>Settings</span><span>General</span><span>Onboarding tour</span></span></li></ul>
+<ul class="finder-list" id="finder-list"><li><b>Dodać projekt</b><span class="path"><span>Settings</span><span>Projects</span><span>+ New project</span></span></li><li><b>Utworzyć agenta</b><span class="path"><span>Library</span><span>Agents</span><span>+ New agent</span></span></li><li><b>Wypróbować aplikację bez konta u dostawcy</b><span class="path"><span>+ New agent</span><span>Engine</span><span>Demo</span></span></li><li><b>Porozmawiać z agentem</b><span class="path"><span>Library</span><span>Agents</span><span>New chat</span></span></li><li><b>Szybko zlecić zadanie</b><span class="path"><span>Home</span><span>Ask an agent</span><span>wpisz zadanie</span><span>Start</span></span></li><li><b>Dostać flow narysowane z opisu</b><span class="path"><span>Home</span><span>Draft a flow</span><span>opisz je</span><span>Draft the flow</span></span></li><li><b>Narysować flow ręcznie</b><span class="path"><span>Flows</span><span>+ New flow</span></span></li><li><b>Zacząć od gotowego przykładu</b><span class="path"><span>Flows</span><span>otwórz flow</span><span>⋯</span><span>Insert an example</span></span></li><li><b>Zatrzymać run i zapytać mnie</b><span class="path"><span>Edytor flow</span><span>Approval</span></span></li><li><b>Uruchomić flow</b><span class="path"><span>Home</span><span>Run a flow</span><span>Run…</span></span></li><li><b>Zatwierdzić czekający run</b><span class="path"><span>Flows</span><span>Runs</span><span>otwórz run</span><span>Approve</span></span></li><li><b>Sprawdzić, dlaczego run się nie udał</b><span class="path"><span>Home</span><span>Recent runs</span><span>Why?</span></span></li><li><b>Rozwiązać konflikt przy scalaniu</b><span class="path"><span>Run</span><span>czekający krok</span><span>Resolve the conflict</span><span>Propose</span></span></li><li><b>Powtórzyć run od jednego kroku</b><span class="path"><span>Run</span><span>kliknij krok</span><span>Run again from here</span></span></li><li><b>Uruchomić raz, później</b><span class="path"><span>Run</span><span>Start later</span><span>When</span></span></li><li><b>Uruchamiać co noc</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Start automatically…</span><span>cron</span></span></li><li><b>Uruchamiać z GitHuba lub innego narzędzia</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Start automatically…</span><span>webhook</span></span></li><li><b>Uruchomić kilka flow po kolei</b><span class="path"><span>Flows</span><span>Schedule</span><span>+ New plan</span></span></li><li><b>Nie ruszać moich plików, gdy agent pracuje</b><span class="path"><span>Chat</span><span>on a separate copy</span></span></li><li><b>Zobaczyć, co agent zmienił</b><span class="path"><span>Chat</span><span>pod odpowiedzią</span><span>Changes</span></span></li><li><b>Scalić pracę agenta z moimi plikami</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Merge the changes into my files</span></span></li><li><b>Porównać dwie odpowiedzi</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Compare answers</span></span></li><li><b>Zadać to samo inaczej</b><span class="path"><span>Chat</span><span>menu odpowiedzi</span><span>Try another way from here</span></span></li><li><b>Sprawdzić, na co zawsze pozwalam</b><span class="path"><span>Chat</span><span>⋯</span><span>What I always allow</span></span></li><li><b>Zacząć od gotowego flow</b><span class="path"><span>Flows</span><span>Ready-made</span><span>Use</span></span></li><li><b>Udostępnić flow</b><span class="path"><span>Flow</span><span>⋯</span><span>Save as a file</span></span></li><li><b>Otworzyć flow od kogoś</b><span class="path"><span>Flows</span><span>Ready-made</span><span>link albo Open a file</span></span></li><li><b>Zamienić czat w flow</b><span class="path"><span>Chat</span><span>⋯</span><span>Make a flow from this chat</span></span></li><li><b>Zapisać czat do pliku</b><span class="path"><span>Chat</span><span>⋯</span><span>Export to Markdown</span></span></li><li><b>Dać agentowi klucz API lub zmienną</b><span class="path"><span>Settings</span><span>Environments</span><span>+ New set</span></span></li><li><b>Zainstalować Claude Code, Codex lub inny silnik</b><span class="path"><span>Settings</span><span>General</span><span>Engines</span><span>Install</span></span></li><li><b>Użyć innego komputera</b><span class="path"><span>Settings</span><span>Machines</span><span>+ New machine</span></span></li><li><b>Połączyć maszynę ponownie</b><span class="path"><span>Settings</span><span>Machines</span><span>Connect again</span></span></li><li><b>Kazać agentowi pracować, aż testy przejdą</b><span class="path"><span>Edytor flow</span><span>krok agenta</span><span>Repeat until this command passes</span></span></li><li><b>Dać to samo kilku agentom i wybrać</b><span class="path"><span>Edytor flow</span><span>krok agenta</span><span>Let others try it too</span></span></li><li><b>Ograniczyć czas lub kroki</b><span class="path"><span>Agent</span><span>Effort and limits</span></span></li><li><b>Ograniczyć pieniądze</b><span class="path"><span>Settings</span><span>Spending</span></span></li><li><b>Zmienić uprawnienia agenta</b><span class="path"><span>Agent</span><span>Permissions</span></span></li><li><b>Wrócić do starszej wersji flow</b><span class="path"><span>Edytor flow</span><span>⋯</span><span>Versions</span></span></li><li><b>Zapisać komendę dla wielu flow</b><span class="path"><span>Library</span><span>Commands</span></span></li><li><b>Zapisać prompt na później</b><span class="path"><span>Library</span><span>Prompts</span></span></li><li><b>Przypiąć coś</b><span class="path"><span>menu elementu ⋯</span><span>Pin</span></span></li><li><b>Znaleźć coś w archiwum</b><span class="path"><span>Home</span><span>Archive</span></span></li><li><b>Przeszukać wszystko</b><span class="path"><span>Ctrl+K</span></span></li><li><b>Ułożyć własną stronę startową</b><span class="path"><span>Home</span><span>Dashboard</span><span>Edit</span></span></li><li><b>Zobaczyć tokeny i koszt</b><span class="path"><span>Settings</span><span>Analytics</span></span></li><li><b>Przenieść konfigurację na inny komputer</b><span class="path"><span>Settings</span><span>Backup</span></span></li><li><b>Pozwolić większej liczbie agentów działać naraz</b><span class="path"><span>Settings</span><span>General</span><span>Parallel work</span></span></li><li><b>Włączyć wbudowanego Helpera</b><span class="path"><span>Settings</span><span>General</span><span>Helper model</span></span></li><li><b>Zmienić jasny i ciemny wygląd</b><span class="path"><span>Settings</span><span>General</span><span>Appearance</span></span></li><li><b>Obejrzeć wprowadzenie jeszcze raz</b><span class="path"><span>Settings</span><span>General</span><span>Onboarding tour</span></span></li></ul>
 <p class="nothing" id="finder-none" hidden>Nic nie pasuje. Spróbuj jednego, krótszego słowa albo naciśnij Ctrl+K w aplikacji.</p>
 </div>
 </section>
@@ -117,7 +120,7 @@
 <p>Agent to silnik z instrukcją i uprawnieniami. Otwórz <b>Library → Agents → + New agent</b> i na razie wybierz silnik <b>Demo</b>.</p>
 <figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/agent-form-light.webp" width="1200" height="881" loading="lazy" decoding="async" alt="Okno nowego agenta"><img class="on-dark" src="../assets/img/agent-form-dark.webp" width="1200" height="881" loading="lazy" decoding="async" alt="Okno nowego agenta"><i class="spot" style="left:8.23%;top:13.76%;width:89.79%;height:4.54%"><b>1</b></i><i class="spot" style="left:1.98%;top:23.26%;width:96.04%;height:15.6%"><b>2</b></i><i class="spot" style="left:1.98%;top:44.68%;width:47.4%;height:4.82%"><b>3</b></i><i class="spot" style="left:50.62%;top:44.68%;width:47.4%;height:4.54%"><b>4</b></i><i class="spot above" style="left:87.48%;top:94.04%;width:10.54%;height:4.11%"><b>5</b></i></div><ol><li>Nazwa, na przykład Implementer.</li><li>Jak ma pracować, zwykłymi zdaniami. Dołączamy to do każdego zadania.</li><li>Który program wykonuje pracę.</li><li>Z jakiego modelu ten program korzysta. Puste pole to jego domyślny model.</li><li>Utwórz agenta. Zwinięte części mogą poczekać.</li></ol></figure>
 <h3>3. Zleć mu zadanie</h3>
-<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/home-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Home z polem zadania"><img class="on-dark" src="../assets/img/home-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Home z polem zadania"><i class="spot above" style="left:0.56%;top:7.11%;width:14.1%;height:3.67%"><b>1</b></i><i class="spot" style="left:25.49%;top:19.06%;width:64.31%;height:9.33%"><b>2</b></i><i class="spot above" style="left:25.49%;top:29.94%;width:9.79%;height:3.78%"><b>3</b></i><i class="spot above" style="left:86.08%;top:30.22%;width:3.71%;height:3.22%"><b>4</b></i><i class="spot above" style="left:82.9%;top:1.06%;width:9.74%;height:3.56%"><b>5</b></i></div><ol><li>Wybierz projekt, nad którym pracujesz.</li><li>Napisz, co ma się wydarzyć.</li><li>Wybierz agenta.</li><li>Uruchom. Otworzy się czat, a odpowiedź pojawi się na żywo.</li><li>Ctrl+K przeniesie Cię wszędzie z każdego miejsca.</li></ol></figure>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/home-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Home z polem zadania"><img class="on-dark" src="../assets/img/home-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Home z polem zadania"><i class="spot above" style="left:18.89%;top:19.61%;width:8.61%;height:3.0%"><b>1</b></i><i class="spot" style="left:18.82%;top:24.06%;width:46.81%;height:9.33%"><b>2</b></i><i class="spot above" style="left:18.82%;top:37.94%;width:9.79%;height:3.78%"><b>3</b></i><i class="spot above" style="left:29.17%;top:37.94%;width:10.0%;height:3.78%"><b>4</b></i><i class="spot above" style="left:61.91%;top:38.22%;width:3.71%;height:3.22%"><b>5</b></i><i class="spot above" style="left:92.22%;top:1.06%;width:2.22%;height:3.56%"><b>6</b></i></div><ol><li>Wybierz Ask an agent.</li><li>Napisz, co ma się wydarzyć.</li><li>Wybierz agenta.</li><li>Wskaż projekt, w którym ma pracować.</li><li>Uruchom. Otworzy się czat, a odpowiedź pojawi się na żywo.</li><li>Ctrl+K przeniesie Cię wszędzie z każdego miejsca.</li></ol></figure>
 <h3>4. Uruchom flow i zatwierdź je</h3>
 <ol>
 <li>Otwórz <b>Flows → + New flow</b>, potem <b>⋯ → Insert an example</b>.</li>
@@ -166,7 +169,7 @@
 <div class="table-wrap"><table>
 <thead><tr><th>Miejsce</th><th>Co tam jest</th></tr></thead>
 <tbody>
-<tr><td><b>Home</b></td><td>Pole zadania, co czeka na Ciebie i co teraz działa. Także <b>Pinned</b> i <b>Archive</b>.</td></tr>
+<tr><td><b>Home</b></td><td>Pole zadania, co czeka na Ciebie i co teraz działa. Także Twój własny <b>Dashboard</b>, <b>Pinned</b> i <b>Archive</b>.</td></tr>
 <tr><td><b>Chats</b></td><td>Rozmowy z agentami oraz Draft flow.</td></tr>
 <tr><td><b>Flows</b></td><td>Narysowane <b>Flows</b>, ich <b>Runs</b> i <b>Schedule</b>.</td></tr>
 <tr><td><b>Library</b></td><td>Rzeczy do wielokrotnego użycia: <b>Agents</b>, <b>Prompts</b>, <b>Commands</b>, <b>Groups</b>.</td></tr>
@@ -181,6 +184,28 @@
 <li><b>Osobna kopia</b>: git worktree, w którym agent pracuje bez ruszania Twoich plików.</li>
 <li><b>Plan</b>: kilka flow uruchamianych jedno po drugim.</li>
 </ul>
+</section>
+
+<section id="home">
+<h2>Home i Dashboard</h2>
+<p>Wszystko zaczyna się na stronie <b>Home</b>. Pole na górze ma trzy tryby:</p>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Ask an agent</b></td><td>Jedno zadanie dla jednego agenta. Otwiera czat.</td></tr>
+<tr><td><b>Draft a flow</b></td><td>Opisujesz pracę i dostajesz narysowane flow do sprawdzenia i zapisania.</td></tr>
+<tr><td><b>Run a flow</b></td><td>Flow przypięte i ostatnio używane, każde z wynikiem ostatniego runu.</td></tr>
+</tbody></table></div>
+<p>Gdy włączysz <a href="#helper">Helpera</a>, przyciski <b>Rewrite</b>, <b>Add details</b> i <b>Translate PL ↔ EN</b> poprawią to, co wpisano. <b>Undo</b> przywróci Twoje słowa.</p>
+<p>Pod polem znajdziesz:</p>
+<ul>
+<li><b>Needs you</b>: wszystko, co czeka na Twoją decyzję, od razu z przyciskami.</li>
+<li><b>Running now</b>: co teraz pracuje i na którym jest kroku.</li>
+<li><b>Up next</b>: co wystartuje samo i kiedy.</li>
+<li><b>Recent chats</b> i <b>Recent runs</b>. Przy nieudanym runie <b>Why?</b> pyta Helpera, co poszło nie tak.</li>
+</ul>
+<h3>Twoja własna strona: Dashboard</h3>
+<p>Otwórz <b>Home → Dashboard</b> i naciśnij <b>Edit</b>. Każda zmiana zapisuje się od razu.</p>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/dashboard-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Dashboard podczas układania"><img class="on-dark" src="../assets/img/dashboard-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Dashboard podczas układania"><i class="spot above" style="left:18.54%;top:21.61%;width:1.25%;height:1.56%"><b>1</b></i><i class="spot above" style="left:53.08%;top:21.14%;width:5.14%;height:2.49%"><b>2</b></i><i class="spot above" style="left:83.12%;top:26.28%;width:13.61%;height:33.33%"><b>3</b></i><i class="spot above" style="left:76.31%;top:13.89%;width:8.76%;height:2.11%"><b>4</b></i></div><ol><li>Przeciągnij kafelek w inne miejsce albo przesuń go strzałkami.</li><li>Zmień szerokość, ustaw opcje albo usuń kafelek.</li><li>Dodaj kafelek: flow z przyciskiem Run, koszt, wykres, notatkę.</li><li>Ustaw ją jako stronę, na której otwiera się aplikacja.</li></ol></figure>
+<p>Układ jest jeden dla całej aplikacji i taki sam w każdej przeglądarce. Kafelki pokazują dane projektu wybranego po lewej.</p>
 </section>
 
 <section id="agents">
@@ -274,7 +299,44 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 <figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/run-dialog-light.webp" width="900" height="711" loading="lazy" decoding="async" alt="Okno Run"><img class="on-dark" src="../assets/img/run-dialog-dark.webp" width="900" height="711" loading="lazy" decoding="async" alt="Okno Run"><i class="spot" style="left:33.78%;top:17.05%;width:59.13%;height:5.98%"><b>1</b></i><i class="spot above" style="left:5.97%;top:34.36%;width:1.81%;height:2.28%"><b>2</b></i><i class="spot" style="left:5.42%;top:76.8%;width:91.94%;height:5.98%"><b>3</b></i><i class="spot above" style="left:90.44%;top:92.62%;width:6.92%;height:5.1%"><b>4</b></i></div><ol><li>Nad czym ten run ma pracować.</li><li>Pracuj na osobnej kopii, a Twoje pliki zostaną bez zmian.</li><li>Zostaw puste, aby ruszyć teraz, albo podaj czas.</li><li>Uruchom.</li></ol></figure>
 <p>W części <b>Safe copy and merging</b> możesz też dać każdemu agentowi własną kopię i scalić wynik automatycznie, gdy run się powiedzie.</p>
 <figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/run-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Run czekający na zgodę"><img class="on-dark" src="../assets/img/run-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Run czekający na zgodę"><i class="spot" style="left:16.74%;top:10.89%;width:47.81%;height:87.22%"><b>1</b></i><i class="spot" style="left:64.61%;top:16.11%;width:33.93%;height:82.0%"><b>2</b></i><i class="spot above" style="left:66.07%;top:29.78%;width:4.49%;height:2.89%"><b>3</b></i><i class="spot above" style="left:79.92%;top:1.39%;width:2.15%;height:2.89%"><b>4</b></i></div><ol><li>Flow ze stanem każdego kroku. Kliknij krok, aby go otworzyć.</li><li>Te same kroki w postaci listy.</li><li>Zatwierdź lub odrzuć. Run poczeka tyle, ile trzeba.</li><li>Inne czynności dla runu.</li></ol></figure>
-<p>Krok zawiódł? Otwórz go, przeczytaj wynik, popraw flow albo agenta i wybierz <b>Run again from here</b>. Ukończone wcześniej kroki nie będą powtarzane.</p>
+<p>Krok zawiódł? <b>Why?</b> na Home krótko to wyjaśni. Możesz też otworzyć krok. Przeczytaj wynik, popraw flow albo agenta i wybierz <b>Run again from here</b>. Ukończone wcześniej kroki nie będą powtarzane.</p>
+</section>
+
+<section id="clash">
+<h2>Gdy zmiany się zderzą</h2>
+<p>Dwóch agentów zmieniło te same linie albo zmieniasz je Ty, gdy agent jeszcze pracuje. Git nie wie, która wersja jest właściwa, więc scalanie zatrzymuje się i czeka na Ciebie. Nic nie ginie: obie wersje są na miejscu.</p>
+<ul>
+<li><b>Między krokami runu</b> krok czeka. Naciśnij przy nim <b>Resolve the conflict</b> albo <b>Resolve</b> na Home.</li>
+<li><b>Przy scalaniu runu lub planu</b> z Twoim branchem okno otworzy się samo.</li>
+<li><b>Z czatu</b> scalanie zostaje wycofane, a Twoje pliki są takie jak przedtem. Poproś agenta, żeby scalił Twój branch ze swoją kopią i tam rozwiązał konflikt, a potem scal ponownie.</li>
+</ul>
+<h3>Jak czytać okno</h3>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/merge-light.webp" width="1800" height="1200" loading="lazy" decoding="async" alt="Okno rozwiązywania konfliktu"><img class="on-dark" src="../assets/img/merge-dark.webp" width="1800" height="1200" loading="lazy" decoding="async" alt="Okno rozwiązywania konfliktu"><i class="spot" style="left:20.35%;top:16.96%;width:24.21%;height:3.12%"><b>1</b></i><i class="spot" style="left:46.5%;top:16.96%;width:25.18%;height:3.12%"><b>2</b></i><i class="spot" style="left:73.63%;top:16.96%;width:24.21%;height:3.12%"><b>3</b></i><i class="spot" style="left:20.35%;top:34.22%;width:77.5%;height:3.39%"><b>4</b></i><i class="spot" style="left:20.35%;top:60.13%;width:77.5%;height:3.39%"><b>5</b></i><i class="spot" style="left:21.18%;top:85.97%;width:76.81%;height:2.71%"><b>6</b></i><i class="spot above" style="left:89.09%;top:79.2%;width:8.89%;height:2.71%"><b>7</b></i></div><ol><li>Ours: branch, który przyjmuje zmiany.</li><li>Result: to, co znajdzie się w pliku.</li><li>Theirs: zmiany, które przychodzą.</li><li>Tutaj Helper nie zgaduje. Decydujesz Ty.</li><li>Tutaj wpisał wynik i mówi dlaczego. Zmienisz go przyciskami powyżej.</li><li>Jeśli chcesz, napisz, jaki ma być wynik, i naciśnij Propose.</li><li>Zapisz plik, a potem zakończ przez Complete merge.</li></ol></figure>
+<p>Wszystko możesz zrobić ręcznie: wziąć jedną stronę, zachować obie, przenieść pojedyncze linie albo poprawić tekst. Helper oszczędza Ci czytania.</p>
+<h3>Na czym opiera się Propose</h3>
+<p>Patrzy na to, <b>po co</b> powstały zmiany, a nie na wygląd linii. Kolejno:</p>
+<ol>
+<li>co wpisano w polu <b>What should the result be?</b>,</li>
+<li>cel flow i zadanie, z którym ruszył run,</li>
+<li>zadania i podsumowania kroków, które zmieniły ten plik,</li>
+<li>commity obu stron.</li>
+</ol>
+<h3>Przykład</h3>
+<p>Flow usprawnia listę zamówień. Dwóch agentów pracuje równolegle nad plikiem <code>orders.py</code>: jeden dodaje strony, bo aplikacja w telefonie ładuje się za długo, drugi dodaje filtr statusu dla działu wsparcia.</p>
+<ol>
+<li>Obaj przerobili tę samą funkcję, więc drugi krok się zatrzymuje. Naciśnij <b>Resolve the conflict</b>, potem <b>Propose</b>.</li>
+<li>W funkcji oba pomysły mogą istnieć razem. Wynik najpierw filtruje, a potem wycina stronę.</li>
+<li>Lista nie może być jednocześnie od najnowszych i pogrupowana według statusu. Tutaj zobaczysz <b>You decide</b>.</li>
+<li>Weź jedną stronę albo wpisz w polu „najnowsze najpierw” i jeszcze raz naciśnij <b>Propose</b>. Twoje własne decyzje zostają.</li>
+<li><b>Save file &amp; stage</b>, potem <b>Complete merge</b>. Run rusza dalej.</li>
+</ol>
+<h3>Czego nie zrobi</h3>
+<ul>
+<li>Nie zmieni plików, dopóki nie naciśniesz <b>Save file &amp; stage</b>. Jedno <b>Undo</b> cofa całą propozycję, a <b>Abort merge</b> wszystko.</li>
+<li>Nie ruszy linii poza konfliktami.</li>
+<li>Nie uruchomi Twoich testów. Zrób to po scaleniu, bo plik bez konfliktów też może zawierać błąd.</li>
+</ul>
+<div class="note"><p>Im lepiej krok mówi, po co jest, tym lepsza propozycja. „Pokazuj 50 zamówień na stronie, bo aplikacja w telefonie ładuje się za długo” pomaga bardziej niż „dodaj strony”.</p></div>
 </section>
 
 <section id="automatic">
@@ -310,6 +372,39 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 <figure class="shot small"><div class="shot-frame"><img class="on-light" src="../assets/img/commands-light.webp" width="900" height="601" loading="lazy" decoding="async" alt="Komenda w bibliotece"><img class="on-dark" src="../assets/img/commands-dark.webp" width="900" height="601" loading="lazy" decoding="async" alt="Komenda w bibliotece"></div></figure>
 </section>
 
+<section id="helper">
+<h2>Helper</h2>
+<p>Mały model, który pisze, wyjaśnia i proponuje, gdy pracujesz. To nie agent: nie uruchamia komend i nie zmienia plików.</p>
+<h3>Włącz go</h3>
+<ol>
+<li>Dodaj dostawcę w <b>Settings → Providers</b>: model na własnym komputerze albo usługę zewnętrzną.</li>
+<li>W <b>Settings → General → Helper model</b> wybierz dostawcę, naciśnij <b>Fetch models</b> i wybierz model.</li>
+<li>Zapisz. Bez wybranego modelu przycisków Helpera nigdzie nie widać. Każdy ma też własny wyłącznik.</li>
+</ol>
+<h3>Gdzie go spotkasz</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Home, czat</b></td><td>Przepisuje Twój tekst, dodaje szczegóły, tłumaczy. Prosto wyjaśnia odpowiedź i podpowiada następne kroki.</td></tr>
+<tr><td><b>Edytor flow</b></td><td>Dodaje krok z opisu (prawy przycisk na płótnie), pisze i ocenia prompty, nadaje nazwy.</td></tr>
+<tr><td><b>Nieudany run</b></td><td><b>Why?</b> na Home mówi, co prawdopodobnie poszło nie tak.</td></tr>
+<tr><td><b>Konflikt</b></td><td><b>Propose</b> i <b>Explain</b>, zobacz <a href="#clash">Gdy zmiany się zderzą</a>.</td></tr>
+</tbody></table></div>
+<h3>Jego zasady</h3>
+<ul>
+<li><b>Ostatnie słowo należy do Ciebie.</b> Nie zapisuje flow, pliku ani scalenia. Proponuje, a Ty przyjmujesz.</li>
+<li><b>Gdy nie wie, pyta.</b> Wybór, który należy do Ciebie, zostawia Tobie.</li>
+<li><b>Widzisz, że pracuje.</b> Możesz przeczytać, co robi i jak długo, i nacisnąć <b>Stop</b>.</li>
+</ul>
+<p>Trzy rzeczy dzieją się bez klikania: nowy czat dostaje nazwę po pierwszej odpowiedzi, po odpowiedzi pojawiają się propozycje następnych kroków, a nieudana odpowiedź zostaje wyjaśniona. Każdą z nich wyłączysz w części <b>Automations</b>.</p>
+<h3>Co wysyła do modelu</h3>
+<ul>
+<li>Tekst, odpowiedź albo czat, nad którym ma pracować.</li>
+<li>Przy flow i krokach także nazwy i opisy Twoich agentów, komend, flow i maszyn. Ze zmiennych tylko nazwy, nigdy wartości.</li>
+<li>Przy <b>Why?</b> zadanie lub komendę nieudanego kroku, koniec jego wyniku i błąd.</li>
+<li>Przy konflikcie sporne linie z 30 liniami wokół i to, po co powstała każda ze stron. Nigdy resztę pliku.</li>
+</ul>
+<div class="note"><p>Wszystko trafia do wybranego dostawcy. Jeśli nie może opuścić Twojej sieci, wybierz takiego, który działa na Twoim sprzęcie. Zużycia Helpera nie obejmują limity ze <b>Spending</b>.</p></div>
+</section>
+
 <section id="machines">
 <h2>Inne maszyny</h2>
 <p>Agent może pracować na innym komputerze: mocniejszym, z GPU albo z innym systemem.</p>
@@ -333,7 +428,7 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 
 <section id="order">
 <h2>Porządek</h2>
-<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/pinned-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Pinned"><img class="on-dark" src="../assets/img/pinned-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Pinned"><i class="spot" style="left:15.28%;top:5.78%;width:84.72%;height:4.5%"><b>1</b></i><i class="spot above" style="left:36.67%;top:12.5%;width:8.54%;height:3.44%"><b>2</b></i><i class="spot above" style="left:93.86%;top:24.92%;width:3.57%;height:2.89%"><b>3</b></i></div><ol><li>Home, Pinned i Archive.</li><li>Pokaż jeden rodzaj, na przykład czaty.</li><li>Odepnij.</li></ol></figure>
+<figure class="shot"><div class="shot-frame"><img class="on-light" src="../assets/img/pinned-light.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Pinned"><img class="on-dark" src="../assets/img/pinned-dark.webp" width="1800" height="1125" loading="lazy" decoding="async" alt="Strona Pinned"><i class="spot" style="left:16.67%;top:6.0%;width:19.44%;height:4.0%"><b>1</b></i><i class="spot above" style="left:36.67%;top:12.5%;width:8.54%;height:3.44%"><b>2</b></i><i class="spot above" style="left:93.86%;top:23.92%;width:3.57%;height:2.89%"><b>3</b></i></div><ol><li>Home, Dashboard, Pinned i Archive.</li><li>Pokaż jeden rodzaj, na przykład czaty.</li><li>Odepnij.</li></ol></figure>
 <ul>
 <li><b>Pin</b> umieszcza rzecz na górze listy i na stronie Pinned.</li>
 <li><b>Archive</b> usuwa ją z widoku, ale nic nie kasuje. W każdej chwili ją przywrócisz.</li>
@@ -349,7 +444,7 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.</pre></div>
 <ul>
 <li><b>Parallel work</b>: ilu agentów pracuje jednocześnie. Na początku trzech, reszta czeka w kolejce.</li>
 <li><b>Providers</b>: adresy i klucze modeli używanych bezpośrednio, także tych na Twoim komputerze.</li>
-<li><b>Helper model</b>: mały model do szkicowania kroków, wyjaśniania błędów i streszczeń. Wybierz dostawcę i model.</li>
+<li><b>Helper model</b>: mały model do szkicowania kroków, wyjaśniania błędów i streszczeń. Zobacz <a href="#helper">Helper</a>.</li>
 <li><b>Thinking display</b>: ile rozumowania agenta widzisz.</li>
 <li><b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.</li>
 </ul>

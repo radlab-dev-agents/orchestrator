@@ -1,7 +1,7 @@
 import { api, openSocket as connectSocket, upload, streamChat, token } from '../api.js';
 import {
   copyText, esc, icon, modal, money, statusBadge, toast, fmtTime, fmtDuration, emptyState,
-  confirmAction, infoButton, openMenu, moreOptions, moreMenu,
+  confirmAction, helpLink, infoButton, openMenu, moreOptions, moreMenu,
 } from '../ui.js';
 import { md } from '../md.js';
 import { patchHtml } from '../patch.js';
@@ -758,6 +758,7 @@ export async function chatView(args, ctx) {
               title="Helper: draft this flow directly with the model (no agent turn)">${icon('sparkles', 12)} Draft with model</button>` : ''}
             <button class="btn small ghost" id="btn-draft-prompts"
               title="Insert a predefined prompt — it lands in the message box for you to edit">${icon('prompt', 13)} Prompts</button>
+            ${helpLink('draft-flow', 'How it works')}
           </div>` : ''}
           <textarea id="prompt" placeholder="${state.draftMode ? 'Describe the flow you want…' : 'Write a message… (Shift+Enter for a new line)'}"></textarea>
           <div class="row composer-foot">

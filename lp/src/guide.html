@@ -17,13 +17,16 @@
   <a href="#first">{%First five minutes||Pierwsze pięć minut%}</a>
   <a href="#engines">{%Connect an engine||Podłącz silnik%}</a>
   <a href="#map">{%Map of the app||Mapa aplikacji%}</a>
+  <a href="#home">{%Home and Dashboard||Home i Dashboard%}</a>
   <a href="#agents">{%Agents||Agenci%}</a>
   <a href="#chats">{%Chats||Czaty%}</a>
   <a href="#draft">Draft flow</a>
   <a href="#editor">{%Flow editor||Edytor flow%}</a>
   <a href="#runs">{%Runs||Runy%}</a>
+  <a href="#clash">{%When changes clash||Gdy zmiany się zderzą%}</a>
   <a href="#automatic">{%Start on its own||Automatyczny start%}</a>
   <a href="#library">{%Prompts, commands, groups||Prompty, komendy, grupy%}</a>
+  <a href="#helper">Helper</a>
   <a href="#machines">{%Other machines||Inne maszyny%}</a>
   <a href="#secrets">{%Variables and secrets||Zmienne i sekrety%}</a>
   <a href="#order">{%Keep it tidy||Porządek%}</a>
@@ -48,13 +51,15 @@
 {%Create an agent||Utworzyć agenta%} => Library > Agents > + New agent
 {%Try the app without a model account||Wypróbować aplikację bez konta u dostawcy%} => + New agent > Engine > Demo
 {%Talk to an agent||Porozmawiać z agentem%} => Library > Agents > New chat
-{%Start a task quickly||Szybko zlecić zadanie%} => Home > {%type the task||wpisz zadanie%} > Start
-{%Get a flow drawn from my description||Dostać flow narysowane z opisu%} => Chats > Draft flow > Send
+{%Start a task quickly||Szybko zlecić zadanie%} => Home > Ask an agent > {%type the task||wpisz zadanie%} > Start
+{%Get a flow drawn from my description||Dostać flow narysowane z opisu%} => Home > Draft a flow > {%describe it||opisz je%} > Draft the flow
 {%Draw a flow by hand||Narysować flow ręcznie%} => Flows > + New flow
 {%Begin with a ready example||Zacząć od gotowego przykładu%} => Flows > {%open a flow||otwórz flow%} > ⋯ > Insert an example
 {%Stop the run and ask me||Zatrzymać run i zapytać mnie%} => {%Flow editor||Edytor flow%} > Approval
-{%Run a flow||Uruchomić flow%} => Flows > Run
+{%Run a flow||Uruchomić flow%} => Home > Run a flow > Run…
 {%Approve a waiting run||Zatwierdzić czekający run%} => Flows > Runs > {%open the run||otwórz run%} > Approve
+{%See why a run failed||Sprawdzić, dlaczego run się nie udał%} => Home > Recent runs > Why?
+{%Settle a merge conflict||Rozwiązać konflikt przy scalaniu%} => {%Run||Run%} > {%waiting step||czekający krok%} > Resolve the conflict > Propose
 {%Repeat a run from one step||Powtórzyć run od jednego kroku%} => {%Run||Run%} > {%click the step||kliknij krok%} > Run again from here
 {%Run it later, once||Uruchomić raz, później%} => Run > Start later > When
 {%Run it every night||Uruchamiać co noc%} => {%Flow editor||Edytor flow%} > ⋯ > Start automatically… > cron
@@ -86,6 +91,7 @@
 {%Pin something||Przypiąć coś%} => {%its menu||menu elementu%} ⋯ > Pin
 {%Find something in the archive||Znaleźć coś w archiwum%} => Home > Archive
 {%Search everything||Przeszukać wszystko%} => Ctrl+K
+{%Arrange my own start page||Ułożyć własną stronę startową%} => Home > Dashboard > Edit
 {%See tokens and cost||Zobaczyć tokeny i koszt%} => Settings > Analytics
 {%Move the setup to another computer||Przenieść konfigurację na inny komputer%} => Settings > Backup
 {%Let more agents work at once||Pozwolić większej liczbie agentów działać naraz%} => Settings > General > Parallel work
@@ -136,9 +142,10 @@
 <h3>{%3. Give it a task||3. Zleć mu zadanie%}</h3>
 <!--shot home-->
 {%The Home page with the task box||Strona Home z polem zadania%}
-{%Pick the project you work on.||Wybierz projekt, nad którym pracujesz.%}
+{%Choose Ask an agent.||Wybierz Ask an agent.%}
 {%Say what should happen.||Napisz, co ma się wydarzyć.%}
 {%Choose the agent.||Wybierz agenta.%}
+{%Pick the project it should work in.||Wskaż projekt, w którym ma pracować.%}
 {%Start. A chat opens and the answer comes in live.||Uruchom. Otworzy się czat, a odpowiedź pojawi się na żywo.%}
 {%Ctrl+K jumps to anything from anywhere.||Ctrl+K przeniesie Cię wszędzie z każdego miejsca.%}
 <!--/shot-->
@@ -203,7 +210,7 @@
 <div class="table-wrap"><table>
 <thead><tr><th>{%Place||Miejsce%}</th><th>{%What is there||Co tam jest%}</th></tr></thead>
 <tbody>
-<tr><td><b>Home</b></td><td>{%The task box, what waits for you, what runs now. Also <b>Pinned</b> and <b>Archive</b>.||Pole zadania, co czeka na Ciebie i co teraz działa. Także <b>Pinned</b> i <b>Archive</b>.%}</td></tr>
+<tr><td><b>Home</b></td><td>{%The task box, what waits for you, what runs now. Also your own <b>Dashboard</b>, <b>Pinned</b> and <b>Archive</b>.||Pole zadania, co czeka na Ciebie i co teraz działa. Także Twój własny <b>Dashboard</b>, <b>Pinned</b> i <b>Archive</b>.%}</td></tr>
 <tr><td><b>Chats</b></td><td>{%Conversations with agents, and Draft flow.||Rozmowy z agentami oraz Draft flow.%}</td></tr>
 <tr><td><b>Flows</b></td><td>{%<b>Flows</b> you drew, their <b>Runs</b>, and the <b>Schedule</b>.||Narysowane <b>Flows</b>, ich <b>Runs</b> i <b>Schedule</b>.%}</td></tr>
 <tr><td><b>Library</b></td><td>{%Things you use again: <b>Agents</b>, <b>Prompts</b>, <b>Commands</b>, <b>Groups</b>.||Rzeczy do wielokrotnego użycia: <b>Agents</b>, <b>Prompts</b>, <b>Commands</b>, <b>Groups</b>.%}</td></tr>
@@ -221,6 +228,34 @@
 <li>{%<b>Separate copy</b>: a git worktree, where an agent works without touching your files.||<b>Osobna kopia</b>: git worktree, w którym agent pracuje bez ruszania Twoich plików.%}</li>
 <li>{%<b>Plan</b>: several flows started one after another.||<b>Plan</b>: kilka flow uruchamianych jedno po drugim.%}</li>
 </ul>
+</section>
+
+<section id="home">
+<h2>{%Home and Dashboard||Home i Dashboard%}</h2>
+<p>{%Everything starts at <b>Home</b>. The box on top has three modes:||Wszystko zaczyna się na stronie <b>Home</b>. Pole na górze ma trzy tryby:%}</p>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Ask an agent</b></td><td>{%One task for one agent. It opens a chat.||Jedno zadanie dla jednego agenta. Otwiera czat.%}</td></tr>
+<tr><td><b>Draft a flow</b></td><td>{%You describe the work and get a drawn flow to check and save.||Opisujesz pracę i dostajesz narysowane flow do sprawdzenia i zapisania.%}</td></tr>
+<tr><td><b>Run a flow</b></td><td>{%Your pinned and last used flows, each with the result of its last run.||Flow przypięte i ostatnio używane, każde z wynikiem ostatniego runu.%}</td></tr>
+</tbody></table></div>
+<p>{%With the <a href="#helper">Helper</a> turned on, the buttons <b>Rewrite</b>, <b>Add details</b> and <b>Translate PL ↔ EN</b> improve what you typed. <b>Undo</b> brings your words back.||Gdy włączysz <a href="#helper">Helpera</a>, przyciski <b>Rewrite</b>, <b>Add details</b> i <b>Translate PL ↔ EN</b> poprawią to, co wpisano. <b>Undo</b> przywróci Twoje słowa.%}</p>
+<p>{%Below the box:||Pod polem znajdziesz:%}</p>
+<ul>
+<li>{%<b>Needs you</b>: everything that waits for your decision, with the buttons right there.||<b>Needs you</b>: wszystko, co czeka na Twoją decyzję, od razu z przyciskami.%}</li>
+<li>{%<b>Running now</b>: what works at the moment and at which step it is.||<b>Running now</b>: co teraz pracuje i na którym jest kroku.%}</li>
+<li>{%<b>Up next</b>: what starts on its own, and when.||<b>Up next</b>: co wystartuje samo i kiedy.%}</li>
+<li>{%<b>Recent chats</b> and <b>Recent runs</b>. At a failed run, <b>Why?</b> asks the Helper what went wrong.||<b>Recent chats</b> i <b>Recent runs</b>. Przy nieudanym runie <b>Why?</b> pyta Helpera, co poszło nie tak.%}</li>
+</ul>
+<h3>{%Your own page: Dashboard||Twoja własna strona: Dashboard%}</h3>
+<p>{%Open <b>Home → Dashboard</b> and press <b>Edit</b>. Every change is saved at once.||Otwórz <b>Home → Dashboard</b> i naciśnij <b>Edit</b>. Każda zmiana zapisuje się od razu.%}</p>
+<!--shot dashboard-->
+{%The Dashboard while it is being arranged||Dashboard podczas układania%}
+{%Drag a tile to another place, or move it with the arrow keys.||Przeciągnij kafelek w inne miejsce albo przesuń go strzałkami.%}
+{%Change its width, set it up, or remove it.||Zmień szerokość, ustaw opcje albo usuń kafelek.%}
+{%Add a tile: a flow with its Run button, the cost, a chart, a note.||Dodaj kafelek: flow z przyciskiem Run, koszt, wykres, notatkę.%}
+{%Make it the page the app opens on.||Ustaw ją jako stronę, na której otwiera się aplikacja.%}
+<!--/shot-->
+<p>{%The layout is one for the whole app and the same in every browser. What the tiles show follows the project picked on the left.||Układ jest jeden dla całej aplikacji i taki sam w każdej przeglądarce. Kafelki pokazują dane projektu wybranego po lewej.%}</p>
 </section>
 
 <section id="agents">
@@ -362,7 +397,53 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 {%Approve or reject. The run waits as long as you need.||Zatwierdź lub odrzuć. Run poczeka tyle, ile trzeba.%}
 {%Other actions of the run.||Inne czynności dla runu.%}
 <!--/shot-->
-<p>{%A step failed? Open it, read the output, correct the flow or the agent, and choose <b>Run again from here</b>. Finished steps before it are not repeated.||Krok zawiódł? Otwórz go, przeczytaj wynik, popraw flow albo agenta i wybierz <b>Run again from here</b>. Ukończone wcześniej kroki nie będą powtarzane.%}</p>
+<p>{%A step failed? <b>Why?</b> on Home gives a short explanation. Or open the step, read the output, correct the flow or the agent, and choose <b>Run again from here</b>. Finished steps before it are not repeated.||Krok zawiódł? <b>Why?</b> na Home krótko to wyjaśni. Możesz też otworzyć krok. Przeczytaj wynik, popraw flow albo agenta i wybierz <b>Run again from here</b>. Ukończone wcześniej kroki nie będą powtarzane.%}</p>
+</section>
+
+<section id="clash">
+<h2>{%When changes clash||Gdy zmiany się zderzą%}</h2>
+<p>{%Two agents changed the same lines, or you did while an agent was working. Git cannot tell which version is right, so the merge stops and waits for you. Nothing is lost: both versions are there.||Dwóch agentów zmieniło te same linie albo zmieniasz je Ty, gdy agent jeszcze pracuje. Git nie wie, która wersja jest właściwa, więc scalanie zatrzymuje się i czeka na Ciebie. Nic nie ginie: obie wersje są na miejscu.%}</p>
+<ul>
+<li>{%<b>Between steps of a run</b> the step waits. Press <b>Resolve the conflict</b> on it, or <b>Resolve</b> on Home.||<b>Między krokami runu</b> krok czeka. Naciśnij przy nim <b>Resolve the conflict</b> albo <b>Resolve</b> na Home.%}</li>
+<li>{%<b>When a run or a plan is merged</b> into your branch, the window opens by itself.||<b>Przy scalaniu runu lub planu</b> z Twoim branchem okno otworzy się samo.%}</li>
+<li>{%<b>From a chat</b> the merge is called off and your files stay as they were. Ask the agent to merge your branch into its copy and settle the clash there, then merge again.||<b>Z czatu</b> scalanie zostaje wycofane, a Twoje pliki są takie jak przedtem. Poproś agenta, żeby scalił Twój branch ze swoją kopią i tam rozwiązał konflikt, a potem scal ponownie.%}</li>
+</ul>
+<h3>{%Read the window||Jak czytać okno%}</h3>
+<!--shot merge-->
+{%The window that settles a merge conflict||Okno rozwiązywania konfliktu%}
+{%Ours: the branch that receives the changes.||Ours: branch, który przyjmuje zmiany.%}
+{%Result: what the file will hold.||Result: to, co znajdzie się w pliku.%}
+{%Theirs: the changes coming in.||Theirs: zmiany, które przychodzą.%}
+{%The Helper does not guess here. You decide.||Tutaj Helper nie zgaduje. Decydujesz Ty.%}
+{%Here it wrote the result and says why. Change it with the buttons above.||Tutaj wpisał wynik i mówi dlaczego. Zmienisz go przyciskami powyżej.%}
+{%Say what the result should be, if you want to, and press Propose.||Jeśli chcesz, napisz, jaki ma być wynik, i naciśnij Propose.%}
+{%Write the file, then finish with Complete merge.||Zapisz plik, a potem zakończ przez Complete merge.%}
+<!--/shot-->
+<p>{%You can do all of it by hand: take a side, keep both, move single lines or edit the text. The Helper is there to save you reading.||Wszystko możesz zrobić ręcznie: wziąć jedną stronę, zachować obie, przenieść pojedyncze linie albo poprawić tekst. Helper oszczędza Ci czytania.%}</p>
+<h3>{%How Propose decides||Na czym opiera się Propose%}</h3>
+<p>{%It looks at what the changes were <b>for</b>, not at how the lines look. In this order:||Patrzy na to, <b>po co</b> powstały zmiany, a nie na wygląd linii. Kolejno:%}</p>
+<ol>
+<li>{%what you wrote in <b>What should the result be?</b>,||co wpisano w polu <b>What should the result be?</b>,%}</li>
+<li>{%the goal of the flow and the task the run was started with,||cel flow i zadanie, z którym ruszył run,%}</li>
+<li>{%the tasks and summaries of the steps that changed this file,||zadania i podsumowania kroków, które zmieniły ten plik,%}</li>
+<li>{%the commits of both sides.||commity obu stron.%}</li>
+</ol>
+<h3>{%An example||Przykład%}</h3>
+<p>{%A flow improves the list of orders. Two agents work side by side on <code>orders.py</code>: one adds pages, because the phone app loads too slowly, the other adds a filter by status for the support team.||Flow usprawnia listę zamówień. Dwóch agentów pracuje równolegle nad plikiem <code>orders.py</code>: jeden dodaje strony, bo aplikacja w telefonie ładuje się za długo, drugi dodaje filtr statusu dla działu wsparcia.%}</p>
+<ol>
+<li>{%Both rewrote the same function, so the second step stops. Press <b>Resolve the conflict</b>, then <b>Propose</b>.||Obaj przerobili tę samą funkcję, więc drugi krok się zatrzymuje. Naciśnij <b>Resolve the conflict</b>, potem <b>Propose</b>.%}</li>
+<li>{%In the function both ideas can live together. The result filters first and then cuts out the page.||W funkcji oba pomysły mogą istnieć razem. Wynik najpierw filtruje, a potem wycina stronę.%}</li>
+<li>{%The order of the list cannot be both newest first and grouped by status. Here you read <b>You decide</b>.||Lista nie może być jednocześnie od najnowszych i pogrupowana według statusu. Tutaj zobaczysz <b>You decide</b>.%}</li>
+<li>{%Take one side, or write "newest first" in the field and press <b>Propose</b> again. What you decided yourself is kept.||Weź jedną stronę albo wpisz w polu „najnowsze najpierw” i jeszcze raz naciśnij <b>Propose</b>. Twoje własne decyzje zostają.%}</li>
+<li>{%<b>Save file &amp; stage</b>, then <b>Complete merge</b>. The run goes on.||<b>Save file &amp; stage</b>, potem <b>Complete merge</b>. Run rusza dalej.%}</li>
+</ol>
+<h3>{%What it will not do||Czego nie zrobi%}</h3>
+<ul>
+<li>{%It does not change your files until you press <b>Save file &amp; stage</b>. One <b>Undo</b> takes back the whole proposal, <b>Abort merge</b> takes back everything.||Nie zmieni plików, dopóki nie naciśniesz <b>Save file &amp; stage</b>. Jedno <b>Undo</b> cofa całą propozycję, a <b>Abort merge</b> wszystko.%}</li>
+<li>{%It does not touch lines outside of the conflicts.||Nie ruszy linii poza konfliktami.%}</li>
+<li>{%It does not run your tests. Do that after the merge: a file without conflicts can still be wrong.||Nie uruchomi Twoich testów. Zrób to po scaleniu, bo plik bez konfliktów też może zawierać błąd.%}</li>
+</ul>
+<div class="note"><p>{%The better a step says what it is for, the better the proposal. "Show 50 orders a page, because the phone app loads too slowly" helps more than "add pages".||Im lepiej krok mówi, po co jest, tym lepsza propozycja. „Pokazuj 50 zamówień na stronie, bo aplikacja w telefonie ładuje się za długo” pomaga bardziej niż „dodaj strony”.%}</p></div>
 </section>
 
 <section id="automatic">
@@ -409,6 +490,39 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <!--/shot-->
 </section>
 
+<section id="helper">
+<h2>Helper</h2>
+<p>{%A small model that writes, explains and proposes while you work. It is not an agent: it runs no commands and changes no files.||Mały model, który pisze, wyjaśnia i proponuje, gdy pracujesz. To nie agent: nie uruchamia komend i nie zmienia plików.%}</p>
+<h3>{%Turn it on||Włącz go%}</h3>
+<ol>
+<li>{%Add a provider in <b>Settings → Providers</b>: a model on your own computer or an external service.||Dodaj dostawcę w <b>Settings → Providers</b>: model na własnym komputerze albo usługę zewnętrzną.%}</li>
+<li>{%In <b>Settings → General → Helper model</b> pick the provider, press <b>Fetch models</b> and pick a model.||W <b>Settings → General → Helper model</b> wybierz dostawcę, naciśnij <b>Fetch models</b> i wybierz model.%}</li>
+<li>{%Save. Without a model the buttons of the Helper are nowhere to be seen. Each one also has its own switch.||Zapisz. Bez wybranego modelu przycisków Helpera nigdzie nie widać. Każdy ma też własny wyłącznik.%}</li>
+</ol>
+<h3>{%Where you meet it||Gdzie go spotkasz%}</h3>
+<div class="table-wrap"><table><tbody>
+<tr><td><b>Home, {%a chat||czat%}</b></td><td>{%Rewrites your text, adds details, translates. Explains an answer simply and suggests next steps.||Przepisuje Twój tekst, dodaje szczegóły, tłumaczy. Prosto wyjaśnia odpowiedź i podpowiada następne kroki.%}</td></tr>
+<tr><td><b>{%Flow editor||Edytor flow%}</b></td><td>{%Adds a step from a description (right click on the canvas), writes and reviews prompts, names things.||Dodaje krok z opisu (prawy przycisk na płótnie), pisze i ocenia prompty, nadaje nazwy.%}</td></tr>
+<tr><td><b>{%A failed run||Nieudany run%}</b></td><td>{%<b>Why?</b> on Home says what probably went wrong.||<b>Why?</b> na Home mówi, co prawdopodobnie poszło nie tak.%}</td></tr>
+<tr><td><b>{%A merge conflict||Konflikt%}</b></td><td>{%<b>Propose</b> and <b>Explain</b>, see <a href="#clash">When changes clash</a>.||<b>Propose</b> i <b>Explain</b>, zobacz <a href="#clash">Gdy zmiany się zderzą</a>.%}</td></tr>
+</tbody></table></div>
+<h3>{%Its rules||Jego zasady%}</h3>
+<ul>
+<li>{%<b>You have the last word.</b> It saves no flow, file or merge. It proposes, you accept.||<b>Ostatnie słowo należy do Ciebie.</b> Nie zapisuje flow, pliku ani scalenia. Proponuje, a Ty przyjmujesz.%}</li>
+<li>{%<b>When it does not know, it asks.</b> A choice only you can make stays with you.||<b>Gdy nie wie, pyta.</b> Wybór, który należy do Ciebie, zostawia Tobie.%}</li>
+<li>{%<b>You see it work.</b> You can read what it does and for how long, and press <b>Stop</b>.||<b>Widzisz, że pracuje.</b> Możesz przeczytać, co robi i jak długo, i nacisnąć <b>Stop</b>.%}</li>
+</ul>
+<p>{%Three things happen without a click: a new chat gets a name after the first answer, next steps are suggested after a reply, and an answer that failed is explained. You can switch each off under <b>Automations</b>.||Trzy rzeczy dzieją się bez klikania: nowy czat dostaje nazwę po pierwszej odpowiedzi, po odpowiedzi pojawiają się propozycje następnych kroków, a nieudana odpowiedź zostaje wyjaśniona. Każdą z nich wyłączysz w części <b>Automations</b>.%}</p>
+<h3>{%What it sends to the model||Co wysyła do modelu%}</h3>
+<ul>
+<li>{%The text, the answer or the chat it should work on.||Tekst, odpowiedź albo czat, nad którym ma pracować.%}</li>
+<li>{%For flows and steps, also the names and descriptions of your agents, commands, flows and machines. Of variables only the names, never the values.||Przy flow i krokach także nazwy i opisy Twoich agentów, komend, flow i maszyn. Ze zmiennych tylko nazwy, nigdy wartości.%}</li>
+<li>{%For <b>Why?</b>, the task or command of the failed step, the end of its output and the error.||Przy <b>Why?</b> zadanie lub komendę nieudanego kroku, koniec jego wyniku i błąd.%}</li>
+<li>{%For a conflict, the clashing lines with 30 lines around them and what each side was for. Never the rest of the file.||Przy konflikcie sporne linie z 30 liniami wokół i to, po co powstała każda ze stron. Nigdy resztę pliku.%}</li>
+</ul>
+<div class="note"><p>{%It all goes to the provider you picked. If it must not leave your network, pick one that runs on your own hardware. What the Helper uses is not counted to the limits in <b>Spending</b>.||Wszystko trafia do wybranego dostawcy. Jeśli nie może opuścić Twojej sieci, wybierz takiego, który działa na Twoim sprzęcie. Zużycia Helpera nie obejmują limity ze <b>Spending</b>.%}</p></div>
+</section>
+
 <section id="machines">
 <h2>{%Other machines||Inne maszyny%}</h2>
 <p>{%An agent can work on another computer: a stronger one, one with a GPU, or one with another system.||Agent może pracować na innym komputerze: mocniejszym, z GPU albo z innym systemem.%}</p>
@@ -442,7 +556,7 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <h2>{%Keep it tidy||Porządek%}</h2>
 <!--shot pinned-->
 {%The Pinned page||Strona Pinned%}
-{%Home, Pinned and Archive.||Home, Pinned i Archive.%}
+{%Home, Dashboard, Pinned and Archive.||Home, Dashboard, Pinned i Archive.%}
 {%Show one kind only, for example chats.||Pokaż jeden rodzaj, na przykład czaty.%}
 {%Unpin.||Odepnij.%}
 <!--/shot-->
@@ -464,7 +578,7 @@ Pokaż mi zmiany, zanim cokolwiek zostanie scalone.%}</pre></div>
 <ul>
 <li>{%<b>Parallel work</b>: how many agents work at the same time. Three to begin with, others wait in a queue.||<b>Parallel work</b>: ilu agentów pracuje jednocześnie. Na początku trzech, reszta czeka w kolejce.%}</li>
 <li>{%<b>Providers</b>: addresses and keys of models used directly, also those on your own computer.||<b>Providers</b>: adresy i klucze modeli używanych bezpośrednio, także tych na Twoim komputerze.%}</li>
-<li>{%<b>Helper model</b>: a small model for drafting steps, explaining errors and summaries. Pick a provider and a model.||<b>Helper model</b>: mały model do szkicowania kroków, wyjaśniania błędów i streszczeń. Wybierz dostawcę i model.%}</li>
+<li>{%<b>Helper model</b>: a small model for drafting steps, explaining errors and summaries. See <a href="#helper">Helper</a>.||<b>Helper model</b>: mały model do szkicowania kroków, wyjaśniania błędów i streszczeń. Zobacz <a href="#helper">Helper</a>.%}</li>
 <li>{%<b>Thinking display</b>: how much of an agent’s reasoning you see.||<b>Thinking display</b>: ile rozumowania agenta widzisz.%}</li>
 <li>{%<b>Event log</b>: what happened in the app, for when you look for a cause.||<b>Event log</b>: co działo się w aplikacji, gdy szukasz przyczyny.%}</li>
 </ul>

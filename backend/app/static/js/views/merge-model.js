@@ -8,7 +8,7 @@
 // in any order (ours→theirs, theirs→ours, cherry-picked line by line, reordered
 // in the result, reverted to base, or edited inline).
 
-const MAX_DIFF_CELLS = 450_000; // guard LCS DP on very large files/hunks
+const MAX_DIFF_CELLS = 450_000; // a longer stretch is first split at unique lines
 const MAX_WORD_TOKENS = 400;
 
 /** Split a marker-filled file into plain text and conflict hunks (merge and diff3 styles). */
@@ -163,6 +163,14 @@ export function setManualHunk(text) {
   return { ours: new Set(), theirs: new Set(), order, manual: true, touched: true };
 }
 
+/** The pick for lines somebody else worked out (the Helper): a known choice when it is one. */
+export function pickForLines(block, lines) {
+  if (!lines.length) return pickFor(block, 'none');
+  const same = ['ours', 'theirs', 'both', 'both-reverse'].map((choice) => pickFor(block, choice))
+    .find((pick) => hunkResult(block, pick).join('\n') === lines.join('\n'));
+  return same || { ...setManualHunk(''), order: lines.map((text) => ({ from: 'manual', text })) };
+}
+
 export function isDecided(pick) {
   return Boolean(pick && pick.touched);
 }
@@ -275,76 +283,108 @@ export function lineDiff(base, side) {
 
 const stripCR = (line) => String(line ?? '').replace(/\r$/, '');
 
+/** Lines that stand exactly once in both ranges, in the longest run that keeps their order. */
+function anchors(a, b, aLo, aHi, bLo, bHi) {
+  const seen = new Map();          // line -> [times in a, place in a, times in b, place in b]
+  for (let i = aLo; i < aHi; i += 1) {
+    const e = seen.get(a[i]);
+    if (e) e[0] += 1; else seen.set(a[i], [1, i, 0, -1]);
+  }
+  for (let j = bLo; j < bHi; j += 1) {
+    const e = seen.get(b[j]);
+    if (e) { e[2] += 1; e[3] = j; }
+  }
+  const pairs = [...seen.values()].filter((e) => e[0] === 1 && e[2] === 1).map((e) => [e[1], e[3]]);
+  // `pairs` rises in a; the longest rising run in b keeps both in order.
+  const tails = [];
+  const before = new Array(pairs.length).fill(-1);
+  pairs.forEach(([, j], k) => {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pairs[tails[mid]][1] < j) lo = mid + 1; else hi = mid;
+    }
+    if (lo > 0) before[k] = tails[lo - 1];
+    tails[lo] = k;
+  });
+  const out = [];
+  for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = before[k]) out.push(pairs[k]);
+  return out.reverse();
+}
+
 /**
  * Compute an edit script between two arrays of strings (or lines).
  * Returns ops: { type: 'eq' | 'del' | 'add', aIdx?: number, bIdx?: number, text: string }.
+ *
+ * A short stretch is compared line with line. A long one is first split at the lines that
+ * are unique in both, so two changes far apart never make everything between them a change.
  */
 export function diffLines(aInput, bInput) {
-  const a = Array.isArray(aInput) ? aInput : String(aInput ?? '').split('\n');
-  const b = Array.isArray(bInput) ? bInput : String(bInput ?? '').split('\n');
-  const n = a.length;
-  const m = b.length;
-
-  let start = 0;
-  while (start < n && start < m && stripCR(a[start]) === stripCR(b[start])) start += 1;
-  let aEnd = n;
-  let bEnd = m;
-  while (aEnd > start && bEnd > start && stripCR(a[aEnd - 1]) === stripCR(b[bEnd - 1])) {
-    aEnd -= 1;
-    bEnd -= 1;
-  }
-
+  const aRaw = Array.isArray(aInput) ? aInput : String(aInput ?? '').split('\n');
+  const bRaw = Array.isArray(bInput) ? bInput : String(bInput ?? '').split('\n');
+  const a = aRaw.map(stripCR);
+  const b = bRaw.map(stripCR);
   const ops = [];
-  for (let i = 0; i < start; i += 1) ops.push({ type: 'eq', aIdx: i, bIdx: i, text: a[i] });
+  const eq = (i, j) => ops.push({ type: 'eq', aIdx: i, bIdx: j, text: aRaw[i] });
+  const del = (i) => ops.push({ type: 'del', aIdx: i, text: aRaw[i] });
+  const add = (j) => ops.push({ type: 'add', bIdx: j, text: bRaw[j] });
 
-  const midA = aEnd - start;
-  const midB = bEnd - start;
-  if (midA === 0) {
-    for (let j = start; j < bEnd; j += 1) ops.push({ type: 'add', bIdx: j, text: b[j] });
-  } else if (midB === 0) {
-    for (let i = start; i < aEnd; i += 1) ops.push({ type: 'del', aIdx: i, text: a[i] });
-  } else if (midA * midB > MAX_DIFF_CELLS) {
-    // Fallback for gigantic diff blocks: avoid quadratic memory spike.
-    for (let i = start; i < aEnd; i += 1) ops.push({ type: 'del', aIdx: i, text: a[i] });
-    for (let j = start; j < bEnd; j += 1) ops.push({ type: 'add', bIdx: j, text: b[j] });
-  } else {
+  const exact = (aLo, aHi, bLo, bHi) => {
+    const midA = aHi - aLo;
+    const midB = bHi - bLo;
     const stride = midB + 1;
     const dp = new Int32Array((midA + 1) * stride);
     for (let i = midA - 1; i >= 0; i -= 1) {
-      const ai = stripCR(a[start + i]);
       const row = i * stride;
       const next = (i + 1) * stride;
       for (let j = midB - 1; j >= 0; j -= 1) {
-        if (ai === stripCR(b[start + j])) dp[row + j] = dp[next + j + 1] + 1;
-        else {
-          const down = dp[next + j];
-          const right = dp[row + j + 1];
-          dp[row + j] = down >= right ? down : right;
-        }
+        if (a[aLo + i] === b[bLo + j]) dp[row + j] = dp[next + j + 1] + 1;
+        else dp[row + j] = Math.max(dp[next + j], dp[row + j + 1]);
       }
     }
     let i = 0;
     let j = 0;
     while (i < midA && j < midB) {
-      if (stripCR(a[start + i]) === stripCR(b[start + j])) {
-        ops.push({ type: 'eq', aIdx: start + i, bIdx: start + j, text: a[start + i] });
-        i += 1;
-        j += 1;
-      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
-        ops.push({ type: 'del', aIdx: start + i, text: a[start + i] });
-        i += 1;
+      if (a[aLo + i] === b[bLo + j]) { eq(aLo + i, bLo + j); i += 1; j += 1; }
+      else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) { del(aLo + i); i += 1; }
+      else { add(bLo + j); j += 1; }
+    }
+    while (i < midA) { del(aLo + i); i += 1; }
+    while (j < midB) { add(bLo + j); j += 1; }
+  };
+
+  const walk = (aFrom, aTo, bFrom, bTo) => {
+    let aLo = aFrom;
+    let bLo = bFrom;
+    let aHi = aTo;
+    let bHi = bTo;
+    while (aLo < aHi && bLo < bHi && a[aLo] === b[bLo]) { eq(aLo, bLo); aLo += 1; bLo += 1; }
+    while (aHi > aLo && bHi > bLo && a[aHi - 1] === b[bHi - 1]) { aHi -= 1; bHi -= 1; }
+    if (aLo === aHi || bLo === bHi || (aHi - aLo) * (bHi - bLo) <= MAX_DIFF_CELLS) {
+      exact(aLo, aHi, bLo, bHi);
+    } else {
+      const fixed = anchors(a, b, aLo, aHi, bLo, bHi);
+      if (fixed.length) {
+        let i = aLo;
+        let j = bLo;
+        for (const [ai, bj] of fixed) {
+          if (ai < i || bj < j) continue;
+          walk(i, ai, j, bj);
+          eq(ai, bj);
+          i = ai + 1;
+          j = bj + 1;
+        }
+        walk(i, aHi, j, bHi);
       } else {
-        ops.push({ type: 'add', bIdx: start + j, text: b[start + j] });
-        j += 1;
+        // Long and with nothing in common to hold on to: one replaced by the other.
+        for (let i = aLo; i < aHi; i += 1) del(i);
+        for (let j = bLo; j < bHi; j += 1) add(j);
       }
     }
-    while (i < midA) { ops.push({ type: 'del', aIdx: start + i, text: a[start + i] }); i += 1; }
-    while (j < midB) { ops.push({ type: 'add', bIdx: start + j, text: b[start + j] }); j += 1; }
-  }
-
-  for (let i = aEnd, j = bEnd; i < n; i += 1, j += 1) {
-    ops.push({ type: 'eq', aIdx: i, bIdx: j, text: a[i] });
-  }
+    for (let i = aHi, j = bHi; i < aTo; i += 1, j += 1) eq(i, j);
+  };
+  walk(0, a.length, 0, b.length);
   return ops;
 }
 

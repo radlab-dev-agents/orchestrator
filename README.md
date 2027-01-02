@@ -62,8 +62,12 @@ flows until you explicitly apply it:
   Steps, Acceptance criteria), `translate` (Polish ↔ English preserving code and identifiers),
   `explain`, `tasks` (next-step checklist), `summarize`, `title`, `next`, and `error_help`
   (cause explanation + fixed prompt).
-- **Git merge conflicts** — `merge_resolve` proposes a merged file from `BASE` / `OURS` /
-  `THEIRS` and your optional instructions.
+- **Git merge conflicts** — *Propose* decides the open conflicts of a file by what each side was
+  *for*: it is told the goal of the flow, the task and summary of the steps that changed the file,
+  the commits of both sides and, if you write it, what you want. Each conflict gets its own answer
+  with one sentence why; when the two purposes exclude each other it asks you instead. The answers
+  are ordinary decisions in the window: nothing is saved until you save, and *Undo* takes them back.
+  The rest of the file is never sent or rewritten. *Explain* says why the merge stopped.
 
 ![Settings and Helper model](docs/screens/05-settings-helper.png)
 
@@ -75,7 +79,7 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
 
 | Section | What is there |
 | --- | --- |
-| **Home** | type a task and press **Start**; what needs your approval, what runs now, recent chats and runs |
+| **Home** | *Home*: ask an agent, draft a flow or run one; what needs you, what runs now, what starts next · *Dashboard* (your own page) · *Pinned* · *Archive* |
 | **Chats** | every conversation in one list — with agents, with bare models, from flow runs (a filter picks the kind) |
 | **Flows** | *Flows* · *Runs* · *Schedule* (plans and triggers) |
 | **Library** | *Agents* · *Prompts* · *Commands* · *Groups* |
@@ -83,11 +87,20 @@ The sidebar has five sections; the pages of a section are tabs under the top bar
 
 - The switch at the top of the sidebar picks the **project** you work in: new things belong to it,
   and lists show its own items plus the *global* ones. *All projects* shows everything.
+- **Home** starts things from one box: *Ask an agent* opens a chat, *Draft a flow* has an agent draw a
+  flow from your description, *Run a flow* lists the pinned and the last used ones with how they ended. With a Helper model picked it can
+  rewrite, extend or translate what you typed, and *Why?* beside a failed run explains it.
+- **Dashboard** is put together by you: press *Edit*, then drag tiles, pull a corner to resize, add
+  or remove them (flows to start with one click, costs, activity, machines, notes…). The layout is
+  one for the whole app and is kept in its database; what the tiles show follows the chosen project.
+  *Open the app here* makes it the first page, *Back to default* brings the first layout back.
 - **Ctrl+K** goes to any page, flow, agent or chat and searches the text of the chats.
 - Every list works the same: search, filters, **Select** for several items at once, tiles or a
   table. Click an item to open it; everything else you can do with it is under **⋯**.
 - Forms ask for the few things that are needed; other options are folded, and the fold says what
   already differs from the default.
+
+![Dashboard while it is edited](docs/screens/11-dashboard.png)
 
 | Flows | Agents | Chats |
 | :---: | :---: | :---: |
@@ -294,7 +307,7 @@ laptop, a machine running a worker. It is off by default (`SYQENZA_LAN=0` in `.e
 
 Want an engine CLI to use a model on this machine or on the LAN instead of
 the cloud? The recipes live in [`docs/howto/`](docs/howto/) (also served
-in the app under **System → Help**): one page per engine plus principles
+in the app under **Help**, next to short topics on how the app works): one page per engine plus principles
 and an LLM Router gateway setup, each with a verdict ("Local", "Local via
 gateway", or "Hybrid only") and a "prove it" checklist. Engine variables
 belong in attached EnvSets — see
@@ -1498,6 +1511,8 @@ GET  /api/system, /api/system/engines          environment and engine state
 GET  /api/fs/browse?path=&show_hidden=         directory browser (working directory picker)
 CRUD /api/projects, /api/agents, /api/flows
 GET  /api/flows?project_id=<id>|global         a project's flows + global ones | global only
+GET  /api/upcoming[?project_id=&limit=]        what starts by itself next, the nearest first
+GET|PATCH /api/dashboard                       {"tiles": […]|null, "start_page"} — null = the default tiles
 GET  /api/pins, /api/archive[?project_id=]     everything pinned / archived, newest first
 POST /api/marks                                {"entity_type", "ids", "pinned"?, "archived"?} — the lists take ?archived=
 POST /api/agents/{id}/duplicate, /api/flows/{id}/duplicate   a copy "Name (copy 00)"

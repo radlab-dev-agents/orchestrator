@@ -1,163 +1,173 @@
 import { api } from '../api.js';
 import { approvalRowHtml, wireApprovals } from '../approvals.js';
 import { currentProjectId } from '../context.js';
-import { goAndPress } from '../palette.js';
-import { card, emptyState, esc, fmtTime, icon, statusBadge, toast } from '../ui.js';
+import { helperOn, loadHelper } from '../helper.js';
 import { inSight, pinnedFirst } from '../marks.js';
+import { goAndPress } from '../palette.js';
+import { startBoxHtml, wireStartBox } from '../start-box.js';
+import { card, emptyState, esc, icon } from '../ui.js';
+import {
+  ACTIVE_RUN, activeRunRow, chatRow, endedRunRow, ownRuns, scoped, upcomingHtml, wireWhy,
+} from '../work-rows.js';
+import { KIND_ICON, lookAtFlow } from './gallery.js';
 
-// Home: start something, decide what waits for you, get back to what you were doing.
-// It owns no data of its own — every row leads to the page that does.
+// Home: start something, see what the app can do, decide what waits for you, get back to
+// what you were doing. It owns no data of its own — every row leads to the page that does.
 
-const ACTIVE_RUN = ['pending', 'running', 'waiting'];
-const LAST_AGENT = 'orch_home_agent';
+const HIDDEN = 'orch_home_more_hidden';
+const SOON = 5000;                  // something moves
+const LATER = 30000;
 let timer = null;
-let draft = '';                     // what was typed survives the refresh of the page
 
-function lastAgent() {
-  try { return localStorage.getItem(LAST_AGENT) || ''; } catch { return ''; }
-}
-
-const chatRow = (session, agents) => {
-  const agent = agents[session.agent_id] || {};
-  return `<a class="line-row" href="#/sessions/${esc(session.id)}">
-    <span class="line-ico">${agent.emoji ? esc(agent.emoji) : icon('chat', 14)}</span>
-    <span class="line-main"><b>${esc(session.title || 'Chat')}</b>
-      <span class="faint tiny">${esc(agent.name || 'agent')} · ${fmtTime(session.last_activity_at || session.created_at)}</span></span>
-    ${session.generating ? statusBadge('running') : ''}</a>`;
-};
-
-const runRow = (run, flows) => `<a class="line-row" href="#/runs/${esc(run.id)}">
-    <span class="line-ico">${icon('flow', 14)}</span>
-    <span class="line-main"><b>${esc(flows[run.flow_id]?.name || 'Flow')}</b>
-      <span class="faint tiny">${run.inputs?.task ? `${esc(String(run.inputs.task).slice(0, 80))} · ` : ''}${fmtTime(run.started_at || run.created_at)}</span></span>
-    ${statusBadge(run.status)}</a>`;
+const moreHidden = () => { try { return localStorage.getItem(HIDDEN) === '1'; } catch { return false; } };
 
 /** The first steps of an empty installation, in the order they are needed. */
 function firstSteps(projects, agents) {
-  const step = (n, done, title, text, press) => `<div class="line-row">
+  const step = (n, done, title, text, press) => `<div class="first-step">
       <span class="step-n${done ? ' done' : ''}">${done ? icon('check', 13) : n}</span>
       <span class="line-main"><b>${title}</b><span class="faint tiny">${text}</span></span>
-      ${done ? '' : `<button type="button" class="btn small" data-go="${press}">${title}</button>`}</div>`;
-  return card({ title: 'First steps', body:
-    step(1, projects.length > 0, 'Add a project', 'The folder with your code — agents work inside it.', 'projects:#new-project')
-    + step(2, agents.length > 0, 'Create an agent', 'A name, an engine and an instruction is enough.', 'agents:#new-agent')
-    + step(3, false, 'Say what you want', 'Type a task in the box above and press Start.', '')
-      .replace(/<button.*?<\/button>/, '') });
+      ${done || !press ? '' : `<button type="button" class="btn small" data-go="${press}">${title}</button>`}</div>`;
+  return card({ title: 'First steps', body: `<div class="tile-cols">
+    ${step(1, projects.length > 0, 'Add a project', projects.length ? esc(projects[0].name) : 'The folder with your code', 'projects:#new-project')}
+    ${step(2, agents.length > 0, 'Create an agent', agents.length ? esc(agents[0].name) : 'A name, an engine, an instruction', 'agents:#new-agent')}
+    ${step(3, false, 'Draft your first flow', 'In the box above, or take a ready-made one', '')}</div>` });
+}
+
+const readyMade = (flows) => card({ title: 'Ready-made flows', actions: '<a class="right tiny" href="#/gallery">All ready-made</a>',
+  body: `<div class="tile-cols">${flows.slice(0, 3).map((flow) => `<div class="mini-card">
+    <b>${esc(flow.name)}</b><span class="tiny muted">${esc(flow.description)}</span>
+    <div class="gallery-steps">${flow.steps.map((step) => `<span class="chip">${icon(KIND_ICON[step.kind] || 'agent', 12)} ${esc(step.label)}</span>`)
+    .join('<span class="faint">→</span>')}</div>
+    <button type="button" class="btn small" data-look="${esc(flow.id)}">Look and add</button></div>`).join('')}</div>` });
+
+/** What people do not find by themselves, each with the way to it. */
+function features() {
+  const item = (ico, title, text, label, go) => `<div class="feature">${icon(ico, 18)}<div><b>${title}</b>
+    <span class="tiny muted">${text}</span>
+    ${go.startsWith('#') ? `<a class="tiny" href="${go}">${label} →</a>` : `<button type="button" class="link-btn tiny" data-go="${go}">${label} →</button>`}</div></div>`;
+  return `<div class="tile-cols features">
+    ${item('clock', 'Run on a schedule', 'Every night, from a webhook, or after another flow.', 'Open Schedule', '#/planned')}
+    ${item('columns', 'Join flows into a plan', 'One ends, the next starts with its result.',
+    currentProjectId() ? 'New plan' : 'See plans', currentProjectId() ? '#/planned/chains/new' : '#/planned')}
+    ${item('agent', 'Let agents compete', 'Give one step of a flow to several agents and keep the best result.', 'See a ready-made one', '#/gallery')}
+    ${item('sparkles', 'Helper', 'Writes prompts, explains errors, settles merge conflicts.', helperOn() ? 'Its settings' : 'Turn it on', 'settings:#helper-card')}
+    ${item('machine', 'Use another machine', 'Send a step to a computer with more power.', 'Machines', '#/machines')}
+    ${item('approval', 'Stay in control', 'Approvals, limits on money, a separate copy for each agent.', 'Set limits', 'settings:#budget-card')}
+  </div>`;
 }
 
 export async function homeView(_args, ctx) {
-  if (timer) { clearInterval(timer); timer = null; }
+  clearTimeout(timer);
   const projectId = currentProjectId();
-  const scope = projectId ? `project_id=${encodeURIComponent(projectId)}` : '';
+  const at = (url) => scoped(url, projectId);
   ctx.setChrome('Home', '');
-  const [allAgents, allProjects, sessions, runs, flowList, pending] = await Promise.all([
-    api.get(`/api/agents${scope ? `?${scope}` : ''}`),
-    api.get('/api/projects'),
-    api.get(`/api/sessions?archived=false&origin=chat&limit=6${scope ? `&${scope}` : ''}`),
-    api.get(`/api/flow-runs?archived=false&limit=20${scope ? `&${scope}` : ''}`),
-    api.get(`/api/flows${scope ? `?${scope}` : ''}`),
-    api.get(`/api/approvals/pending${scope ? `?${scope}` : ''}`),
+  const live = () => Promise.all([
+    api.get(at('/api/sessions?archived=false&origin=chat&limit=12')),
+    api.get(at('/api/flow-runs?archived=false&progress=true&limit=30&status=pending&status=running&status=waiting')),
+    api.get(at('/api/flow-runs?archived=false&limit=30')),
+    api.get(at('/api/approvals/pending')),
+    api.get(at('/api/upcoming?limit=5')),
   ]);
+  const [allAgents, allProjects, allFlows, first] = await Promise.all([
+    api.get(at('/api/agents')), api.get('/api/projects'), api.get(at('/api/flows')), live(), loadHelper(),
+  ]);
+  const gallery = allFlows.length ? [] : await api.get('/api/gallery').catch(() => []);
   if (ctx.stale) return;
-  const agents = pinnedFirst(inSight(allAgents));
-  const projects = inSight(allProjects);
+  const box = { agents: pinnedFirst(inSight(allAgents)), projects: inSight(allProjects),
+    flows: pinnedFirst(inSight(allFlows)), projectId };
   const agentsById = Object.fromEntries(allAgents.map((a) => [a.id, a]));
-  const flowsById = Object.fromEntries(flowList.map((f) => [f.id, f]));
-  const active = runs.filter((run) => ACTIVE_RUN.includes(run.status));
-  const recent = runs.filter((run) => !ACTIVE_RUN.includes(run.status)).slice(0, 6);
-  const fresh = !agents.length || !projects.length;
-  const chosen = agents.find((a) => a.id === lastAgent()) || agents[0];
+  const flowsById = Object.fromEntries(allFlows.map((f) => [f.id, f]));
+  const fresh = !box.agents.length || !box.projects.length || !allFlows.length;
 
-  ctx.view.innerHTML = `<div class="page">
-    <form class="card start" id="start">
-      <h2>What do you want to do?</h2>
-      <textarea id="start-text" rows="3" placeholder="e.g. Find out why the login test fails and fix it"
-        aria-label="Task">${esc(draft)}</textarea>
-      <div class="row wrap">
-        <select id="start-agent" aria-label="Agent" ${agents.length ? '' : 'disabled'}>
-          ${agents.length ? agents.map((a) => `<option value="${esc(a.id)}" ${a.id === chosen?.id ? 'selected' : ''}>${esc(a.emoji || '')} ${esc(a.name)}</option>`).join('')
-            : '<option>No agents yet</option>'}
-        </select>
-        ${projectId ? '' : `<select id="start-project" aria-label="Project">
-          ${projects.map((p) => `<option value="${esc(p.id)}">in ${esc(p.name)}</option>`).join('')}
-          <option value="">without a project</option></select>`}
-        <button type="submit" class="btn primary right" ${agents.length ? '' : 'disabled'}>Start</button>
-      </div>
-    </form>
-    <div class="row wrap quick">
-      <button type="button" class="btn small" data-go="flows:#new-flow">${icon('flow', 13)} New flow</button>
-      <a class="btn small" href="#/flows">${icon('play', 13)} Run a flow</a>
-      <button type="button" class="btn small" data-go="agents:#new-agent">${icon('agent', 13)} New agent</button>
-    </div>
-    ${fresh ? firstSteps(projects, agents) : ''}
-    ${pending.length ? card({ cls: 'attention', title: 'Needs your approval', icon: 'approval',
-      actions: `<span class="badge right">${pending.length}</span>`,
-      body: `<div id="home-approvals">${pending.map(approvalRowHtml).join('')}</div>` }) : ''}
-    ${active.length ? card({ title: 'Running now',
-      actions: `<span class="badge right">${active.length}</span>`,
-      body: active.map((run) => runRow(run, flowsById)).join('') }) : ''}
-    <div class="page-cols">
-      ${card({ title: 'Recent chats', actions: '<a class="right tiny" href="#/sessions">All chats</a>',
-        body: sessions.length ? sessions.map((s) => chatRow(s, agentsById)).join('')
-          : emptyState('No chats yet', 'Describe a task above and press Start.') })}
-      ${card({ title: 'Recent runs', actions: '<a class="right tiny" href="#/runs">All runs</a>',
-        body: recent.length ? recent.map((run) => runRow(run, flowsById)).join('')
-          : emptyState('No finished runs yet', 'A flow is a set of steps you can run again and again.') })}
-    </div></div>`;
-
-  const text = ctx.view.querySelector('#start-text');
-  text.oninput = () => { draft = text.value; };
-  text.onkeydown = (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      ctx.view.querySelector('#start').requestSubmit();
-    }
-  };
-  ctx.view.querySelectorAll('[data-go]').forEach((btn) => {
+  ctx.view.innerHTML = `<div class="page page-wide">
+    ${startBoxHtml(box)}
+    ${fresh ? firstSteps(box.projects, box.agents) : ''}
+    ${gallery.length ? readyMade(gallery) : ''}
+    <div id="home-live"></div>
+    <div id="home-more"></div></div>`;
+  wireStartBox(ctx.view, box, ctx);
+  const wireGo = (root) => root.querySelectorAll('[data-go]').forEach((btn) => {
     const [route, selector] = btn.dataset.go.split(':');
-    btn.onclick = () => goAndPress(route, selector);
+    btn.onclick = () => {
+      if (route !== 'settings') { goAndPress(route, selector); return; }
+      ctx.navigate('#/settings');
+      showCard(selector);
+    };
   });
-  wireApprovals(ctx.view, () => homeView(_args, ctx));
+  wireGo(ctx.view);
+  ctx.view.querySelectorAll('[data-look]').forEach((btn) => { btn.onclick = () => lookAtFlow({ id: btn.dataset.look }, ctx, btn); });
 
-  ctx.view.querySelector('#start').onsubmit = async (event) => {
-    event.preventDefault();
-    const prompt = text.value.trim();
-    if (!prompt) { text.focus(); return; }
-    const agent = agentsById[ctx.view.querySelector('#start-agent').value];
-    const target = projectId || ctx.view.querySelector('#start-project')?.value || '';
-    if (agent.project_id && agent.project_id !== target) {
-      toast(`${agent.name} works only in its own project — pick that project`, 'err');
-      return;
-    }
-    const project = projects.find((p) => p.id === target);
-    const cwd = project ? (project.default_cwd || project.root_path) : (agent.working_dir || '');
-    if (!cwd) {
-      toast('Pick a project, or set a working directory for this agent', 'err');
-      return;
-    }
-    const button = ctx.view.querySelector('#start [type=submit]');
-    button.disabled = true;
-    try {
-      const session = await api.post('/api/sessions', {
-        agent_id: agent.id, title: prompt.split('\n')[0].slice(0, 60),
-        isolate_worktree: agent.isolate_worktree !== false, working_dir: cwd, project_id: target || null,
-      });
-      await api.post(`/api/sessions/${session.id}/turns`, { prompt });
-      draft = '';
-      try { localStorage.setItem(LAST_AGENT, agent.id); } catch { /* not remembered, still works */ }
-      ctx.navigate(`#/sessions/${session.id}`);
-    } catch (err) {
-      toast(err.message || 'Could not start the chat', 'err');
-      button.disabled = false;
-    }
+  const more = ctx.view.querySelector('#home-more');
+  const paintMore = () => {
+    const hidden = moreHidden();
+    more.innerHTML = hidden ? '<button type="button" class="link-btn tiny" data-more>Show what Syqenza can do</button>'
+      : card({ title: fresh ? 'What Syqenza can do' : 'More you can do',
+        actions: '<button type="button" class="link-btn tiny right" data-more>Hide</button>', body: features() });
+    wireGo(more);
+    more.querySelector('[data-more]').onclick = () => {
+      try { localStorage.setItem(HIDDEN, hidden ? '0' : '1'); } catch { /* for this visit only */ }
+      paintMore();
+    };
   };
+  paintMore();
 
-  // Something moves: refresh quietly, but never under the hands of someone typing.
-  if (active.length || pending.length || sessions.some((s) => s.generating)) {
-    timer = setInterval(() => {
-      if (ctx.stale) { clearInterval(timer); timer = null; return; }
-      if (ctx.view.contains(document.activeElement) || document.querySelector('#modal-root .overlay')) return;
-      homeView(_args, ctx);
-    }, 5000);
+  const area = ctx.view.querySelector('#home-live');
+  let moving = false;
+  let drawn = '';
+  const paint = ([sessions, running, runs, pending, upcoming]) => {
+    const active = ownRuns(running);
+    const talking = sessions.filter((s) => s.generating);
+    const chats = sessions.filter((s) => !s.generating).slice(0, 4);
+    const ended = ownRuns(runs).filter((run) => !ACTIVE_RUN.includes(run.status)).slice(0, 4);
+    const now = active.length + talking.length;
+    moving = Boolean(now || pending.length);
+    const html = `
+      ${pending.length ? card({ cls: 'attention', title: 'Needs you', icon: 'approval',
+        actions: `<span class="badge right">${pending.length}</span>`, body: pending.map(approvalRowHtml).join('') }) : ''}
+      ${now || upcoming.length || !fresh ? `<div class="page-cols">
+        ${card({ title: 'Running now', actions: `${now ? `<span class="badge">${now}</span>` : ''}<a class="right tiny" href="#/runs">All runs</a>`,
+          body: now ? active.map((run) => activeRunRow(run, flowsById)).join('') + talking.map((s) => chatRow(s, agentsById)).join('')
+            : emptyState('Nothing runs right now', 'Start something above.') })}
+        ${card({ title: 'Up next', actions: '<a class="right tiny" href="#/planned">Schedule</a>', body: upcomingHtml(upcoming) })}</div>` : ''}
+      ${chats.length || ended.length ? `<div class="page-cols">
+        ${card({ title: 'Recent chats', actions: '<a class="right tiny" href="#/sessions">All chats</a>',
+          body: chats.length ? chats.map((s) => chatRow(s, agentsById)).join('') : emptyState('No chats yet', 'Ask an agent above.') })}
+        ${card({ title: 'Recent runs', actions: '<a class="right tiny" href="#/runs">All runs</a>',
+          body: ended.length ? ended.map((run) => endedRunRow(run, flowsById)).join('')
+            : emptyState('No finished runs yet', 'A flow is a set of steps you can run again and again.') })}</div>` : ''}`;
+    if (drawn === html) return;             // nothing new: leave the page alone
+    drawn = html;
+    area.innerHTML = html.trim();
+    wireApprovals(area, () => refresh(true));
+    wireWhy(area);
+  };
+  // Only what moves is drawn again: the box above keeps what is typed and picked.
+  const next = () => {
+    clearTimeout(timer);
+    if (!ctx.stale) timer = setTimeout(() => refresh(), moving ? SOON : LATER);
+  };
+  async function refresh(now = false) {
+    if (ctx.stale) return;
+    // Never under a keyboard focus, an open window, or for nobody.
+    const busy = document.hidden || area.querySelector(':focus-visible') || document.querySelector('#modal-root .overlay');
+    if (now || !busy) {
+      try {
+        const data = await live();
+        if (ctx.stale) return;
+        paint(data);
+      } catch { /* offline for a moment: what is shown stays */ }
+    }
+    next();
   }
+  paint(first);
+  next();
+}
+
+/** Scroll to a card of Settings once the page is there, unfolded. */
+function showCard(selector, tries = 60) {
+  const target = document.querySelector(selector);
+  if (target) {
+    if (target.classList.contains('is-collapsed')) target.querySelector('.settings-card-head')?.click();
+    target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  } else if (tries > 0) setTimeout(() => showCard(selector, tries - 1), 80);
 }

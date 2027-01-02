@@ -2,8 +2,8 @@ import { api } from '../api.js';
 import { esc, icon, infoButton, toast } from '../ui.js';
 import { md } from '../md.js';
 
-// The "Help" view — the How to recipes from docs/howto/, rendered exactly
-// as written. The list comes from the manifest; articles are fetched raw
+// The "Help" view — how the app works and how to set up engines and machines,
+// from docs/howto/, rendered exactly as written. The list comes from the manifest; articles are fetched raw
 // and rendered with the shared md() renderer. Editing a .md file changes
 // this view without a code change. The chrome follows Settings: static
 // cards with an icon head, a summary badge and separated meta rows.
@@ -14,8 +14,8 @@ const VERDICTS = {
   'hybrid-only': ['Hybrid only / not local', 'err'],
 };
 
-const KIND_ICONS = { engine: 'prompt', gateway: 'globe', setup: 'machine', guide: 'note' };
-const KIND_GROUPS = { engine: 'Engines', gateway: 'Gateway', setup: 'Machine setup', guide: 'Guides' };
+const KIND_ICONS = { feature: 'help', engine: 'prompt', gateway: 'globe', setup: 'machine', guide: 'note' };
+const KIND_GROUPS = { feature: 'Using the app', engine: 'Engines', gateway: 'Gateway', setup: 'Machine setup', guide: 'Guides' };
 const OS_LABELS = { ubuntu: 'Linux (Ubuntu)', windows: 'Windows', macos: 'macOS' };
 const KIND_SUBTITLES = {
   gateway: 'Local-only LLM Router gateway',
@@ -59,6 +59,7 @@ function kindSubtitle(entry) {
 function kindLabel(entry) {
   if (entry.kind === 'engine') return `engine: ${esc(entry.engine || '')}`;
   if (entry.kind === 'setup') return `setup: ${esc(OS_LABELS[entry.os] || entry.os || '')}`;
+  if (entry.kind === 'feature') return esc(entry.about);
   if (entry.kind === 'gateway') return 'gateway';
   return 'guide';
 }
@@ -72,6 +73,10 @@ function verifiedText(entry) {
 }
 
 function entryCard(entry) {
+  if (entry.kind === 'feature') {
+    return `<a class="card howto-topic" href="#/howto/${esc(entry.slug)}"><b>${esc(entry.title)}</b>
+      <span class="tiny muted">${esc(entry.about)}</span></a>`;
+  }
   const summary = verdictBadge(entry.verdict);
   const typeValue = entry.kind === 'engine'
     ? `<span class="mono howto-num-value">${esc(entry.engine || '')}</span>`
@@ -120,7 +125,7 @@ function entryCard(entry) {
     </a>`;
 }
 
-const GROUP_ORDER = ['guide', 'gateway', 'setup', 'engine'];
+const GROUP_ORDER = ['feature', 'guide', 'gateway', 'setup', 'engine'];
 
 /** The articles in the order the menu shows them; `prev` and `next` follow it too. */
 const inMenuOrder = (entries) => GROUP_ORDER.flatMap((kind) => entries.filter((e) => (e.kind || 'guide') === kind));
@@ -140,7 +145,7 @@ function menuHtml(entries, slug = '') {
 }
 
 async function listView(ctx) {
-  ctx.setChrome('Help', '', infoButton('How to set up the engines and computers your agents work on. Every guide says when it was last checked.'));
+  ctx.setChrome('Help', '', infoButton('How the app works, and how to set up the engines and computers your agents work on. A setup guide says when it was last checked.'));
   let data;
   try {
     data = await api.get('/api/howto');
@@ -160,11 +165,13 @@ async function listView(ctx) {
   // Engines always form their own full-width row (4 cards per row).
   // Everything else goes on the top row: Guides take two columns (their
   // cards side by side), each remaining group takes one column.
+  const features = entries.filter((entry) => entry.kind === 'feature');
   const setupEntries = [];
   const engineEntries = [];
   const topGroups = [];
   for (const entry of entries) {
     const kind = entry.kind || 'guide';
+    if (kind === 'feature') continue;
     if (kind === 'setup') {
       setupEntries.push(entry);
       continue;
@@ -192,6 +199,9 @@ async function listView(ctx) {
     ? `<div class="howto-top${topGroups.length === 1 ? ' is-single' : ''}">`
       + topGroups.map(groupHtml).join('') + '</div>'
     : '';
+  const featuresHtml = features.length
+    ? `<section class="howto-group"><div class="settings-group-title">${esc(KIND_GROUPS.feature)}</div>
+        <div class="howto-setup-grid">${features.map(entryCard).join('')}</div></section>` : '';
   const setupHtml = setupEntries.length
     ? `<section class="howto-group howto-setup-group">`
       + `<div class="settings-group-title">${esc(KIND_GROUPS.setup)}</div>`
@@ -203,7 +213,7 @@ async function listView(ctx) {
       + `<div class="howto-engines-grid">` + engineEntries.map(entryCard).join('') + '</div></section>'
     : '';
   ctx.view.innerHTML = `<div class="help">${menuHtml(entries)}
-    <div class="settings-page howto-page howto-list-page">${topHtml}${setupHtml}${enginesHtml}</div></div>`;
+    <div class="settings-page howto-page howto-list-page">${featuresHtml}${topHtml}${setupHtml}${enginesHtml}</div></div>`;
 }
 
 // Every manifest article starts with a single-# heading that repeats the

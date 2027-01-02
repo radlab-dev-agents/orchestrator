@@ -1,7 +1,7 @@
 // Settings → Spending: a limit for the month, one for each run, and what tokens cost
 // for engines that do not say it themselves.
 import { api } from '../api.js';
-import { esc, formRow, money, moreOptions, toast } from '../ui.js';
+import { esc, formRow, helpLink, money, moreOptions, toast } from '../ui.js';
 
 export function budgetSummary(info) {
   const spent = money(info.month_spent);
@@ -32,7 +32,8 @@ export function budgetCard(info) {
     <b>Spending</b>
     <span class="settings-summary-src" hidden>${budgetSummary(info)}</span>
     <p class="tiny faint settings-card-intro">At a limit no new work starts and you are asked whether to go on.
-      What already runs is finished first, so the sum can end a little higher.</p>
+      What already runs is finished first, so the sum can end a little higher.
+      ${helpLink('spending', 'What the limits cannot see')}</p>
     ${formRow({ label: 'Limit for a month (USD)', control: amount('budget-month', info.month_usd),
     hint: `Chats and flows together. This month so far: ${money(info.month_spent)}.${
       info.month_limit > info.month_usd ? ` You raised this month to ${money(info.month_limit)}.` : ''}` })}

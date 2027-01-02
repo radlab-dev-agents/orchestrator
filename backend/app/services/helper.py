@@ -67,13 +67,34 @@ INSTRUCTIONS = {
         "missing (above all a verifiable done-criterion). Then output the "
         "improved prompt between <<IMPROVED>> and <<END>> markers."),
     "merge_resolve": (
-        "Resolve ONE git merge conflict. The context gives the file's three "
-        "versions: BASE (common ancestor), OURS (the target branch) and THEIRS "
-        "(the incoming run branch), plus optionally the user's own description "
-        "of what the merge should end up containing. Produce the merged file "
-        "content that keeps both sides' intent where they do not clash, and "
-        "honours the user's description when given. Output ONLY the merged "
-        "file content — no markers, no commentary, no fences."),
+        "A git merge stopped on conflicts in one file. You get what each side "
+        "was made FOR (the goal, the tasks, commits) and every conflict: BASE "
+        "(before both), OURS, THEIRS and the lines around it. Decide each "
+        "conflict by purpose, not by text: the result must do what both sides "
+        "were after. Two additions in one place usually both stay; when one "
+        "side replaced what the other changed, carry the change over into the "
+        "new form. Never drop a side's work silently, never repeat the lines "
+        "around the conflict, keep the indentation. What the user wants comes "
+        "before everything else. Only when the purposes truly exclude each "
+        "other, decide `ask`.\n"
+        "Answer for EVERY conflict, with the same number, in exactly this form "
+        "and with nothing else:\n"
+        "=== CONFLICT 1 ===\n"
+        "DECISION: merge (or: ask)\n"
+        "WHY: one plain sentence — what stays and why; for `ask`, what has to "
+        "be chosen\n"
+        "RESULT:\n"
+        "the lines that replace this conflict, without markers or fences (left "
+        "out for `ask`)\n"
+        "=== END 1 ==="),
+    "merge_explain": (
+        "A git merge stopped on conflicts in one file. Explain it to the "
+        "developer who has to decide. You get what each side was made FOR and "
+        "every conflict with the lines around it. Short Markdown with three "
+        "headings: why it stopped (say whether the two sides really disagree or "
+        "only touch the same lines), what each side wanted (by purpose, in terms "
+        "of the product and not only of the code), and what you would do, with "
+        "the risk to check afterwards. Do not write the merged code."),
     "draft_flow": (
         "You design flows for Syqenza, under the same contract as "
         "the Draft-flow chat mode. Reply with ONLY one JSON object (no code "
@@ -819,7 +840,7 @@ def _need(data: dict, *fields: str) -> None:
 
 
 def _user_text(kind: str, data: dict) -> str:
-    if kind in ("rewrite", "expand", "translate", "summarize"):
+    if kind in ("rewrite", "expand", "translate", "summarize", "merge_resolve", "merge_explain"):
         _need(data, "text")
         return str(data["text"])
     if kind in ("explain", "tasks"):
@@ -848,14 +869,6 @@ def _user_text(kind: str, data: dict) -> str:
     if kind == "node_review":
         _need(data, "prompt")
         ctx = {k: data[k] for k in ("prompt", "agent", "label") if data.get(k)}
-        return json.dumps(ctx, ensure_ascii=False)
-    if kind == "merge_resolve":
-        _need(data, "path")
-        ctx = {"path": data["path"], "base": str(data.get("base") or "")[:20000],
-               "ours": str(data.get("ours") or "")[:20000],
-               "theirs": str(data.get("theirs") or "")[:20000]}
-        if data.get("instruction"):
-            ctx["instruction"] = str(data["instruction"])[:2000]
         return json.dumps(ctx, ensure_ascii=False)
     if kind in ("name", "description"):
         _need(data, "text")

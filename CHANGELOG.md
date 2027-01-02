@@ -11,6 +11,13 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Fixed
 
+- **The Helper could cut a long file in a merge.** It was sent only the first 20,000 characters of each
+  version and wrote the whole file anew, so saving its proposal in a longer file lost the rest. It now
+  answers conflict by conflict and the lines around them stay as they are; a conflict too long to be
+  sent is left to you, and says so.
+- **The merge window is fast in big files.** Changes far apart made everything between them count as
+  changed, thousands of lines were drawn, and every click drew them again (over a second in a file
+  of 5,000 lines). Lines are now matched exactly and a click redraws only the conflict it is about.
 - **A flow no longer waits forever for a step that has already ended.** On a busy computer a very
   quick step (a script, a decision) could finish before its start was saved. That save then put it
   back to "running", and the run, with the flow that had called it, never ended.
@@ -25,6 +32,22 @@ The version reported by `GET /api/system` (and shown in **Settings → Environme
 
 ### Added
 
+- **A new Home.** One box asks an agent, drafts a flow from a description or runs a flow, with the
+  Helper at hand to rewrite, extend or translate the text. Below it: what needs you, what runs now
+  and at which step, what starts next, and the last chats and runs, where *Why?* has the Helper
+  explain a failed one. *More you can do* leads to schedules, plans, machines and limits, and can be hidden.
+  An empty installation shows the first steps and ready-made flows.
+- **The Helper settles merge conflicts by purpose.** *Propose* knows the goal of the flow, the tasks of the
+  steps that changed the file and the commits of both sides, writes one sentence why for each conflict,
+  and asks you when the two sides exclude each other. *Explain* is formatted text. While the Helper
+  works, here and on Home, you see what it does, for how long, and *Stop*.
+- **Help explains how the app works**, not only how to set up engines: the Helper and what it sends, clashing
+  changes, Draft flow, several agents on one step, automatic start and limits on money. Each says when it asks you
+  and what it will not do, and opens from the window it is about. The guide (`lp/`) has chapters on Home and the
+  Dashboard, on conflicts with an example, and on the Helper.
+- **Dashboard, a page you put together yourself** (Home → Dashboard). Tiles are dragged, resized,
+  added and removed, also with the keyboard; it starts with a useful set and *Back to default* returns to it.
+  It can be the page the app opens on. The layout travels in a backup.
 - **Settings → Folders:** the folder for work outside of projects and the one for agents' separate
   copies can be changed in the app, at once and without a restart. What is saved there wins over
   `SYQENZA_GLOBAL_WORKDIR` and `SYQENZA_WORKTREES_DIR` in `.env`, and *Undo* returns to them. A folder

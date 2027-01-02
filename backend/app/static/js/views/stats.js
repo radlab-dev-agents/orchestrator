@@ -48,9 +48,9 @@ function emptyState(title, detail) {
 
 // Render at the container's actual width so fonts never shrink with a viewBox.
 // Grid lines and text have separate classes: text must not inherit a stroke.
-function barChart(daily, metric, width, range) {
+export function barChart(daily, metric, width, range, H = 252) {
   if (!daily.length) return emptyState('No activity in this range', 'Try a longer date range or another project.');
-  const W = Math.max(280, Math.floor(width)), H = 252;
+  const W = Math.max(220, Math.floor(width));
   const top = 14, base = H - 34, right = 12;
   const max = Math.max(0, ...daily.map((d) => d[metric] || 0));
   const rawStep = (max || 1) / 4;

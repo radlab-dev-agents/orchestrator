@@ -2,7 +2,7 @@ import { saveFlowFile } from './gallery.js';
 import { api } from '../api.js';
 import {
   esc, icon, modal, statusBadge, approvalChip, triggerChip, toast, fmtTime, confirmAction,
-  emptyState, viewMode, wireViewToggle, wireFilter, closeModal, infoButton, wireBulkBar,
+  emptyState, viewMode, wireViewToggle, wireFilter, closeModal, helpLink, infoButton, wireBulkBar,
   bulkReport, listBar, moreOptions,
 } from '../ui.js';
 import { confirmDeleteWithImpact, fetchBulkDeleteImpact, purgeQuery } from '../delete-impact.js';
@@ -249,7 +249,7 @@ export async function flowsView(args, ctx) {
  * starts a run now or saves an "after another flow finishes" trigger; both paths keep
  * the same inputs, so a triggered run sees exactly what was typed here.
  */
-async function runFlowModal(flowId, allFlows, ctx) {
+export async function runFlowModal(flowId, allFlows, ctx) {
   const others = inSight(allFlows).filter((f) => f.id !== flowId);   // a flow cannot start after itself
   // Read the flow as it is saved now: the dialog offers one field per input it reads
   // and per [[KEY]] its steps need.
@@ -477,6 +477,7 @@ async function triggersModal(flowId, ctx, { readonly = false } = {}) {
         or <b>when a run of another flow finishes</b>. The third one is a trigger, not a lock —
         you can still start this flow by hand at any time, and while that other flow has
         nothing running the trigger just <b>waits</b> for its next finished run.
+        ${helpLink('automatic-start', 'How it works')}
       </p>
       <div id="trig-list">${listHtml}</div>
       <h3 class="mt-16 mb-8">Add trigger</h3>

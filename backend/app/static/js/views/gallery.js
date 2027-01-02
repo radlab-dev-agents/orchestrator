@@ -5,8 +5,23 @@ import { inSight } from '../marks.js';
 import { PRESets } from '../templates/agents.js';
 import { confirmAction, emptyState, esc, formRow, icon, infoButton, modal, moreOptions, toast } from '../ui.js';
 
-const KIND_ICON = { agent: 'agent', approval: 'approval', script: 'script', subflow: 'subflow',
+export const KIND_ICON = { agent: 'agent', approval: 'approval', script: 'script', subflow: 'subflow',
   foreach: 'repeat', decision: 'decision', pull_request: 'pull' };
+
+/** Show what a flow (`{id}` of the gallery, a link or a document) would bring, and offer to add it. */
+export async function lookAtFlow(body, ctx, button = null) {
+  if (button) button.disabled = true;
+  try {
+    await openLook(await api.post('/api/gallery/look', body), ctx, !body.id);
+  } catch (err) {
+    // A link to a computer of this network is read only once the user agreed to that one.
+    const near = !body.near && err.detail?.near;
+    if (near && await confirmAction(`This link leads to a computer in your own network (${near}). Open it only if somebody there shared a flow with you.`, 'Open', 'primary')) {
+      await lookAtFlow({ ...body, near }, ctx);
+    } else if (!near) toast(err.message || 'Could not read the flow', 'err');
+  }
+  if (button) button.disabled = false;
+}
 
 export async function galleryView(_args, ctx) {
   ctx.setChrome('Ready-made flows', '<button class="btn" id="gallery-file">Open a file</button>',
@@ -29,19 +44,7 @@ export async function galleryView(_args, ctx) {
         <div class="row"><button type="button" class="btn small primary right" data-look="${esc(flow.id)}">Use</button></div>
       </div>`).join('')}</div>` : emptyState('The gallery is empty', 'Paste a link or open a file.')}`;
 
-  const look = async (body, button) => {
-    if (button) button.disabled = true;
-    try {
-      await openLook(await api.post('/api/gallery/look', body), ctx, !body.id);
-    } catch (err) {
-      // A link to a computer of this network is read only once the user agreed to that one.
-      const near = !body.near && err.detail?.near;
-      if (near && await confirmAction(`This link leads to a computer in your own network (${near}). Open it only if somebody there shared a flow with you.`, 'Open', 'primary')) {
-        await look({ ...body, near });
-      } else if (!near) toast(err.message || 'Could not read the flow', 'err');
-    }
-    if (button) button.disabled = false;
-  };
+  const look = (body, button) => lookAtFlow(body, ctx, button);
   ctx.view.querySelectorAll('[data-look]').forEach((btn) => {
     btn.onclick = () => look({ id: btn.dataset.look }, btn);
   });
