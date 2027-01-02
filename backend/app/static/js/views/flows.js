@@ -18,6 +18,7 @@ import { openVersions } from './versions.js';
 import { renewHookSecret, showHookSecret } from '../webhook.js';
 import { mountTagPicker, renderTags, sameIdSet, tagFilterQuery, wireTagFilterBar } from '../tags.js';
 import { openShareDialog } from '../share-link.js';
+import { runRule } from '../notify-rules.js';
 import { inSight, pinnedFirst, pinToggle, readonlyBadge, setMarks, thingMenu } from '../marks.js';
 
 // Tag filter (OR logic) for the list: kept across re-renders so toggling a
@@ -253,13 +254,14 @@ export async function runFlowModal(flowId, allFlows, ctx) {
   const others = inSight(allFlows).filter((f) => f.id !== flowId);   // a flow cannot start after itself
   // Read the flow as it is saved now: the dialog offers one field per input it reads
   // and per [[KEY]] its steps need.
-  let flow; let commands; let projects; let form;
+  let flow; let commands; let projects; let form; let tell;
   try {
     flow = await api.get(`/api/flows/${flowId}`);
-    [commands, projects, form] = await Promise.all([
+    [commands, projects, form, tell] = await Promise.all([
       (flow.graph?.nodes || []).some((n) => n.command_id) ? api.get('/api/commands') : [],
       flow.project_id ? [] : api.get('/api/projects'),
       api.post(`/api/flows/${flowId}/run-form`, {}),
+      runRule('flow', flowId),
     ]);
   } catch (err) {
     toast(err.message || 'Could not open the run dialog', 'err');
@@ -268,6 +270,7 @@ export async function runFlowModal(flowId, allFlows, ctx) {
   if (ctx.stale) return;
   const keys = inputKeys(flow.graph, commands);
   let files = null;
+  let told = null;                  // the notifications section
   let sending = false;              // closing must not drop the files of a run on its way
   modal({
     title: `Run “${flow.name}”`,
@@ -297,6 +300,7 @@ export async function runFlowModal(flowId, allFlows, ctx) {
       <label class="field" id="r-target-row">
         <span class="lbl">Branch to start from and merge into</span>
         <input type="text" id="r-target-branch" placeholder="${esc(flow.target_branch || 'the current one')}"></label>`)}
+      ${tell.html}
       ${moreOptions('Start later', `      <div class="field">
         <span class="lbl">When</span>
         <select id="r-when">
@@ -334,12 +338,14 @@ export async function runFlowModal(flowId, allFlows, ctx) {
             // starts later sees exactly what you typed here.
             const sourceId = overlay.querySelector('#r-src').value;
             if (!sourceId) throw new Error('Pick the flow whose finished run starts this one');
+            const notify = told.read();
             const trigger = await api.post(`/api/flows/${flowId}/triggers`, {
               kind: 'flow_run', name: `after ${allFlows.find((f) => f.id === sourceId)?.name || ''}`,
               inputs, source_flow_id: sourceId,
               source_outcome: overlay.querySelector('#r-outcome').value,
               isolate: overlay.querySelector('#r-isolate').checked,
             });
+            if (Object.keys(notify).length) await api.put(`/api/notify-rules/trigger/${trigger.id}`, notify);
             toast(`Saved — this flow starts when a run of “${trigger.source_flow_name}” finishes`);
             return;
           }
@@ -349,7 +355,7 @@ export async function runFlowModal(flowId, allFlows, ctx) {
             merge_on_finish: overlay.querySelector('#r-merge-on-finish')?.checked || false,
             target_branch: overlay.querySelector('#r-target-branch')?.value.trim() || '',
             project_id: overlay.querySelector('#r-project')?.value || null,
-            files: files.payload(inputs), vars: typedVars(overlay),
+            files: files.payload(inputs), vars: typedVars(overlay), notify: told.read(),
           };
           sending = true;
           try {
@@ -367,6 +373,7 @@ export async function runFlowModal(flowId, allFlows, ctx) {
     onClose: () => { if (!sending) files?.discard(); },
     onMount: (overlay) => {
       files = wireRunFiles(overlay);
+      told = tell.wire(overlay);
       // Per-agent isolation needs a run worktree to merge into, so it forces
       // whole-run isolation; unchecking it hands the decision back.
       const runIsolate = overlay.querySelector('#r-isolate');
@@ -418,6 +425,7 @@ export async function runFlowModal(flowId, allFlows, ctx) {
       whenEl.onchange = () => {
         const after = whenEl.value === 'after';
         afterEl.style.display = after ? '' : 'none';
+        told.tick('start', after || tell.startsTold);       // nobody watches a start that comes later
         // a chained run takes the project of the run it follows
         if (projectRow) projectRow.hidden = after;
         overlay.querySelector('#r-keys').hidden = after;      // nor typed [[KEY]] values

@@ -1,14 +1,17 @@
-// Settings → Notifications: this browser, and one address for everything else.
+// Settings → Notifications: this browser, the channels, and what goes where by default.
 import { api } from '../api.js';
 import { desktopNotifyOn, desktopNotifySupported, setDesktopNotify } from '../desktop-notify.js';
-import { copyText, esc, formRow, moreOptions, toast } from '../ui.js';
+import { inForce, ruleFields, ruleWords, wireRule } from '../notify-rules.js';
+import { confirmAction, copyText, esc, fmtTime, formRow, modal, moreMenu, moreOptions, toast } from '../ui.js';
 
 const FORMATS = [['auto', 'Recognise it by the address'], ['ntfy', 'ntfy'], ['slack', 'Slack'],
   ['discord', 'Discord'], ['json', 'Plain JSON']];
 
-export function notifySummary(url) {
-  const on = [desktopNotifyOn() && 'browser', url && 'phone'].filter(Boolean);
-  return `<span class="badge ${on.length ? 'ok' : ''}">${on.join(' + ') || 'off'}</span>`;
+export function notifySummary({ channels }) {
+  const count = channels.filter((c) => c.enabled).length;
+  const on = [desktopNotifyOn() && 'browser', count && `${count} ${count === 1 ? 'channel' : 'channels'}`].filter(Boolean);
+  const broken = channels.some((c) => c.enabled && c.last?.error);
+  return `<span class="badge ${broken ? 'warn' : on.length ? 'ok' : ''}">${on.join(' + ') || 'off'}</span>`;
 }
 
 const copyLine = (text) => `<span class="copy-line"><code>${esc(text)}</code>
@@ -38,46 +41,189 @@ function howToAllow() {
       <p class="tiny faint">The other computer must run an SSH server. The connection is encrypted.</p>`)}`;
 }
 
-export function notifyCard(info) {
+const KIND_NAMES = { ntfy: 'ntfy', slack: 'Slack', discord: 'Discord', json: 'Webhook' };
+
+/** The format an address is recognised as — the same answer as notifications.detect_format. */
+export function kindOf(url, format = 'auto') {
+  if (format !== 'auto') return format;
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return 'json'; }
+  if (host === 'hooks.slack.com') return 'slack';
+  if (['discord.com', 'discordapp.com'].includes(host) && url.includes('/api/webhooks/')) return 'discord';
+  return host.split('.')[0] === 'ntfy' ? 'ntfy' : 'json';
+}
+
+const hostOf = (url) => { try { return new URL(url).hostname; } catch { return 'no address'; } };
+
+function channelRow(c) {
+  const last = c.last;
+  return `<div class="notify-channel${c.enabled ? '' : ' is-off'}" data-channel="${esc(c.id)}">
+    <label title="${c.enabled ? 'On' : 'Off'}"><input type="checkbox" data-ch-on ${c.enabled ? 'checked' : ''} aria-label="Send to ${esc(c.name)}"></label>
+    <span class="notify-channel-name"><b>${esc(c.name)}</b>
+      <small class="faint">${KIND_NAMES[c.kind] || 'Webhook'} · ${esc(hostOf(c.url))}${c.answer ? '' : ' · no answering'}</small>
+      ${last?.error ? `<small class="notify-error">The last message did not go out (${fmtTime(last.at)}): ${esc(last.error)}</small>` : ''}</span>
+    <button type="button" class="btn small" data-ch-test>Send a test</button>
+    ${moreMenu([{ label: 'Edit', attrs: 'data-ch-edit', icon: 'settings' }, '-',
+    { label: 'Remove', attrs: 'data-ch-remove', icon: 'x', danger: true }])}
+  </div>`;
+}
+
+const ruleState = (info) => ({ rule: info.rule, inherited: info.base, channels: info.channels });
+
+function channelsHtml(info) {
+  const { channels } = info;
   const local = info.link_local
     ? `<div class="notice warn tiny">Links in the messages start with <span class="mono">${esc(info.link_base)}</span>,
         which opens only on this computer. To answer from a phone set <span class="mono">SYQENZA_PUBLIC_URL</span>
         in <span class="mono">.env</span> to an address the phone can reach.</div>`
     : `<p class="tiny faint">Links in the messages start with <span class="mono">${esc(info.link_base)}</span>.</p>`;
+  return `<div class="settings-subhead row"><b>Channels</b>
+      <button type="button" class="btn small right" id="notify-add">+ Add a channel</button></div>
+    ${channels.length ? `<div class="notify-channels">${channels.map(channelRow).join('')}</div>${local}`
+    : `<p class="tiny faint">Messages to your phone or a team chat. Simplest: install the free ntfy app, subscribe to a topic
+        with a long random name and add its address here. Slack, Discord and any webhook work too, as many as you like.</p>`}
+    ${channels.length ? moreOptions('What is sent and where', `<p class="tiny faint mt-0">This holds everywhere. A project, a flow, a plan, a trigger,
+        one run or one step can say something else: look for <b>Notifications…</b> in its “⋯” menu.</p>
+      ${ruleFields(ruleState(info), 'settings')}
+      <div class="settings-card-foot"><button type="button" class="btn primary" id="notify-save-rule">Save</button></div>`,
+    [ruleWords(inForce(ruleState(info)), channels, 'settings')]) : ''}`;
+}
+
+export function notifyCard(info) {
   return `<div class="card settings-card" id="notify-card" data-settings-card="notify"
-      data-icon="approval" data-subtitle="When something waits for your decision">
+      data-icon="bell" data-subtitle="When something waits for you, starts or ends">
     <b>Notifications</b>
-    <span class="settings-summary-src" hidden>${notifySummary(info.url)}</span>
+    <span class="settings-summary-src" hidden>${notifySummary(info)}</span>
     <label class="settings-feat-row">
       <input type="checkbox" id="notify-browser" ${desktopNotifyOn() ? 'checked' : ''} ${desktopNotifySupported() ? '' : 'disabled'}>
       <span>Show notifications in this browser</span>
     </label>
     ${desktopNotifySupported() ? '' : howToAllow()}
-    ${moreOptions('Send to my phone or a chat', `${formRow({ label: 'Address', control: `<input type="url" id="notify-url" autocomplete="off" spellcheck="false"
-        placeholder="https://ntfy.sh/a-name-nobody-guesses" value="${esc(info.url)}">`,
-      hint: 'Simplest: install the free ntfy app, subscribe to a topic with a long random name and paste its address. '
-        + 'Slack and Discord webhooks work too.' })}
-    ${local}
-    <p class="tiny faint">Each message has a link to that one decision. Whoever has the link can answer it, without logging in.</p>
-    ${moreOptions('Format of the message', formRow({ label: 'Format', control: `<select id="notify-format">
-        ${FORMATS.map(([value, label]) => `<option value="${value}" ${info.format === value ? 'selected' : ''}>${label}</option>`).join('')}
-      </select>` }), info.format === 'auto' ? [] : ['changed'])}
-    <div class="settings-card-foot">
-      <button type="button" class="btn" id="notify-test">Send a test</button>
-      <button type="button" class="btn primary" id="notify-save">Save</button>
-    </div>`, [info.url && 'on'])}
+    <hr>
+    <div id="notify-body">${channelsHtml(info)}</div>
   </div>`;
 }
 
-export function wireNotifyCard(root, setSummary) {
+/** What the server takes: without what it only tells. */
+const bare = ({ id, name, url, format, enabled, answer, buttons }) => ({ id, name, url, format, enabled, answer, buttons });
+
+/** Add or change a channel. `save(channel)` stores it. */
+function editChannel(channel, save) {
+  const fresh = !channel;
+  const c = channel || { name: '', url: '', format: 'auto', enabled: true, answer: true, buttons: false };
+  const read = (root) => ({
+    ...bare(c), name: root.querySelector('#nc-name').value.trim(), url: root.querySelector('#nc-url').value.trim(),
+    format: root.querySelector('#nc-format').value, answer: root.querySelector('#nc-answer').checked,
+    buttons: root.querySelector('#nc-buttons').checked,
+  });
+  const checked = (root) => {
+    const now = read(root);
+    if (!/^https?:\/\/\S+$/.test(now.url)) throw new Error('Enter an address that starts with https:// or http://');
+    return now;
+  };
+  modal({
+    title: fresh ? 'New channel' : `Channel: ${c.name}`,
+    body: `${formRow({ label: 'Address', control: `<input type="url" id="nc-url" autocomplete="off" spellcheck="false"
+          placeholder="https://ntfy.sh/a-name-nobody-guesses" value="${esc(c.url)}">`,
+      hint: 'An ntfy topic, an incoming webhook of Slack or Discord, or any address that takes JSON.' })}
+      ${formRow({ label: 'Name', control: `<input type="text" id="nc-name" maxlength="80" value="${esc(c.name)}" placeholder="My phone">` })}
+      <label class="settings-feat-row"><input type="checkbox" id="nc-answer" ${c.answer ? 'checked' : ''}>
+        <span>Can answer from the message <span class="muted tiny">— approve, allow more money or merge without logging in.
+          Whoever sees the message can do it, so leave it off for a channel with many people.</span></span></label>
+      <label class="settings-feat-row" id="nc-buttons-row"><input type="checkbox" id="nc-buttons" ${c.buttons ? 'checked' : ''}>
+        <span>Approve and Reject right in the message <span class="muted tiny">— one tap, without opening the page first. A merge always opens the page.</span></span></label>
+      ${moreOptions('Format of the message', formRow({ label: 'Format', control: `<select id="nc-format">
+        ${FORMATS.map(([value, label]) => `<option value="${value}" ${c.format === value ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>` }), c.format === 'auto' ? [] : ['changed'])}`,
+    actions: [
+      { label: 'Send a test', kind: '', onClick: async (root) => { await sendTest(checked(root)); return false; } },
+      { label: 'Cancel', kind: 'ghost' },
+      { label: fresh ? 'Add' : 'Save', kind: 'primary', onClick: (root) => save(checked(root)) },
+    ],
+    onMount: (root) => {
+      const answer = root.querySelector('#nc-answer');
+      let touched = !fresh;
+      const follow = () => {
+        const kind = kindOf(root.querySelector('#nc-url').value.trim(), root.querySelector('#nc-format').value);
+        // A Slack or Discord channel usually has other people in it.
+        if (!touched) answer.checked = !['slack', 'discord'].includes(kind);
+        root.querySelector('#nc-buttons-row').hidden = kind !== 'ntfy' || !answer.checked;
+      };
+      answer.onchange = () => { touched = true; follow(); };
+      root.querySelector('#nc-url').oninput = follow;
+      root.querySelector('#nc-format').onchange = follow;
+      follow();
+      root.querySelector('#nc-url').focus();
+    },
+  });
+}
+
+async function sendTest(channel) {
+  const { ok, error } = await api.post('/api/system/notifications/test', bare(channel));
+  toast(ok ? 'Sent — check if it arrived' : `It did not go out: ${error}`, ok ? 'ok' : 'err');
+}
+
+export function wireNotifyCard(root, setSummary, info) {
   const card = root.querySelector('#notify-card');
   if (!card) return;
-  const url = card.querySelector('#notify-url');
-  const save = async () => {
-    const info = await api.patch('/api/system/notifications',
-      { url: url.value.trim(), format: card.querySelector('#notify-format').value });
-    setSummary('notify', notifySummary(info.url));
+  const body = card.querySelector('#notify-body');
+
+  const draw = () => {
+    const open = body.querySelector('details.options')?.open;
+    body.innerHTML = channelsHtml(info);
+    const fold = body.querySelector('details.options');
+    if (fold) fold.open = Boolean(open);
+    setSummary('notify', notifySummary(info));
+    wire();
   };
+  const store = async (channels, rule = info.rule) => {
+    info = await api.patch('/api/system/notifications', { channels: channels.map(bare), rule });
+    draw();
+  };
+  const guarded = (work) => async (event) => {
+    const el = event.currentTarget;
+    el.disabled = true;
+    try { await work(el); } catch (err) { toast(err.message || 'Could not save', 'err'); draw(); }
+    el.disabled = false;
+  };
+
+  function wire() {
+    body.querySelector('#notify-add').onclick = () => editChannel(null, async (channel) => {
+      await store([...info.channels, channel]);
+      toast('Channel added', 'ok');
+    });
+    body.querySelectorAll('[data-channel]').forEach((row) => {
+      const channel = info.channels.find((c) => c.id === row.dataset.channel);
+      const replace = (next) => store(info.channels.map((c) => (c.id === channel.id ? next : c)));
+      row.querySelector('[data-ch-on]').onchange = guarded((el) => replace({ ...channel, enabled: el.checked }));
+      row.querySelector('[data-ch-test]').onclick = guarded(async () => {
+        await sendTest(channel);
+        info = await api.get('/api/system/notifications');
+        draw();
+      });
+      row.querySelector('[data-ch-edit]').onclick = () => editChannel(channel, async (next) => {
+        await replace(next);
+        toast('Channel saved', 'ok');
+      });
+      row.querySelector('[data-ch-remove]').onclick = guarded(async () => {
+        if (!(await confirmAction(`Remove “${channel.name}”? Whatever sends only there goes to the other channels again.`, 'Remove'))) return;
+        await store(info.channels.filter((c) => c.id !== channel.id));
+        toast('Channel removed', 'ok');
+      });
+    });
+    if (!info.channels.length) return;
+    const fields = wireRule(body, ruleState(info), 'settings', (words) => {
+      body.querySelector('details.options > summary > small').textContent = words;
+    });
+    body.querySelector('#notify-save-rule').onclick = async () => {
+      try {
+        await store(info.channels, fields.read());
+        toast('Notifications saved', 'ok');
+      } catch (err) { toast(err.message || 'Could not save', 'err'); }     // keeps what is ticked
+    };
+  }
+  wire();
+
   card.querySelectorAll('[data-copy-text]').forEach((btn) => {
     btn.onclick = async () => {
       const ok = await copyText(btn.dataset.copyText);
@@ -89,23 +235,6 @@ export function wireNotifyCard(root, setSummary) {
     const wanted = box.checked;
     box.checked = await setDesktopNotify(wanted);
     if (wanted && !box.checked) toast('The browser does not allow notifications from this page', 'err');
-    setSummary('notify', notifySummary(url.value.trim()));
-  };
-  card.querySelector('#notify-save').onclick = async () => {
-    try {
-      await save();
-      toast('Notifications saved', 'ok');
-    } catch (err) { toast(err.message || 'Could not save the address', 'err'); }
-  };
-  card.querySelector('#notify-test').onclick = async (event) => {
-    const btn = event.currentTarget;
-    if (!url.value.trim()) { toast('Enter an address first', 'err'); url.focus(); return; }
-    btn.disabled = true;
-    try {
-      await save();                 // the test goes to what is typed, not to what was saved before
-      const { ok, error } = await api.post('/api/system/notifications/test');
-      toast(ok ? 'Sent — check your phone' : `It did not go out: ${error}`, ok ? 'ok' : 'err');
-    } catch (err) { toast(err.message || 'Could not send the test', 'err'); }
-    btn.disabled = false;
+    setSummary('notify', notifySummary(info));
   };
 }

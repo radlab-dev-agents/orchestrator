@@ -608,7 +608,7 @@ export async function settingsView(_args, ctx) {
 
   wireSettingsCards(ctx.view);
   wireLocalInstall(ctx.view, engines, { onRefresh: () => settingsView([], ctx) });
-  wireNotifyCard(ctx.view, setCardSummary);
+  wireNotifyCard(ctx.view, setCardSummary, notifyInfo);
   wireFoldersCard(ctx.view, folderInfo, setCardSummary);
   wireRiskyCard(ctx.view, riskyInfo, setCardSummary, () => settingsView([], ctx));
   wireBudgetCard(ctx.view, setCardSummary);

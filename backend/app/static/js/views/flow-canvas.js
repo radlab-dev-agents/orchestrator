@@ -11,6 +11,7 @@ import { autolayoutGraph } from './flow-layout.js';
 import { brokenRefs, dropOn, lineOf, mappingOf, moveItem, permuteFlow, reorderSteps,
          triggerNotes } from './reorder.js';
 import { createHistory } from './history.js';
+import { stepNotify, stepNotifyNotes, wireStepNotify } from '../notify-rules.js';
 
 // Graphical flow editor: dragging nodes, linking ports, the property inspector and
 // parallel-branch badges. No external libraries — absolute positioning plus SVG for
@@ -302,6 +303,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
   let edgeEnds = [];          // per edge: where the arrow is drawn from and to (+ sides)
   const inspector = host.querySelector('#fc-inspector');
   const inspectorPanel = host.querySelector('#fc-inspector-panel');
+  let notifyChannels = [];        // where messages can go, for the step panel
+  api.get('/api/notify-channels').then((list) => { notifyChannels = list; }).catch(() => {});
   let moreOpen = false;           // the "More options" fold of the step panel
   let inspectorBlocked = false;   // the host asked for no Properties panel at all
   const closeInspector = host.querySelector('#fc-inspector-close');
@@ -6181,7 +6184,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
       ${node.kind !== 'note' ? field('Repeats at most', `
         <input type="number" id="fc-max-iter" min="1" max="100"
           value="${esc(node.max_iterations != null ? String(node.max_iterations) : '')}"
-          placeholder="10">`, 'Only matters when the arrows make a loop.') : ''}`;
+          placeholder="10">`, 'Only matters when the arrows make a loop.') : ''}
+      ${stepNotify(node, notifyChannels)}`;
     inspector.innerHTML = `
       ${field('Name', `<span class="row gap-6"><input type="text" id="fc-label" value="${esc(node.label || '')}" class="flex1">${helperFeature('names') ? `<button type="button" class="btn small ghost ico-only" id="fc-label-ai" title="Helper: suggest a name from the prompt">${icon('sparkles', 12)}</button>` : ''}</span>`)}
       ${kindFields}
@@ -6192,7 +6196,7 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         </select>`, '') : ''}
       ${moreOptions('More options', more, [
     nodeEffortLevel(node) && 'own effort', node.isolate === true && 'own copy', node.isolate === false && 'shared copy',
-    node.output_schema && 'result as data', node.max_iterations != null && `${node.max_iterations} repeats`])}
+    ...stepNotifyNotes(node, notifyChannels), node.output_schema && 'result as data', node.max_iterations != null && `${node.max_iterations} repeats`])}
       <div class="fc-insp-actions">
         <button class="btn small danger" id="fc-del-node">Delete step</button>
       </div>`;
@@ -6498,6 +6502,8 @@ export function createFlowCanvas({ host, graph, agents, commands, onChange, onSe
         render();
       };
     }
+
+    wireStepNotify(inspector, node, () => { chainChange?.(); render(); });
 
     const isolateSelect = inspector.querySelector('#fc-isolate');
     if (isolateSelect) {
