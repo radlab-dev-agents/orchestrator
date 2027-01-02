@@ -928,6 +928,56 @@ def test_apply_rejects_overlapping_and_bad_port_layouts(env):
     assert nodes["a2"]["position"] == {"x": 300, "y": 0}
 
 
+def test_apply_rejects_inconsistent_position_forms(env):
+    # A position that is not an object would be stored as (0, 0) without a word.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = [0, 0]
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "position must be an object" in excinfo.value.detail
+
+    # Flat x/y disagreeing with `position` — the diagram reads one first, the
+    # server stores the other.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][0]["x"] = 300
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "disagree" in excinfo.value.detail
+
+    # Off the canvas: the canvas starts at (0, 0).
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": -10, "y": 0}
+    with pytest.raises(HTTPException) as excinfo:
+        _apply(payload)
+    assert excinfo.value.status_code == 400 and "on the canvas" in excinfo.value.detail
+
+    # Agreeing forms are fine, and a flat pair alone still places the card.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][0]["x"] = 0
+    payload["flow"]["nodes"][0]["y"] = 0
+    payload["flow"]["nodes"][1]["x"] = 300
+    payload["flow"]["nodes"][1]["y"] = 0
+    result = _apply(payload)
+    nodes = {n["key"]: n for n in result["flow"]["graph"]["nodes"]}
+    assert nodes["a1"]["position"] == {"x": 0, "y": 0}
+    assert nodes["a2"]["position"] == {"x": 300, "y": 0}
+
+
+def test_validate_reports_layout_problems_like_apply(env):
+    # The read-only check carries the same geometry rules as apply, so the
+    # repair loop sees an overlapping layout before anything is written.
+    payload = _pentest_payload()
+    payload["flow"]["nodes"][0]["position"] = {"x": 0, "y": 0}
+    payload["flow"]["nodes"][1]["position"] = {"x": 40, "y": 20}
+    payload["flow"]["edges"][0]["from_port"] = "diagonal"
+    result = asyncio.run(flows_routes.flow_draft_validate(DraftApplyIn(**payload)))
+    assert result["ok"] is False
+    assert any("overlap" in e for e in result["errors"])
+    assert any("from_port" in e for e in result["errors"])
+
+
 # --- settings of a draft: environments by name, effort, branch, budget ---
 
 def _env_sets(factory, *names):

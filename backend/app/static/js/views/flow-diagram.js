@@ -905,6 +905,203 @@ export function fanOut(ends, boxOf) {
   return offsets;
 }
 
+// ---- diagram export ---------------------------------------------------------
+// A standalone rendering of the stored picture: node cards at their stored
+// positions, arrows through their stored ports (the side facing the other card
+// when an edge carries none), groups as frames. No CSS variables, no classes —
+// the file opens anywhere as-is. `positions` may carry the live (dragged)
+// corners instead of the stored ones; the mount passes its own map so a card
+// dragged in the preview exports where it stands.
+const KIND_COLORS = {          // the light-theme `--kind-*` values, as hex
+  agent: '#2563eb', approval: '#b45309', script: '#15803d', subflow: '#0e7490',
+  foreach: '#be185d', note: '#a1a1aa', decision: '#ea580c', pull_request: '#4d7c0f',
+  flow: '#7c3aed',
+};
+const EXPORT_INK = '#18181b';
+const EXPORT_MUTED = '#52525b';
+const EXPORT_FAINT = '#71717a';
+const EXPORT_CARD = '#ffffff';
+const EXPORT_FRAME = '#d4d4d8';
+
+const trunc = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** The card's second line, as the mount draws it — without a run's outputs. */
+function exportSubtitle(node, agentsById) {
+  switch (node.kind || 'agent') {
+    case 'agent': {
+      const agent = node.agent_id ? agentsById[node.agent_id] : null;
+      return agent ? `${agent.emoji || '🤖'} ${agent.name}` : 'agent';
+    }
+    case 'script': return node.command || 'command';
+    case 'approval': return node.message || 'a human approves';
+    case 'subflow': return 'runs another flow';
+    case 'foreach': return 'runs a flow per item';
+    case 'decision': return 'picks a branch';
+    case 'pull_request': return 'opens a pull request';
+    case 'flow': return node.summary || 'scheduled flow';
+    default: return node.note || 'note';
+  }
+}
+
+/** The corners to draw at: the caller's map, else the stored ones, else layered. */
+function exportPositions(graph, givenPositions, direction) {
+  const nodes = (graph?.nodes || []).filter(Boolean);
+  const edges = (graph?.edges || []).filter(Boolean);
+  const raw = givenPositions || (hasPositions(nodes)
+    ? Object.fromEntries(nodes.map((n) => [n.key, coord(n)]))
+    : layeredLayout(nodes, edges, direction || 'lr'));
+  // A copy: the caller may hold the live map, and the shift below must not
+  // move the cards on screen.
+  return Object.fromEntries(Object.entries(raw).map(([key, p]) => [key, { x: p.x, y: p.y }]));
+}
+
+/** Each edge's sides (stored ports, else facing) and the fan-out offsets. */
+function exportEdgeEnds(edges, positions) {
+  const ends = edges.map((edge) => {
+    const from = positions[edge.from];
+    const to = positions[edge.to];
+    return from && to ? {
+      from: edge.from, to: edge.to,
+      sideA: SIDE_VEC[edge.from_port] ? edge.from_port : facing(from, to),
+      sideB: SIDE_VEC[edge.to_port] ? edge.to_port : facing(to, from),
+    } : null;
+  });
+  return { ends, offsets: fanOut(ends, (key) => ({ ...positions[key], w: NODE_W, h: NODE_H })) };
+}
+
+/** The diagram as a standalone SVG — stored positions and ports, no app chrome. */
+export function exportDiagramSvg(graph, { agents = [], positions: givenPositions = null,
+                                          direction = null } = {}) {
+  const nodes = (graph?.nodes || []).filter(Boolean);
+  const edges = (graph?.edges || []).filter(Boolean);
+  if (!nodes.length) return '';
+  const agentsById = Object.fromEntries((agents || []).map((a) => [a.id, a]));
+  const positions = exportPositions(graph, givenPositions, direction);
+  const kinds = Object.fromEntries(nodes.map((n) => [n.key, n.kind || 'agent']));
+  const isLink = (edge) => kinds[edge.from] === 'note' || kinds[edge.to] === 'note';
+  const frames = (graph?.groups || []).map((group) => ({
+    name: group.name, boxes: (group.nodes || []).map((key) => positions[key]).filter(Boolean),
+  })).filter((frame) => frame.boxes.length);
+  // A frame needs room above and left of its cards: shift, never clip.
+  const frameBoxes = frames.map((frame) => frameBox(frame.boxes));
+  const shiftX = 20 - Math.min(...Object.values(positions).map((p) => p.x),
+    ...frameBoxes.map((box) => box.left));
+  const shiftY = 20 - Math.min(...Object.values(positions).map((p) => p.y),
+    ...frameBoxes.map((box) => box.top));
+  Object.values(positions).forEach((p) => { p.x += shiftX; p.y += shiftY; });
+  const frameSvg = frames.map((frame, index) => {
+    const box = frameBox(frame.boxes);
+    return `<g>
+      <rect x="${box.left}" y="${box.top}" width="${box.right - box.left}"
+            height="${box.bottom - box.top}" rx="10" fill="none"
+            stroke="${EXPORT_FRAME}" stroke-width="1.5"/>
+      <text x="${box.left + 10}" y="${box.top + 17}" font-size="12" font-weight="600"
+            fill="${EXPORT_MUTED}">${esc(frame.name)}</text>
+    </g>`;
+  }).join('');
+  let width = Math.max(...Object.values(positions).map((p) => p.x + NODE_W),
+    ...frameBoxes.map((box) => box.right + shiftX));
+  let height = Math.max(...Object.values(positions).map((p) => p.y + NODE_H),
+    ...frameBoxes.map((box) => box.bottom + shiftY));
+  const { ends, offsets } = exportEdgeEnds(edges, positions);
+  const edgeSvg = edges.map((edge, index) => {
+    if (!ends[index]) return '';
+    const { sideA, sideB } = ends[index];
+    const curve = curveBetween(
+      sidePoint(positions[edge.from], sideA, offsets.get(`${index}:from`)), sideA,
+      sidePoint(positions[edge.to], sideB, offsets.get(`${index}:to`)), sideB);
+    const d = curvePath(curve);
+    // An arrow going round the outermost card needs room too, with its label.
+    [0.25, 0.5, 0.75].map((t) => curvePoint(curve, t)).forEach((p) => {
+      width = Math.max(width, Math.ceil(p.x) + 50);
+      height = Math.max(height, Math.ceil(p.y) + 16);
+    });
+    const label = edge.condition && edge.condition !== 'always'
+      ? conditionText(edge.condition) : '';
+    const mid = curvePoint(curve, 0.5);
+    const dashed = isLink(edge) || String(edge.condition || '').trim() === 'default';
+    return `<path d="${d}" fill="none" stroke="${EXPORT_FAINT}" stroke-width="1.5" ${
+      dashed ? 'stroke-dasharray="5 4"' : ''}${isLink(edge) ? '' : ' marker-end="url(#fd-arrow)"'}/>
+      ${label ? `<text x="${mid.x}" y="${mid.y - 6}" text-anchor="middle" font-size="11"
+        fill="${EXPORT_MUTED}">${esc(trunc(label, 26))}</text>` : ''}`;
+  }).join('');
+  const nodeSvg = nodes.map((node) => {
+    const p = positions[node.key];
+    if (!p) return '';
+    const kind = node.kind || 'agent';
+    const meta = KINDS[kind] || KINDS.agent;
+    const color = KIND_COLORS[kind] || KIND_COLORS.agent;
+    return `<g transform="translate(${p.x} ${p.y})">
+      <rect width="${NODE_W}" height="${NODE_H}" rx="8" fill="${EXPORT_CARD}"
+            stroke="${color}" stroke-width="${kind === 'decision' ? 2 : 1.5}"/>
+      <g transform="translate(10 10)" color="${color}">${meta.icon}</g>
+      <text x="30" y="22" font-size="13" font-weight="600" fill="${EXPORT_INK}">${
+        esc(trunc(String(node.label || node.key), 26))}</text>
+      <text x="10" y="44" font-size="11" fill="${EXPORT_MUTED}">${
+        esc(trunc(exportSubtitle(node, agentsById), 32))}</text>
+      <text x="10" y="64" font-size="11" font-family="ui-monospace, monospace"
+            fill="${EXPORT_FAINT}">${esc(node.key)}</text>
+    </g>`;
+  }).join('');
+  width += 20;
+  height += 20;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(width)}"
+      height="${Math.round(height)}" viewBox="0 0 ${Math.round(width)} ${Math.round(height)}"
+      font-family="system-ui, sans-serif">
+    <defs><marker id="fd-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7"
+        markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="${EXPORT_FAINT}"/>
+    </marker></defs>
+    ${frameSvg}
+    ${edgeSvg}
+    ${nodeSvg}
+  </svg>`;
+}
+
+/** The diagram as plain text: each card with its corner, each arrow with its sides. */
+export function exportDiagramText(graph, { agents = [], positions: givenPositions = null,
+                                           direction = null } = {}) {
+  const nodes = (graph?.nodes || []).filter(Boolean);
+  const edges = (graph?.edges || []).filter(Boolean);
+  if (!nodes.length) return '';
+  const positions = exportPositions(graph, givenPositions, direction);
+  const { ends } = exportEdgeEnds(edges, positions);
+  const lines = ['Flow diagram', '', 'Nodes:'];
+  nodes.forEach((node) => {
+    const p = positions[node.key];
+    const where = p ? ` (x=${Math.round(p.x)}, y=${Math.round(p.y)})` : '';
+    lines.push(`  ${String(node.kind || 'agent').padEnd(12)} ${node.key} — `
+      + `${node.label || node.key}${where}`);
+  });
+  lines.push('', 'Edges:');
+  edges.forEach((edge, index) => {
+    if (!ends[index]) {
+      lines.push(`  ${edge.from} -> ${edge.to}`);
+      return;
+    }
+    const { sideA, sideB } = ends[index];
+    const condition = edge.condition && edge.condition !== 'always'
+      ? `  (${edge.condition})` : '';
+    lines.push(`  ${edge.from} -> ${edge.to}  (${sideA} -> ${sideB})${condition}`);
+  });
+  return lines.join('\n') + '\n';
+}
+
+/** Save `content` as a file download — the export buttons' only side effect. */
+export function downloadDiagram(filename, content, mime) {
+  if (typeof document === 'undefined' || typeof URL === 'undefined'
+      || !URL.createObjectURL) return false;
+  const url = URL.createObjectURL(new Blob([content], { type: mime }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return true;
+}
+
 // `steps`     — node key -> step number (the order the run executes them in);
 // `onRerun`   — when given, every executable node gets a "run again from here" button;
 // `onRefreshAgent` — when given, every stale agent node gets an "update this run's
@@ -1150,6 +1347,8 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       <button type="button" class="btn small ghost" data-zoom="out" title="Zoom out">−</button>
       <button type="button" class="btn small ghost" data-zoom="fit" title="Show the whole graph">fit</button>
       <button type="button" class="btn small ghost" data-zoom="in" title="Zoom in">+</button>
+      <button type="button" class="btn small ghost" data-export="svg" title="Download this diagram as a standalone SVG">SVG</button>
+      <button type="button" class="btn small ghost" data-export="text" title="Download this diagram as text">text</button>
     </div>
     </div>`;
 
@@ -1246,6 +1445,22 @@ export function mountFlowDiagram(host, { graph, nodeRuns = [], agents = [], dire
       else {
         zoomAt(zoom + (kind === 'in' ? 0.15 : -0.15),
                stage.clientWidth / 2, stage.clientHeight / 2);
+      }
+    };
+  });
+
+  // Export the picture as drawn — the live `positions`, so a card dragged in
+  // the preview exports where it stands, not where it was stored.
+  host.querySelectorAll('[data-export]').forEach((btn) => {
+    btn.onclick = () => {
+      const base = String(graph?.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'flow-diagram';
+      if (btn.dataset.export === 'svg') {
+        downloadDiagram(`${base}.svg`, exportDiagramSvg(graph, { agents, positions }),
+          'image/svg+xml');
+      } else {
+        downloadDiagram(`${base}.txt`, exportDiagramText(graph, { agents, positions }),
+          'text/plain');
       }
     };
   });
