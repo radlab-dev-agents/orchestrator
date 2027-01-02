@@ -42,6 +42,113 @@ DEFAULT_ITEMS, MOST_ITEMS = 100, 1000
 KNOWN_KINDS = {"agent", "script", "approval", "subflow", "decision", "foreach", "pull_request",
                "note"}
 
+# The single source of truth for a ```flow-draft block. The prompt in
+# `services/flow_draft.py` prints this schema, `validate_draft` enforces it
+# (present fields: types, enums, ranges, item shapes), and the Pydantic
+# `Draft*In` models in `api/routes/schemas.py` mirror its definitions.
+# Node effort also accepts "" (CLI default) and "__agent__" (follow the
+# agent) — the values `_graph()` / the editor store — not just the levels.
+FLOW_DRAFT_SCHEMA: dict = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["name", "scope", "nodes", "edges"],
+    "properties": {
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "scope": {"enum": ["global", "project"]},
+        "target_branch": {"type": "string"}, "max_cost_usd": {"type": "number", "minimum": 0},
+        "files": {"type": "array", "items": {"type": "object"}},
+        "inputs": {"type": "array", "items": {
+            "type": "object", "required": ["name"],
+            "properties": {"name": {"type": "string"}, "description": {"type": "string"}}}},
+        "nodes": {"type": "array", "items": {
+            "type": "object", "required": ["key", "kind", "label"],
+            "properties": {
+                "key": {"type": "string"}, "kind": {"enum": sorted(KNOWN_KINDS)},
+                "label": {"type": "string"},
+                "agent_id": {"type": "string"}, "agent_key": {"type": "string"},
+                "prompt": {"type": "string"}, "output_schema": {"type": "object"},
+                "command_id": {"type": "string"}, "command_key": {"type": "string"},
+                "command": {"type": "string"}, "message": {"type": "string"},
+                "note": {"type": "string"},
+                "flow_id": {"type": "string"}, "items": {"type": "string"},
+                "inputs": {"type": "object"}, "capabilities": {"type": "object"},
+                "max_parallel": {"type": "integer", "minimum": 1, "maximum": 10},
+                "max_items": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cases": {"type": "array", "items": {
+                    "type": "object", "required": ["label", "when"],
+                    "properties": {"label": {"type": "string"}, "when": {"type": "string"}}}},
+                "max_iterations": {"type": "integer", "minimum": 1, "maximum": 100},
+                "until": {"type": "string"}, "until_tries": {"type": "integer", "minimum": 1, "maximum": 20},
+                "effort": {"enum": [*EFFORT_LEVELS, "", "__agent__"]},
+                "join": {"enum": ["all", "any"]}, "isolate": {"type": "boolean"},
+                "rivals": {"type": "array", "maxItems": 3, "items": {"type": "string"}},
+                "timeout_s": {"type": "integer", "minimum": 1},
+                "map_keys": {"type": "array", "items": {"type": "string"}},
+                "position": {"type": "object",
+                             "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+            }}},
+        "edges": {"type": "array", "items": {
+            "type": "object", "required": ["from", "to", "condition"],
+            "properties": {
+                "from": {"type": "string"}, "to": {"type": "string"},
+                "condition": {"type": "string"},
+                "from_port": {"enum": ["top", "right", "bottom", "left"]},
+                "to_port": {"enum": ["top", "right", "bottom", "left"]}}}},
+        "groups": {"type": "array", "items": {
+            "type": "object", "required": ["id", "name", "nodes"],
+            "properties": {"id": {"type": "string"}, "name": {"type": "string"},
+                           "nodes": {"type": "array", "items": {"type": "string"}}}}},
+        "definitions": {"type": "object", "properties": {
+            "agents": {"type": "array", "maxItems": 20, "items": {
+                "type": "object", "required": ["key", "name", "engine"],
+                "properties": {
+                    **{name: {"type": "string"} for name in (
+                        "key", "name", "description", "engine", "model", "system_prompt",
+                        "skill_prompt", "working_dir", "permission_preset", "emoji", "color")},
+                    "runner_id": {"type": ["string", "null"]},
+                    "effort": {"enum": [*EFFORT_LEVELS, ""]},
+                    "env_set_ids": {"type": "array", "items": {"type": "string"}},
+                    "map_keys": {"type": "array", "items": {"type": "string"}},
+                    "isolate_worktree": {"type": "boolean"},
+                    "approval_bridge": {"type": "boolean"},
+                    "auto_env": {"type": "boolean"}, "attach_maps": {"type": "boolean"},
+                    "max_turns": {"type": "integer", "minimum": 0, "maximum": 10000},
+                    "turn_timeout_s": {"type": "integer", "minimum": 30},
+                    "max_budget_usd": {"type": "number", "minimum": 0},
+                    "concurrency_limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "engine_opts": {"type": "object"}, "capabilities": {"type": "object"},
+                    "files": {"type": "array", "items": {
+                        "type": "object", "required": ["path"],
+                        "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 300},
+                                       "content": {"type": "string"}}}},
+                    "env_sets": {"type": "array", "items": {
+                        "type": "object", "required": ["name"],
+                        "properties": {"name": {"type": "string"}, "description": {"type": "string"},
+                                       "vars": {"type": "array", "items": {
+                                           "type": "object", "required": ["key"],
+                                           "properties": {"key": {"type": "string"},
+                                                          "value": {"type": "string"},
+                                                          "is_secret": {"type": "boolean"}}}}}}}}}},
+            "commands": {"type": "array", "maxItems": 20, "items": {
+                "type": "object", "required": ["key", "name", "command"],
+                "properties": {
+                    "key": {"type": "string", "minLength": 1, "maxLength": 60},
+                    "name": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "description": {"type": "string"},
+                    "command": {"type": "string", "minLength": 1},
+                    "timeout_s": {"type": "integer", "minimum": 1, "maximum": 86400},
+                    "runner_id": {"type": ["string", "null"]}}}},
+            "maps": {"type": "array", "maxItems": 10, "items": {
+                "type": "object", "required": ["key"],
+                "properties": {
+                    "key": {"type": "string", "minLength": 1, "maxLength": 60,
+                            "pattern": r"^[A-Za-z0-9_-]+$"},
+                    "path": {"type": "string"}, "content": {"type": "string"},
+                    "entries": {"type": "object", "additionalProperties": {"type": "string"}}}}}}},
+    },
+}
+
 # A label longer than this many words will not fit the 210px canvas card.
 _MAX_LABEL_WORDS = 5
 
@@ -120,6 +227,19 @@ def validate_graph_structure(graph: dict | None) -> list[str]:
             problems.extend(item_limit_problems(key, node))
             if node.get("items") is None:
                 problems.append(f"node '{key}': no items expression")
+        # Engine fields the draft schema exposes: a stored graph must carry
+        # only values the engine understands (`_graph` defaults join to "all"
+        # and drops unknown efforts, so these only fire on raw graphs).
+        if node.get("join") is not None and node.get("join") not in ("all", "any"):
+            problems.append(f"node '{key}': join must be 'all' or 'any'")
+        if node.get("isolate") is not None and not isinstance(node.get("isolate"), bool):
+            problems.append(f"node '{key}': isolate must be a boolean")
+        effort = node.get("effort")
+        if effort is not None and not (isinstance(effort, str)
+                                       and (effort.lower() in EFFORT_LEVELS
+                                            or effort in ("", "__agent__"))):
+            problems.append(f"node '{key}': unknown effort {effort!r} — use one "
+                            f"of {', '.join(EFFORT_LEVELS)}")
     for edge in _edges(graph):
         src, dst = edge.get("from"), edge.get("to")
         if src not in seen or dst not in seen:
@@ -131,6 +251,128 @@ def validate_graph_structure(graph: dict | None) -> list[str]:
     problems.extend(max_iterations_problems(graph))
     problems.extend(until_problems(graph))
     problems.extend(rivals_problems(graph))
+    return problems
+
+
+def _is_schema_type(value: object, kind: str) -> bool:
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "object":
+        return isinstance(value, dict)
+    if kind == "array":
+        return isinstance(value, list)
+    if kind == "null":
+        return value is None
+    return True
+
+
+def _required_enforced(path: str) -> bool:
+    """Required fields are enforced inside definitions / inputs / groups /
+    decision cases, where a missing field cannot be defaulted safely. The
+    draft top level and nodes keep their existing, more forgiving defaults
+    (kind defaults to agent, edges may omit a condition, …)."""
+    bare = path[len("draft."):] if path.startswith("draft.") else path
+    return (bare.startswith("definitions") or bare.startswith("inputs[")
+            or bare.startswith("groups[") or ".cases[" in bare)
+
+
+def _schema_problems(instance: object, schema: dict, path: str = "draft") -> list[str]:
+    """A small JSON-Schema checker for the subset `FLOW_DRAFT_SCHEMA` uses.
+
+    No dependency is added for one schema: types, enums, required, ranges,
+    lengths, patterns, item shapes and maxItems are enough, and every
+    problem names the offending path so the repair loop can quote it.
+    """
+    problems: list[str] = []
+    if not isinstance(schema, dict):
+        return problems
+    if "enum" in schema:
+        # Effort levels are case-insensitive on the way in (clean_effort
+        # lowercases), so "High" is a level, not a schema violation.
+        if not (path.rsplit(".", 1)[-1] == "effort" and isinstance(instance, str)
+                and (instance.lower() in EFFORT_LEVELS or instance in ("", "__agent__"))):
+            if not any(instance == option and isinstance(instance, bool) == isinstance(option, bool)
+                       for option in schema["enum"]):
+                problems.append(f"{path}: must be one of {', '.join(repr(o) for o in schema['enum'])}")
+                return problems
+    if "type" in schema:
+        kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if not any(_is_schema_type(instance, kind) for kind in kinds):
+            problems.append(f"{path}: must be a {' or '.join(kinds)}")
+            return problems
+    if isinstance(instance, str):
+        if "minLength" in schema and len(instance) < schema["minLength"]:
+            problems.append(f"{path}: must be at least {schema['minLength']} characters long")
+        if "maxLength" in schema and len(instance) > schema["maxLength"]:
+            problems.append(f"{path}: must be at most {schema['maxLength']} characters long")
+        if "pattern" in schema and not re.search(schema["pattern"], instance):
+            problems.append(f"{path}: {instance!r} does not match {schema['pattern']}")
+    if isinstance(instance, (int, float)) and not isinstance(instance, bool):
+        if "minimum" in schema and instance < schema["minimum"]:
+            problems.append(f"{path}: must be at least {schema['minimum']}")
+        if "maximum" in schema and instance > schema["maximum"]:
+            problems.append(f"{path}: must be at most {schema['maximum']}")
+    if isinstance(instance, dict):
+        if _required_enforced(path):
+            for field in schema.get("required") or []:
+                if field not in instance:
+                    problems.append(f"{path}: missing required field '{field}'")
+        for name, subschema in (schema.get("properties") or {}).items():
+            if name in instance:
+                problems.extend(_schema_problems(instance[name], subschema, f"{path}.{name}"))
+        additional = schema.get("additionalProperties")
+        if isinstance(additional, dict):
+            for name, value in instance.items():
+                if name not in (schema.get("properties") or {}):
+                    problems.extend(_schema_problems(value, additional, f"{path}.{name}"))
+    if isinstance(instance, list):
+        if "maxItems" in schema and len(instance) > schema["maxItems"]:
+            problems.append(f"{path}: at most {schema['maxItems']} items")
+        if "minItems" in schema and len(instance) < schema["minItems"]:
+            problems.append(f"{path}: at least {schema['minItems']} items")
+        if isinstance(schema.get("items"), dict):
+            for index, item in enumerate(instance):
+                problems.extend(_schema_problems(item, schema["items"], f"{path}[{index}]"))
+    return problems
+
+
+def _keyed_schema_problems(draft: dict) -> list[str]:
+    """Schema problems in node-key terms, without duplicating the checks the
+    per-node pass below already owns (kind, foreach bounds)."""
+    problems: list[str] = []
+    for problem in _schema_problems(draft, FLOW_DRAFT_SCHEMA):
+        path, _, detail = problem.partition(": ")
+        bare = path[len("draft."):] if path.startswith("draft.") else path
+        if re.match(r"^nodes\[\d+\]\.(kind|max_parallel|max_items|max_iterations|"
+                    r"until|until_tries|rivals)$", bare):
+            continue  # reported by the per-node / order.py pass, in its own wording
+        match = re.match(r"^nodes\[(\d+)\]\.(.+)$", bare)
+        if match:
+            node = (draft.get("nodes") or [])[int(match.group(1))]
+            key = str(node.get("key") or "").strip() if isinstance(node, dict) else ""
+            field = re.split(r"[.\[]", match.group(2), maxsplit=1)[0]
+            problems.append(f"node '{key}': {field} {detail}" if key else problem)
+        else:
+            problems.append(problem)
+    # Definition keys are the draft's own references — a duplicate silently
+    # overwrites the first definition on apply.
+    defs = draft.get("definitions")
+    if isinstance(defs, dict):
+        for kind in ("agents", "commands", "maps"):
+            seen: set[str] = set()
+            for item in defs.get(kind) or []:
+                if not isinstance(item, dict) or not str(item.get("key") or "").strip():
+                    continue
+                key = str(item["key"]).strip()
+                if key in seen:
+                    problems.append(f"definitions.{kind}: duplicate key '{key}'")
+                seen.add(key)
     return problems
 
 
@@ -146,7 +388,10 @@ def validate_draft(draft: dict | None) -> dict[str, list[str]]:
     if not isinstance(draft, dict) or not isinstance(draft.get("nodes"), list) \
             or not draft["nodes"]:
         return {"errors": ["draft has no nodes"], "warnings": warnings}
-    defs = draft.get("definitions") or {}
+    # The prompt's contract, enforced: types, enums (join, ports, effort),
+    # ranges and the definitions item shapes — not just printed in the prompt.
+    errors.extend(_keyed_schema_problems(draft))
+    defs = draft.get("definitions") if isinstance(draft.get("definitions"), dict) else {}
     agent_keys = {str(a.get("key")) for a in defs.get("agents") or [] if isinstance(a, dict)}
     command_keys = {str(c.get("key")) for c in defs.get("commands") or [] if isinstance(c, dict)}
     keys: set[str] = set()

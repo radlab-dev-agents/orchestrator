@@ -51,7 +51,7 @@ def test_definitions_keys_resolve():
         "nodes": [{"key": "x", "kind": "agent", "label": "X", "agent_key": "new",
                    "prompt": "p"}],
         "edges": [],
-        "definitions": {"agents": [{"key": "new", "name": "New"}]}})
+        "definitions": {"agents": [{"key": "new", "name": "New", "engine": "demo"}]}})
     assert result["errors"] == []
 
 
@@ -108,6 +108,54 @@ def test_foreach_bounds_are_blocking():
                                         "flow_id": "f", "max_parallel": 99}], "edges": []})
     assert any("max_parallel" in e for e in result["errors"])
     assert any("no items expression" in e for e in result["errors"])
+
+
+def test_engine_fields_join_rivals_isolate_effort_are_exposed():
+    result = validate_draft({"nodes": [
+        agent("plan", effort="high"),
+        agent("code", effort="__agent__", rivals=["a-alt"], isolate=True, join="any"),
+        {"key": "test", "kind": "script", "label": "Run tests", "command": "pytest",
+         "join": "any", "effort": ""}],
+        "edges": [{"from": "plan", "to": "code", "condition": "on_success"},
+                  {"from": "code", "to": "test", "condition": "on_success"}]})
+    assert result["errors"] == []
+
+
+def test_bad_engine_fields_are_blocking():
+    result = validate_draft({"nodes": [agent("x", join="some", isolate="yes",
+                                              effort="ultra")], "edges": []})
+    assert any("join" in e for e in result["errors"])
+    assert any("isolate" in e for e in result["errors"])
+    assert any("effort" in e for e in result["errors"])
+    assert validate_graph_structure({"nodes": [
+        {"key": "x", "kind": "agent", "label": "X", "agent_id": "a1",
+         "prompt": "p", "join": "some", "isolate": 1, "effort": "ultra"}],
+        "edges": []}) != []
+
+
+def test_definitions_have_item_schemas_enforced():
+    base = {"nodes": [{"key": "x", "kind": "agent", "label": "X", "agent_key": "new",
+                       "prompt": "p"}], "edges": []}
+    bad_agent = validate_draft({**base, "definitions": {
+        "agents": [{"key": "new", "name": "New"}]}})
+    assert any("engine" in e for e in bad_agent["errors"])
+    bad_command = validate_draft({**base, "definitions": {
+        "commands": [{"key": "c", "name": "C", "timeout_s": 0}]}})
+    assert any("command" in e for e in bad_command["errors"])
+    bad_map = validate_draft({**base, "definitions": {
+        "maps": [{"key": "bad key", "entries": {"A": 3}}]}})
+    assert any("maps" in e for e in bad_map["errors"])
+    duplicate = validate_draft({**base, "definitions": {
+        "agents": [{"key": "new", "name": "One", "engine": "demo"},
+                   {"key": "new", "name": "Two", "engine": "demo"}]}})
+    assert any("duplicate key" in e for e in duplicate["errors"])
+    ok = validate_draft({**base, "definitions": {
+        "agents": [{"key": "new", "name": "New", "engine": "demo", "max_turns": 10,
+                    "files": [{"path": "notes.md", "content": "hi"}],
+                    "env_sets": [{"name": "Keys", "vars": [{"key": "TOKEN"}]}]}],
+        "commands": [{"key": "c", "name": "C", "command": "run"}],
+        "maps": [{"key": "files", "entries": {"STATUS": "status.md"}}]}})
+    assert ok["errors"] == []
 
 
 def test_lint_flags_long_labels_duplicates_and_missing_output_schema():

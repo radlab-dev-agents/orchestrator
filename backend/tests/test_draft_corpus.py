@@ -35,6 +35,7 @@ EXPECTED = {
     "chain-deep-10": ([], []),
     "decision-gate": ([], []),
     "definitions-agent": ([], []),
+    "engine-fields": ([], []),
     "fan-out": ([], []),
     "grouped-flow": ([], []),
     "note-annotation": ([], []),

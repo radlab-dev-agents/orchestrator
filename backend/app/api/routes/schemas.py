@@ -630,8 +630,8 @@ class DraftAgentIn(BaseModel):
     permission_preset: str = "safe-edit"
     isolate_worktree: bool = True
     max_turns: int = Field(default=40, ge=0, le=10000)
-    max_budget_usd: float | None = None
-    turn_timeout_s: int = 1800
+    max_budget_usd: float | None = Field(default=None, ge=0)
+    turn_timeout_s: int = Field(default=1800, ge=30)
     concurrency_limit: int = Field(default=1, ge=1, le=100)
     engine_opts: dict = Field(default_factory=dict)
     env_set_ids: list[str] = Field(default_factory=list)
@@ -664,9 +664,21 @@ class DraftCommandIn(BaseModel):
 
 
 class DraftDefinitionsIn(BaseModel):
+    # Bounds and item shapes mirror FLOW_DRAFT_SCHEMA (flows/validate.py);
+    # validate_draft enforces the same rules on raw draft JSON.
     agents: list[DraftAgentIn] = Field(default_factory=list, max_length=20)
     commands: list[DraftCommandIn] = Field(default_factory=list, max_length=20)
     maps: list[DraftMapIn] = Field(default_factory=list, max_length=10)
+
+    @field_validator("agents", "commands", "maps")
+    @classmethod
+    def _unique_definition_keys(cls, items: list) -> list:
+        seen: set[str] = set()
+        for item in items:
+            if item.key in seen:
+                raise ValueError(f"duplicate definition key {item.key!r}")
+            seen.add(item.key)
+        return items
 
 
 class DraftApplyIn(BaseModel):
